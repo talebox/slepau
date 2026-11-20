@@ -56,9 +56,20 @@
  *             album's tile is the bare sleeve and no picture at all; the same
  *             assertion run on the blank tile must throw (the red proof, so
  *             a green run shows the line that would have failed). The now
- *             bar's own cover, `.at`, `.acts`, `.what strong` and its
- *             hairline `.progress > i` are read while a track plays, and the
- *             strip's box is held to the island's bottom edge
+ *             bar's own cover, its two numbers (the track's clock, the
+ *             album's place), `.acts`, `.what strong` and its hairline
+ *             `.progress > i` are read while a track plays, and the strip's
+ *             box is held to the island's bottom edge
+ *   background the album keeps playing and stays in sync off its own island:
+ *             a tap starts it, a crossing to chunk and back finds the bar on
+ *             the track the shell's element is really holding (never a fresh
+ *             queue at track 1), its clock `m:ss / m:ss` running and its place
+ *             `2 of 9` a different number; a second crossing lets a two-second
+ *             track play out with chunk on screen — the queue moves on by
+ *             itself, and the history holds that track's `done` fact, posted
+ *             with no rilti island mounted. The bar after the round trip is
+ *             shot (`background-<size>.png`); the clock, the place and the
+ *             element's seconds are in the numbers
  *   playing   a tap on the album starts it: the shell's one element
  *             (`[data-sound]`, `web/common/stores/sound`) is unpaused with a
  *             moving `currentTime`, the store's `playing` is true in the app's
@@ -145,10 +156,12 @@ export const RILTI_NAMED = [
 	".rilti .shelf li .count",
 	".rilti .shelf li .why",
 	".rilti .shelf li .keep",
-	// the now bar: what is on, where the hand is, and the three transports
+	// the now bar: what is on, the two numbers it says, and the three transports
 	".now",
 	".now .what strong",
 	".now .at",
+	".now .at .clock",
+	".now .at .place",
 	".now .acts",
 	// …and the bar's own cover and hairline, which only a playing bar has
 	// (`cover` reads them there; on every other checkpoint they are absent)
@@ -648,6 +661,28 @@ const list_of = (name) =>
 const act = (label) =>
 	`document.querySelector('.now .acts button[aria-label=${JSON.stringify(label)}]')`
 
+/** The record a body's url names (`/kurji/kurji/<id>`, with or without a query)
+ *  — the element's own word for what it is holding, and the thing the bar's
+ *  `data-track` has to agree with. */
+const record_of = (src) => /\/kurji\/kurji\/([^?/]+)/.exec(String(src ?? ""))?.[1] ?? null
+
+/** `m:ss` — the bar's clock, as `@utils/media::time_readout` writes it (whole
+ *  seconds). Used to hold the words to the hooks. */
+const mss = (n) => {
+	const t = Math.max(0, Math.round(Number(n) || 0))
+	return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`
+}
+
+/**
+ * **A crossing, driven through the shell's own seam** (`apps/talebox/shell.js`:
+ * `watch_history` wraps `pushState`, and every URL move under `/app` swaps the
+ * island behind the shell's cover). A `page.goto` would reload the world — and
+ * take the shell's one `<video>`, and the queue that lives beside it, down with
+ * it. A history move is what a person's tap on another gear really is, without
+ * driving the machine's whole flight to say it.
+ */
+const cross_to = (path) => `history.pushState({}, "", ${JSON.stringify(path)})`
+
 /**
  * Everything the bar and the shell's one element say, in one ask: the store's
  * `playing` (the app draws it), the queue's own numbers (the app's hooks) and
@@ -665,7 +700,10 @@ const QUEUE = `(() => {
 		tracks: now ? Number(now.dataset.tracks) : null,
 		album: now ? now.dataset.album : null,
 		title: now ? (now.querySelector(".what strong")?.textContent || "").trim() : null,
-		at: now ? (now.querySelector(".at")?.textContent || "").trim() : null,
+		clock: now ? (now.querySelector(".at .clock")?.textContent || "").trim() : null,
+		place: now ? (now.querySelector(".at .place")?.textContent || "").trim() : null,
+		position: now ? Number(now.dataset.position) : null,
+		duration: now ? Number(now.dataset.duration) : null,
 		element: el && {
 			src: el.currentSrc || el.getAttribute("src") || "",
 			paused: el.paused,
@@ -725,9 +763,10 @@ const TILE = (title) => `(() => {
 
 /**
  * **The now bar while a track plays**: its own cover (the same pair of shapes),
- * its transports by the names they give a screen reader, the position it says
- * (`.at`), and the hairline's own fill. The bar's `data-*` hooks are the
- * queue's numbers, so what it *says* can be held to them.
+ * its transports by the names they give a screen reader, the two numbers it
+ * says (the track's clock and the album's place), and the hairline's own fill.
+ * The bar's `data-*` hooks are the queue's numbers and the element's clock, so
+ * what it *says* can be held to them.
  */
 const NOW = `(() => {
 	const now = document.querySelector(".now")
@@ -744,7 +783,15 @@ const NOW = `(() => {
 		index: Number(now.dataset.index),
 		tracks: Number(now.dataset.tracks),
 		title: (now.querySelector(".what strong")?.textContent || "").trim(),
-		at: (now.querySelector(".at")?.textContent || "").trim(),
+		// Two numbers, and they are not the same one (Index.svelte): the
+		// track's own clock, the album's place.
+		clock: (now.querySelector(".at .clock")?.textContent || "").trim(),
+		place: (now.querySelector(".at .place")?.textContent || "").trim(),
+		hooks: {
+			position: Number(now.dataset.position),
+			duration: Number(now.dataset.duration),
+			place: now.dataset.place,
+		},
 		acts: [...now.querySelectorAll(".acts button")].map((b) => b.getAttribute("aria-label")),
 		picture: !!im,
 		blank: !!cover?.querySelector(".blank"),
@@ -765,10 +812,9 @@ const NOW = `(() => {
 		// is the bottom edge, and that is a claim about boxes
 		bar: box(now),
 		viewport: { w: innerWidth, h: innerHeight },
-		clock: el && { time: el.currentTime, duration: el.duration },
+		element: el && { time: el.currentTime, duration: el.duration },
 	}
 })()`
-
 // ── the assertion, and the red proof that keeps it honest ───────────────
 
 /**
@@ -1560,7 +1606,8 @@ async function drive_library(flow, page, size, shoot, ctx = {}) {
 			moving.index === 1 &&
 				moving.tracks === album.tracks.length &&
 				moving.title === first.title,
-			`the bar says “${moving.title}”, ${moving.index} / ${moving.tracks} (“${moving.at}”)`
+			`the bar says “${moving.title}”, ${moving.index} / ${moving.tracks} ` +
+				`(“${moving.clock}”, place “${moving.place}”)`
 		)
 		add("playing: no refusal", moving.element?.error == null, `the element carries error ${moving.element?.error}`)
 		const now_facts = await page.eval(NOW)
@@ -1601,7 +1648,10 @@ async function drive_library(flow, page, size, shoot, ctx = {}) {
 		keep("playing", {
 			bar: {
 				title: moving.title,
-				at: moving.at,
+				clock: moving.clock,
+				place: moving.place,
+				position: moving.position,
+				duration: moving.duration,
 				index: moving.index,
 				tracks: moving.tracks,
 				album: named.album,
@@ -2157,6 +2207,16 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 			"the bar's own picture",
 			60000
 		)
+		// **The length is a separate landing from the play** (`loadedmetadata`, a
+		// task or two after the `play` event): the bar's clock is `elapsed /
+		// duration`, so a read before it is a clock with no `/` in it, and this
+		// checkpoint is about the two numbers being there.
+		await wait_for(
+			page,
+			`Number(document.querySelector(".now")?.dataset.duration ?? 0) > 0`,
+			"the track's length in the bar",
+			15000
+		)
 		const bar = await page.eval(NOW)
 		const bar_landed = claim("cover: the bar's own cover is the album's picture too", () =>
 			cover_landed(
@@ -2171,46 +2231,61 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 				{ cover: want_cover }
 			)
 		)
-		// **What the bar says, held to its own hooks.** The queue's index and
-		// count ride on the bar's `data-*` (`Index.svelte`), so `.at` and the
-		// title are the app agreeing with itself — never with this file's copy of
-		// the corpus. The title is read against the track the bar's *own* index
-		// names, because these two seconds are short: a read a beat after the tap
-		// may already be on track 2, and that is the album playing, not a fault.
-		const at = /^(\d+)\s*\/\s*(\d+)$/.exec(bar?.at ?? "")
+		// **What the bar says, held to its own hooks.** The track's clock and the
+		// album's place ride on the bar's `data-*` (`Index.svelte`), so the words
+		// and the numbers are the app agreeing with itself — never with this
+		// file's copy of the corpus. The title is read against the track the
+		// bar's *own* index names, because these two seconds are short: a read a
+		// beat after the tap may already be on track 2, and that is the album
+		// playing, not a fault.
+		const clock = /^(\d+):(\d{2}) \/ (\d+):(\d{2})$/.exec(bar?.clock ?? "")
+		const place = /^(\d+) of (\d+)$/.exec(bar?.place ?? "")
 		add(
 			"cover: the bar names the queue's track and place",
 			bar?.title === night.tracks[(bar?.index ?? 0) - 1]?.title &&
-				!!at &&
-				Number(at[1]) === bar?.index &&
-				Number(at[2]) === bar?.tracks,
-			`the bar says “${bar?.title}” at “${bar?.at}”; its hooks say ${bar?.index} / ` +
-				`${bar?.tracks}, and the album's track ${bar?.index} is ` +
-				`“${night.tracks[(bar?.index ?? 0) - 1]?.title}”`
+				!!place &&
+				Number(place[1]) === bar?.index &&
+				Number(place[2]) === bar?.tracks &&
+				bar?.hooks?.place === bar?.place,
+			`the bar says “${bar?.title}” at “${bar?.place}”; its hooks say ${bar?.index} of ` +
+				`${bar?.tracks} (data-place “${bar?.hooks?.place}”), and the album's track ` +
+				`${bar?.index} is “${night.tracks[(bar?.index ?? 0) - 1]?.title}”`
+		)
+		// **The track's own clock, not the album's number**: `m:ss / m:ss` from the
+		// element's position and duration, and the two numbers are different ones
+		// (`2 of 9` is never a clock, and the clock is never a place).
+		add(
+			"cover: the bar carries the track's own clock",
+			!!clock &&
+				bar?.clock !== bar?.place &&
+				Math.abs((bar?.hooks?.position ?? -99) - (bar?.element?.time ?? 0)) <= 1.5 &&
+				Math.abs((bar?.hooks?.duration ?? -99) - (bar?.element?.duration ?? 0)) <= 1.5,
+			`the clock reads “${bar?.clock}” (hooks ${bar?.hooks?.position}s of ` +
+				`${bar?.hooks?.duration}s), the element is at ${bar?.element?.time}s of ` +
+				`${bar?.element?.duration}s, and the place is “${bar?.place}”`
 		)
 		add(
 			"cover: the bar carries its transports",
 			Array.isArray(bar?.acts) && bar.acts.filter(Boolean).length >= 3,
 			`the bar's buttons are ${JSON.stringify(bar?.acts)}`
 		)
-		// **The hairline is a fraction of its own bar, never a spillage.** Which
-		// fraction — the track's clock or the queue's place — is the app's to
-		// say (a hairline's arithmetic is not this walk's), so the claim is the
-		// one both readings share: one `<i>`, drawn, inside the bar it fills,
-		// no wider than it, and empty only where empty is honest (the album's
-		// own first track, where a queue's fraction really is zero). The
-		// percentage is in the numbers for the reader.
+		// **The hairline is a fraction of its own bar, never a spillage** — and it
+		// is *this track's* fraction now (`sound.position / sound.duration`), so
+		// the only honest zero is the start of a track. One `<i>`, drawn, inside
+		// the bar it fills, no wider than it. The percentage is in the numbers for
+		// the reader.
 		const frac = bar?.progress?.fill ? bar.progress.fill.w / Math.max(1, bar.progress.box.w) : null
 		add(
 			"cover: the hairline fills a fraction of its bar",
 			!!bar?.progress &&
 				bar.progress.fills === 1 &&
 				!!bar.progress.fill &&
-				(frac > 0 || bar.index === 1) &&
+				(frac > 0 || bar?.hooks?.position === 0) &&
 				frac <= 1.002 &&
 				bar.progress.fill.x >= bar.progress.box.x - 1,
 			`${JSON.stringify(bar?.progress)} — the fill is ` +
-				`${frac == null ? "missing" : `${Math.round(frac * 1000) / 10}%`} of the bar`
+				`${frac == null ? "missing" : `${Math.round(frac * 1000) / 10}%`} of the bar, ` +
+				`at ${bar?.hooks?.position}s of ${bar?.hooks?.duration}s`
 		)
 		// **The strip is the island's bottom edge, not a float in the column.** It
 		// used to sit wherever its content happened to end — under the shelf, with
@@ -2240,7 +2315,8 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 			},
 			bar: {
 				title: bar?.title,
-				at: bar?.at,
+				clock: bar?.clock,
+				place: bar?.place,
 				index: bar?.index,
 				tracks: bar?.tracks,
 				acts: bar?.acts,
@@ -2249,7 +2325,8 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 				fraction: frac,
 				box: bar?.bar,
 				viewport: bar?.viewport,
-				clock: bar?.clock,
+				hooks: bar?.hooks,
+				element: bar?.element,
 			},
 			red_proof: red,
 			// The shots the harness took for the bar's own parts, so a picture of
@@ -2281,6 +2358,216 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 		baseline = (await history()).length
 	} catch (e) {
 		add("cover", false, e.message.split("\n")[0])
+	}
+
+	// ── background ────────────────────────────────────────────────────
+	//
+	// **Leaving the island is not leaving the sound** (`@stores/sound`'s header)
+	// **and it is not leaving the queue either** (`@stores/queue`: the queue is
+	// the shell's now, and so is the subscription that advances it). The owner's
+	// report: *"album doesn't continue playing in the background (once the song
+	// playing stops that's it) and going back into rilti doesn't stay in sync
+	// when playing in background"*. So this checkpoint walks exactly that: tap
+	// the album, cross to another pose, come back — the bar on the track that is
+	// playing and its clock running — then cross away again and let a two-second
+	// track play out with chunk on screen, and find the queue one track on and
+	// the departure in the history as `done`.
+	try {
+		await page.click_expr(lens("Albums"))
+		await wait_for(page, `!!${card_of(night.title)}`, `the “${night.title}” card`)
+		await page.click_expr(`${card_of(night.title)}.querySelector(".open")`)
+		await wait_for(
+			page,
+			`document.querySelector(".now")?.dataset.playing === "true"`,
+			"the album to play before the crossing",
+			15000
+		)
+		const left = await page.eval(QUEUE)
+
+		// ── out: another pose, the same sound ──
+		await page.eval(cross_to("/app/chunk"))
+		await wait_for(page, `document.body.dataset.island === "chunk"`, "the chunk pose")
+		await page.settle(300)
+		// The element is the shell's, so it is still in the document and still
+		// unpaused with rilti gone (`[data-sound]` lives in the roost, not in an
+		// island's tree).
+		const away = await page.eval(
+			`(() => { const el = document.querySelector("[data-sound]"); return el && { paused: el.paused, src: el.currentSrc || el.getAttribute("src") || "" } })()`
+		)
+		add(
+			"background: the sound keeps playing with another island on screen",
+			!!away && away.paused === false && night.tracks.some((t) => t.id === record_of(away.src)),
+			`[data-sound] paused ${away?.paused} on “${away?.src}”; the album's ids are ` +
+				`${JSON.stringify(night.tracks.map((t) => t.id))}`
+		)
+
+		// ── back: the bar reads the queue that is playing ──
+		await page.eval(cross_to(APP))
+		await wait_for(
+			page,
+			`document.body.dataset.island === "rilti" && !!document.querySelector(".now")`,
+			"rilti's bar after the round trip",
+			20000
+		)
+		await wait_for(
+			page,
+			`Number(document.querySelector(".now")?.dataset.duration ?? 0) > 0`,
+			"the playing track's length after the round trip",
+			15000
+		)
+		const back = await page.eval(QUEUE)
+		const on_air = record_of(back.element?.src)
+		// **Same track, or the one after** if a two-second song ended during the
+		// crossing — and *never* a fresh queue starting again at track 1, which
+		// is what a re-mounted island used to draw.
+		const kept = back.index === left.index
+		add(
+			"background: the bar comes back in sync with the sound",
+			back.playing === "true" &&
+				back.element?.paused === false &&
+				on_air === back.track &&
+				back.title === night.tracks[back.index - 1]?.title &&
+				(kept ? back.track === left.track : back.index > left.index),
+			`the bar says “${back.title}” (${back.index} of ${back.tracks}, track ${back.track}) ` +
+				`while the element holds ${on_air}; it left on track ${left.index} (${left.track}) ` +
+				`and the round trip ${kept ? "changed nothing" : `moved on to ${back.index}`}`
+		)
+
+		// **The clock is the track's, and it runs.** Two reads a beat apart on the
+		// same track: the position moved, the words are `m:ss / m:ss` (never a
+		// dash), and they are the element's own seconds.
+		let tick = null
+		const began = Date.now()
+		while (!tick && Date.now() - began < 15000) {
+			const a = await page.eval(QUEUE)
+			await sleep(1000)
+			const b = await page.eval(QUEUE)
+			// the same track, and the bar's own whole-second number really moved
+			if (a.track && a.track === b.track && a.element && b.element && b.position > a.position)
+				tick = { a, b }
+		}
+		const CLOCK = /^(\d+):(\d{2}) \/ (\d+):(\d{2})$/
+		add(
+			"background: the bar's clock is the track's, and it runs",
+			!!tick &&
+				CLOCK.test(tick.a.clock ?? "") &&
+				CLOCK.test(tick.b.clock ?? "") &&
+				!String(tick.a.clock).includes("—") &&
+				tick.b.position > tick.a.position &&
+				Math.abs(tick.a.position - tick.a.element.time) <= 1.5 &&
+				Math.abs(tick.b.position - tick.b.element.time) <= 1.5 &&
+				tick.a.clock === `${mss(tick.a.position)} / ${mss(tick.a.duration)}` &&
+				tick.a.duration > 0,
+			`the clock reads “${tick?.a?.clock}” then “${tick?.b?.clock}” with the hooks at ` +
+				`${tick?.a?.position}s → ${tick?.b?.position}s of ` +
+				`${tick?.a?.duration}s; the element was at ${tick?.a?.element?.time}s → ` +
+				`${tick?.b?.element?.time}s`
+		)
+		// **Two different numbers.** The place is the album's (`2 of 9`), the clock
+		// is the song's, and neither is the other: they are different strings, the
+		// place names the album's length, and the clock names the track's.
+		const PLACE = /^(\d+) of (\d+)$/
+		const place = PLACE.exec(tick?.a?.place ?? "")
+		add(
+			"background: the place and the clock are two different numbers",
+			!!place &&
+				Number(place[1]) === tick?.a?.index &&
+				Number(place[2]) === tick?.a?.tracks &&
+				tick?.a?.place !== tick?.a?.clock &&
+				mss(tick?.a?.duration) !== mss(Number(place?.[2])),
+			`the bar says “${tick?.a?.clock}” (the track) and “${tick?.a?.place}” (the album) ` +
+				`— ${tick?.a?.index} of ${tick?.a?.tracks} tracks left in the queue`
+		)
+
+		// ── out again: a track plays out over another island ──
+		// The queue is the store's, so this is the whole point: nothing on the
+		// rilti island is running, and the two-second track still hands the next
+		// one to the shell's element — and the fact it leaves behind is `done`,
+		// posted by the store (`report.js`), the same word a track heard out in
+		// rilti writes.
+		const heard = (await page.eval(QUEUE)).track
+		await page.eval(cross_to("/app/chunk"))
+		await wait_for(page, `document.body.dataset.island === "chunk"`, "the chunk pose again")
+		const SOUND_SRC = `(() => { const el = document.querySelector("[data-sound]"); return el && (el.currentSrc || el.getAttribute("src") || "") })()`
+		let moved_to = heard
+		for (const until = Date.now() + 15000; moved_to === heard && Date.now() < until; ) {
+			moved_to = record_of(await page.eval(SOUND_SRC)) ?? heard
+			if (moved_to === heard) await sleep(150)
+		}
+		add(
+			"background: the album advances with another island on screen",
+			moved_to !== heard && night.tracks.some((t) => t.id === moved_to),
+			`the element moved from ${heard} to ${moved_to} while chunk was on screen`
+		)
+		const plays = await wait_history(
+			"the track heard out in chunk",
+			(p) => p.some((x) => x.id === heard)
+		)
+		const fact = plays.filter((x) => x.id === heard).at(-1)
+		add(
+			"background: a track heard out in the other island is a done fact",
+			fact?.ended === "done" && (fact?.heard_ms ?? 0) > 0,
+			`the fact for ${heard} is ${JSON.stringify(fact)} — posted with no rilti island ` +
+				"mounted (the queue's store wrote it)"
+		)
+
+		// ── back once more: where the sound is, the bar is ──
+		await page.eval(cross_to(APP))
+		await wait_for(
+			page,
+			`document.body.dataset.island === "rilti" && !!document.querySelector(".now")`,
+			"rilti's bar after the second round trip",
+			20000
+		)
+		const round = await page.eval(QUEUE)
+		add(
+			"background: coming back finds the queue where the sound is",
+			round.playing === "true" &&
+				record_of(round.element?.src) === round.track &&
+				round.track !== heard,
+			`the bar says track ${round.track} (${round.index} of ${round.tracks}) and the ` +
+				`element holds ${record_of(round.element?.src)}; it was on ${heard} when we left`
+		)
+		const m = await shoot("background", size)
+		no_overflow("background", m)
+		keep("background", {
+			left: { track: left.track, index: left.index, clock: left.clock, place: left.place },
+			away,
+			back: {
+				track: back.track,
+				index: back.index,
+				title: back.title,
+				clock: back.clock,
+				place: back.place,
+				position: back.position,
+				duration: back.duration,
+				element: back.element,
+			},
+			tick: tick && { from: tick.a, to: tick.b },
+			clock_format: CLOCK.source,
+			place_format: PLACE.source,
+			heard,
+			moved_to,
+			fact,
+			round: { track: round.track, index: round.index, playing: round.playing },
+			shots: {
+				bar: m.named[".now"],
+				clock: m.named[".now .at"],
+				progress: m.named[".now .progress i"],
+			},
+			overflowX: m.doc.overflowX,
+		})
+
+		// **Leave the bar quiet, and the history with it**: the same anchor the
+		// `cover` checkpoint sets, past this checkpoint's own listening.
+		await page.click_expr(act("Stop the album"))
+		await wait_for(page, `!document.querySelector(".now")`, "the stop")
+		await wait_history("the background checkpoint's own stop fact", (p) =>
+			p.some((x) => x.ended === "stop")
+		)
+		baseline = (await history()).length
+	} catch (e) {
+		add("background", false, e.message.split("\n")[0])
 	}
 
 	// ── playing ───────────────────────────────────────────────────────
@@ -2332,7 +2619,8 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 		add(
 			"playing: the queue names track 1",
 			moving.index === 1 && moving.tracks === night.tracks.length && moving.title === first.title,
-			`the bar says “${moving.title}”, ${moving.index} / ${moving.tracks} (“${moving.at}”)`
+			`the bar says “${moving.title}”, ${moving.index} / ${moving.tracks} ` +
+				`(“${moving.clock}”, place “${moving.place}”)`
 		)
 		add(
 			"playing: no refusal",
@@ -2706,6 +2994,15 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 			`the bar says “${q.title}”, ${q.index} / ${q.tracks}, data-playing “${q.playing}”, ` +
 				`[data-sound] paused ${q.element?.paused}`
 		)
+		// **The queue knows a *list* is on, not an album**: its key is the
+		// playlist's (`playlist:<id>`, `playlists.js`'s `album_of`) all the way
+		// through the shell's store, which is what marks the row as playing.
+		add(
+			"playlist: the bar says it is the list that is on",
+			q.album === `playlist:${list.id}`,
+			`the bar's data-album is ${JSON.stringify(q.album)}, the list's key is ` +
+				`${JSON.stringify(`playlist:${list.id}`)}`
+		)
 		const m = await shoot("playlist", size)
 		no_overflow("playlist", m)
 		keep("playlist", {
@@ -2716,7 +3013,7 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 			fold_after_reorder: reordered.find((l) => l.id === list.id)?.tracks ?? null,
 			after_reload: after,
 			fold_after_reload: again.find((l) => l.id === list.id)?.tracks ?? null,
-			playing: { title: q.title, index: q.index, tracks: q.tracks },
+			playing: { title: q.title, index: q.index, tracks: q.tracks, album: q.album },
 			// What the page's own doors answered, in order — the app's plays, the
 			// rail's asks and the fold, read off the browser's request log: a
 			// refusal anywhere in the walk is visible here even where a picture

@@ -1,7 +1,7 @@
 /**
  * The play report, held without a DOM or a socket (`report.js` is pure).
  *
- * The queue decides what plays (`queue.js`); this file decides what the
+ * The queue decides what plays (`@stores/queue`); this file decides what the
  * family hears about it: one fact per track start, how it ended, and where
  * the hand left it.
  */

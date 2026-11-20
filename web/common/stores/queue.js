@@ -1,0 +1,243 @@
+/**
+ * **The queue** — one album or one playlist, played through, and it is the
+ * **shell's**, not an island's.
+ *
+ * It used to live in `apps/rilti/Index.svelte`, which meant it lived exactly as
+ * long as the island did. The element was already the shell's (`@stores/sound`,
+ * one detached `<video>`, never paused by a crossing); the queue was not, so
+ * the moment you left rilti the track kept playing and **nothing advanced it**,
+ * and coming back re-mounted a fresh island with no idea what was on — the
+ * owner's report, 2026-11-21: *"album doesn't continue playing in the
+ * background (once the song playing stops that's it) and going back into rilti
+ * doesn't stay in sync"*.
+ *
+ * So the queue is here, beside the sound, and for the same reason: an island is
+ * a Svelte root that is destroyed when you leave it, and the shell is the only
+ * thing that outlives a crossing.
+ *
+ * **Still the device's, never a fact** (`docs/rilti.md` §1): what is loaded and
+ * which track of it is on is this page session's memory and replicates to
+ * nobody. What *does* leave the device is the play fact (`report.js`,
+ * `POST /rilti/played`) — and that now posts from here too, so a track heard
+ * out with chunk on screen is recorded exactly like one heard in rilti.
+ *
+ * The shape of a queue is flat, because the bar reads it that way:
+ *
+ *     {kind: "album" | "playlist", key, title, artist, cover, tracks, index}
+ *
+ * `key` is still the shelf's album key (or a playlist's `playlist:<id>`, the
+ * same spelling `playlists.js`'s `album_of` hands the queue), so the island can
+ * still mark the card or the row that is on. `index` is `null` for a queue with
+ * no tracks — a shelf of zero tracks, which is not a queue at all.
+ *
+ * Two halves, and the seam between them is [`departure`]:
+ *
+ *   pure      `item_of`, `queue_of`, `next`, `previous`, `track_of`,
+ *             `finished`, `departure`, `place_of` — no socket, no element, no
+ *             store (`queue.test.js`, which drives the store half too, on a
+ *             stand-in element)
+ *   the store `queue$` — what is loaded and where in it, plus **one**
+ *             subscription below that makes a track heard out advance it
+ *             wherever the person happens to be.
+ */
+import { get, writable } from "svelte/store";
+import { fetchJson } from "../utils/network.ts";
+import { pause, play as sound_play, sound } from "./sound.js";
+import { plays } from "../../apps/rilti/report.js";
+
+/**
+ * A shelf track → the shell's `play(item)` shape (`@stores/sound`).
+ *
+ * The bytes are kurji's: a record plays at `/kurji/kurji/{id}`, the same bare
+ * route the library's own stage asks for it. The shelf keeps ids and never a
+ * URL — the door is kurji's to move (`docs/rilti.md` §2).
+ */
+export const item_of = (album, track) => ({
+	id: track.id,
+	src: `/kurji/kurji/${track.id}`,
+	kind: "audio",
+	title: track.title,
+	artist: album.artist,
+	album: album.title,
+});
+
+/**
+ * The queue a tap on an album (or a playlist) opens: its tracks, in the order
+ * the hand or the shelf gave them, on the first one (`null` when it has none).
+ *
+ * The `kind` is read off the key: a playlist's key is `playlist:<id>`
+ * (`playlists.js`'s `album_of`, the one place a list becomes a queue), an
+ * album's is the shelf's `(artist, album)` pair. The app has no second spelling
+ * for either, so the queue derives rather than asking every caller to say it.
+ */
+export const queue_of = (album) => ({
+	kind: String(album?.key ?? "").startsWith("playlist:") ? "playlist" : "album",
+	key: album?.key ?? "",
+	title: album?.title ?? "",
+	artist: album?.artist ?? "",
+	cover: album?.cover ?? null,
+	tracks: album?.tracks ?? [],
+	index: album?.tracks?.length ? 0 : null,
+});
+
+/** One step, or `null` when it would leave the album. */
+function step_of(queue, by) {
+	if (queue?.index == null) return null;
+	const at = queue.index + by;
+	return at >= 0 && at < queue.tracks.length ? { ...queue, index: at } : null;
+}
+
+/** The queue on the next track, or `null` when the album is over. */
+export const next = (queue) => step_of(queue, 1);
+
+/** The queue on the track before, or `null` at the first one — no wrap: an
+ *  album is an album, not a ring. */
+export const previous = (queue) => step_of(queue, -1);
+
+/** The track the queue is on, or `undefined` for an empty/torn queue. */
+export const track_of = (queue) => queue?.tracks?.[queue.index];
+
+/** `2 of 9` — the album or playlist's place, said beside the clock and never
+ *  instead of it (the two numbers were one, and that was the owner's report).
+ *  `""` for a queue with no tracks, which has no place to be. */
+export const place_of = (queue) =>
+	queue?.index == null || !queue.tracks.length
+		? ""
+		: `${queue.index + 1} of ${queue.tracks.length}`;
+
+/**
+ * Did the sound **play out**, or merely pause?
+ *
+ * `@stores/sound` clears nothing on `ended`; it sets `playing: false` and
+ * leaves the clock at the duration (`sound.js`'s `ended` listener). So "played
+ * out" is the clock at the end of a real body. A duration of `0` is "no length
+ * known yet", never "finished" — a track whose length never arrived stops the
+ * album rather than skipping it, because skipping on no evidence is the worse
+ * miss.
+ */
+export const finished = (sound) =>
+	!!sound &&
+	sound.playing === false &&
+	sound.duration > 0 &&
+	sound.position >= sound.duration - 0.25;
+
+/**
+ * **What a `sound` state means for `queue`**: `"advance"` when the queue's own
+ * track played out and there is another, `"done"` when it played out and there
+ * is not, and `null` for everything else.
+ *
+ * The id is the guard that makes this safe to run wherever the shell is: one
+ * element plays a chat's voice note as readily as an album's track, and a voice
+ * note that reached its end must not skip past an album's next song. Two
+ * spellings of one record are one item (`@stores/sound` says so), and the queue
+ * hands `play()` the id it holds, so equality is the whole question.
+ */
+export const departure = (queue, sound) => {
+	if (!finished(sound)) return null;
+	const track = track_of(queue);
+	if (!track || track.id !== sound.id) return null;
+	return next(queue) ? "advance" : "done";
+};
+
+// ── the store ──────────────────────────────────────────────────────────
+
+/** What is loaded and which track of it is on; `null` when nothing is. */
+export const queue$ = writable(null);
+
+/** The track the queue last left, as `{id}` (`null` before the first) — the
+ *  ranker's "what just ended" seed (`apps/rilti/suggest.js`'s `ask_of`). A
+ *  fresh object each time, so a listener can act on every departure even when
+ *  the same track is left twice. */
+export const last$ = writable(null);
+
+/**
+ * **The play facts, said once each and in the order they were heard.**
+ *
+ * One fact per track start, sent when the queue leaves it (`report.js`), and
+ * best effort by design — a play the box refuses must never stop the album.
+ * The spine mints a fact's counter at commit, so two posts in flight can fold
+ * in either order: nine two-second tracks stepped quickly used to come back out
+ * of order. The chain is what makes "in the order they were heard" true; a
+ * refusal is swallowed, so one lost fact never stops the music nor the facts
+ * after it.
+ */
+let reporting = Promise.resolve();
+const listening = plays((fact) => {
+	reporting = reporting
+		.then(() => fetchJson("/rilti/played", { body: fact, quiet: true }))
+		.catch(() => {});
+});
+
+/** Hand the shell's one element the track the queue is on, and remember that
+ *  this listen began now. */
+function start(queue) {
+	const track = track_of(queue);
+	if (!track) return halt();
+	listening.started(track);
+	sound_play(item_of(queue, track));
+}
+
+/** Put the queue down: no bar, no element. The track that was on is the one the
+ *  ranker hears about as "what just ended". */
+function halt() {
+	const track = track_of(get(queue$));
+	if (track?.id) last$.set({ id: track.id });
+	queue$.set(null);
+	pause();
+}
+
+/**
+ * **Open an album (or a playlist)**: its queue, on its first track, in the
+ * shell's element. An album opened over a playing one leaves it as `stop` — a
+ * hand left it, not a skip.
+ */
+export function begin(album) {
+	if (get(queue$)) listening.left(get(sound), "stop");
+	const queue = queue_of(album);
+	queue$.set(queue);
+	start(queue);
+}
+
+/**
+ * Previous/next, and the album's own end — forward past the last track stops;
+ * back before the first does nothing.
+ *
+ * A track left for another is a `skip`, unless it is the one that ran out
+ * (then it is `done`, and the fact carries where it was left).
+ */
+export function step(by) {
+	const queue = get(queue$);
+	if (!queue) return;
+	const to = by > 0 ? next(queue) : previous(queue);
+	if (!to) {
+		if (by > 0) {
+			// The album's own end: its last track ran out.
+			listening.left(get(sound), "done");
+			halt();
+		}
+		return;
+	}
+	listening.left(get(sound), finished(get(sound)) ? "done" : "skip");
+	queue$.set(to);
+	start(to);
+}
+
+/** Leave the album where it is: a `stop` fact, the element paused, no bar. */
+export function stop() {
+	listening.left(get(sound), "stop");
+	halt();
+}
+
+/**
+ * **A track that plays out advances the queue — wherever you are.**
+ *
+ * Subscribed once, here, and not in the island: the island is destroyed on
+ * every crossing, the sound is not, and a queue that only moved while rilti was
+ * on screen stopped at the end of the song that happened to be playing (the
+ * owner's report). `sound` says what happened; `departure` says whether it is
+ * the queue's to answer; `step(1)` does the rest — the last track's own end
+ * included, which is the `done` fact.
+ */
+sound.subscribe((s) => {
+	if (departure(get(queue$), s)) step(1);
+});

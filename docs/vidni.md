@@ -75,13 +75,16 @@ hands — taps, a drawer, a keyboard for the search box — so a television set 
 to fix. Where the hardware says there is no hand, the setting is a one-way door,
 said in a sentence rather than offered as a switch.
 
-**A browser is never a screen.** `web/apps/talebox/device.js::device_kind` is
-honest about what a user-agent string can say and a touchscreen is not in it; the
-pose is an app fact (`@stores/bridge`'s `in_app`). The *word* has a browser
-spelling in `localStorage` (as `@stores/background` holds its background-sound
-wish) for one reason: **the pixel lane runs the bundle in chromium, not the
-app**, so the word is what a shot sets and the hardware half is the unit test.
-The app answers the file; a browser, only itself.
+**A browser is never *forced* to be a screen, but it may choose.**
+`web/apps/talebox/device.js::device_kind` is honest about what a user-agent
+string can say and a touchscreen is not in it, so a browser has no hardware
+half: `screen` or `hand` is the person's word, offered on the account page's
+same row and kept in `localStorage` (as `@stores/background` holds its
+background-sound wish) — and, because a browser is a page, taken at the tab's
+next load, since a page that is a screen has no settings row to come back
+through. The app answers the file; a browser, only itself. The pixel lane also
+runs the bundle in chromium, so the word is what a shot sets and the hardware
+half is the unit test.
 
 ## 2. The transport: the cue
 
@@ -260,11 +263,11 @@ The mode is finished when, on the pixel lane, all of these hold:
 A screen is proved by a new flow on the pixel lane (`web/e2e/pixels/`, a
 `vidni.mjs` beside `audio.mjs`): `node web/e2e/pixels/shoot.mjs --flow vidni`
 raises the same stack, logs in, seeds the corpus through kurji's own upload door,
-sets the pose **word** to `screen` before the page boots (a browser is never a
-screen, §1), and drives the page at `1600x1000` and `1920x1080` — a screen is
-watched from across a room, and the desktop size is the small case. Every
-checkpoint writes a PNG and a row in `measurements.json`, and its assertions
-throw (the lane's habit since `tavla-chat`'s `drop-middle`):
+sets the pose **word** to `screen` before the page boots (a browser is never
+*forced* to be one, §1), and drives the page at `1600x1000` and `1920x1080` —
+a screen is watched from across a room, and the desktop size is the small case.
+Every checkpoint writes a PNG and a row in `measurements.json`, and its
+assertions throw (the lane's habit since `tavla-chat`'s `drop-middle`):
 
 - **`idle`** — the computed background is the darkroom's black; one gear path is
   drawn (a non-empty `d`), centred within a few pixels of the viewport; **zero**
@@ -292,6 +295,18 @@ throw (the lane's habit since `tavla-chat`'s `drop-middle`):
   (`opacity === 1`): the cut.
 - **`refused`** and **`superseded`** are not pixels: the hand's own page is read
   for its sentence, and the screen's DOM still shows the second hand's record.
+
+**`--flow vidni-web`** is that same screen reached the way a person reaches
+it: a browser hand opens `/app/auth/account`, taps **Screen** on the row, and
+the word is kept in `localStorage` (the row still reads it, because a browser
+is a page and takes the word at its next load); the tab then boots with the
+lane's boot script removed, so the pose comes from what the row kept. A second
+page is the hand: its picker must not offer the screen while it is a hand, must
+offer it by name once it is one, and must not offer the hand asking; then the
+sound, the fade, the note and the video are cast to it through the same buttons,
+and a cue addressed to a stale screen since made a hand is refused by that
+device. Its checkpoints are `settings`, `kept`, `boot`, `picker`, `sound`,
+`fade`, `note`, `video` and `refused`, with the same assertions as above.
 
 One source guard rides beside it, because a broken pose should fail without a
 browser: `web/apps/talebox/shell.test.js` already regex-reads `shell.scss` for

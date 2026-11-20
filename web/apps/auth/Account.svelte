@@ -68,7 +68,11 @@
 	import { parseDate } from "chrono-node";
 	import { shown, turn_off, turn_on } from "@stores/alerts";
 	import { background$, turn as turn_background } from "@stores/background";
-	import { pose$, touch$, turn as turn_pose } from "@stores/pose";
+	import { pose$, touch$, word$, browser_pose, turn as turn_pose } from "@stores/pose";
+
+	/** The browser row's state: the word this browser kept, mapped by the store's
+	 *  one browser rule (the app's row draws the resolved `$pose$` instead). */
+	$: kept = browser_pose($word$);
 
 	/**
 	 * **Chat alerts** (`@stores/alerts`): tavla's tab can bubble a
@@ -529,11 +533,18 @@
 
 		<!-- **The pose** (`@stores/pose`, `docs/vidni.md` §1) — this device's
 		     screen or hand, beside background sound because it is the same kind of
-		     fact: this box's, not the account's. **Offered only where there is a
-		     touchscreen**: a hand's whole UI is hands, so a device with no touch is
-		     forced `screen` and says so in a sentence, never as a switch nobody in
-		     the room can reach to undo. An app fact, so a browser is not offered
-		     it — a browser is never a screen. -->
+		     fact: this box's, not the account's.
+
+		     **In the app it is offered only where there is a touchscreen**: a hand's
+		     whole UI is hands, so a device with no touch is forced `screen` and says
+		     so in a sentence, never as a switch nobody in the room can reach to
+		     undo.
+
+		     **In a browser the word is the person's** (there is no hardware answer to
+		     force it), and it is this browser's — kept in `localStorage` and taken at
+		     the tab's next load, so a page that becomes a screen still has this row
+		     to come back through until it does. `browser_pose($word$)` is what the
+		     row draws: the word it kept, mapped by the store's one browser rule. -->
 		{#if in_app}
 			<section class="strip fc">
 				<h2>Screen</h2>
@@ -565,6 +576,41 @@
 						controls are taps nobody in the room can reach. This device only.
 					</p>
 				{/if}
+			</section>
+		{:else}
+			<section class="strip fc">
+				<h2>Screen</h2>
+				<p class="hint">
+					A screen shows what another hand sends to it, alone, for the room.
+					A hand is the app you know. This choice is this browser's, kept here —
+					another browser keeps its own.
+				</p>
+				<div class="row">
+					<span>{kept === "screen" ? "A screen" : "A hand"}</span>
+					<span class="seg">
+						<button
+							aria-pressed={kept === "screen"}
+							on:click={() => turn_pose("screen")}
+						>
+							Screen
+						</button>
+						<button
+							aria-pressed={kept === "hand"}
+							on:click={() => turn_pose("hand")}
+						>
+							Hand
+						</button>
+					</span>
+				</div>
+				<p class="hint">
+					{#if kept === "screen"}
+						Kept in this browser: this tab opens as a screen next time it loads,
+						and waits for a hand to send it something.
+					{:else}
+						Kept in this browser: a cue sent to this tab is refused, and the hand
+						that sent it is told.
+					{/if}
+				</p>
 			</section>
 		{/if}
 

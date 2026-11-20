@@ -345,7 +345,7 @@ export const app_info = (): Promise<
  * **The device's pose word, written back** (`docs/vidni.md` §1). `undefined`
  * where no shell hosts us — a browser's word is its own spelling, kept by
  * `@stores/pose`, because the pixel lane runs the bundle in chromium and a
- * browser is never a screen.
+ * browser has no bridge to write through.
  */
 export const device_word = (
 	word: PoseWord,

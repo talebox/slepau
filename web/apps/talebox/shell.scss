@@ -37,13 +37,27 @@ body {
 // its corner hitbox parked, its gears on home. This layer covers the island's
 // top edge, so anything else here would eat the island's clicks and its
 // scroll gestures.
+//
+// **"Tappable" is `[href]`, not "an anchor"**, and the difference is a wheel.
+// The machine's frame is an `<a>` that goes nowhere wherever it has nowhere to
+// go — home above all, where the shell hands the hero no `frame_href`
+// (`Gears`'s `gears/Frame.svelte`: *inert without an `href`*) — and this rule
+// armed it anyway. The band the racks paint then became the hit target of a
+// fixed layer standing over the page, and **home's one scroller is the
+// document**: in the app's engine a wheel delivered into the machine's metal is
+// a wheel that goes nowhere (a browser scrolls on, which is why this was only
+// ever broken in the app), while PgUp/PgDn never hit-test and scrolled on —
+// *I can scroll with PgUp/PgDn on the desktop app, it's the mouse scroller
+// that's broken* (owner, 2026-11-16). `[href]` is the machine's own spelling of
+// this same rule where a gear is taken (`Machine.svelte`'s `.frame[href]`,
+// which the overlay needs and keeps), so this is the shell agreeing with it.
 #chrome {
 	position: fixed;
 	inset: 0 0 auto 0;
 	z-index: 5;
 	pointer-events: none;
 
-	:is(a, button) {
+	:is(a[href], button) {
 		pointer-events: auto;
 	}
 }

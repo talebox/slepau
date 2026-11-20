@@ -524,3 +524,38 @@ test("the shell's height has a floor, so an island can never be shorter than the
 	// …and home is the one pose where the *document* is the scroller
 	assert.match(sheet, /body\[data-island="talebox"\] \{\s*overflow-y: auto;/, "home scrolls the page");
 });
+
+test("the chrome arms only what can be tapped, so home's wheel reaches the page", () => {
+	// The owner's report (2026-11-16): *I can scroll with PgUp/PgDn on the
+	// desktop app, it's the mouse scroller that's broken.* `#chrome` is a fixed
+	// layer standing over the island's top edge — and over the whole machine
+	// band home opens on — so every element in it that is `pointer-events: auto`
+	// is a thing the pointer lands on *instead of* the page. The rule that arms
+	// the tappable ones said `:is(a, button)`, which also armed the machine's
+	// **frame**: an `<a>` with no `href` wherever it goes nowhere (`Gears`'s own
+	// `gears/Frame.svelte`: "inert without an `href`") — and on home it is
+	// exactly that, because `Shell.svelte` hands the hero no `frame_href`. The
+	// inert frame wrapped the band the racks paint, and home's one scroller *is*
+	// the document: a wheel over the machine was the machine's, not the page's,
+	// while PgUp/PgDn never hit-tests and went on scrolling — the report's own
+	// asymmetry. `[href]` is the machine's spelling of the same rule (its
+	// `.frame[href]` is armed, its href-less frame is not), so the shell agreeing
+	// with it costs nothing and rules nothing new.
+	const sheet = code("./shell.scss");
+	const host = sheet.slice(sheet.indexOf("#chrome {"), sheet.indexOf("#chrome .gears-box"));
+	assert.ok(host, "the chrome's host rule is still one block");
+	assert.match(host, /pointer-events: none;/, "…which is still transparent by default");
+	assert.match(host, /:is\(a\[href\], button\)/, "the chrome arms an anchor that goes somewhere");
+	assert.ok(!/:is\(a, button\)/.test(host), "…and not every anchor: an href-less one is the frame");
+	// …and the machine's overlay already spells it this way, which is what makes
+	// the shell's version a hole rather than a difference of opinion.
+	assert.match(
+		machine,
+		/\.frame\[href\]\) \{\s*pointer-events: auto;/,
+		"a frame that goes somewhere is armed, and only that one"
+	);
+	// The href-less case is home's own: the shell passes its hero no `frame_href`.
+	const hero = shell.slice(shell.indexOf('variant="hero"'), shell.indexOf("<Machine"));
+	assert.ok(hero.length > 0, "home's hero is still where the shell mounts it");
+	assert.ok(!/frame_href/.test(hero), "home's hero frame goes nowhere, so nothing may arm it");
+});

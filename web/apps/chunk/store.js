@@ -39,8 +39,14 @@ class ChunkDB extends SocketDB {
 		 * refetch is untouched and does the reaching: `on_message` re-asks **every
 		 * held view** for this ping, which is how the rows that carry `unread`
 		 * land.
+		 *
+		 * **And a cue is quiet too** (`docs/vidni.md` §2): a screen says `here`
+		 * every fifteen seconds so a picker still offers it, and a heartbeat
+		 * that rang the machine's gear would be a room ticked at for standing
+		 * still. A screen announcing itself to its family is not news for a
+		 * pocket.
 		 */
-		this.quiet_resources = ["views/mark"]
+		this.quiet_resources = ["views/mark", "screens"]
 	}
 
 	/**

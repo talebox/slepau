@@ -193,9 +193,11 @@ const mime_of = (name) =>
 						? "audio/wav"
 						: name.endsWith(".flac")
 							? "audio/flac"
-							: name.endsWith(".md")
-								? "text/markdown"
-								: "text/plain"
+							: name.endsWith(".mp3")
+								? "audio/mpeg"
+								: name.endsWith(".md")
+									? "text/markdown"
+									: "text/plain"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 

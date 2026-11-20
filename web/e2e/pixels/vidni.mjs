@@ -1,32 +1,59 @@
 /**
- * Pixels: **the screen pose and its fade** (`docs/vidni.md` §3, §5.2, §5.6) —
- * `shoot.mjs`'s own walk for slice 2.
+ * Pixels: **the screen pose, its cue, and its fade** (`docs/vidni.md` §2, §3,
+ * §5.3–§5.7) — `shoot.mjs`'s own walk for slices 3 and 4.
  *
  * A browser is never a screen (§1), so the word is what a shot sets: the flow
  * writes `talebox:pose = "screen"` into `localStorage` *before the shell's
- * bundle boots*, and the pose store obeys it. Nothing here needs a television.
+ * bundle boots*, and the pose store obeys it. The same trick gives the page a
+ * **name** (`talebox:device`), because a cue is addressed `screens/{device}`
+ * — a browser has no shell to hand one over. Nothing here needs a television.
  *
- * The sound is seeded **in the page, not the box**: the shell's one store is
- * reached through the bundle's own `parcelRequire` and handed an item (a data:
- * WAV for the element, a solid `data:` picture for the cover), which is the
- * same `@stores/sound::play` the app calls. No second element is invented and
- * no record is uploaded — slide 3's cue is what will fill this in the field.
+ * **A hand is a second page.** The first page is the screen; the second is a
+ * hand — a real `/app` with the shell's cast button, a real picker of the
+ * screens that are up, and the three controls. Every later change of record is
+ * *the same verb* written straight at the cue row through the page's own store
+ * (`@stores/screens::cast`, reached through Parcel's runtime by the module's
+ * own sentence, exactly as slice 2 reached the sound store) — so every pixel
+ * below is downstream of a cue that came off the box's socket, never of a
+ * store seeded in the page.
+ *
+ * The records are real and landed through kurji's own upload door: two mp3s
+ * **with real looking cover art** (a colourful gradient, mjpeg attached as an
+ * `attached_pic` — the case `db/probe.rs` calls `has_cover`), a real mp4, and
+ * a chunk note born through `PUT /chunk/chunks`. ffmpeg is a system dependency
+ * of this repo (`AGENTS.md`), and `tavla.mjs` already makes its corpus this
+ * way: a record that arrives as a name is not a picture.
  *
  * Checkpoints, one throw at the end of each size's walk:
  *
  *   idle         the darkroom's ground, one gear path drawn (a non-empty `d`)
  *                centred within a few px of the viewport, **zero** tappable
- *                things under the screen root, and the shot is *not blank*:
- *                bright pixels above 1% and the corners the darkroom's black.
- *   fade-mid     with motion allowed, ~1 s into a record change: the arriving
- *                layer's opacity is strictly between 0 and 1, and the shot's
- *                mean luminance is between the two landed ends' — a single end's
- *                shot would pass with no fade at all.
+ *                things under the screen root, and the shot is *not blank*.
+ *   sound        a hand's `play` on the screen: the record's own cover
+ *                (`image/webp` in `page.responses`) blurred on a still layer at
+ *                the back, the three transport controls centred in front of it.
+ *   fade-mid     with motion allowed, ~1 s into a cue's record change: the
+ *                arriving layer's opacity is strictly between 0 and 1, and the
+ *                shot's mean luminance is between the two landed ends'.
  *   fade-landed  at 3 s: opacity 1.
  *   fade-cut     the same change under `prefers-reduced-motion: reduce` at 1 s:
  *                opacity 1 — the cut.
+ *   note         a chunk note: line 1 as the title, the body under it at
+ *                reading size, and no `id:` line anywhere on the screen.
+ *   video        the shell's one `<video>`, full-bleed, its response
+ *                `video/*` — not a second element.
+ *   superseded   a second hand casts to the same screen: the screen switches,
+ *                and the first hand's page says so.
+ *   refused      a hand casts to a device that is a hand: that device answers
+ *                `refused`, and the casting hand is told.
  */
+import { spawnSync } from "node:child_process"
+import { mkdirSync, readFileSync } from "node:fs"
+import { join } from "node:path"
 import { inflateSync } from "node:zlib"
+import { open_page } from "./cdp.mjs"
+import { upload } from "./seed.mjs"
+import { mint_id } from "../../apps/tavla/lib/ids.js"
 
 /** The flow(s) this module drives; `shoot.mjs` dispatches on the name. */
 export const VIDNI_FLOWS = ["vidni"]
@@ -40,6 +67,12 @@ export const VIDNI_NAMED = [
 	'.vidni .layer[data-vidni-layer="top"]',
 	'.vidni .layer[data-vidni-layer="leaving"]',
 	".vidni .cover",
+	".vidni .picture",
+	".vidni .picture video",
+	".vidni .note",
+	".vidni .note h1",
+	".vidni .note p",
+	".vidni .unknown",
 	".vidni .transport",
 	".vidni .transport button",
 	".vidni .transport .go",
@@ -63,83 +96,94 @@ async function wait_for(page, expression, what, timeout = 30000) {
 	}
 }
 
-/** Two seconds of a quiet tone, base64 — a body the one element can decode. */
-function wav_data(seconds = 2, rate = 8000, tone = 220) {
-	const n = seconds * rate
-	const samples = Buffer.alloc(n * 2)
-	for (let i = 0; i < n; i++)
-		samples.writeInt16LE(Math.round(Math.sin((2 * Math.PI * tone * i) / rate) * 0.2 * 32767), i * 2)
-	const head = Buffer.alloc(44)
-	head.write("RIFF", 0)
-	head.writeUInt32LE(36 + samples.length, 4)
-	head.write("WAVE", 8)
-	head.write("fmt ", 12)
-	head.writeUInt32LE(16, 16)
-	head.writeUInt16LE(1, 20)
-	head.writeUInt16LE(1, 22)
-	head.writeUInt32LE(rate, 24)
-	head.writeUInt32LE(rate * 2, 28)
-	head.writeUInt16LE(2, 32)
-	head.writeUInt16LE(16, 34)
-	head.write("data", 36)
-	head.writeUInt32LE(samples.length, 40)
-	return `data:audio/wav;base64,${Buffer.concat([head, samples]).toString("base64")}`
-}
-
-/** A solid cover at one grey — the fade needs ends whose luminance differ. */
-function cover(grey) {
-	const svg =
-		`<svg xmlns="http://www.w3.org/2000/svg" width="500" height="500">` +
-		`<rect width="500" height="500" fill="${grey}"/></svg>`
-	return `data:image/svg+xml,${encodeURIComponent(svg)}`
-}
-
-const DARK = { id: "vidni-a", title: "first", src: wav_data(2, 8000, 220), kind: "audio", artwork: cover("#141414") }
-const LIGHT = { id: "vidni-b", title: "second", src: wav_data(2, 8000, 330), kind: "audio", artwork: cover("#ededed") }
-const MID = { id: "vidni-c", title: "third", src: wav_data(2, 8000, 440), kind: "audio", artwork: cover("#7a7a7a") }
+// ── the corpus: real files, through the door a person's drop takes ───────
 
 /**
- * Reach the shell's one sound store in the page. Parcel registers each module
- * behind a short id; the sound module is the one whose factory holds
- * `data-sound-roost`, and the id is the registration call immediately before it.
- * Every build hashes the bundle, so nothing here is pinned to a filename — only
- * to the store's own marker.
+ * **The hand's own surface, tapped** — the shell's one act, the picker of the
+ * screens that are up, and the three controls (`apps/talebox/Cast.svelte`).
+ * Every cue this walk sends is a real tap on that surface, so the shots are
+ * downstream of the hand's UI and the box's socket, never of a store seeded
+ * behind them.
  */
-const FIND_STORE = `(() => {
-	if (window.__vidni_sound) return window.__vidni_sound;
-	const key = Object.keys(window).find((k) => /^parcelRequire/.test(k));
-	if (!key) throw new Error("no parcel runtime on the page");
-	const req = window[key];
-	return { req };
-})()`
+async function open_cast(hand) {
+	await hand.eval(`(() => {
+		if (!document.querySelector(".cast .picker")) document.querySelector(".cast .act").click()
+		return true
+	})()`)
+}
 
+/** The hand picks up a record on its own player (`@stores/sound`, slice 2's
+ *  own route) — the thing it is about to send. */
+async function hold(hand, { id, kind = "audio", title = "" }) {
+	await hand.eval(PLAY({ id, src: `/kurji/kurji/${id}`, kind, title }))
+}
+
+/** "Play this on the screen": the act, again, for a record the hand has since
+ *  picked up (the same row, a later `at` — §2's later-wins). */
+async function play_this(hand) {
+	await open_cast(hand)
+	const clicked = await hand.eval(`(() => {
+		const b = [...document.querySelectorAll(".cast .acts button")].find((b) => b.textContent.trim() === "Play this")
+		if (b) { b.click(); return true }
+		return document.querySelector(".cast")?.innerText ?? "(no cast on the page)"
+	})()`)
+	if (clicked !== true) throw new Error(`no "Play this" — the hand's panel says: ${clicked}`)
+}
+
+/** Open the picker and cast to the screen whose name says `device`. */
+async function pick_screen(hand, device) {
+	await open_cast(hand)
+	const panel = await hand.eval(`!!document.querySelector(".cast .acts")`)
+	if (panel) await hand.eval(`document.querySelector(".cast .another").click()`)
+	await wait_for(
+		hand,
+		`[...document.querySelectorAll(".cast .screen")].some((b) => b.textContent.includes(${JSON.stringify(device)}))`,
+		`the picker's row for ${device}`,
+	)
+	await hand.eval(`[...document.querySelectorAll(".cast .screen")]
+		.find((b) => b.textContent.includes(${JSON.stringify(device)})).click()`)
+}
+
+/** The sound store, reached the way slice 2 reached it (a marker, then the
+ *  registration before it) — so the hand page really holds a record. */
 const SEED = `(async () => {
-	const found = ${FIND_STORE};
-	const req = found.req || null;
-	if (found.play) { window.__vidni_sound = found; return true }
-	const scripts = [...document.scripts].map((s) => s.src).filter(Boolean);
-	for (const src of scripts) {
-		const text = await (await fetch(src)).text();
-		const at = text.indexOf("data-sound-roost");
-		if (at < 0) continue;
-		const ids = [...text.slice(0, at).matchAll(/[A-Za-z_$][\\w$]*\\("([^"]+)",function\\(/g)];
-		if (!ids.length) continue;
-		window.__vidni_sound = req(ids[ids.length - 1][1]);
-		return true;
+	if (window.__vidni_sound) return true
+	const key = Object.keys(window).find((k) => /^parcelRequire/.test(k))
+	if (!key) throw new Error("no parcel runtime on the page")
+	const req = window[key]
+	for (const src of [...document.scripts].map((s) => s.src).filter(Boolean)) {
+		const text = await (await fetch(src)).text()
+		const at = text.indexOf("data-sound-roost")
+		if (at < 0) continue
+		const ids = [...text.slice(0, at).matchAll(/[A-Za-z_$][\\w$]*\\("([^"]+)",function\\(/g)]
+		if (!ids.length) continue
+		window.__vidni_sound = req(ids[ids.length - 1][1])
+		return true
 	}
-	throw new Error("the sound store is not in a loaded bundle");
+	throw new Error("the sound store is not in a loaded bundle")
 })()`
 
 const PLAY = (item) => `(async () => {
-	await ${SEED};
-	await window.__vidni_sound.play(${JSON.stringify(item)});
-	return true;
+	await ${SEED}
+	await window.__vidni_sound.play(${JSON.stringify(item)})
+	// **The hand holds the record; it is not the thing being listened to.** A
+	// paused element keeps the item (@stores/sound holds it until stop), and
+	// a record that played to its end would be retired by the shell six seconds
+	// later — taking the hand's cast panel with it.
+	window.__vidni_sound.pause()
+	return true
 })()`
 
+/** The cast panel's own line — the sentence a hand is owed, in its place. */
+const CAST_STATUS = `(document.querySelector("[data-cast-status]")?.textContent ?? "").trim()`
+
 const TOP_OPACITY = `(() => {
-	const el = document.querySelector('.vidni .layer[data-vidni-layer="top"]');
-	return el ? Number(getComputedStyle(el).opacity) : null;
+	const el = document.querySelector('.vidni .layer[data-vidni-layer="top"]')
+	return el ? Number(getComputedStyle(el).opacity) : null
 })()`
+
+/** The top layer's cover src, or "" — what record the screen is drawing. */
+const TOP_COVER = `(() => document.querySelector('.vidni .layer[data-vidni-layer="top"] .cover')?.currentSrc ?? "")()`
 
 /** Decode one 8-bit PNG's pixels — enough for a mean, a bright count, and a
  *  corner. `box` (CSS px, dpr 1) is where a known bright thing stands: bright
@@ -244,29 +288,211 @@ export function pixels(png, box) {
 	}
 }
 
-/** Drive one size. */
+// ── the corpus, landed once per run ─────────────────────────────────────
+
+/** Two sounds and a clip: ffmpeg writes the bytes (a repo dependency), and
+ *  each one's cover is a real gradient — not the solid greys the fade used to
+ *  be shot with, because a blurred solid proves less than a blurred picture. */
+function media_files(dir) {
+	mkdirSync(dir, { recursive: true })
+	const write = (name, args) => {
+		const path = join(dir, name)
+		const r = spawnSync("ffmpeg", ["-y", "-loglevel", "error", ...args, path], {
+			encoding: "utf8",
+		})
+		if (r.status !== 0)
+			throw new Error(`ffmpeg ${name} (${r.status}): ${(r.stderr ?? "").trim().slice(0, 300)}`)
+		return path
+	}
+	// A sound's cover is its *attached picture* (`probe.rs`'s `has_cover`), and
+	// an mp3's `<audio>` body plays in the screen's one element. `-frames:v 1`
+	// is the gradient still; `-shortest` ends the picture with the tone.
+	const sound = (name, tone, c0, c1) =>
+		write(name, [
+			"-f",
+			"lavfi",
+			"-i",
+			`sine=frequency=${tone}:duration=30`,
+			"-f",
+			"lavfi",
+			"-i",
+			`gradients=size=600x600:c0=${c0}:c1=${c1}`,
+			"-map",
+			"0:a",
+			"-map",
+			"1:v",
+			"-c:a",
+			"libmp3lame",
+			"-c:v",
+			"mjpeg",
+			"-frames:v",
+			"1",
+			"-disposition:v",
+			"attached_pic",
+			"-id3v2_version",
+			"3",
+			"-shortest",
+		])
+	return {
+		first: sound("vidni-first.mp3", 220, "0x1f3a5f", "0x2a5f7a"),
+		second: sound("vidni-second.mp3", 330, "0xffd166", "0xef476f"),
+		clip: write("vidni-clip.mp4", [
+			"-f",
+			"lavfi",
+			"-i",
+			"gradients=size=640x360:c0=0x3a86ff:c1=0x8338ec:speed=0.02",
+			"-t",
+			"2",
+			"-pix_fmt",
+			"yuv420p",
+		]),
+	}
+}
+
+/** Land the corpus and the note, once per run; answer the ids the walk casts. */
+let media = null
+async function corpus({ base, token, out }) {
+	if (media) return media
+	const files = media_files(join(out, ".vidni-media"))
+	const landed = {}
+	for (const [key, path] of Object.entries(files)) {
+		const name = path.split("/").pop()
+		const record = await upload(base, token, name, readFileSync(path))
+		landed[key] = record.id
+	}
+	// **A chunk note** through chunk's own door: line 1 is the title, the block
+	// names the note's own id (`docs/notes.md`), and the web never parses the
+	// text — the screen reads `props.title` and `body`.
+	const note = { id: mint_id(), title: "The room, after the power", body: "The power went at 2 a.m.\n\nSomething on the desk had been humming all evening." }
+	const r = await fetch(`${base}/chunk/chunks`, {
+		method: "PUT",
+		headers: { cookie: `auth=${token}`, "content-type": "application/json" },
+		body: JSON.stringify({
+			value: `# ${note.title}\n\n${note.body}\n\nid: ${note.id}\n`,
+		}),
+	})
+	const said = await r.text()
+	if (!r.ok) throw new Error(`landing the note: ${r.status} ${said.slice(0, 300)}`)
+	media = { ...landed, note }
+	// **The pictures warm before a screen asks for one.** kurji answers `202`
+	// for a rung it is still building, and a screen's `<img>` has no retry (a
+	// viewer's has) — the lane's own uploads queue the rung, so the lane waits
+	// for it rather than shooting a screen that asked a frame too early.
+	await warm(base, token, [
+		`/kurji/kurji/${landed.first}?type=image/webp&max=500_2`,
+		`/kurji/kurji/${landed.second}?type=image/webp&max=500_2`,
+		`/kurji/kurji/${landed.clip}?type=image/webp&max=1000_2&ss=1`,
+	])
+	console.log(
+		`[pixels]   vidni corpus: sound ${landed.first}, sound ${landed.second}, ` +
+			`video ${landed.clip}, note ${note.id}`,
+	)
+	return media
+}
+
+/** Wait for one derived rung to be built (`200`), or fail saying what came. */
+async function warm(base, token, urls) {
+	for (const url of urls) {
+		for (let i = 0; ; i++) {
+			const r = await fetch(`${base}${url}`, { headers: { cookie: `auth=${token}` } })
+			if (r.ok) {
+				await r.arrayBuffer()
+				break
+			}
+			if (r.status !== 202 || i > 60)
+				throw new Error(`warming ${url}: ${r.status} ${(await r.text()).slice(0, 200)}`)
+			await sleep(500)
+		}
+	}
+}
+
+/** A page as a device of its own: the word (a screen, or explicitly a hand)
+ *  and the name a cue is addressed to, before the bundle boots. **The word is
+ *  always written** — `localStorage` is one origin's, so the screen page's
+ *  `screen` would otherwise be inherited by every later page that is a hand. */
+async function be(page, { device, screen = false }) {
+	await page.cmd("Page.addScriptToEvaluateOnNewDocument", {
+		source: `try {
+			localStorage.setItem("talebox:pose", ${JSON.stringify(screen ? "screen" : "hand")});
+			localStorage.setItem("talebox:device", ${JSON.stringify(device)});
+		} catch (e) {}`,
+	})
+}
+
+/** **The screen is the page being shot, so it keeps the foreground.** A
+ *  second target (the hand) is created in front, and chromium throttles a
+ *  background tab's frames — a `Page.captureScreenshot` waits for a frame that
+ *  a hidden page never draws, which is how this walk once hung for thirty
+ *  minutes on the shot after `fade-mid`. Bringing the screen back is one call
+ *  and the shots stay real. */
+const foreground = (screen) => screen.cmd("Page.bringToFront")
+
+/** Wait for the screen's top layer to be drawing `record`'s cover. */
+const draws = (record) => `(() => {
+	const c = document.querySelector('.vidni .layer[data-vidni-layer="top"] .cover')
+	return !!c && c.currentSrc.includes(${JSON.stringify(record)}) && c.naturalWidth > 0
+})()`
+
+/** Where the walk is, for a failure that names its step rather than hanging. */
+let step = "start"
+const mark = (name) => {
+	step = name
+	console.log(`[pixels]   vidni step ${name}`)
+}
+
+/** **A walk never hangs the lane.** Every checkpoint is bounded (the waits)
+ *  and every *page* call must be too: a CDP evaluate or a screenshot whose
+ *  answer never comes used to leave the whole run standing — one run sat 38
+ *  minutes on a shot after `fade-mid`. So the size's walk races one clock, and
+ *  losing it throws the step's own name (the stack comes down in `shoot.mjs`'s
+ *  `finally` either way). */
 export async function drive_vidni(flow, page, size, shoot, ctx = {}) {
+	const clock = new Promise((_, lose) => {
+		const t = setTimeout(
+			() => lose(new Error(`vidni, ${size.name}: the walk hung at step '${step}'`)),
+			8 * 60_000,
+		)
+		t.unref?.()
+	})
+	const walk = walk_size(flow, page, size, shoot, ctx)
+	walk.then(
+		() => clearTimeout(clock),
+		() => clearTimeout(clock),
+	)
+	return Promise.race([walk, clock])
+}
+
+/** One size's walk. */
+async function walk_size(flow, page, size, shoot, ctx = {}) {
 	if (flow !== "vidni") throw new Error(`no vidni walk named ${flow}`)
 	const base = ctx.base
 	if (!base) throw new Error("vidni needs the stack's base url")
+	if (!ctx.browser) throw new Error("vidni needs the browser (a hand is a second page)")
 	const evidence = ctx.evidence ?? (() => {})
 	const bad = []
 	const add = (what, ok, said) => {
 		if (!ok) bad.push(`${what} — ${said}`)
 	}
 
+	const records = await corpus({ base, token: ctx.token, out: ctx.out })
+	const SCREEN = `nunup-${size.width > 1700 ? "batun" : "batum"}`
+	const HAND = `hahad-${size.width > 1700 ? "bodop" : "bodok"}`
+
 	await page.set_viewport(size)
-	// **The word, before the bundle boots** (§1's browser spelling): a browser
-	// is never a screen unless it is told to be one, and this is what a shot
-	// sets. Installed on every new document so a reload is the same device.
-	await page.cmd("Page.addScriptToEvaluateOnNewDocument", {
-		source: `try { localStorage.setItem("talebox:pose", "screen") } catch (e) {}`,
-	})
+	// **The word and the name, before the bundle boots** (§1's browser
+	// spelling): a browser is never a screen unless it is told to be one, and a
+	// cue is addressed to a device it must know it is.
+	await be(page, { device: SCREEN, screen: true })
+	// **What came back, not what a warm cache remembered** — the sound
+	// checkpoint's `image/webp` is the crash's own assertion, so the bytes are
+	// fetched this run.
+	await page.cmd("Network.setCacheDisabled", { cacheDisabled: true })
 	await page.goto(`${base}/app`)
 	await wait_for(page, `!!document.querySelector(".vidni svg.gear")`, "the screen pose's gear")
 	await page.settle()
 
 	// ── idle: black, the machine's gear, nothing else ──────────────────
+	mark("idle")
 	const idle = await page.eval(`(() => {
 		const svg = document.querySelector(".vidni svg.gear")
 		const path = svg && svg.querySelector("path")
@@ -290,6 +516,7 @@ export async function drive_vidni(flow, page, size, shoot, ctx = {}) {
 			stage_bg: css(stage),
 			body_bg: css(document.body),
 			light: light(css(stage)),
+			body_light: light(css(document.body)),
 			oklch: /oklch|oklab/.test(css(stage)),
 			controls: document.querySelectorAll("#chrome a[href], #chrome button, #chrome [role=button]").length,
 		}
@@ -312,12 +539,15 @@ export async function drive_vidni(flow, page, size, shoot, ctx = {}) {
 		idle.controls === 0,
 		`${idle.controls} [href]/button/[role=button] under #chrome`,
 	)
+	// The screen's ground is the darkroom's, dark in both themes: its stage is
+	// pinned `#000` and the body keeps the darkroom's near-black (`shell.scss`,
+	// `a544f9cd`) — one room, two near-blacks, and neither a light theme's white.
 	add(
 		"the_darkroom_ground",
 		!!idle.stage_bg &&
-			idle.stage_bg === idle.body_bg &&
-			(idle.oklch ? idle.light <= 0.3 : idle.light <= 64),
-		`stage ${idle.stage_bg} (lightness ${idle.light}), body ${idle.body_bg}`,
+			(idle.oklch ? idle.light <= 0.05 : idle.light <= 16) &&
+			(idle.oklch ? idle.body_light <= 0.3 : idle.body_light <= 64),
+		`stage ${idle.stage_bg} (lightness ${idle.light}), body ${idle.body_bg} (lightness ${idle.body_light})`,
 	)
 	await shoot("idle", size)
 	const idle_px = pixels(
@@ -360,25 +590,137 @@ export async function drive_vidni(flow, page, size, shoot, ctx = {}) {
 			`${idle_px.bright_outside} bright pixels outside the gear's box`,
 	)
 
-	// ── the fade: two ends and a middle ────────────────────────────────
+	// ── a hand, and its picker ────────────────────────────────────────
+	mark("hand")
+	// The hand is a page of its own: the shell's cast button, the screens that
+	// said `here`, and the one sound it is holding. A real tap on a real
+	// button is the first cast of the run; every later change is a row.
+	const hand = await open_page(ctx.browser)
+	await hand.set_viewport({ width: 1200, height: 800, touch: true })
+	await be(hand, { device: HAND })
+	await hand.goto(`${base}/app`)
+	await foreground(page)
+	await hold(hand, { id: records.first, title: "the first" })
+	await wait_for(hand, `!!document.querySelector(".cast .act")`, "the hand's cast act")
+	await pick_screen(hand, SCREEN)
+	await wait_for(page, draws(records.first), "the screen playing the hand's first record", 45000)
+
+	// ── sound: the cover, blurred, behind three centred controls ───────
+	mark("sound")
+	const sound = await page.eval(`(() => {
+		const top = document.querySelector('.vidni .layer[data-vidni-layer="top"]')
+		const cover = top?.querySelector(".cover")
+		const transport = top?.querySelector(".transport")
+		const buttons = [...(transport?.querySelectorAll("button") ?? [])]
+		const vp = { w: innerWidth, h: innerHeight }
+		const box = (el) => {
+			const r = el.getBoundingClientRect()
+			return { x: r.x, y: r.y, w: r.width, h: r.height, cx: r.x + r.width / 2, cy: r.y + r.height / 2 }
+		}
+		const at = document.elementFromPoint(vp.w / 2, vp.h / 2)
+		return {
+			mode: top?.dataset.vidniMode ?? "",
+			cover: cover && { src: cover.currentSrc, natural: cover.naturalWidth, filter: getComputedStyle(cover).filter, ...box(cover) },
+			transport: transport && box(transport),
+			buttons: buttons.map(box),
+			go: transport?.querySelector(".go") ? box(transport.querySelector(".go")) : null,
+			// the cover comes before the transport in the layer, and the thing at
+			// the room's own centre is a control, not the picture
+			behind:
+				!!cover &&
+				!!transport &&
+				[...top.children].indexOf(cover) < [...top.children].indexOf(transport) &&
+				!!at &&
+				!!at.closest(".transport"),
+			viewport: vp,
+		}
+	})()`)
+	add("a_sound_is_shown", sound.mode === "sound", `the top layer is ${sound.mode || "not there"}`)
+	add(
+		"the_cover_is_the_records_real_picture",
+		!!sound.cover && sound.cover.natural > 0 && sound.cover.src.includes(records.first),
+		sound.cover ? `cover ${sound.cover.src} natural ${sound.cover.natural}` : "no cover",
+	)
+	add(
+		"the_cover_is_blurred_on_a_still_layer",
+		!!sound.cover && /blur\(48px\)/.test(sound.cover.filter),
+		`the cover's filter is ${sound.cover?.filter}`,
+	)
+	add(
+		"the_cover_covers_the_room",
+		!!sound.cover && sound.cover.w >= sound.viewport.w && sound.cover.h >= sound.viewport.h,
+		sound.cover
+			? `cover ${sound.cover.w.toFixed(0)}x${sound.cover.h.toFixed(0)} in a ${sound.viewport.w}x${sound.viewport.h} room`
+			: "no cover box",
+	)
+	add(
+		"the_cover_is_behind_the_controls",
+		sound.behind,
+		"the element at the room's centre is the transport (the cover is under it)",
+	)
+	const third = (n) => ({ lo: n / 3, hi: (2 * n) / 3 })
+	const h3 = third(sound.viewport.w)
+	const v3 = third(sound.viewport.h)
+	add(
+		"three_controls_in_the_middle",
+		sound.buttons.length === 3 &&
+			sound.buttons.every((b) => b.cx > h3.lo && b.cx < h3.hi && b.cy > v3.lo && b.cy < v3.hi),
+		`${sound.buttons.length} controls at ${sound.buttons.map((b) => `${b.cx.toFixed(0)},${b.cy.toFixed(0)}`).join(" ")}` +
+			` of ${sound.viewport.w}x${sound.viewport.h}`,
+	)
+	add(
+		"the_transport_is_centred",
+		!!sound.go &&
+			Math.abs(sound.go.cx - sound.viewport.w / 2) <= 6 &&
+			Math.abs(sound.go.cy - sound.viewport.h / 2) <= 6,
+		sound.go
+			? `the middle control is at ${sound.go.cx.toFixed(1)},${sound.go.cy.toFixed(1)}`
+			: "no middle control",
+	)
+	// **The crash's own assertion, made where the bytes are**: the cover the
+	// backdrop drew came back as an image, whatever the cue said it was.
+	const cover_hit = (page.responses ?? []).find((r) => sound.cover && r.url === sound.cover.src)
+	const cover_mime = cover_hit?.contentType || cover_hit?.mimeType || ""
+	add(
+		"the_cover_came_back_an_image",
+		/image\/webp/.test(cover_mime),
+		`the cover's response is '${cover_mime || "no response"}'`,
+	)
+	await shoot("sound", size)
+	evidence(`sound-${size.name}`, {
+		cover: sound.cover?.src,
+		cover_bytes: cover_mime,
+		filter: sound.cover?.filter,
+		buttons: sound.buttons.map((b) => ({ x: +b.cx.toFixed(1), y: +b.cy.toFixed(1), w: +b.w.toFixed(1) })),
+		viewport: sound.viewport,
+	})
+	console.log(
+		`[pixels]   vidni sound ${size.name}: ${sound.mode}, cover ${sound.cover?.natural}px ` +
+			`'${cover_mime}', filter ${sound.cover?.filter}, ` +
+			`${sound.buttons.length} controls at ${sound.buttons.map((b) => b.cx.toFixed(0)).join("/")} ` +
+			`(middle ${sound.go?.cx.toFixed(1)}) of ${sound.viewport.w}`,
+	)
+
+	// ── the fade: two ends and a middle, over cue changes ──────────────
+	mark("fade")
 	// Motion is the lane's deliberate exception: `cdp.mjs` turns reduced motion
 	// **on** for every flow, and a fade wanted must be switched back.
 	await page.cmd("Emulation.setEmulatedMedia", {
 		features: [{ name: "prefers-reduced-motion", value: "no-preference" }],
 	})
-	await page.eval(PLAY(DARK))
-	await wait_for(page, `!!document.querySelector('.vidni .layer[data-vidni-layer="top"]')`, "the first sound")
-	await wait_for(page, `${TOP_OPACITY} === 1`, "the first layer landed")
 	await sleep(300)
 	const a_px = pixels(await page.screenshot())
 	await shoot("fade-first", size)
 
-	// the change: a new record arrives as a new layer at opacity 0
-	await page.eval(PLAY(LIGHT))
+	// the change: the hand picks up the second record and sends it; a new layer
+	// arrives at 0 over the one that is playing
+	await hold(hand, { id: records.second, title: "the second" })
+	await play_this(hand)
 	await wait_for(
 		page,
-		`!!document.querySelectorAll('.vidni .layer').length >= 1 && !!document.querySelector('.vidni .layer[data-vidni-layer="top"]')`,
-		"the second sound's layer",
+		`document.querySelectorAll('.vidni .layer').length >= 1 && !!document.querySelector('.vidni .layer[data-vidni-layer="top"]') && ` +
+			`(${TOP_COVER}).includes(${JSON.stringify(records.second)})`,
+		"the second record's layer",
 	)
 	await sleep(1000)
 	const mid_opacity = await page.eval(TOP_OPACITY)
@@ -394,11 +736,7 @@ export async function drive_vidni(flow, page, size, shoot, ctx = {}) {
 		mid_opacity !== null && mid_opacity > 0 && mid_opacity < 1,
 		`the arriving layer's opacity at ~1 s is ${mid_opacity}`,
 	)
-	add(
-		"landed_is_one",
-		end_opacity === 1,
-		`at ~3 s the arriving layer's opacity is ${end_opacity}`,
-	)
+	add("landed_is_one", end_opacity === 1, `at ~3 s the arriving layer's opacity is ${end_opacity}`)
 	add(
 		"the_middle_is_between_the_ends",
 		mid_px.mean > Math.min(a_px.mean, b_px.mean) && mid_px.mean < Math.max(a_px.mean, b_px.mean),
@@ -418,11 +756,13 @@ export async function drive_vidni(flow, page, size, shoot, ctx = {}) {
 	)
 
 	// ── the cut: the same change under reduce is landed at 1 s ─────────
+	mark("cut")
 	await page.cmd("Emulation.setEmulatedMedia", {
 		features: [{ name: "prefers-reduced-motion", value: "reduce" }],
 	})
-	await page.eval(PLAY(MID))
-	await wait_for(page, `!!document.querySelector('.vidni .layer[data-vidni-layer="top"]')`, "the cut's layer")
+	await hold(hand, { id: records.first, title: "the first" })
+	await play_this(hand)
+	await wait_for(page, draws(records.first), "the cut's layer")
 	await sleep(1000)
 	const cut_opacity = await page.eval(TOP_OPACITY)
 	await shoot("fade-cut", size)
@@ -436,6 +776,161 @@ export async function drive_vidni(flow, page, size, shoot, ctx = {}) {
 		`[pixels]   vidni cut ${size.name}: under reduce the arriving layer is at ` +
 			`opacity ${cut_opacity} after 1 s`,
 	)
+
+	// ── a note: line 1 the title, the body under it, no props block ────
+	mark("note")
+	await hold(hand, { id: records.note.id, kind: "note", title: records.note.title })
+	await play_this(hand)
+	await wait_for(
+		page,
+		`document.querySelector('.vidni .layer[data-vidni-layer="top"] .note h1')?.textContent === ${JSON.stringify(records.note.title)}`,
+		"the note's title",
+	)
+	await sleep(100)
+	const note = await page.eval(`(() => {
+		const top = document.querySelector('.vidni .layer[data-vidni-layer="top"]')
+		const h1 = top.querySelector(".note h1")
+		const p = top.querySelector(".note p")
+		const all = document.querySelector(".vidni").innerText
+		return {
+			mode: top.dataset.vidniMode,
+			title: h1?.textContent ?? "",
+			body: p?.textContent ?? "",
+			title_count: [...document.querySelectorAll(".vidni .note h1")].filter((n) => n.textContent === ${JSON.stringify(records.note.title)}).length,
+			props_drawn: /\bid:\s/.test(all),
+			font: p ? parseFloat(getComputedStyle(p).fontSize) : 0,
+			viewport: { w: innerWidth, h: innerHeight },
+		}
+	})()`)
+	add("a_note_is_shown", note.mode === "note", `the top layer is ${note.mode || "not there"}`)
+	add("the_title_is_line_one", note.title === records.note.title && note.title_count === 1, `title "${note.title}" ×${note.title_count}`)
+	add("the_body_is_under_it", note.body.includes("The power went at 2 a.m."), `body "${note.body.slice(0, 60)}"`)
+	add("the_props_block_is_not_drawn", !note.props_drawn, "no `id:` line is on the screen")
+	add(
+		"the_body_is_reading_size",
+		note.font >= Math.max(16, note.viewport.w / 80),
+		`${note.font}px on a ${note.viewport.w}px room (wants ≥ ${Math.max(16, note.viewport.w / 80).toFixed(0)})`,
+	)
+	await shoot("note", size)
+	evidence(`note-${size.name}`, { title: note.title, title_count: note.title_count, font_px: note.font, viewport: note.viewport })
+	console.log(
+		`[pixels]   vidni note ${size.name}: ${note.mode}, title "${note.title}" ×${note.title_count}, ` +
+			`body ${note.font}px, props drawn ${note.props_drawn}`,
+	)
+
+	// ── a video: the shell's one element, full-bleed ───────────────────
+	mark("video")
+	await hold(hand, { id: records.clip, kind: "video", title: "the walk's clip" })
+	await play_this(hand)
+	await wait_for(
+		page,
+		`(() => { const v = document.querySelector(".vidni video"); return !!v && !!v.currentSrc })()`,
+		"the video's one element",
+		30000,
+	)
+	await sleep(600)
+	const video = await page.eval(`(() => {
+		const vids = [...document.querySelectorAll("video")]
+		const v = vids[0]
+		const r = v?.getBoundingClientRect()
+		return {
+			count: vids.length,
+			src: v?.currentSrc ?? "",
+			poster: v?.getAttribute("poster") ?? "",
+			mode: document.querySelector('.vidni .layer[data-vidni-layer="top"]')?.dataset.vidniMode ?? "",
+			box: r && { w: r.width, h: r.height, x: r.x, y: r.y },
+			viewport: { w: innerWidth, h: innerHeight },
+			controls: document.querySelectorAll('.vidni .layer[data-vidni-layer="top"] .transport button').length,
+		}
+	})()`)
+	const video_hit = (page.responses ?? []).find((r) => r.url === video.src)
+	const video_mime = video_hit?.contentType || video_hit?.mimeType || ""
+	add("a_video_is_shown", video.mode === "video", `the top layer is ${video.mode || "not there"}`)
+	add("the_one_element", video.count === 1, `${video.count} <video> elements on the page`)
+	add(
+		"the_video_came_back_a_video",
+		/video\//.test(video_mime),
+		`the element's response is '${video_mime || "no response"}'`,
+	)
+	add(
+		"the_video_is_full_bleed",
+		!!video.box &&
+			Math.abs(video.box.w - video.viewport.w) <= 1 &&
+			Math.abs(video.box.h - video.viewport.h) <= 1,
+		video.box ? `${video.box.w.toFixed(0)}x${video.box.h.toFixed(0)} in ${video.viewport.w}x${video.viewport.h}` : "no box",
+	)
+	add("the_video_wears_its_poster", /ss=1/.test(video.poster), `poster '${video.poster}'`)
+	add("the_video_has_the_three_controls", video.controls === 3, `${video.controls} controls`)
+	await shoot("video", size)
+	evidence(`video-${size.name}`, { src: video.src, bytes: video_mime, poster: video.poster, box: video.box, viewport: video.viewport })
+	console.log(
+		`[pixels]   vidni video ${size.name}: ${video.count} element, ${video_mime || "no response"}, ` +
+			`${video.box?.w.toFixed(0)}x${video.box?.h.toFixed(0)}, poster ss=${/ss=1/.test(video.poster)}`,
+	)
+
+	// ── a second hand supersedes the first ────────────────────────────
+	mark("superseded")
+	// The first hand is still holding the row it wrote (`claim`: "Playing on
+	// …", and its three controls). The second hand casts a different record at
+	// the same screen, through the same real button and picker.
+	const hand2 = await open_page(ctx.browser)
+	await hand2.set_viewport({ width: 1200, height: 800, touch: true })
+	await be(hand2, { device: mint_id().replace("_", "-") })
+	await hand2.goto(`${base}/app`)
+	await foreground(page)
+	await hold(hand2, { id: records.second, title: "the second" })
+	await wait_for(hand2, `!!document.querySelector(".cast .act")`, "the second hand's cast act")
+	await pick_screen(hand2, SCREEN)
+	await wait_for(page, draws(records.second), "the screen switching to the second hand's record", 45000)
+	await wait_for(
+		hand,
+		`${CAST_STATUS}.includes("Another hand took the screen")`,
+		"the first hand being told it lost the screen",
+	)
+	const hand_said = await hand.eval(CAST_STATUS)
+	add(
+		"the_screen_switched",
+		(await page.eval(TOP_COVER)).includes(records.second),
+		`the screen draws ${await page.eval(TOP_COVER)}`,
+	)
+	add("the_first_hand_is_told", hand_said.includes("Another hand took the screen"), `the first hand says "${hand_said}"`)
+	evidence(`superseded-${size.name}`, {
+		hand: hand_said,
+		screen: await page.eval(TOP_COVER),
+		second_hand_record: records.second,
+	})
+	console.log(`[pixels]   vidni superseded ${size.name}: the first hand says "${hand_said}"`)
+
+	// ── a hand addressed is refused by that hand ──────────────────────
+	mark("refused")
+	// The pose replicates to nobody, so the box cannot promise a picker only
+	// holds screens: a `here` left by a device since made a hand is still
+	// offered, and **the named device is the one that refuses** (§2). So a
+	// third page says `here` as a screen, is reloaded as a hand (its word is a
+	// device fact), and is then cast at through the second hand's picker.
+	const stale = await open_page(ctx.browser)
+	await stale.set_viewport({ width: 1200, height: 800, touch: true })
+	const STALE = `nunup-${size.width > 1700 ? "bunup" : "bubup"}`
+	await be(stale, { device: STALE, screen: true })
+	await stale.goto(`${base}/app`)
+	await wait_for(stale, `!!document.querySelector(".vidni svg.gear")`, "the stale screen's pose")
+	// Its `here` is a socket write, and a write queued behind a dial is lost by
+	// the reload below — the row has to *land* to be a stale row a picker offers.
+	await sleep(2000)
+	await be(stale, { device: STALE, screen: false })
+	await stale.goto(`${base}/app`)
+	await wait_for(stale, `!!document.querySelector("#island > *")`, "the same page as a hand")
+	await foreground(page)
+	await pick_screen(hand2, STALE)
+	await wait_for(
+		hand2,
+		`${CAST_STATUS}.includes("This device is a hand")`,
+		"the device that is a hand refusing",
+	)
+	const refused_said = await hand2.eval(CAST_STATUS)
+	add("a_hand_refuses", refused_said.includes("This device is a hand"), `the casting hand says "${refused_said}"`)
+	evidence(`refused-${size.name}`, { hand: refused_said })
+	console.log(`[pixels]   vidni refused ${size.name}: "${refused_said}"`)
 
 	if (bad.length) throw new Error(`vidni, ${size.name}:\n  - ${bad.join("\n  - ")}`)
 }

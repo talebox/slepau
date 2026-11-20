@@ -1,9 +1,13 @@
 # vidni — the screen pose
 
-> **Status: design decided, 2026-11-16.** §5 is the owner's done-list and has not
-> moved a word; §1–§4 are the decisions, each with the alternative it rejected;
-> §6 says how a screen is proved and carries the ledger. Nothing is built.
-> `docs/readme.md` indexes this.
+> **Status: design decided, 2026-11-16; slices 1–4 built 2026-11-19.** §5 is
+> the owner's done-list and has not moved a word; §1–§4 are the decisions, each
+> with the alternative it rejected; §6 says how a screen is proved and carries
+> the ledger. The cue is `screens/{device}` on chunk (`slepau/chunk/src/db/cue.rs`,
+> `web/common/stores/screens.js`), and §8 is what is still unverified. The pixel
+> lane's `vidni` walk proves the cue path through `sound`, `fade`, `cut`, `note`
+> and `video`, and through `superseded` and `refused`; `docs/readme.md` indexes
+> this.
 
 **`vidni`** is Lojban for *screen, display*. It is the name of the mode and the
 settings row — and in prose a phone is **a hand** and a TV is **a screen**, two

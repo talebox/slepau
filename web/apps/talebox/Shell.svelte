@@ -44,7 +44,9 @@
 	import Identity from "@comps/Identity.svelte";
 	import SoundPill from "@comps/SoundPill.svelte";
 	import Vidni from "./Vidni.svelte";
+	import Cast from "./Cast.svelte";
 	import { pose$ } from "@stores/pose";
+	import { watch as watch_screen } from "@stores/screens";
 	import { DIALECTS } from "@utils/atoms";
 	import { island$, search_sources } from "@stores/islands";
 	import { berth$, search$, open_search } from "@stores/chrome";
@@ -417,6 +419,14 @@
 			(v) => (family = v?.name ?? null),
 			() => {}
 		);
+		/**
+		 * **This device's own cue row** (`docs/vidni.md` §2): the shell holds it
+		 * for both poses — a screen obeys it, and a *hand* is the device that
+		 * answers `refused`, because the pose replicates to nobody and the box
+		 * cannot check a fact it does not hold. One subscription, mounted with
+		 * the shell and released with it.
+		 */
+		const unwatch = watch_screen();
 		const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
 		still = mq.matches;
 		const on_mq = (e) => (still = e.matches);
@@ -439,6 +449,7 @@
 		const on_moved = () => close_overlay();
 		addEventListener("shell:moved", on_moved);
 		return () => {
+			unwatch();
 			mq.removeEventListener("change", on_mq);
 			removeEventListener("popstate", on_pop);
 			removeEventListener("shell:moved", on_moved);
@@ -454,6 +465,8 @@
 	<!-- A screen: the room's television, alone on black. -->
 	<Vidni />
 {:else}
+	<!-- A hand: the one act its held sound has — send it to a screen (§2). -->
+	<Cast />
 {#if home}
 	<!-- Home is the machine: the hero fills this layer, the island's strips
 	     begin underneath it (`--machine-h`, shared by both), and the page

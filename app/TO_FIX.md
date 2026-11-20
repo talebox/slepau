@@ -177,6 +177,42 @@ cells); a phone owes these exact taps:
   group's header comes down too** — no header standing over no room. The same
   tap with the app killed reads `Bubble: the room is read.` in logcat.
 
+**The sound's own card (2026-11-16).** The media card is not a notice — it is
+`NowPlaying.kt`'s (`docs/notifications.md`, the scope note "The sound's own card
+is not one of these"), one sound and one `NOTICE` id — and it now has **one**
+card: the foreground claim raises the page's own words (`Playing.notification`,
+via the service's `claim`) and never a title-only waiting one (`bare` is reached
+only when nothing is held, and the service stops right after it), a pause
+updates the standing card instead of stopping the service, and `onDestroy`
+DETACHes a held card and REMOVEs only a cleared one. What a desk asserts is that
+shape and the words' road — `app/src/doorbell.test.js`, and the page's own
+`media_state` → `Player` → `probe_of` chain — so a phone owes:
+
+- **Play a tagged track** (an mp3/flac with ID3 or Vorbis comments, from the
+  gallery's viewer): **one** card appears, with the file's own title, its artist
+  and its album, and it does not pop, shrink or re-lay-out on the way up.
+- **Pause, then play again, a few times**: the card stays the same card — same
+  id, same three lines, artist still there — and never blinks out and back.
+  The old fault was `follow` stopping the service on every pause; if it flickers
+  now, `serve` is being reached again (`Playing.serve`,
+  `NowPlayingService.onStartCommand`).
+- **Stop the sound** (the pill's stop, or let it play to its end): the card goes
+  with it — `stopForeground(STOP_FOREGROUND_REMOVE)` under `held == false` is
+  what proves the DETACH/REMOVE branch still reads the sound's state.
+- **Press the shade's play** on a paused card: the card is **not** re-raised as
+  a bare "Talebox" line — the words are the same before and after the tap — and
+  the sound resumes. The same for a headset key and a lock-screen key.
+- **Seek and skip from the shade** (`Rewind`/`Forward`): the page's own ten
+  seconds, the clock moves, and no second card stands beside the first. A card
+  that redraws here is `front` raising something other than `claim`'s card.
+- **Android 14+ and the paused claim**: with the sound paused and the app
+  backgrounded, the `mediaPlayback` foreground service **keeps its claim** while
+  the process is not playing — no `ForegroundServiceDidNotStartInTimeException`,
+  no notification-shade warning about the type, and the sound resumes from the
+  shade after a few minutes in the background (a frozen process would not). This
+  is the one thing this change spends deliberately: a held sound holds the
+  process (`Playing.held`, `NowPlaying.kt`'s header).
+
 ## Verified fine (don't re-chase)
 
 - Upload spool across kills; weeks-asleep token expiry (whoami →

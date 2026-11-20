@@ -115,6 +115,16 @@ export const REGISTRY = [
 		prefix: island_prefix("vreji"),
 		requires: "super",
 	},
+	// The listening (`docs/rilti.md`, slice 1: the shelf). Geared, so a member
+	// meets it on the machine like every other island; no `search` and no
+	// `inline` yet — slice 1 is one screen with one tab, and a source or a kind
+	// that answers nothing is a promise the next slice has to keep.
+	{
+		name: "rilti",
+		hue_offset: 75,
+		teeth: 20,
+		prefix: island_prefix("rilti"),
+	},
 ];
 
 /** The island a path with no home of its own falls back to. */

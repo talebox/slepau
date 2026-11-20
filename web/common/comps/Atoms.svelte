@@ -1,6 +1,6 @@
 <script>
 	/**
-	 * The islands' atoms — one renderer, five dialects (`@utils/atoms`;
+	 * The islands' atoms — one renderer, one dialect per island (`@utils/atoms`;
 	 * docs/ui/plan.md, "The motion layer").
 	 *
 	 * Atoms live at thresholds only: the guest-door hero, the empty state,

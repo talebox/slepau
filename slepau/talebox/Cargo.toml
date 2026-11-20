@@ -74,6 +74,10 @@ samn = { path = "../samn", optional = true }
 zarci = { path = "../zarci", optional = true }
 lanli = { path = "../lanli" }
 progra = { path = "../progra", optional = true }
+# The listening (`docs/rilti.md`): the shelf's one door, carried always — a
+# box with music has a shelf, and slice 1 keeps nothing so it needs no
+# feature and no dataset.
+rilti = { path = "../rilti" }
 
 common.workspace = true
 pool.workspace = true

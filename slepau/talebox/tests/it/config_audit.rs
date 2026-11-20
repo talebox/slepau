@@ -535,6 +535,7 @@ fn the_harness_env_table_tracks_the_shipped_config() {
 		tavla: 4,
 		vreji: 5,
 		progra: 7,
+		rilti: 9,
 		web: 8,
 	};
 	let table: BTreeSet<String> = node::env_for(std::path::Path::new("/x"), &ports)

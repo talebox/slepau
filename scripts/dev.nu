@@ -42,8 +42,9 @@ def kill_stray_watch [] {
 #
 # vreji is in here because the front door reads it: the home island's safety
 # strip is `GET /vreji/safety`, so a lane without it opens on a member screen
-# with its main answer missing.
-const DEFAULT_SERVICES = [auth chunk kurji vreji tavla]
+# with its main answer missing. rilti is here because the shell's Albums tab
+# asks it to fold the shelf (`POST /rilti/shelf`).
+const DEFAULT_SERVICES = [auth chunk kurji vreji tavla rilti]
 
 # The runtime env for one service in the dev lane: the shared config, the
 # service's own `config/<name>/dev.toml` on top, then the box's other knob

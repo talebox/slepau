@@ -118,6 +118,20 @@ optional = true
 # Bundles are whole repos on one POST — nginx's default 1M would 413 them all.
 max_body = "200M"
 
+[slepau.rilti]
+port = 4011
+# The listening (`docs/rilti.md`, slice 1: the shelf). Its one door takes the
+# audio rows a client read from kurji and answers the albums — so the body is
+# a library's rows in one ask and nginx's 1M default would refuse it. No
+# `stream`: slice 1 has no lives to push, and the app reads kurji's socket for
+# the rows (kurji carries the stream).
+node = true
+app = true
+max_body = "20M"
+# An island has no guest page of its own (vreji's row is the same), so `/`
+# goes to the shell's one member door rather than 404ing.
+root_redirect = "/app"
+
 # The front door: the default_server / `talebox` host, in the path shape.
 # The union of what `talebox.conf` and `monolithic.conf` exposed by hand,
 # minus the lasna relay (which is its own server block).
@@ -132,7 +146,7 @@ root = "talebox"
 # that doesn't carry it a 502 is the honest answer ("not here") where
 # a 404 would lie ("no such door") — and the caller already degrades:
 # dacru's shelf falls back to the receipt with one warm line.
-slepau = ["auth", "chunk", "kurji", "vreji", "tavla", "progra"]
+slepau = ["auth", "chunk", "kurji", "vreji", "tavla", "progra", "rilti"]
 # `/play` is the sandbox the design docs are settled in — the palette, the
 # chrome's motion, and the islands' motion, all under one roof. A gate, not a
 # destination: when the knobs stop moving the values land in the code and the

@@ -81,6 +81,7 @@ const ISLANDS = {
 	kurji: () => import("../../apps/kurji/island.js"),
 	tavla: () => import("../../apps/tavla/island.js"),
 	vreji: () => import("../../apps/vreji/island.js"),
+	rilti: () => import("../../apps/rilti/island.js"),
 };
 
 // The same seams answer a `/x/{id}` inside a note (`@comps/Resolve.svelte`):

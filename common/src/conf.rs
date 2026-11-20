@@ -65,8 +65,9 @@ use crate::{home, utils::LockRecover};
 /// loudly instead of silently defaulting. `lasna` is here because it is a
 /// server with a configuration of its own; it is not one of the slepau the
 /// node carries (`slepau/talebox/src/serve.rs`).
-pub const SERVICES: [&str; 10] = [
-	"auth", "chunk", "kurji", "vreji", "samn", "zarci", "lasna", "tavla", "progra", "lanli",
+pub const SERVICES: [&str; 11] = [
+	"auth", "chunk", "kurji", "vreji", "samn", "zarci", "lasna", "tavla", "progra",
+	"lanli", "rilti",
 ];
 
 /// **The dataset names on the spine** — one per slepau that seals a

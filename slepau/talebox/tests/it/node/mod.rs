@@ -121,6 +121,7 @@ pub struct Ports {
 	pub tavla: u16,
 	pub vreji: u16,
 	pub progra: u16,
+	pub rilti: u16,
 	pub web: u16,
 }
 
@@ -133,6 +134,7 @@ impl Ports {
 			tavla: free_port(),
 			vreji: free_port(),
 			progra: free_port(),
+			rilti: free_port(),
 			web: free_port(),
 		}
 	}
@@ -182,6 +184,7 @@ pub fn env_for(dir: &Path, ports: &Ports) -> Vec<(String, String)> {
 		("TAVLA_SOCKET", s(ports.tavla)),
 		("VREJI_SOCKET", s(ports.vreji)),
 		("PROGRA_SOCKET", s(ports.progra)),
+		("RILTI_SOCKET", s(ports.rilti)),
 		("TALEBOX_WEB_SOCKET", s(ports.web)),
 		("TALEBOX_WEB_DIST", p("dist")),
 		("TALEBOX_FIRST_BOOT", "0".to_owned()),
@@ -523,6 +526,7 @@ impl Spawn {
 				tavla: node.ports.tavla,
 				vreji: node.ports.vreji,
 				progra: node.ports.progra,
+				rilti: node.ports.rilti,
 				web: node.ports.web,
 			},
 			env: node.env.clone(),

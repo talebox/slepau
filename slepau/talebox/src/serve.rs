@@ -102,6 +102,13 @@ pub fn carried() -> Vec<Carried> {
 			// everyone else's, and no config has to say so.
 			build: |rx| Box::pin(vreji::serve::build(rx)),
 		},
+		Carried {
+			// The shelf keeps nothing (`docs/rilti.md`, slice 1), so there is
+			// no spine to seal and no dataset to name — the service is its
+			// door.
+			name: rilti::serve::SERVICE,
+			build: |rx| Box::pin(rilti::serve::build(rx)),
+		},
 	];
 	#[cfg(feature = "samn")]
 	v.push(Carried {

@@ -1,14 +1,14 @@
 # vidni — the screen pose
 
-> **Status: design round open, 2026-11-16.** Nothing is built. The owner's
-> brief is below verbatim in intent, and §5 is the list this doc is judged by.
-> `docs/readme.md` indexes it; the implementation ledger lives at the end and
-> is updated as slices land.
+> **Status: design decided, 2026-11-16.** §5 is the owner's done-list and has not
+> moved a word; §1–§4 are the decisions, each with the alternative it rejected;
+> §6 says how a screen is proved and carries the ledger. Nothing is built.
+> `docs/readme.md` indexes this.
 
-**`vidni`** is Lojban for *screen, display*. It is the name of the mode, the
-crate and the settings row — and in prose a phone is **a hand** and a TV is
-**a screen**, two words this tree already uses (`web/apps/tavla/lib/press.js`
-calls a touch "a hand on a message").
+**`vidni`** is Lojban for *screen, display*. It is the name of the mode and the
+settings row — and in prose a phone is **a hand** and a TV is **a screen**, two
+words this tree already uses (`web/apps/tavla/lib/press.js` calls a touch "a
+hand on a message").
 
 ## 0. Why
 
@@ -25,59 +25,212 @@ for the room.
 
 ## 1. The device fact
 
-Which device is a screen is a **device fact**, never a family fact: it
-describes this box's hardware, replicates to nobody, and is not the family's
-business (`docs/rilti.md` §4 ruled the same for a download).
+Which device is a screen is a **device fact**, never a family fact: it describes
+this box's hardware, replicates to nobody, and is not the family's business
+(`docs/rilti.md` §4 ruled the same for a download).
 
-- **Detected** on Android from the platform, the way `NowPlaying.kt` and
-  `Notices.kt` already read it: `UiModeManager.getCurrentModeType()` —
-  `UI_MODE_TYPE_TELEVISION`, `UI_MODE_TYPE_APPLIANCE` (the tabletop) — plus
-  `hasSystemFeature(FEATURE_TOUCHSCREEN)`.
-- **A tri-state setting**: `auto`, `screen`, `hand`. `auto` decides from the
-  hardware; a television answers `screen`; a phone answers `hand`; a tabletop
-  is offered both.
-- **Offered only where it can be chosen**: the row appears where there is a
-  touchscreen. On a device with no touch it is **forced on** and the row is a
-  sentence, not a switch — a screen with nobody in front of it must not be able
-  to become a phone by accident.
-- Stored beside the app's other device state, read at boot, so the app **opens
-  as what it is** — no first-run ceremony on a TV.
+**What is stored is the member's word, not the answer.** `<data>/device.json`,
+`{"pose": "auto" | "screen" | "hand"}`, through the house write
+(`client::family::store::write_atomic`) at a new leaf beside `device.key` — the
+one leaf in that tree that is device-wide (`Store::device_key_path`,
+`client/src/family/store.rs`; `app/src-tauri/src/core/paths.rs` repeats the
+reason) and therefore **the only one readable before a family exists**, which is
+what lets a television on a stranger's wall open as a television instead of as a
+first-run screen. The resolved pose is **not** stored: a stored answer could never
+change when the hardware does, and `auto` must be free to answer again next boot.
 
-## 2. The pose (KISS)
+**What is detected is the hardware, once per boot, by the side that can see it.**
+Kotlin owns one sentence — `UiModeManager.getCurrentModeType()`
+(`UI_MODE_TYPE_TELEVISION`, `UI_MODE_TYPE_APPLIANCE`) and
+`hasSystemFeature(FEATURE_TOUCHSCREEN)`, read the way `Scanner.kt` reads
+`FEATURE_CAMERA_ANY` — answered as `{ui_mode, touch}`. **Rust owns the other** —
+which pose this box was told to be — and the one pure `resolve(word, hardware)`
+that turns the two into a pose, tested with no device in the room (`agent test
+app`). `ShellState` (`app/src-tauri/src/commands.rs`) already carries the family,
+the queue, this device's `Device::id()` and whether a scanner exists; it gains
+the resolved pose, the word and `touch`, which `app/src/bridge.js` hands on
+beside `app_info`, and one new command writes the word back. The page decides
+nothing: it obeys.
 
-A screen draws **one thing**, full-bleed, on black:
+`auto` resolves by (2026-11-16):
 
-- **Nothing playing**: a big white gear on black, centred — the machine's own
-  mark, no chrome, no furniture, nothing to tap that a room cannot tap.
-- **A sound**: the cover, blurred, filling the back; the minimal transport in
-  the middle — pause/play, skip back, skip forward. Nothing else.
-- **A video**: the video, full-bleed, with the same transport appearing on a
-  gesture and leaving on its own.
-- **A note from chunk**: the note, drawn as a note (`docs/notes.md` — line 1
-  is the title), on black, at reading size for a room.
-- **A transition is a 2 s fade**, in and out, whatever is arriving or leaving.
-- **A hand can drive it**: whichever hand sent the thing may pause it, skip it
-  or take it back. A second hand asking for the screen **supersedes** the first,
-  and the first is told.
+| hardware | `auto` answers | the settings row |
+|---|---|---|
+| no touchscreen | **screen**, always | a sentence, not a switch |
+| a television (no touch anyway) | screen | a sentence |
+| an appliance / tabletop, touch | screen | offered: screen · hand |
+| every other touch device (phone, tablet, laptop) | hand | offered: screen · hand |
 
-## 3. The transport
+The row is the account page's device strip (`web/apps/auth/Account.svelte`),
+beside the background-sound switch that already says *this device only*: a pose
+is that kind of fact and deserves no home of its own.
 
-Everything below already exists and must be reused, not reinvented:
+**Why a no-touch device cannot become anything else.** A hand's whole UI is
+hands — taps, a drawer, a keyboard for the search box — so a television set to
+`hand` is a member UI nobody can drive, and the one device you cannot walk over
+to fix. Where the hardware says there is no hand, the setting is a one-way door,
+said in a sentence rather than offered as a switch.
 
-- `common::push` addresses **one device** and wakes it with a payload — that is
-  the "play this over there" road, with the verb as the payload.
-- The roster the drawer already draws is the picker; a device's own id is in
-  the app's core (`This device is <proquint>`, `app/src-tauri/src/core`).
-- The screen's player is the shell's one sound (`web/common/stores/sound.js`)
-  and its media session, so a screen gets the Android card on a tabletop exactly
-  as a phone does.
+**A browser is never a screen.** `web/apps/talebox/device.js::device_kind` is
+honest about what a user-agent string can say and a touchscreen is not in it; the
+pose is an app fact (`@stores/bridge`'s `in_app`). The *word* has a browser
+spelling in `localStorage` (as `@stores/background` holds its background-sound
+wish) for one reason: **the pixel lane runs the bundle in chromium, not the
+app**, so the word is what a shot sets and the hardware half is the unit test.
+The app answers the file; a browser, only itself.
 
-## 4. What is not this
+## 2. The transport: the cue
 
-- Not a general casting protocol: one verb at a time, and the first is
-  *a record plays on the screen it was sent to*.
-- Not a second player: the screen draws the shell's player.
-- Not a family fact about who owns the TV.
+**`common::push` stays exactly as it is: a wake carries nothing** — "there is no
+body parameter anywhere in this file" (`common/src/push.rs`'s header, promise 16,
+`docs/notifications.md`), which is why a woken device re-reads its own views
+rather than being handed someone's words. An earlier draft of this doc said
+push *addresses one device and wakes it with a payload* — **wrong in this tree**,
+and this section is the correction: a wake resolves to a **user's** endpoints
+(`Audience::Users` over `Registration`), never a device, and delivers nothing.
+Device addressing would be a fourth `Audience` and a device on every registration;
+the screen does not need it, because **while a screen shows it holds the family's
+socket**, and a socket ping is the same body-less "something moved". A screen
+whose app is dark is out of scope (§8).
+
+**The one new thing is the cue** — one row per screen, addressed by the device's
+own id, in chunk's resource table: the one service every hand and every screen
+already holds a socket to, and the one place in the tree where "a value, an
+author, a second" is already the shape. One row, one closed word:
+
+```
+screens/{device} = {verb, record?, kind?, at, from}
+verb = play | pause | skip | stop | here | refused
+```
+
+- `play` names a record by id — a chunk note or a kurji record — plus the `kind`
+  the sender *believed* it was: a hint for the draw, never the truth (§4).
+- `pause`, `skip`, `stop` are the three things a hand may do to a screen;
+  `stop` is "take it back".
+- `here` is the screen itself: it is up, and this is what it is showing. **It is
+  what makes a screen pickable** — the picker is the rows whose last word is
+  `here` and whose `at` is fresh. There is no member-visible device list here
+  today (`/auth/fed/wake` is the keeper's registry of *push* enrolments), so the
+  picker is not a directory read: it is the screens themselves saying so.
+- `refused` is the screen's answer when it is not one.
+
+**Who may send**: any member of the family — the row is family state and the hand
+that wrote it is in `from`. **Later wins**: last-write-wins by `(at, from)`, no
+queue and no merge; a hand that wants the screen back writes again.
+
+**How a hand is refused.** The pose replicates to nobody, so the box cannot
+promise the roster holds only screens: a row left by a television since made a
+hand is still there. The named device is therefore the one that refuses — it
+reads its own row, sees its own pose is `hand`, and answers `refused` with "this
+device is a hand". The alternative, the box checking a pose it does not hold, is
+the wrong owner of the fact.
+
+**What the sending hand sees**: the row it wrote. The picker's line is read off
+the cue — "Playing on *living room*" — not off an ack, so a screen that went away
+says so by not moving the row. When a **second hand** writes the same row, the
+first reads `from` move off it and is told in the place it asked: "Another hand
+took the screen." Not a notification — `docs/notifications.md` is the machine
+talking to a pocket, and this is a hand's own act being answered.
+
+A note and a video arrive over **this same verb**: one verb carries a record, and
+what the record *is* is the record's kind (§4), never a verb of its own.
+
+## 3. The pose
+
+**It is the shell's pose, not an island.** An island would bring the machine's
+chrome (serration, corner gear, drawer, pills), a route, a bundle and a
+mount/destroy cycle for a screen that never navigates — and it would put the pose
+under the one lifecycle rule a screen must not have: an island's destroy takes
+the sound's element with it, which is the whole reason `@stores/sound` lives in
+the shell root. So `Shell.svelte` draws the screen, `shell.js` mounts no island
+and no history seam while the pose is a screen (a screen has no URLs to move),
+and `body[data-vidni]` — written the way `Shell.svelte` already writes
+`data-dive` — carries the pose into `shell.scss`: the page pinned to the house's
+darkroom (`common/optics/styles/water.css`'s `.darkroom`: a room that keeps its
+lights down in *both* themes) with every piece of furniture gone. `#chrome` holds
+the screen; the drawer, the pills, the search and the serration are not rendered
+at all; `#island` is never mounted.
+
+**Nothing playing: the machine's own gear, screen-sized, white on black.** The
+drawing exists and is not a logo file: it is the solver's gear path,
+`gear(n, phase, c)` in `web/common/utils/gears/core.js` — the node
+`Machine.svelte` parks at the corner and `Gears.svelte` meshes on home. No
+`web/common/optics/icons/*.svg` and no `LyraMark.svelte` (tavla's lyre) is a
+gear; the machine's mark *is* the solved gear, and a second one drawn by hand
+would be the second spelling of the one thing the shell is. It is filled with the
+room's ink (`--text-main` under `.darkroom`: near-white on near-black) and it
+**turns**, on the machine's own clock (`--phi`, transform-only; `Gears.svelte`
+and `gears/Rack.svelte` say why nothing in `gears/` may own a timeline) — because
+a still white shape left on a television for hours is a burn-in.
+`prefers-reduced-motion` stands it still, and that still gear is a lane shot.
+
+**A sound: the cover, blurred, on the back; three controls in the middle.** The
+cover is the record's own picture rung — `poster_at(record, POSTER_Q)`
+(`web/common/utils/media.js`: `type=image/webp&max=500_2`) — and that is what
+makes the blur cheap: 500 px of picture, `object-fit: cover`, `filter:
+blur(48px)` and a `scale(1.12)` so the gradient never shows an edge. **The blur
+and the fade are never on one element**: a filter inside an animating layer is
+re-evaluated every frame, which this tree already paid to learn
+(`web/common/comps/gears/Rim.svelte`: *never an SVG filter — a filter in there
+re-evaluates every single frame*). So the backdrop is a still layer, filtered
+once; the 2 s fade is the opacity of the layer above it. No dependency and no
+`backdrop-filter`.
+
+The transport is the shell's one player at room size: `@stores/sound`'s
+`toggle()`, and the two seeks the phone's own card already presses —
+`seekbackward` / `seekforward` in `sound.js`'s `session_wire()` table, ±10 s by
+default (`NowPlaying.kt`'s `onRewind`/`onFastForward` land on that table). Three
+controls and nothing else: no timeline, no clock, no download chip, no name. A
+screen never mints a second element; `Player.svelte` is the chrome over the same
+store, and these are the same three calls.
+
+**A note: drawn as a note.** The note's view over the socket (`chunks/{id}`)
+hands `props.title` and `body` — never a text to parse (`docs/notes.md`) — so the
+screen draws line 1 as the title and the body under it, at reading size for a
+room, and **not the props block**: that is the note's tail, not its prose. A
+picture or a sound inside the body is dressed by the same rule as everything else
+(`@utils/media_html`, §4).
+
+**A video: full-bleed, with the same three controls**, appearing on a gesture and
+leaving on their own: the shell's one `<video>` adopted by the screen's stage,
+wearing the record's own poster (`VIDEO_POSTER_Q`, `ss=1`) until its first frame
+lands.
+
+**The fade is 2 s, in and out, and it is two layers over one stage.** One "what
+is playing" is **one layer**: one element owning that thing's whole drawing
+(backdrop and transport for a sound; the note; a video's picture). The stage holds
+at most two — the arriving layer mounts at `opacity: 0`, the leaving one goes to
+`0`, one `transition: opacity 2s ease-in-out`; nothing re-mounts at the end, and
+the leaving layer dies on `transitionend`. `prefers-reduced-motion` cuts the
+duration to 0. **A video's picture cannot be a layer** — one element in the app,
+and a cross-fade would need two — so a video's layer is its poster, fading over
+the shared element as the new body's first frame lands: the one bend, and it
+bends because the one-sound rule is older.
+
+## 4. Kinds: what an element may be handed
+
+The crash of 2026-11-16 was an `<img>` handed an mp4 (`68fd0936`; tavla's
+`chat_media`, `web/apps/tavla/lib/markdown.js`): WebKitGTK hands bytes it cannot
+decode to GStreamer, a full VA-API h264 pipeline starts inside the image loader,
+and the desktop app died at ~900 MB/s and three cores. A screen that draws
+whatever it is sent is that shape with the volume up. So:
+
+- **`kind_of` (`web/common/utils/media.js`) is the one function.** It reads the
+  record's own probe row first (`probe_of(media)?.kind`, kurji's
+  `slepau/kurji/src/db/probe.rs::SourceKind` and its `probe_word`) and only then
+  the mime, answering `raster · raw · vector · video · audio · document ·
+  unknown`.
+- **The cue's `kind` is a hint, never the truth.** A cue that disagrees with the
+  probe draws nothing and says why: a sender's word is not the bytes'.
+- **The drawer is chosen from that answer, and each drawer builds its own URL for
+  its own kind.** An `<img>` only ever gets a picture rung (`poster_at`,
+  `picture_ask`); the `<video>` only a record the probe calls video or audio; a
+  sound only through `@stores/sound`. `raw` takes the picture rung (the planner
+  renders it, `docs/kurji_planner.md`), and `unknown` draws the record's id and
+  one sentence and **no element at all**.
+- Where a body has no record behind it (a bare URL, a `blob:`), the name check the
+  tree already has is the fallback (`NOT_A_PICTURE`, `dress_of`) — a fallback, not
+  a second spelling: the slice makes `kind_of` the rule and the others call it.
 
 ## 5. What "done" means (the owner's list, 2026-11-16)
 
@@ -98,17 +251,84 @@ The mode is finished when, on the pixel lane, all of these hold:
    backend, and a screen that plays whatever it is sent is the shape that made
    it fatal. Every incoming record is kind-checked before an element sees it.
 
-## 6. Implementation ledger
+## 6. The pixel proof, and the ledger
 
-| slice | what | state |
-|---|---|---|
-| 1 | the device fact, the tri-state setting, detection, forced-screen on a TV | |
-| 2 | the screen pose: black, the gear, the fade | |
-| 3 | one verb end to end: a hand sends a record, the screen plays it, the hand stops | |
-| 4 | a chunk note and a video over the same verb | |
+A screen is proved by a new flow on the pixel lane (`web/e2e/pixels/`, a
+`vidni.mjs` beside `audio.mjs`): `node web/e2e/pixels/shoot.mjs --flow vidni`
+raises the same stack, logs in, seeds the corpus through kurji's own upload door,
+sets the pose **word** to `screen` before the page boots (a browser is never a
+screen, §1), and drives the page at `1600x1000` and `1920x1080` — a screen is
+watched from across a room, and the desktop size is the small case. Every
+checkpoint writes a PNG and a row in `measurements.json`, and its assertions
+throw (the lane's habit since `tavla-chat`'s `drop-middle`):
 
-## 7. Unverified
+- **`idle`** — the computed background is the darkroom's black; one gear path is
+  drawn (a non-empty `d`), centred within a few pixels of the viewport; **zero**
+  `[href]`, `button` and `[role=button]` under the screen root; the shot's pixels
+  outside the gear's own box are black.
+- **`sound`** — a second page (the hand) writes `play` into the cue. The
+  backdrop's `currentSrc`, and that response's `content-type` in
+  `page.responses`, say **`image/webp`** — the crash's own assertion, made in the
+  one lane that sees the bytes that came back; the backdrop's computed `filter`
+  is not `none`; the three transport controls sit inside the middle third of the
+  viewport.
+- **`note`** — the title appears once as a text row, the props block is *not*
+  drawn (`id:` absent from the rendered text), and the body's computed
+  `font-size` is at reading size for the shot's width.
+- **`video`** — `document.querySelectorAll("video").length === 1` (the shell's
+  one element, not a second), its `currentSrc`'s response is `video/*`, and its
+  box is the viewport's within a pixel.
+- **`fade`** — **the pair, and the only reason this checkpoint exists**: with
+  motion allowed (`Emulation.setEmulatedMedia` `no-preference` — `cdp.mjs`'s
+  `open_page` turns reduced motion **on** for every flow, so a flow wanting a fade
+  must switch it back deliberately), a shot ~1 s into a change and one landed at
+  3 s; the assertion is `0 < opacity(mid) < 1` **and** the mid shot's mean
+  luminance between the two ends' — a single shot of either end passes with no
+  fade at all. Then the same change under `reduce` at 1 s must be **landed**
+  (`opacity === 1`): the cut.
+- **`refused`** and **`superseded`** are not pixels: the hand's own page is read
+  for its sentence, and the screen's DOM still shows the second hand's record.
 
-- What a real television and a real tabletop report (`UiModeManager`'s answers
-  on those devices) — the desk can only read the code path.
-- Whether a TV's own remote reaches the app at all, and as what.
+One source guard rides beside it, because a broken pose should fail without a
+browser: `web/apps/talebox/shell.test.js` already regex-reads `shell.scss` for
+the dive's rule and the paper's fade, and gains `body[data-vidni]`'s black, the
+`2s` opacity transition and its reduced-motion cut.
+
+The four slices, §5's list cut into shippable pieces:
+
+| slice | what it produces | its proof | the owner's word |
+|---|---|---|---|
+| 1 | the device fact: `device.json` beside `device.key`, the Kotlin hardware answer, `resolve()`, the account page's row | `resolve()`'s tests — no touch answers `screen` and offers no switch; a television answers `screen`; a tablet remembers its answer — `agent test app`, and a shot of the pose with the word forced | none |
+| 2 | the pose and the fade: `Shell.svelte`'s branch, `body[data-vidni]`, the gear at room size, the stage and its 2 s fade | the `idle` and `fade` checkpoints; the `shell.test.js` guard | none |
+| 3 | one verb end to end: `screens/{device}` on chunk's table with its generated JS copy, the picker on the hand, the screen's reader | two hands fold to the later (`superseded`); a hand addressed answers `refused`; a chunk test that the row is no record and never enters the journal; the `sound` checkpoint | Q2 — whether the box keeps a cue at all |
+| 4 | a note and a video over the same verb, `kind_of` as the one check, `unknown` drawing no element | the `note` and `video` checkpoints; a unit test that a cue claiming `raster` for a probed video draws nothing; `agent test` on the web suite | none |
+
+## 7. Open questions for the owner — the answer I take if he says nothing
+
+1. **What does "skip" mean on a screen?** The phone's own card steps ±10 s
+   (`session_wire`), and a queue is rilti's business. *Silence:* ±10 s, no queue:
+   a screen shows one thing at a time, forever.
+2. **May the box keep a cue row per screen, or must a cast be live-only?** A row
+   is what lets a hand cast and walk away, and a reloaded screen show what the
+   room was watching; live-only needs nothing on the box and loses both.
+   *Silence:* the row, box-side, last-write-wins, never in the family's journal.
+3. **Does the picker list every device in the family, or only screens that are
+   up?** *Silence:* only what is up — a fresh `here` row; a hand is never offered,
+   and `refused` covers the stale row.
+4. **May a screen be named** ("living room") by the hand that casts to it?
+   *Silence:* no — the proquint the app says everywhere ("This device is …"); a
+   name is family state about a device, and nobody types one on a television.
+
+## 8. Unverified, and not built
+
+- **What a real television and a real tabletop report** (`UiModeManager`'s answers,
+  and whether `FEATURE_TOUCHSCREEN` is false on either): the desk can read only
+  the code path, so the owner's TV is slice 1's measurement.
+- **Whether a TV's own remote reaches the app at all, and as what.** If it does,
+  the transport may want the arrow keys; nothing here assumes one.
+- **What `blur(48px)` on a 500 px cover costs on a television's GPU.** The desk's
+  chromium is not that box: the rule — a still filtered layer, the fade on another
+  element — is what this design can promise, and the number is a start.
+- **Whether a screen's socket survives a television's doze** as a phone's does:
+  the cue rides the socket (§2), so a frozen screen misses a cast, and a wake
+  that names one device is deliberately not this mode.

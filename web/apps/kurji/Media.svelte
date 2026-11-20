@@ -212,6 +212,16 @@
 
 	$: video_poster = video_poster_of(m?.id);
 	$: poster = poster_of(m);
+	// **What the file says about itself** — a track's own title, artist and
+	// album off the record's probe (ID3/Vorbis comments; a picture's probe has
+	// none of the three). The OS's card is the one place they are said
+	// (`NowPlaying.kt`'s `describe`), and a filename is a poor substitute for
+	// an album: `""` here is the file being silent, never a guess.
+	$: tags = {
+		title: probe_of(m)?.title || "",
+		artist: probe_of(m)?.artist || "",
+		album: probe_of(m)?.album || "",
+	};
 
 	const dispatch = createEventDispatcher();
 	// **Is this kind up?** — the latch `wait` reads, and it means what it says
@@ -640,6 +650,9 @@
 				id={m?.id}
 				pose={face}
 				artwork={poster}
+				title={tags.title || m?.name || ""}
+				artist={tags.artist}
+				album={tags.album}
 				name={m?.name ?? ""}
 				label={m?.name ?? ""}
 				preload="none"

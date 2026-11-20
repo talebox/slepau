@@ -30,6 +30,14 @@ const LIB = read("../src-tauri/src/lib.rs")
 const COMMANDS = read("../src-tauri/src/commands.rs")
 const PROGUARD = read("../src-tauri/gen/android/app/proguard-rules.pro")
 const BUBBLES = read(`${KOTLIN}Bubbles.kt`)
+// The sound's half (`NowPlaying.kt`) and the page that fills it: one card, one
+// id, and every word the page's own (`stores/sound.js`, `NowPlaying.kt`'s
+// header). Read together because the road has no other witness on a desk.
+const NOW = read(`${KOTLIN}NowPlaying.kt`)
+const SOUND = read("../../web/common/stores/sound.js")
+const PLAYER = read("../../web/common/comps/Player.svelte")
+const KURJI_MEDIA = read("../../web/apps/kurji/Media.svelte")
+const BRIDGE = read("./bridge.js")
 const STRINGS = read(
 	"../src-tauri/gen/android/app/src/main/res/values/strings.xml",
 )
@@ -605,4 +613,128 @@ test("a reason from the door still takes down what it names", () => {
 		reply.includes("Notices.failed(app, a.why)"),
 		"and still says the reason the door gave",
 	)
+})
+
+test("the phone's card is one card, and the claim raises the page's own words", () => {
+	// **The claim and every update are one notification** (`NowPlayingService`'s
+	// `NOTICE`): one id, one builder — `Playing.notification` — so a key pressed
+	// in the shade repaints the words already standing instead of laying out a
+	// second card beside them.
+	const starts = [...NOW.matchAll(/startForeground\(([^,\n]+),/g)]
+	assert.ok(starts.length > 0, "the service claims the foreground somehow")
+	for (const [, id] of starts) assert.equal(id, "NOTICE", "the one id, always")
+	assert.ok(
+		NOW.includes("NotificationManagerCompat.from(context).notify(NowPlayingService.NOTICE"),
+		"and `post` updates that same id",
+	)
+
+	// The claim is the page's card, not a smaller placeholder: `claim()` asks
+	// `Playing` for exactly what `post` would post. A waiting card with a title
+	// and nothing else used to be raised first and replaced after — which is
+	// what a member saw flicker on every pause→play (`follow`'s own note).
+	const claim = NOW.slice(NOW.indexOf("private fun claim("), NOW.indexOf("private fun raise("))
+	assert.ok(
+		claim.includes("Playing.notification(this) ?: bare()"),
+		"the claim is the page's card; a bare one only when nothing is held",
+	)
+	assert.ok(
+		NOW.includes("Notification.MediaStyle()"),
+		"and it is the media card, with the session's own token",
+	)
+	// The title extra went with the placeholder: a service that can name the
+	// sound only from a string can only ever draw a one-line card.
+	assert.ok(!NOW.includes("EXTRA_TITLE"), "no title-only extra survives")
+	const front = NOW.slice(NOW.indexOf("private fun front("), NOW.indexOf("private fun claim("))
+	assert.ok(front.includes("claim()"), "the claim is what `front` raises")
+})
+
+test("a pause is not a stop: the standing card is updated, never torn down", () => {
+	// **The flicker's mechanism, pinned.** `follow` used to `hush` — `stopService`
+	// → `onDestroy` → `STOP_FOREGROUND_DETACH` — on every pause, and the next
+	// play re-raised a card the shade had to lay out again (`startForeground`
+	// then `post`, a race over the same id).
+	const follow = NOW.slice(
+		NOW.indexOf("private fun follow("),
+		NOW.indexOf("fun clear(context: Context)"),
+	)
+	assert.ok(
+		follow.includes("if (args.playing) serve(context)"),
+		"playing asks for the claim",
+	)
+	assert.ok(!follow.includes("hush("), "a pause lets nothing go")
+	assert.ok(!follow.includes("stopService"), "and stops no service")
+	assert.equal(
+		(NOW.match(/hush\(context\)/g) ?? []).length,
+		1,
+		"`hush` has one caller: the sound being over (`clear`)",
+	)
+
+	// …and the one stop left keeps a held sound's card standing: DETACH, never
+	// REMOVE — a removed held card is a sound with no way back in for the member.
+	const destroy = NOW.slice(
+		NOW.indexOf("override fun onDestroy()"),
+		NOW.indexOf("super.onDestroy()"),
+	)
+	assert.ok(destroy.includes("if (held)"), "the held sound branches first")
+	assert.ok(
+		destroy.indexOf("STOP_FOREGROUND_DETACH") <
+			destroy.indexOf("STOP_FOREGROUND_REMOVE"),
+		"DETACH under `held`, REMOVE only when nothing is held",
+	)
+	const elseArm = destroy.slice(destroy.indexOf("} else {"))
+	assert.ok(
+		elseArm.includes("STOP_FOREGROUND_REMOVE") && !elseArm.includes("DETACH"),
+		"so no held card is ever taken down by us",
+	)
+})
+
+test("the card's words are the page's own — artist and album included", () => {
+	// **The page decides every word** (`NowPlaying.kt`'s header), so a blank
+	// line on the card is a blank in `stores/sound.js`, not in the Kotlin. The
+	// household's sounds are media records: a music file's probe carries its own
+	// ID3/Vorbis `title`/`artist`/`album` (`slepau/kurji`'s `Probe`), and the
+	// gallery's tile is where a play starts — so that is where the words come
+	// from, through the one player and the one store.
+	const describe = NOW.slice(
+		NOW.indexOf("private fun describe("),
+		NOW.indexOf("private fun paint("),
+	)
+	assert.ok(
+		describe.includes("METADATA_KEY_ARTIST, args.artist") &&
+			describe.includes("METADATA_KEY_ALBUM, args.album"),
+		"the metadata is what the page said, never a word of its own",
+	)
+	// A record often carries only one of the two: the second line is the artist
+	// when there is one, the album otherwise — never blank beside a full line.
+	const card = NOW.slice(NOW.indexOf("fun notification("), NOW.indexOf("private fun post("))
+	assert.ok(
+		card.includes("args.artist.isNotBlank() -> args.artist") &&
+			card.includes("args.album.isNotBlank() -> args.album"),
+		"the second line falls back to the album (never blank beside a full one)",
+	)
+
+	// The page's own state, end to end: the store reads the item, the player
+	// hands it on, and the tile fills it off the record.
+	const state = SOUND.slice(SOUND.indexOf("function media_state("))
+	assert.ok(
+		state.includes('artist: s.artist || ""') && state.includes('album: s.album || ""'),
+		"the store's card words are the one item's",
+	)
+	assert.ok(
+		PLAYER.includes('export let artist = ""') && /artist,\s*\n\s*album,/.test(PLAYER),
+		"the family player carries both into `play()`",
+	)
+	assert.ok(
+		KURJI_MEDIA.includes("probe_of(m)?.artist") && KURJI_MEDIA.includes("artist={tags.artist}"),
+		"and a music record's own tags are what fill them",
+	)
+
+	// **The event road is unchanged**: a key travels the session's callback into
+	// the page (`commands::EV_MEDIA` → `talebox://media` → `sound.js`), never a
+	// second transport pressed here.
+	assert.ok(NOW.includes("onPlay() = transport(\"play\")"), "the keys land in `transport`")
+	assert.ok(NOW.includes("external fun report(action: String, position: Double)"), "which is JNI")
+	assert.ok(COMMANDS.includes("EV_MEDIA"), "the event's own name")
+	assert.ok(BRIDGE.includes('listen("talebox://media"'), "the bridge listens for it")
+	assert.ok(SOUND.includes("on_media((cmd) =>"), "and the page presses its own table")
 })

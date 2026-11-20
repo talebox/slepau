@@ -35,6 +35,9 @@
 	               so it keeps a timeline
 	    `title`    what the OS calls the item, and the pill's small name; the
 	               label is the fallback
+	    `artist`   the track's own artist (its file's tags, `""` when it says
+	               nothing), for the OS's card and the lock screen
+	    `album`    …and its album, read the same way
 	    `href`     where the title/chevron goes: the record, or the chat it came
 	               from — an in-shell path, so following it keeps the sound
 	    `artwork`  a small image for `navigator.mediaSession`, when cheap
@@ -139,6 +142,13 @@
 	export let href = null;
 	/** A small image for the OS notification, when one is cheap. */
 	export let artwork = null;
+	/** **The two lines under the title on the OS's card** — a track's own
+	 *  artist and album, when the caller holds them (a media record's probe
+	 *  reads its file's tags; `probe_of(m).artist`). The page decides nothing
+	 *  (`@stores/sound`'s `media_state` carries them whole), and `""` is an
+	 *  honest "this file says nothing" — the card draws one line then. */
+	export let artist = "";
+	export let album = "";
 	/** The filename a save would land as — the pill's chip is the one place this
 	 *  player draws one, and `""` draws none. */
 	export let name = "";
@@ -304,6 +314,8 @@
 			kind,
 			title: title || label || name,
 			href,
+			artist,
+			album,
 			artwork,
 			poster,
 			preload,

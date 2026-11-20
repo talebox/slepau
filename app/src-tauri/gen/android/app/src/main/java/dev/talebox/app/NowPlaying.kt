@@ -23,8 +23,10 @@
 //     (`mediaPlayback`) or it will take the process back a few minutes into
 //     the first song. `startForeground` is the *first* thing it does — the
 //     system gives a `startForegroundService()` about five seconds and then
-//     kills the process, so the card may be ugly for a moment but never
-//     late.
+//     kills the process — and **the card it raises is the page's own**
+//     (`Playing.notification`, the one id): a claim never passes through a
+//     smaller card, so a key pressed in the shade repaints nothing. A held
+//     sound holds the process; only the sound being over lets it go.
 //
 // **The transport keys go back to the page**, never pressed here: the page
 // owns the element, the seek rule, and the one handler table
@@ -264,21 +266,20 @@ object Playing {
     val now = drawn(args)
     val redraw = now != face
     if (redraw) face = now
-    if (args.playing) {
-      // The service first: what it raises is the waiting card, and the real
-      // one below lands on top of it — one id, never two cards.
-      serve(context)
-    } else {
-      // **A paused sound needs no process held up.** The card stays (the
-      // member may press play in the shade), the foreground claim goes.
-      hush(context)
-    }
+    // **One claim per sound, and a pause does not let it go.** The service
+    // raises this very card (the page's state is already `row`), and a held
+    // sound holds the process either way — so a pause is an *update* of the
+    // notification already standing (`post` below, same id), never a stop and
+    // a re-raise. Stopping here was the flicker: `onDestroy` detached the
+    // card and the next play re-raised one the shade had to lay out again.
+    if (args.playing) serve(context)
     if (redraw) post(context)
     // The face last: it arrives from the network and repaints on its own.
     fetch(context, args.artwork)
   }
 
-  /** The sound is over (the page stopped it, or it played to its end). */
+  /** The sound is over (the page stopped it, or it played to its end) — the
+   *  one thing that lets the process go (`hush`). */
   fun clear(context: Context) {
     row = null
     art = null
@@ -302,7 +303,8 @@ object Playing {
     hush(context)
   }
 
-  /** Is a sound held — playing or paused? A paused card outlives the service. */
+  /** Is a sound held — playing or paused? A held sound holds the process, and
+   *  only a cleared one lets it go. */
   fun held(): Boolean = row != null
 
   /**
@@ -402,8 +404,18 @@ object Playing {
     builder
       .setSmallIcon(R.drawable.ic_notice)
       .setContentTitle(args.title.ifBlank { context.getString(R.string.app_name) })
-      .setContentText(if (args.artist.isBlank()) null else args.artist)
-      .setSubText(if (args.album.isBlank()) null else args.album)
+      // **The two lines the page gave, never a blank one.** A household record
+      // carries a title and often only one of the other two, so the second
+      // line is the artist when there is one and the album otherwise, and the
+      // album only rides its own line beside an artist.
+      .setContentText(
+        when {
+          args.artist.isNotBlank() -> args.artist
+          args.album.isNotBlank() -> args.album
+          else -> null
+        }
+      )
+      .setSubText(if (args.artist.isBlank() || args.album.isBlank()) null else args.album)
       // The whole card is the button: tapping it opens the app, and the app is
       // already showing the sound (`sound.js` is the shell's, not a page's).
       .setContentIntent(open(context))
@@ -527,6 +539,7 @@ object Playing {
    * `running` is set before the call returns, so the next tick is silent; the
    * service clears it in `onDestroy`, and a platform that says no clears it
    * too, with `refused` keeping the next second from asking the same question.
+   * A pause is not a stop (`follow`): there is no second claim to race.
    */
   private fun serve(context: Context) {
     synchronized(hold) {
@@ -534,8 +547,9 @@ object Playing {
       if (row?.playing != true) return
       running = true
       try {
+        // Nothing but the action: the card the service raises is
+        // `Playing.notification`'s, built off `row` — never a title-only one.
         val intent = order(context, NowPlayingService.ACTION_START)
-          .putExtra(NowPlayingService.EXTRA_TITLE, row?.title.orEmpty())
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
           context.startForegroundService(intent)
         } else {
@@ -553,6 +567,8 @@ object Playing {
     }
   }
 
+  /** Let the process go — the sound is over, or the page said nothing is held.
+   *  A pause is not this (`follow`). */
   private fun hush(context: Context) {
     synchronized(hold) { running = false }
     try {
@@ -669,11 +685,14 @@ object Playing {
  * **`startForeground` is the first statement, and that is the whole point.**
  * Android gives a `startForegroundService()` about five seconds and then
  * throws `RemoteServiceException$ForegroundServiceDidNotStartInTimeException`
- * on the main thread, taking the process with it. So the claim is made with
- * the smallest card that will do — one icon and one line — *before* anything
- * touches `Playing`, the session, the artwork or the network; the real card
- * replaces it further down the same `onStartCommand`. A card is an ornament:
- * it must never be able to kill the sound.
+ * on the main thread, taking the process with it. So the claim is made before
+ * anything else — and **it is made with the page's own card**
+ * (`Playing.notification`, the one id the shade already shows): a claim, or a
+ * transport key pressed in the shade, is a repaint of the same words and never
+ * a smaller card the member watches grow back. Nothing here fetches: the cover
+ * is whatever `Playing` has already decoded. A card is an ornament, and it
+ * must never be able to kill the sound — so a bare card stands in only when
+ * nothing is held at all, and the service stops right after it.
  *
  * Every action it receives comes from a `PendingIntent` of ours: the first
  * `START` (the service was not up: be foreground) or a transport key pressed
@@ -685,8 +704,8 @@ class NowPlayingService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    // The deadline first: no session, no cover, no page, no I/O before it.
-    val front = front(intent)
+    // The deadline first: no cover fetch, no page, no I/O before it.
+    val front = front()
 
     // The shade's keys go to the page, which owns the element and the one
     // handler table.
@@ -698,46 +717,32 @@ class NowPlayingService : Service() {
       else -> {}
     }
 
-    // The real card, from the state the page last said — it replaces the
-    // waiting one on the same id.
-    val notice = try {
-      Playing.notification(this)
+    // **Nothing held is nothing to stand for** (the page cleared between the
+    // request and here): the claim above already met the deadline, so standing
+    // down now is the whole answer. Nothing is raised again here — the claim
+    // *was* the page's card, and a key pressed in the shade changed no word of
+    // it.
+    val held = try {
+      Playing.held()
     } catch (err: Throwable) {
-      Log.w(TAG, "NowPlayingService: the real card would not build; the waiting one stands ($err)")
-      null
+      Log.w(TAG, "NowPlayingService: nothing to stand for ($err)")
+      false
     }
-    if (notice == null) {
-      // Nothing held (the page cleared between the request and here): no card
-      // to stand for, so don't stand. The claim above already met the
-      // deadline; standing down now is the whole answer.
-      stopSelf()
-      return START_NOT_STICKY
-    }
-    if (front) {
-      try {
-        raise(notice)
-      } catch (err: Throwable) {
-        // The waiting card already met the claim, so there is no deadline left
-        // to miss: a richer card that will not go up is a prettier one lost,
-        // and nothing more.
-        Log.w(TAG, "NowPlayingService: the real card would not go up ($err)")
-      }
-    } else {
-      // The phone would not hold the process for us: don't stand as a service
-      // that draws a card and protects nothing.
-      stopSelf()
-    }
+    // The phone would not hold the process for us either: don't stand as a
+    // service that draws a card and protects nothing.
+    if (!held || !front) stopSelf()
     return START_NOT_STICKY
   }
 
   /**
    * The foreground claim itself — the one thing in this class that must never
-   * be late. The title travels as an extra so the waiting card can say the
-   * right thing without reading `Playing` (whose class load pulls the native
-   * library in) before the deadline is met.
+   * be late — with the card the page's state already draws. `Playing` is
+   * initialized before any service of ours can start (`serve` is its own call,
+   * and a transport intent comes from a card it built), so reading it here
+   * costs a class look, not the native library's first load on a cold one.
    */
-  private fun front(intent: Intent?): Boolean {
-    val notice = card(intent?.getStringExtra(EXTRA_TITLE).orEmpty())
+  private fun front(): Boolean {
+    val notice = claim()
     if (notice == null) {
       Playing.foreground(false, denied = true)
       return false
@@ -758,6 +763,17 @@ class NowPlayingService : Service() {
     }
   }
 
+  /** The page's card and, *only* when no sound is held, a bare one that stands
+   *  for nothing but meets the deadline (the caller stops the service at once,
+   *  so the member never sees it). */
+  private fun claim(): Notification? =
+    try {
+      Playing.notification(this) ?: bare()
+    } catch (err: Throwable) {
+      Log.w(TAG, "NowPlayingService: the card would not build; a bare one meets the deadline ($err)")
+      bare()
+    }
+
   private fun raise(notice: Notification) {
     // The type must be the one the manifest declares, spelled the same: on
     // Android 14+ a type that is not declared throws `SecurityException`.
@@ -768,8 +784,9 @@ class NowPlayingService : Service() {
     }
   }
 
-  /** The waiting card: one icon, one line, no session and no I/O. */
-  private fun card(title: String): Notification? = try {
+  /** The last resort: one icon and the app's name, no session and no I/O —
+   *  what the deadline needs when there is nothing held to draw. */
+  private fun bare(): Notification? = try {
     channel(this)
     val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       Notification.Builder(this, CHANNEL)
@@ -779,22 +796,24 @@ class NowPlayingService : Service() {
     }
     builder
       .setSmallIcon(R.drawable.ic_notice)
-      .setContentTitle(title.ifBlank { getString(R.string.app_name) })
+      .setContentTitle(getString(R.string.app_name))
       .setCategory(Notification.CATEGORY_TRANSPORT)
       .setShowWhen(false)
       .setOnlyAlertOnce(true)
       .setOngoing(true)
       .build()
   } catch (err: Throwable) {
-    Log.w(TAG, "NowPlayingService: no card to wait behind ($err)")
+    Log.w(TAG, "NowPlayingService: no card to claim behind ($err)")
     null
   }
 
   override fun onDestroy() {
-    // A paused sound keeps its card: DETACH leaves the notification standing
-    // once the process is no longer held (the shade's play key is a
-    // `getForegroundService` intent, so pressing it may raise the service
-    // again). A cleared sound takes its card with it.
+    // **A sound still held keeps its card, and that is the whole rule.** No
+    // path of ours stops the service while a sound is out (`Playing.hush` is
+    // the sound being over), so this is the system taking it back: DETACH
+    // leaves the notification standing and the shade's play key — a
+    // `getForegroundService` intent — may raise the service again. A cleared
+    // sound takes its card with it.
     val held = try {
       Playing.held()
     } catch (err: Throwable) {
@@ -817,18 +836,14 @@ class NowPlayingService : Service() {
     private const val TAG = "Talebox"
 
     /** The shade's own channel: a media card must never buzz. Defined here
-     *  rather than in `Playing` because the service draws its waiting card
-     *  before `Playing` is its engine yet — and `Playing`'s `init` loads the
-     *  native library, which the deadline may not wait for. */
+     *  rather than in `Playing` because the claim is raised before anything
+     *  else — and `Playing`'s `init` loads the native library, which the
+     *  deadline may not wait for. */
     const val CHANNEL = "talebox-media"
 
-    /** One id: the waiting card, the real one and every tick are one
-     *  notification, never two standing side by side. */
+    /** One id: the claim, the card, and every tick are one notification, never
+     *  two standing side by side. */
     const val NOTICE = 0x7462
-
-    /** The title carried to the waiting card, page to service without a
-     *  detour through `Playing`. */
-    const val EXTRA_TITLE = "dev.talebox.app.nowplaying.TITLE"
 
     const val ACTION_START = "dev.talebox.app.nowplaying.START"
     const val ACTION_PLAY = "dev.talebox.app.nowplaying.PLAY"

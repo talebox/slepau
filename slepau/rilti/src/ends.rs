@@ -1,4 +1,4 @@
-//! rilti's doors (`docs/rilti.md`, slices 1–2).
+//! rilti's doors (`docs/rilti.md`, slices 1–3).
 //!
 //! `POST /rilti/shelf` is the shelf: the audio rows a caller read from kurji
 //! in, the albums out — a pure grouping, nothing stored.
@@ -7,6 +7,10 @@
 //! by the person the session names, committed durably to this box's spine
 //! before the door answers. `GET /rilti/history` is that log folded on read,
 //! scoped to the asker — no stored view.
+//!
+//! `POST /rilti/suggest` is **what's next**: the shelf's albums ranked over the
+//! asker's own history (`crate::rank`), each with the sentence the screen
+//! prints. A read expressed as a POST because it carries the shelf's body.
 
 use auth::UserClaims;
 use axum::{Extension, Json, extract::State, http::StatusCode};
@@ -15,6 +19,7 @@ use crate::{
 	play::{History, Op, Play, Stamped},
 	serve::AppState,
 	spine::{self, Rows},
+	suggest::{self, Answer},
 };
 
 /// `POST /shelf` — the shelf over the rows the caller handed in.
@@ -64,6 +69,28 @@ pub async fn played(
 		.try_commit(Rows, stamped, &user.user, true)
 		.map_err(|why| (StatusCode::SERVICE_UNAVAILABLE, why))?;
 	Ok(Json(play))
+}
+
+/// `POST /suggest` — the albums, ranked, each with its reason (`docs/rilti.md`
+/// §3).
+///
+/// A read, not a fact: nothing is stored, and the history is **the asker's
+/// own** — folded by the door from the fact's author, never handed in. The
+/// body carries what only the device knows: its clock (`now`), what it is
+/// playing, and how many picks it wants.
+pub async fn suggest(
+	Extension(user): Extension<UserClaims>,
+	State(state): State<AppState>,
+	Json(ask): Json<suggest::Ask>,
+) -> Json<Answer> {
+	let history = spine::history(&state.spine, &user.user);
+	Json(suggest::suggest(
+		ask.now,
+		&history,
+		&ask.albums,
+		ask.seed,
+		ask.limit,
+	))
 }
 
 /// `GET /history` — the asker's own listening, folded on read.

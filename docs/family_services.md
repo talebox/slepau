@@ -497,13 +497,19 @@ The log's durability is the family's own replication (`facts =
 listening) and its cut is the record's `history` word; rilti trims nothing
 (`docs/rilti.md` Q2).
 
+**What's next is a read, not a shape.** `POST /rilti/suggest` ranks the asker's
+shelf over that same fold (`slepau/rilti/src/rank.rs`) and stores nothing; the
+history is folded by the door from the fact's author, so one member's plays
+never move another's picks, and the asker cannot hand a history in.
+
 **Tests.** `slepau/rilti/tests/fold.rs`: two in-process spines, plays pushed
 in both orders (one re-delivered) fold to one `History`; a play committed on
 one box is offered, carried and landed on the other by the union verb's own
 three calls (`held`, `cargo`, `union_facts`), and reads there as the same
 listening. `tests/door.rs` drives the real router with a real session: a play
 posted, a history folded back, a skip keeping its position, another member's
-play out of the asker's read. No matrix cell: the merge is append-only union,
+play out of the asker's read, and `/suggest` ranking the shelf over the asker's
+own plays with a reason on each pick. No matrix cell: the merge is append-only union,
 and a real two-box cell waits on the harness's join ceremony.
 **Retires:** nothing — slice 2 adds a dataset and two doors.
 

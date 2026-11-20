@@ -1,6 +1,7 @@
 <script>
 	/**
-	 * Rilti's root — the shelf and the playing (`docs/rilti.md`, slices 1–2).
+	 * Rilti's root — the shelf, the playing and what's next (`docs/rilti.md`,
+	 * slices 1–3).
 	 *
 	 * **One screen, one tab: Albums.** The shelf is grouped by the box
 	 * (`POST /rilti/shelf`), so this draws what it is handed and never folds a
@@ -11,9 +12,14 @@
 	 * as one fact (`report.js`, `POST /rilti/played`), so the family's listening
 	 * is real data before the ranker needs it.
 	 *
-	 * Deliberately absent (`docs/rilti.md` §"The slices"): a history screen, the
-	 * ranker, the what's-next rail, playlists, download, search, tag editing, a
-	 * liked button, a second player.
+	 * **What's next** is the box's arithmetic over that history
+	 * (`POST /rilti/suggest`, `rank.rs`): the top few albums with the one line
+	 * each was offered for, one tap to play one through the same queue. The
+	 * first pick is not stored — the same history in the same hour folds to the
+	 * same pick, which is why a reload shows it again.
+	 *
+	 * Deliberately absent (`docs/rilti.md` §"The slices"): a history screen,
+	 * playlists, download, search, tag editing, a liked button, a second player.
 	 */
 	import Gate from "@comps/Gate.svelte";
 	import Notifications from "@comps/Notifications.svelte";
@@ -32,13 +38,17 @@
 		track_of,
 	} from "./queue.js";
 	import { plays } from "./report.js";
+	import { ask_of, now_s, picks_of } from "./suggest.js";
 
 	let albums = [];
+	let picks = [];
 	let loading = true;
 	let complete = true;
 	let said = "";
 	let refused = "";
 	let queue = null;
+	/** The last track the queue left — the seed's "what just ended". */
+	let last = null;
 
 	/** **The playing is a fact** (`docs/rilti.md`, slice 2): every track start
 	 *  becomes one `rilti/played` fact when the queue leaves it, and a skip
@@ -58,6 +68,7 @@
 			albums = shelf.albums;
 			complete = shelf.complete;
 			said = shelf.said;
+			refresh();
 		} catch (e) {
 			// A socket refusal arrives as a reason, a door's as a sentence:
 			// both are words a person reads, never an object.
@@ -103,9 +114,37 @@
 	}
 
 	function stop() {
+		last = current?.id ?? last;
 		listening.left($sound, "stop");
 		queue = null;
 		pause();
+		refresh();
+	}
+
+	/**
+	 * **Ask what's next** (`docs/rilti.md` §3): the box ranks the shelf over the
+	 * member's own history — never anyone else's — and the same history in the
+	 * same hour answers the same pick, so a reload asks again rather than
+	 * remembering. A refusal leaves no rail rather than a wrong one, and never
+	 * stops the music.
+	 */
+	async function refresh() {
+		if (!albums.length) {
+			picks = [];
+			return;
+		}
+		try {
+			const answer = await fetchJson("/rilti/suggest", {
+				body: ask_of(albums, now_s(), {
+					playing: track_of(queue)?.id,
+					ended: last,
+				}),
+				quiet: true,
+			}).then((r) => r.json());
+			picks = picks_of(answer);
+		} catch {
+			picks = [];
+		}
 	}
 
 	// **Played out is not paused** (`queue.js`'s `finished`): a track that
@@ -142,6 +181,29 @@
 		{:else if !albums.length}
 			<p class="said">No albums yet — the library has no tagged music.</p>
 		{:else}
+			{#if picks.length}
+				<section class="next" aria-label="What's next">
+					<h2>What's next</h2>
+					<ul class="shelf">
+						{#each picks as pick (pick.key)}
+							<li class:on={queue?.album.key === pick.key}>
+								<button on:click={() => open(pick)}>
+									<span class="cover">
+										{#if pick.cover}
+											<img src={cover_src(pick.cover)} alt="" loading="lazy" />
+										{:else}
+											<span class="blank" aria-hidden="true">♪</span>
+										{/if}
+									</span>
+									<span class="name">{pick.title}</span>
+									<span class="by">{pick.artist || "Unknown artist"}</span>
+									<span class="why">{pick.why}</span>
+								</button>
+							</li>
+						{/each}
+					</ul>
+				</section>
+			{/if}
 			{#if !complete}
 				<p class="said">
 					This isn't the whole library{said ? `: ${said}` : "."}
@@ -222,6 +284,12 @@
 	.said.bad {
 		color: var(--tone-bad, var(--text-main));
 	}
+	.next h2 {
+		margin: 0 0 0.4em;
+		font-size: 1em;
+		font-weight: 600;
+		color: var(--text-muted);
+	}
 
 	.shelf {
 		display: grid;
@@ -275,6 +343,11 @@
 	.count {
 		color: var(--text-muted);
 		font-size: 0.9em;
+	}
+	.why {
+		color: var(--text-muted);
+		font-size: 0.85em;
+		font-style: italic;
 	}
 
 	.now {

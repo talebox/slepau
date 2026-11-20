@@ -1,0 +1,39 @@
+/**
+ * **What's next** — the Play screen's ask and its answer (`docs/rilti.md` §3,
+ * slice 3).
+ *
+ * The rank is the box's (`slepau/rilti/src/rank.rs`); this file only says what
+ * to ask and how to read the answer. Dependency-free on purpose, like
+ * `queue.js` and `report.js`: the screen owns the socket, `node --test` holds
+ * the shapes.
+ *
+ * **Why the first pick survives a reload: it is never stored.** `rank` is a
+ * pure function of the member's history and the clock's hour, so the same
+ * shelf asked again in the same hour folds to the same pick. Nothing about
+ * "what's next" is a fact or a device record — ask, don't remember.
+ *
+ * The `now` is the device's clock, never the box's: "today" and "this hour"
+ * are the day and hour the person is in.
+ */
+
+/** How many picks the Play screen shows. */
+export const PICKS = 3;
+
+/** The device's clock in unix seconds — the ask's `now`. */
+export const now_s = (clock = Date.now) => Math.floor(clock() / 1000);
+
+/**
+ * The body `POST /rilti/suggest` takes: the shelf the screen already holds
+ * (the box grouped it), the clock, the seed — what this device is playing and
+ * what just ended — and how many picks to answer.
+ */
+export const ask_of = (albums, now, seed = {}, limit = PICKS) => ({
+	now,
+	seed,
+	limit,
+	albums,
+});
+
+/** The answer's picks, or none for a torn one — the rail never crashes a screen. */
+export const picks_of = (answer) =>
+	Array.isArray(answer?.picks) ? answer.picks : [];

@@ -452,7 +452,35 @@ to a certain note (example a tablet on a fridge)"*.
 5. **E — expiry and errors.** The 2-minute rule, `error`, the fade home.
    *Proof:* a stale row is not obeyed; an undecodable record says so.
 
-### 7.8 The old open questions, answered
+### 7.8 The transport: local when we can, the box as the backstop
+
+The owner asked whether a hand and a screen should not simply find each other on
+the local network (*"you would want to change what's being shown somewhere when
+it's right in front of you"*), and then found the wall himself: **a browser page
+cannot listen.**
+
+- **The messages are the transport's, not the box's.** 7.1's `cue`/`stage` shapes
+  are the wire protocol. The box is its first implementation; a LAN socket is
+  the second, and it speaks the same rows.
+- **The box carries the address, not the bytes.** A screen that can listen (the
+  app) publishes `stage.lan: {addr, port}` beside its name; a hand — native **or
+  browser** — tries that address first, because a page can dial a LAN host even
+  though it can neither discover nor listen.
+- **Discovery**: mDNS on the app (`_talebox-stage._tcp`); a browser hand uses the
+  box's directory to learn the address. Family keys are the trust: the screen
+  challenges, the member signs, and a stranger on the same WiFi fails. No pairing
+  code, nothing typed on a television.
+- **What cannot be local, ever**: a **browser** screen — a tab cannot listen, so
+  it is driven through the box (WebRTC would be the only road, and is not
+taken). The app is the screen, which is the owner's answer: the fridge tablet
+  would run the app, and a web tab on a TV is a convenience.
+- **Media stays where the bytes are.** Local control does not move bytes; the
+  record still comes from the family box or the screen's cache.
+- **Order**: this is slice **F**, last, and "not yet" costs nothing. It is an
+  optimisation (no round-trip per skip, and an echo four times a second), not a
+  part of the model.
+
+### 7.9 The old open questions, answered
 
 1. **What does "skip" mean on a screen?** A real queue now exists, so it is the
    bed's next item; the phone card's ±10 s remains for a screen with no session.

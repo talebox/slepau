@@ -4903,11 +4903,11 @@ mod tests {
 		assert_eq!(read.counts(), (1, 1));
 	}
 
-	/// **B's verbs arrive on a real chunk** (`docs/vidni.md` §7.2, §7.4): a
+	/// **B's verbs arrive on a real chunk** (`docs/vidni.md` §7.2, §7.3, §7.4): a
 	/// `load`'s session round-trips as it was written, a later `load` replaces it
 	/// **whole** (no merging of items), a `seek` carries its position and a `name`
-	/// its name — and the verbs of C and D are still refused, the list still
-	/// closed.
+	/// its name — C's `present` its target, and D's verbs are still refused, the
+	/// list still closed.
 	#[test]
 	fn a_load_carries_a_session_and_the_future_verbs_stay_refused() {
 		let (db, ctx, _rx) = test_setup();
@@ -4967,16 +4967,38 @@ mod tests {
 			.unwrap();
 		assert_eq!(value_json(&reply)["name"], "Kitchen");
 
-		// C's and D's verbs are still not this build's words
-		for bad in ["present", "dismiss", "pin", "release"] {
+		// **C's `present` carries its target on a real socket** (§7.3), and a
+		// `dismiss` takes it down — the two rows a screen reads to show a note over
+		// the music and to let it go.
+		let mut present = msg("cue/nunup_batum");
+		present.value = Some(
+			json!({"verb":"present","at":now + 4,"from":"hahad_bodok","present":"babab_daccc","kind":"note"})
+				.to_string(),
+		);
+		let reply = dispatch(present, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&reply)["present"], json!("babab_daccc"));
+		assert_eq!(value_json(&reply)["verb"], json!("present"));
+		let mut dismiss = msg("cue/nunup_batum");
+		dismiss.value = Some(
+			json!({"verb":"dismiss","at":now + 5,"from":"hahad_bodok"}).to_string(),
+		);
+		let reply = dispatch(dismiss, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&reply)["verb"], json!("dismiss"));
+
+		// D's verbs are still not this build's words
+		for bad in ["pin", "release", "takeover"] {
 			let mut write = msg("cue/nunup_batum");
-			write.value = Some(json!({"verb":bad,"at":now + 4,"from":"hahad_bodok"}).to_string());
+			write.value = Some(json!({"verb":bad,"at":now + 6,"from":"hahad_bodok"}).to_string());
 			assert!(
 				dispatch(write, &ctx, &db, &user("john"), test_ip()).is_err(),
 				"'{bad}' is not this slice's verb"
 			);
 		}
-		assert_eq!(db::read(&db).cue("nunup_batum").unwrap().verb, "name", "a refused row stores nothing");
+		assert_eq!(db::read(&db).cue("nunup_batum").unwrap().verb, "dismiss", "a refused row stores nothing");
 		assert_eq!(db::read(&db).counts(), (0, 1), "one cue row and no stage");
 	}
 

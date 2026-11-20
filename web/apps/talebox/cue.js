@@ -26,13 +26,15 @@
  *   nothing: that is the kind gate, and it is [`shown_of`]'s whole job.
  */
 import { POSTER_Q, poster_at } from "../../common/utils/media.js"
+import { present_row } from "./stage.js"
 
-/** The closed verb list as slices A and B obey it (§7.1, §7.2) — the built
+/** The closed verb list as slices A–C obey it (§7.1, §7.2, §7.3) — the built
  *  acts, **B's** `load` (a session), `seek` (a position) and `name` (a hand
- *  naming a screen, §7.4), and a screen's answer. `here` is the stage row now;
- *  `present`/`dismiss`/`pin`/`release` arrive with C–D, and the same words are
- *  what `db/cue.rs::VERBS` refuses. */
-export const VERBS = ["load", "play", "pause", "skip", "stop", "seek", "name", "refused"]
+ *  naming a screen, §7.4), **C's** `present` and `dismiss` (a note, an image or
+ *  a video over the bed), and a screen's answer. `here` is the stage row now;
+ *  `pin`/`release` arrive with D, and the same words are what
+ *  `db/cue.rs::VERBS` refuses. */
+export const VERBS = ["load", "play", "pause", "skip", "stop", "seek", "present", "dismiss", "name", "refused"]
 
 /**
  * A chunk note's family word. A note is the one record that is not kurji's, so
@@ -40,6 +42,11 @@ export const VERBS = ["load", "play", "pause", "skip", "stop", "seek", "name", "
  * `utils/media.js::kind_of` does not answer, because a note is not media.
  */
 export const NOTE = "note"
+
+/** **The picture rung a full-bleed image is drawn from**, one of the ladder's
+ *  pre-warmed rungs (`utils/media.js::IMAGE_LADDER`): a picture that fills a
+ *  room is not the 500px poster a tile wears. */
+export const PICTURE_Q = "type=image/webp&max=2000_2"
 
 /** How long a screen's echo makes it a screen that is up, ms — the box's own
  *  window (`db/cue.rs::STAGE_FRESH_MS`); a picker never judges freshness. */
@@ -86,8 +93,9 @@ export function row_of(value) {
 		from,
 	}
 	// The redesign's own fields are carried when present and obeyed when their
-	// slice lands (§7.7): `session`/`index` are B, `present` C, `name`/`home` D.
-	for (const key of ["session", "name", "home"])
+	// slice lands (§7.7): `session`/`index` are B, `present` is C's — the id a
+	// `present`/`dismiss` names — and `name`/`home` are D's.
+	for (const key of ["session", "name", "home", "present"])
 		if (row[key] != null && row[key] !== "") cue[key] = row[key]
 	for (const key of ["index", "position"])
 		if (Number.isFinite(Number(row[key]))) cue[key] = Number(row[key])
@@ -123,9 +131,24 @@ export function stage_of(value) {
 		position: num(row.position),
 		duration: num(row.duration),
 		playing: row.playing,
-		present: row.present ? String(row.present) : "",
+		// **the presentation** (§7.3): `{record, kind, at, until?}` — what is up
+		// over the bed, and (for an image's 8 s hold) when it ends by itself.
+		// The bed's `session`/`index` above are untouched by it: a presentation
+		// is not a session change.
+		present: present_of(row.present),
 		error: row.error ? String(row.error) : "",
 	}
+}
+
+/** A stage row's `present`, as a hand reads it — `null` when nothing is up, and
+ *  `until: 0` for a presentation only a hand ends (a note, a video). */
+export function present_of(value) {
+	if (!value || typeof value !== "object") return null
+	const record = String(value.record ?? "")
+	if (!record) return null
+	const at = Number(value.at) || 0
+	const until = Number(value.until) > 0 ? Number(value.until) : 0
+	return { record, kind: String(value.kind ?? ""), at, until }
 }
 
 /** **Later wins, by `(at, from)`** (§7.1) — one hand's cue row against
@@ -153,10 +176,13 @@ export const up = (stage, now, window = STAGE_FRESH_MS) =>
 	!!stage && Number.isFinite(stage.at) && now - stage.at <= window
 
 /** A cue row, as written — the one place its fields are laid out. */
-export function cast(verb, { record = "", kind = "", from = "", at = Date.now(), ...rest } = {}) {
+export function cast(verb, { record = "", kind = "", present = "", from = "", at = Date.now(), ...rest } = {}) {
 	const row = { verb, at, from }
 	if (record) row.record = record
 	if (kind) row.kind = kind
+	// **C's target** (§7.3): the record a `present` shows, or the one a `dismiss`
+	// takes down (absent means "whatever is up").
+	if (present) row.present = present
 	// slice B's and D's fields, when a caller already has them (declared on the
 	// wire, and obeyed when their slice lands)
 	for (const [key, value] of Object.entries(rest))
@@ -176,10 +202,15 @@ export function stage_row({
 	position = 0,
 	duration = 0,
 	playing = false,
+	present = null,
 } = {}) {
 	const row = { at, home, index, position, duration, playing }
 	if (name) row.name = name
 	if (session) row.session = session
+	// **what is up over the bed** (§7.3) — `{record, kind, at, until?}`, and
+	// its absence is a screen with nothing over its bed
+	const up = present_row(present)
+	if (up) row.present = up
 	return row
 }
 
@@ -264,6 +295,15 @@ export function request_of(row) {
 			return Number.isFinite(cue.position) && cue.position >= 0
 				? { action: "seek", position: cue.position }
 				: { action: "none" }
+		// **C's two verbs** (§7.3): a `present` names the record it shows —
+		// its channel is the record's own kind's, never the verb's — and a
+		// `dismiss` names nothing and takes down whatever is up.
+		case "present":
+			return cue.present
+				? { action: "present", record: cue.present, kind: cue.kind }
+				: { action: "none" }
+		case "dismiss":
+			return { action: "dismiss", record: cue.present || "" }
 		case "name":
 			return cue.name ? { action: "name", name: cue.name } : { action: "none" }
 		default:
@@ -272,8 +312,9 @@ export function request_of(row) {
 }
 
 /**
- * **What a screen shows for a `play`, given the record's fetched answer** —
- * the kind gate (§4), pure.
+ * **What a screen shows for a `play`/`present`, given the record's fetched
+ * answer** — the kind gate (§4) and the drawer's own mode, pure. Which channel
+ * that mode lands on is `stage.js::channel_of`'s question, not this one.
  *
  * `truth` is what the box said, never what the sender said:
  *
@@ -309,10 +350,26 @@ export function shown_of(request, truth = {}) {
 			},
 		}
 	}
+	// **an image is drawn full-bleed from its own picture rung** (§7.3): the
+	// planner renders `raw` like a raster (`docs/kurji_planner.md`), and a
+	// vector is a picture too — none of them is ever handed to an element that
+	// cannot draw it (§4)
+	if (["raster", "raw", "vector"].includes(kind)) {
+		return {
+			mode: "image",
+			item: {
+				key: `image:${record}`,
+				id: record,
+				title: String(truth.title ?? ""),
+				cover: poster_at(record, truth.poster || PICTURE_Q),
+			},
+		}
+	}
 	if (kind === "audio" || kind === "video") {
 		return {
-			// a sound's layer is its cover and its transport; a video's is the
-			// shell's one element wearing the record's poster until frame one
+			// a sound's layer is its cover and its transport; a video's is its
+			// own element, full-bleed, wearing the record's poster until frame
+			// one
 			mode: kind === "audio" ? "sound" : "video",
 			item: {
 				key: record,
@@ -335,7 +392,7 @@ export function shown_of(request, truth = {}) {
 			said:
 				kind === "unknown"
 					? String(truth.said ?? "The box can't tell what this record is, so nothing is drawn.")
-					: `This screen plays a sound, a note or a video — not a ${kind}.`,
+					: `This screen plays a sound, a note, a picture or a video — not a ${kind}.`,
 		},
 	}
 }

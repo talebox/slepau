@@ -2,8 +2,9 @@
 
 > **Status: design decided, 2026-11-16; slices 1–4 built 2026-11-19; §7 is the
 > redesign the owner asked for on 2026-11-21, agreed the same day — slices A (the
-> backbone: two rows and the echo) and B (the session follows the hand) are
-> built, C–E are not.** §5 is the owner's done-list and has not moved a word;
+> backbone: two rows and the echo), B (the session follows the hand) and C (the
+> two-channel stage: a bed, and a note, an image or a video over it) are built,
+> D–E are not.** §5 is the owner's done-list and has not moved a word;
 > §1–§4 are the decisions, each with the alternative it rejected; §6 says how a
 > screen is proved and carries the ledger.
 > The built wire is **two rows per screen** — `stage/{device}`, the screen's echo,
@@ -11,9 +12,11 @@
 > (`slepau/chunk/src/db/cue.rs`, `web/common/stores/screens.js`, §2). What is
 > still unverified is §8. The pixel lane's `vidni` walk proves the pose through
 > `idle`, `sound`, `echo`, `fade`, `cut`, `note` and `video`, the hand's
-> sentences through `superseded` and `refused`, and slice B's session through
-> `session`, `skip`, `paused`, `drift`, `named` and `here`; `--flow vidni-web`
-> proves a browser may choose to be a screen; `docs/readme.md` indexes this.
+> sentences through `superseded` and `refused`, slice B's session through
+> `session`, `skip`, `paused`, `drift`, `named` and `here`, and slice C's two
+> channels through `present-cast`, `present-note`, `note-skip`, `dismiss`,
+> `present-image`, `present-video` and `reel`; `--flow vidni-web` proves a browser
+> may choose to be a screen; `docs/readme.md` indexes this.
 
 **`vidni`** is Lojban for *screen, display*. It is the name of the mode and the
 settings row — and in prose a phone is **a hand** and a TV is **a screen**, two
@@ -116,7 +119,7 @@ is built.
 
 | row | written by | shape | law |
 |---|---|---|---|
-| `stage/{device}` | **the screen**, and nothing else | `{at, name?, home, session?, index, position, duration, playing, present?, error?}` — `session` is the session **id** the screen is on | newest `at` wins; the hand never writes it |
+| `stage/{device}` | **the screen**, and nothing else | `{at, name?, home, session?, index, position, duration, playing, present?, error?}` — `session` is the session **id** the screen is on, and `present` is C's `Present` (`{record, kind, at, until?}`) | newest `at` wins; the hand never writes it |
 | `cue/{device}` | **a hand**, and nothing else | `{at, from, verb, record?, kind?, session?, index?, position?, present?, name?, home?}` — `session` is the whole **session** (below) | LWW by `(at, from)`; the screen never writes it |
 
 Both ride chunk's resource table — the one service every hand and every screen
@@ -138,23 +141,38 @@ restarted owes nobody a replay (a screen re-echoes on boot and a hand re-casts).
   built acts, and `refused` is the screen's one answer in a hand's row. **Slice
   B's three verbs are built too**: `load` carries a **session** (below), `seek`
   the position a drifting hand corrects to, and `name` the name a hand gives the
-  screen (§7.4's first half). Later wins by `(at, from)`; no queue and no merge.
+  screen (§7.4's first half). So are **C's two** (§7.3): `present` names the
+  record to put *over* the bed — its `kind` is the same hint — and `dismiss`
+  takes it down; a `present` with no record is refused, `dismiss` carries none,
+  and both leave the bed's `session`, `index` and clock alone. Later wins by
+  `(at, from)`; no queue and no merge.
 - **`load`: the hand's queue becomes the session** (§7.2, B). A hand with a
   queue (rilti playing an album or a playlist) casts it as
   `session = {id, kind: "album" | "playlist" | "reel", key, title, items, index}`,
-  where an item is `{id, title, artist, duration?}` — **display fields
+  where an item is `{id, title, artist, duration?, kind?}` — **display fields
   included**, so a screen (or a second hand) draws a bar of `2 of 9 · Night
-  Ferry` without re-resolving a catalogue. The box bounds it: at most **100
+  Ferry` without re-resolving a catalogue — and `kind` is the sender's **hint**
+  (§4): it is how a **reel** draws each item on the channel its own record
+  belongs to (§7.3), never a decision the box makes for the bytes. The box
+  bounds it: at most **100
   items** (`db/cue.rs::SESSION_ITEMS_MAX`), a non-empty `id`/`kind` and an
   `index` that is one of the items' own. **A later `load` replaces the session
   whole** — no merging of items — and every later intent (`play`, `pause`,
-  `skip`, `seek`, `name`) carries the session it is acting on, because one row
-  is LWW and a `pause` that left the session off would erase what is playing.
-- **Declared, not obeyed yet** (C–E, §7.7): the cue's `present` and `home`, and
-  the stage's `home`, `present` and `error`. The wire carries them when a writer
-  sends them; nothing acts on one until its slice lands (the verbs `present`,
-  `dismiss`, `pin` and `release` are C–D's too — a cue naming one is refused,
-  which is what the closed verb list is for).
+  `skip`, `seek`, `name`, `present`, `dismiss`) carries the session it is acting
+  on, because one row is LWW and a `pause` that left the session off would erase
+  what is playing.
+- **C's `present` is a field of the echo, never a session** (§7.3): the stage row
+  gains `present = {record, kind, at, until?}` (`db/cue.rs::Present`), where
+  `until` is the **8 s hold** an image (and, inside a reel, a note) ends on —
+  `0`/absent is "only a hand takes it down". The bed's own `session`, `index`
+  and clock are untouched by a note being up, which is what makes "the music kept
+  playing under the words" a thing a hand can *read* and not only hear.
+- **Declared, not obeyed yet** (D–E, §7.7): the cue's `home`, and the stage's
+  `home` and `error`. The wire carries them when a writer sends them; nothing
+  acts on one until its slice lands (the verbs `pin` and `release` are D's too —
+  a cue naming one is refused, which is what the closed verb list is for: the
+  ten words are `load`, `play`, `pause`, `skip`, `stop`, `seek`, `present`,
+  `dismiss`, `name`, `refused`).
 
 **Who may send**: any member of the family — a cue is family state and the hand
 that wrote it is in `from`. **How a hand is refused.** The pose replicates to
@@ -334,10 +352,15 @@ assertions throw (the lane's habit since `tavla-chat`'s `drop-middle`):
   viewport.
 - **`note`** — the title appears once as a text row, the props block is *not*
   drawn (`id:` absent from the rendered text), and the body's computed
-  `font-size` is at reading size for the shot's width.
-- **`video`** — `document.querySelectorAll("video").length === 1` (the shell's
-  one element, not a second), its `currentSrc`'s response is `video/*`, and its
-  box is the viewport's within a pixel.
+  `font-size` is at reading size for the shot's width. **Since C** the note is a
+  layer of its own over the bed's cover (the music keeps playing under it,
+  `present-note` below), so the props and the words are read off the
+  presentation's layer and not off the room's text.
+- **`video`** — **two elements, one per channel** (C): the presentation's own in a
+  `.picture` box, whose `currentSrc`'s response is `video/*` and whose box is the
+  viewport's within a pixel, and the shell's one bed element, **paused** under it
+  — never a second video for the same record, and never the bed's element
+  repainted as one.
 - **`fade`** — **the pair, and the only reason this checkpoint exists**: with
   motion allowed (`Emulation.setEmulatedMedia` `no-preference` — `cdp.mjs`'s
   `open_page` turns reduced motion **on** for every flow, so a flow wanting a fade
@@ -382,6 +405,101 @@ assertions throw (the lane's habit since `tavla-chat`'s `drop-middle`):
   PNG `named-hand-<w>x<h>.png`.
 - **`refused`** and **`superseded`** are not pixels: the hand's own page is read
   for its sentence, and the screen's DOM still shows the second hand's record.
+
+**Slice C's checkpoints** (§7.3, §7.7 C) — the two channels, each number read
+*off the screen* (`STAGE`: the layers, the room's one transport, the two media
+elements) and *off the hand's strip* (the echo's `present`):
+
+- **`present-cast`** — the bed re-cast from the album's own start, so the note
+  below lands over item `1 of 2` rather than wherever B left off.
+- **`present-note`** — a **note over a playing bed**: the top layer is the note
+  and the bed's layer is still under it; the bed's element and the echo's clock
+  both keep moving (~2 s apart, so the music did not stop for the words); the
+  room's transport is a **hairline** — its middle control **42 px** against the
+  cover's **140 px** at `1600x1000`, `37` against `94` at `390x844`, and still
+  the element `elementFromPoint` finds at its centre; the cover is **dimmed** by
+  a scrim at **0.58** that *fades* (`0.46` at ~1.3 s, `0.58` landed) rather than
+  snapping, and the note itself arrives on the **2 s** (`0.78` at ~1.3 s, `1`
+  landed); the echo's `present` is the note's record. PNG `note-over-bed`.
+- **`note-skip`** — **a bed action never dismisses a note** (§7.3's owner rule):
+  the hand's Skip moves the bed to `2 of 2` (the screen's element is the second
+  record, the echo's index 2) and the note is still on top with the echo still
+  naming it. PNG `note-skip`.
+- **`dismiss`** — the hand's Dismiss takes it down on the same 2 s: the note's
+  layer is sampled every 200 ms and goes `1 → 0.97 → 0.90 → 0.79 → 0.64 → 0.44 →
+  0.29` while the scrim goes `0.58 → 0.56 → 0.52 → 0.36 → 0.17` (the cover comes
+  into the light, not to a cut), then the top layer is the cover with the
+  **full** transport, the bed's place is untouched (`2 of 2`, and its element
+  never paused), and the echo's `present` is empty. PNG `cover-returned`.
+- **`present-image`** — a picture **full-bleed**: the `<img>` is the viewport's
+  own box (`1600x1000` in `1600x1000`), its response is `image/webp`, the bed is
+  still playing under it with the hairline, and the echo names it; then **the
+  8 s hold** (§7.3): it is gone by itself after **8.0 s** and the cover returns.
+  PNGs `image`, `image-returned`.
+- **`present-video`** — **a video is exclusive**: one live layer (no cover behind
+  it, and the bed's layer is not in the stage at all), the bed's element
+  **paused** while the clip plays, and **resumed at its own position** (`13.3 s`)
+  when the clip ends and the cover fades back in. PNGs `video-exclusive`,
+  `video-returned` (and B's `video` checkpoint keeps its two-element count: the
+  presentation's one element and the bed's).
+- **`reel`** — **rilti's queue castable as a reel with items of other kinds**
+  (§7.3): a session of `[picture, picture, track]` is put on the hand's queue
+  (rilti's shelf is kurji's *audio* rows, so a reel of pictures has no tab yet)
+  and cast with the panel's own **Play this**, so the cue is still the hand's.
+  The screen draws item 1 as an **image** (`image/webp`, full-bleed), the **8 s
+  hold** moves the reel on **by itself** to item 2 (a different picture — the
+  src changes, no hand pressed anything), and the hand's Skip then draws item 3
+  as **sound** on the bed (`3 of 3`). PNGs `reel-item`, `reel-next`, `reel-track`.
+
+**What C's checkpoints had to be told** (harness facts, each found by a
+checkpoint failing first, and each now a comment where it lives):
+
+- **The screen must be the page in front before a press whose fade the walk
+  means to read.** Chromium does not animate a hidden tab's layers: a class that
+  changes on a background page lands at its end value at once. The note's
+  *arrival* already sampled after `foreground`, which is why it always showed a
+  fade; the **dismissal** did not, and read `[1, 0, 0, …]` — three runs went into
+  looking for the wrong bug. Now the walk brings the screen forward *and then*
+  presses the hand's Dismiss (`dismiss`).
+- **A leaving layer must not be moved in the DOM.** `vidni.js::next_layers`
+  first returned the leaving layer *before* the arriving ones, so dismissing a
+  note re-ordered the stage and chromium treated the moved node as re-inserted —
+  `opacity` jumped to `0` with the class on it. The layers are ranked by channel
+  (the bed, then the presentation) and the leaving one sits **under** the
+  arriving one in its own channel: no node moves, and the fade runs
+  (`vidni.test.js`'s `a note is a second layer over the bed` holds the order).
+- **A strip is a row, and a row is a beat behind the screen's own element**
+  (§7.1): the row a `load` writes is written before the new bed has a clock, so
+  the `session` checkpoint now waits for the echo's `playing` row before it
+  compares the hand's bar with the strip — the comparison is bar-against-strip,
+  and a bar one row behind its own strip is the row's age, not the bar's
+  mistake.
+- **The corpus's pictures and its clip are `mandelbrot` frames, not colour
+  fields.** A two-colour gradient photographs as another blurred cover, so the
+  shot could not show that the room *is* a picture (or a video); two scales of
+  one fractal are two visibly different stills (and one 8 s hold away from each
+  other), and a moving fractal is a clip the shot can tell from the cover.
+
+**Slice C's two red proofs**, run and restored, like B's:
+
+- (a) Make a **bed action dismiss the note** (`screens.js::skip` passes
+  `clears: true` to `play_item`): the walk fails by name —
+  `a_bed_skip_does_not_dismiss_the_note` — with the top layer back on the cover.
+- (b) Make a **video not pause the bed** (drop the `sound_pause()` in
+  `set_presentation`'s video branch): the walk fails by name —
+  `the_bed_is_paused_under_the_video` — with both elements playing at once.
+
+**C's witnesses in the box:** `db/cue.rs`'s cells hold
+that the ten closed words still refuse the four that are not built
+(`the_closed_words_still_refuse`), that a `present` carries its target and a
+`dismiss` none (`the_presentation_verbs_carry_their_target`), that a presentation
+rides the echo and leaves the bed's session and index alone
+(`a_presentation_rides_the_echo_and_leaves_the_bed_alone`,
+`a_dismiss_leaves_the_beds_session_and_index_alone`), that a bed `load` clears the
+presentation it does not carry, and that a reel carries each item's `kind`
+(`a_reel_carries_each_items_kind`); `socket.rs`'s
+`a_load_carries_a_session_and_the_future_verbs_stay_refused` witnesses the same
+on a real chunk, with `pin`/`release`/`takeover` still refused.
 
 **What the lane had to be told** (each a harness fact, not a design change, and
 each found by this checkpoint failing first): a **cast is the gesture**, so the
@@ -434,7 +552,11 @@ offer it by name once it is one, and must not offer the hand asking; then the
 sound, the fade, the note and the video are cast to it through the same buttons,
 and a cue addressed to a stale screen since made a hand is refused by that
 device. Its checkpoints are `settings`, `kept`, `boot`, `picker`, `sound`,
-`fade`, `note`, `video` and `refused`, with the same assertions as above.
+`fade`, `note`, `video` and `refused`, with the same assertions as above —
+except that since C the `note` and `video` ones are read off the **two
+channels**: the note is a layer over the bed's cover (not the cover's own
+text), and the video is the presentation's own element with the bed paused
+(`2 elements (1 presented)`, its box the viewport's).
 
 One source guard rides beside it, because a broken pose should fail without a
 browser: `web/apps/talebox/shell.test.js` already regex-reads `shell.scss` for
@@ -574,11 +696,17 @@ to a certain note (example a tablet on a fridge)"*.
    index follow, "also play here", and the drift correction A left here. *Proof:*
    a hand's skip moves the screen's item; the hand's bar and the screen agree to
    1.5 s (`session`, `skip`, `paused`, `drift`, `named`, `here`, §6).
-3. **C — the two-channel stage.** Notes and images over a playing bed, video
-   exclusive, the 8 s hold, the hairline transport, the 2 s fade between items;
-   rilti's queue castable as a reel. *Proof:* the lane's `note` and `video`
-   checkpoints grown to assert the bed still plays under a note and pauses under
-   a video.
+3. **C — the two-channel stage. Built.** Notes and images over a playing bed,
+   video exclusive, the 8 s hold, the hairline transport, the 2 s fade between
+   items; rilti's queue castable as a reel. The rules are `apps/talebox/stage.js`
+   (pure, one cell each), the store `@stores/screens` (`showing$` is the two
+   channels and `present$` the video's own clock), the pixels `Vidni.svelte`, and
+   the verbs `present`/`dismiss` with the stage row's `present` field (§2).
+   *Proof:* `present-note` (the bed's clock moves under the words, the hairline
+   42 px against the cover's 140), `note-skip` (a bed skip leaves the note),
+   `dismiss` (the fade down and the bed's place untouched), `present-image`
+   (full-bleed, held 8.0 s), `present-video` (the bed paused, then resumed where
+   it was), `reel` (a session of pictures and a track, item by item) — §6.
 4. **D — names, pins, takeover.** The name prompt on first cast, the whisper on
    the gear, `pin`, `release`, authority and its expiry, the loser's sentence.
    *Proof:* a second hand takes over; a pinned screen returns to its note.
@@ -683,8 +811,11 @@ lands the same exchange can happen entirely on the LAN, though it never needs to
 - **Whether a screen's socket survives a television's doze** as a phone's does:
   the cue rides the socket (§2), so a frozen screen misses a cast, and a wake
   that names one device is deliberately not this mode.
-- **§7 C–E are unbuilt.** Slices A — the two rows and the echo — and B — the
-  session follows the hand — are built (§2, §6, §7.1, §7.2, §7.7): a screen
-  echoes `stage/{device}`, a hand reads it, and a hand's cast session is followed
-  by the screen with one drift-correcting `seek`. The two-channel stage, pins,
-  expiry and the pairing code are the agreed design and exist only on this page.
+- **§7 D–E are unbuilt.** Slices A — the two rows and the echo —, B — the
+  session follows the hand — and C — the two-channel stage, the 8 s hold and the
+  reel — are built (§2, §6, §7.1, §7.2, §7.3, §7.7): a screen echoes
+  `stage/{device}`, a hand reads it, a hand's cast session is followed by the
+  screen with one drift-correcting `seek`, and a note, an image or a video drawn
+  over the bed is a field of that same echo. Pins, authority's expiry, the
+  2-minute rule, `error` and the pairing code are the agreed design and exist only
+  on this page.

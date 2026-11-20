@@ -34,8 +34,16 @@ export const DRIFT_S = 1.5
  *  buffering screen echoes the same second twice; it must not cause a storm. */
 export const DRIFT_MIN_MS = 5_000
 
-/** The three kinds a session may be (§7.2). */
+/** **The kinds a session may be** (§7.2) — and **a reel is the one whose items
+ *  are not only tracks**: an album is music, a playlist is music, a reel is
+ *  pictures, notes and clips too (§7.3). The item's own `kind` (below) is what
+ *  the screen draws it as. */
 export const KINDS = ["album", "playlist", "reel"]
+
+/** The kinds a session item may name, when the hand knows one. A hint like the
+ *  cue's (`docs/vidni.md` §4): the screen gates it against the record's probe, so
+ *  a track that lies draws nothing rather than the wrong drawer. */
+export const ITEM_KINDS = ["audio", "note", "raster", "raw", "vector", "video"]
 
 const item_id = (track) => String(track?.id ?? "")
 
@@ -55,7 +63,12 @@ export function session_of(queue) {
 		.slice(0, ITEMS_MAX)
 		.filter((t) => item_id(t))
 		.map((t) => {
-			const item = { id: item_id(t), title: String(t.title ?? ""), artist: String(queue.artist ?? "") }
+			const item = { id: item_id(t), title: String(t.title ?? ""), artist: String(t.artist ?? queue.artist ?? "") }
+			// **the item's own kind rides the wire** (§7.3, C): a reel's picture
+			// is drawn as a picture and its track as a sound, and the screen
+			// needs the word before it fetches a catalogue row
+			const kind = String(t.kind ?? "")
+			if (ITEM_KINDS.includes(kind)) item.kind = kind
 			const duration = Number(t.duration)
 			if (Number.isFinite(duration) && duration > 0) item.duration = duration
 			return item
@@ -92,6 +105,8 @@ export function queue_of(session) {
 	const index = place_in(session?.index, items.length)
 	const tracks = items.map((item) => {
 		const track = { id: String(item?.id ?? ""), title: String(item?.title ?? "") }
+		const kind = String(item?.kind ?? "")
+		if (ITEM_KINDS.includes(kind)) track.kind = kind
 		const duration = Number(item?.duration)
 		if (Number.isFinite(duration) && duration > 0) track.duration = duration
 		return track

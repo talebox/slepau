@@ -65,12 +65,19 @@
 	// as the machine's gear goes with the pause.
 	$: if (!hand || !held) close();
 
-	/** The line under the picker: the screen's own answer first, then who has it. */
+	/** The line under the picker: the screen's own answer first, then who has it.
+	 *  **A refusal is the screen's or this device's**, and they are two sentences
+	 *  (§2): the device named is the one that answers. A `refused` row that names a
+	 *  presentation is a **screen** saying it will not show that one over the
+	 *  music (§7.3); anything else is a device that is a hand, which refuses every
+	 *  cue it is sent. */
 	$: status = $claimed$
 		? $claimed$.taken
 			? "Another hand took the screen."
 			: $claimed$.row?.verb === "refused"
-				? "This device is a hand — nothing was sent."
+				? $claimed$.row.present
+					? "The screen won't show that one over the music — cast it with Play."
+					: "This device is a hand — nothing was sent."
 				: device
 					? `Playing on ${device}`
 					: ""
@@ -138,6 +145,18 @@
 		naming = false;
 		refresh_screens();
 		open = true;
+	}
+
+	/** **C's two acts** (§7.3): show the held record *over* the screen's music — a
+	 *  note, a picture or a video — or take down what is up. The channel is the
+	 *  record's own kind's (the screen gates it against the probe), so the only
+	 *  thing this panel decides is *which record*. */
+	function present_here() {
+		return send("present", { present: $sound.id || "", kind: $sound.kind || "" });
+	}
+
+	function dismiss() {
+		return send("dismiss", { present: $claimed$?.stage?.present?.record || "" });
 	}
 
 	function toggle() {
@@ -212,6 +231,7 @@
 							data-cast-corrections={$claimed$?.corrections ?? 0}
 							data-cast-index={$claimed$?.stage ? $claimed$.stage.index + 1 : ""}
 							data-cast-session={$claimed$?.stage?.session ?? ""}
+							data-cast-over={$claimed$?.stage?.present?.record ?? ""}
 						>
 							<span class="who" data-cast-name>{strip.name}</span>
 							{#if strip.place}<span class="place" data-cast-place>{strip.place}</span>{/if}
@@ -235,13 +255,17 @@
 					{#if said}<p class="said">{said}</p>{/if}
 					<div class="acts">
 						<button on:click={send_current} disabled={busy}>Play this</button>
+						<button data-cast-present on:click={present_here} disabled={busy}>Present</button>
+						<button data-cast-dismiss on:click={dismiss} disabled={busy}>Dismiss</button>
+					</div>
+					<div class="acts">
 						<button data-cast-toggle on:click={toggle_remote} disabled={busy}>
 							{strip?.playing ? "Pause" : "Play"}
 						</button>
-					</div>
-					<div class="acts">
 						<button data-cast-skip on:click={() => send("skip")} disabled={busy}>Skip</button>
 						<button on:click={stop} disabled={busy}>Stop</button>
+					</div>
+					<div class="acts">
 						<button class="another" on:click={another}>Another screen…</button>
 					</div>
 					{#if strip?.of}

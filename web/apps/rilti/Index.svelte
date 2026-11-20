@@ -515,6 +515,7 @@
 											class="open"
 											on:click={() => into_artist(entry)}
 											title={`Open ${entry.name}`}
+											aria-label={`${entry.name} — ${albums_said(entry.albums.length)}`}
 										>
 											<span class="cover">
 												{#if entry.cover}
@@ -556,6 +557,7 @@
 											class="open"
 											on:click={() => into_album(album)}
 											title={`Open “${album.title}”`}
+											aria-label={`${album.title} — ${count_said(album.tracks.length)}`}
 										>
 											<span class="cover">
 												{#if album.cover}

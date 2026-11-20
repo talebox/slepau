@@ -8,7 +8,9 @@
 > reasons with one tap into the queue (slice 3), and the playlists:
 > `POST /rilti/playlist`, `GET /rilti/playlists`, the LWW fold with no
 > conflict copies, and the Playlists tab (slice 4); slices 5–6 are still
-> planned. Every ruling here is the owner's (2026-11-16); every path and number
+> planned. **2026-11-22:** the middle tab became the Artists drill — artists › albums › tracks,
+> an album's ▶ that plays it and a row tap that starts it at that track (§5) — and a `Track`
+> carries kurji's own duration. Every ruling here is the owner's (2026-11-16); every path and number
 > was read in the tree that day, and §Unverified names the two that could not be. Parents: `docs/kurji.md`, `docs/family.md`,
 > `docs/replication.md`, `docs/offline.md`, `docs/smuni.md` (v2, parked).
 
@@ -33,8 +35,8 @@ Nothing crosses over: no box is told what a phone holds, nor one phone what anot
 ## What rilti is not
 
 - **Not a second library, and not a catalogue of albums.** Browsing groups by what kurji
-  already knows — an album is its `probe` tags, derived on read (§2). The only list rilti
-  keeps is a playlist.
+  already knows — an artist is the `artist` tag its albums agree on, an album is its `probe`
+  tags, both derived on read (§2). The only list rilti keeps is a playlist.
 - **Not a player element.** The element is the shell's (`web/common/stores/sound.js`: one
   detached `<video>`, `navigator.mediaSession`, the phone's card). Rilti owns the *queue*,
   handing the store one item at a time through `play(item)` (`sound.js:465`).

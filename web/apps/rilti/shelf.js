@@ -1,5 +1,5 @@
 /**
- * **The shelf, read and asked** — the Albums tab's two calls, kept out of the
+ * **The shelf, read and asked** — the Artists tab's two calls, kept out of the
  * component.
  *
  * The grouping is not here (`docs/rilti.md`, slice 1): the app reads the audio
@@ -77,9 +77,10 @@ export async function rows_of() {
 export const shelf_of = (rows) =>
 	fetchJson("/rilti/shelf", { body: rows, quiet: true }).then((v) => v.json());
 
-/** Both halves in one call, which is what the Albums tab asks for — plus the
+/** Both halves in one call, which is what the Artists tab asks for — plus the
  *  rows themselves, which the Playlists tab resolves a playlist's stored ids
- *  against (`playlists.js`'s `resolved`). */
+ *  against (`playlists.js`'s `resolved`). The drill folds nothing here: the box
+ *  already grouped, and `browse.js` only orders what it is handed. */
 export async function load_shelf() {
 	const { rows, complete, said } = await rows_of();
 	return { albums: await shelf_of(rows), rows, complete, said };

@@ -185,6 +185,18 @@
 	.act {
 		width: 3rem;
 		height: 3rem;
+		/* **The button's own padding and margin, off.** water.css dresses every
+		   `<button>` with 10px of padding, 30px each side, and a 6px right/bottom
+		   margin. At 3rem a side (51px in a hand, 57px on a desk) the 30px inline
+		   padding left the icon a content box of no width at all — so the cast act
+		   drew as a blank pale disc — and the same padding floored the button's
+		   min-content width at 62px while its height stayed 3rem, which is why it
+		   was an ellipse on a phone (62×51 measured) and only looked round on a
+		   desk (62×57). The identity card's doors (`Identity.svelte`'s `.act`)
+		   reset both for exactly this reason; this is the same button in its
+		   floating pose. */
+		padding: 0;
+		margin: 0;
 		display: grid;
 		place-items: center;
 		border-radius: 999px;

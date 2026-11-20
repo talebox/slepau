@@ -62,7 +62,13 @@
  *   playing   a tap on the album starts it: the shell's one element
  *             (`[data-sound]`, `web/common/stores/sound`) is unpaused with a
  *             moving `currentTime`, the store's `playing` is true in the app's
- *             own bar (`data-playing`), and the queue is on track 1 of 9
+ *             own bar (`data-playing`), and the queue is on track 1 of 9 — and,
+ *             because this bar is the room's only player, its own layout is held:
+ *             the album · artist line ends before `1 / 9` (and a long line cuts
+ *             with its own ellipsis, a red proof), and a hand's cast act — the
+ *             shell's fixed disc in the corner — draws its mark and stands off
+ *             the bar's words and transports. `HIT` records who paints at the
+ *             two points a phone/desk shot raised a pale disc over.
  *   skip      ⏭ lands track 2 **and** the first track's play fact says
  *             `ended: "skip"`, read back from `GET /rilti/history` with this
  *             walk's own session (the same author the app wrote it as)
@@ -949,6 +955,212 @@ const CARD_CLIP = `[...document.querySelectorAll(".rilti .shelf li")].map((li) =
 })`
 
 /**
+ * **What is painted at one point of the bar's own corner** — the question a
+ * picture raised and only the DOM can answer.
+ *
+ * `elementsFromPoint` names the topmost boxes in the hand's own order, but a
+ * decorative box with `pointer-events: none` is not in that list at all, so the
+ * sweep below also lists every element whose own box covers the point: the two
+ * together mean a shape cannot hide behind its own CSS. Each row is the tag,
+ * id, class and box, the paint computed on it (background, radius, shadow,
+ * opacity, position, z, pointer-events) and its `data-*`; the chain is there so
+ * a culprit is named by the component that draws it, not by its colour.
+ */
+const HIT = (x, y) => `(() => {
+	const box = (r) => ({ x: +r.x.toFixed(1), y: +r.y.toFixed(1), w: +r.width.toFixed(1), h: +r.height.toFixed(1) })
+	const said = (el) => {
+		const cs = getComputedStyle(el)
+		const data = {}
+		for (const a of el.attributes) if (a.name.startsWith("data-")) data[a.name] = a.value
+		return {
+			tag: el.tagName.toLowerCase(),
+			id: el.id || null,
+			class: el.getAttribute("class") || null,
+			box: box(el.getBoundingClientRect()),
+			background: cs.background,
+			background_color: cs.backgroundColor,
+			radius: cs.borderRadius,
+			shadow: cs.boxShadow === "none" ? null : cs.boxShadow,
+			opacity: cs.opacity,
+			position: cs.position,
+			z: cs.zIndex,
+			pointer: cs.pointerEvents,
+			data,
+		}
+	}
+	const chain = (el) => {
+		const up = []
+		for (let e = el; e; e = e.parentElement) {
+			up.push(e.tagName.toLowerCase() + (e.id ? "#" + e.id : "") +
+				(e.getAttribute("class") ? "." + e.getAttribute("class").trim().split(/\\s+/).join(".") : ""))
+			if (e.id === "island" || e === document.body) break
+		}
+		return up
+	}
+	const hits = document.elementsFromPoint(${x}, ${y})
+	const covers = []
+	for (const el of document.querySelectorAll("body *")) {
+		const r = el.getBoundingClientRect()
+		if (!(r.width > 0 && r.height > 0) || r.x > ${x} || r.x + r.width < ${x} || r.y > ${y} || r.y + r.height < ${y}) continue
+		const cs = getComputedStyle(el)
+		if (cs.visibility === "hidden" || cs.display === "none" || cs.opacity === "0") continue
+		covers.push(said(el))
+	}
+	return { at: [${x}, ${y}], hits: hits.map(said), chains: hits.map(chain), covers }
+})()`
+
+/**
+ * **The bar's words against the queue's place** — the phone bar's own crowding,
+ * measured instead of eyeballed.
+ *
+ * `.what` is the elastic column (the title, the album · artist line) and `.at`
+ * is `1 / 5`, a fixed word to its right. A narrow player has one honest way to
+ * keep both: the column gives way, its own ellipsis says so, and the number is
+ * never painted over. A line that runs *under* the number is clip, not
+ * truncation — so this reads each line's `clientWidth` against its
+ * `scrollWidth` (an ellipsized line is wider than its box), the computed
+ * `text-overflow` that makes the cut a word, and the boxes' own edges for the
+ * gap.
+ */
+const BAR_FIT = `(() => {
+	const now = document.querySelector(".now")
+	if (!now) return null
+	const box = (el) => { const r = el.getBoundingClientRect(); return { x: +r.x.toFixed(1), y: +r.y.toFixed(1), w: +r.width.toFixed(1), h: +r.height.toFixed(1), right: +(r.x + r.width).toFixed(1) } }
+	const line = (el) => el && {
+		text: (el.textContent || "").trim(),
+		box: box(el),
+		clientW: el.clientWidth,
+		scrollW: el.scrollWidth,
+		ellipsized: el.scrollWidth > el.clientWidth + 1,
+		overflow: getComputedStyle(el).overflowX,
+		textOverflow: getComputedStyle(el).textOverflow,
+	}
+	const what = now.querySelector(".what")
+	const at = now.querySelector(".at")
+	const atBox = at ? box(at) : null
+	const sub = line(what?.querySelector("span"))
+	// **The shell's other furniture in this picture**: a hand with a sound held
+	// draws the cast act fixed in the corner ('apps/talebox/Cast.svelte'), and
+	// the first phone shot had it as a blank pale disc standing on the bar. Its
+	// box and its glyph's box are read here so the walk can say both things:
+	// that the act draws its mark, and that it stands clear of the bar's words
+	// and transports.
+	const cast = document.querySelector(".cast .act")
+	const cast_svg = cast?.querySelector("svg")
+	return {
+		what: what ? box(what) : null,
+		strong: line(what?.querySelector("strong")),
+		sub,
+		at: { text: (at?.textContent || "").trim(), box: atBox },
+		acts: [...now.querySelectorAll(".acts button")].map(box),
+		cast: cast ? { box: box(cast), svg: cast_svg ? box(cast_svg) : null } : null,
+		gap: atBox && sub ? +(atBox.x - sub.box.right).toFixed(1) : null,
+	}
+})()`
+
+/**
+ * **The bar's one layout claim, as one test both walks run**: each of the
+ * column's two lines ends at or before the number's own left edge (so there is
+ * a gap and it is the number's, not the text's), and a line that is cut says so
+ * with its own ellipsis rather than painting on under the number.
+ */
+function bar_fit_holds(fit) {
+	if (!fit?.sub?.box || !fit?.strong?.box || !fit?.at?.box) return false
+	if (!(fit.gap > 0)) return false
+	if (!(fit.sub.box.right <= fit.at.box.x && fit.strong.box.right <= fit.at.box.x)) return false
+	for (const l of [fit.strong, fit.sub])
+		if (l.ellipsized && !(l.textOverflow === "ellipsis" && l.overflow !== "visible")) return false
+	return true
+}
+
+/**
+ * **The hand's act, drawn and out of the bar's way** — the other half of the
+ * phone bar's crowding. A hand with a sound held draws the cast disc
+ * (`apps/talebox/Cast.svelte`, fixed 1.2rem from the bottom-right corner, 3rem
+ * across) over the strip's own right end; with water.css's button padding
+ * never reset it was a 62×51 empty pale disc that covered the album · artist
+ * line (the merged library run's blob). So: it draws its glyph (an `<svg>` with
+ * a box — the same padding had left it 0px wide), it is a disc and not an
+ * ellipse, and none of the bar's own boxes — title, album line, the number, a
+ * transport — shares a pixel with it. A pose with no act (a screen) has
+ * nothing to hold, and the assertion is honestly vacuous there.
+ */
+function cast_holds(fit) {
+	if (!fit?.cast) return true
+	const c = fit.cast.box
+	if (!fit.cast.svg || fit.cast.svg.w < 1 || fit.cast.svg.h < 1) return false
+	if (Math.abs(c.w - c.h) > 2) return false
+	const boxes = [fit.strong.box, fit.sub.box, fit.at.box, ...(fit.acts ?? [])]
+	return boxes.every(
+		(b) => b.right <= c.x || c.right <= b.x || b.y + b.h <= c.y || c.y + c.h <= b.y
+	)
+}
+
+/**
+ * **The bar's own layout, asked once for both walks** — the `playing`
+ * checkpoint's assertions, the red proof that keeps them honest, and the
+ * numbers they keep as evidence. `size` is the checkpoint's (the incident's two
+ * points are the phone's and the desk's); `add` is the walk's own collector.
+ *
+ * The red proof is the seed's problem: its album line is short enough to fit,
+ * so the ellipsis path would be vacuous there. A line longer than either column
+ * is written into the bar, measured, and put back — the column must cut it with
+ * its own ellipsis and still keep the number out. The assertion's teeth are
+ * then checked on a copy of that measurement with the number moved onto the
+ * line (the notch red proof's move: a box where it must fail).
+ */
+async function bar_holds(page, size, add) {
+	const fit = await page.eval(BAR_FIT)
+	add(
+		"playing: the bar's words give way before the queue's place",
+		bar_fit_holds(fit),
+		`the album line is ${JSON.stringify(fit?.sub)} and the number ${JSON.stringify(fit?.at)}`
+	)
+	add(
+		"playing: the hand's cast act draws its mark and stands clear of the bar",
+		cast_holds(fit),
+		`the cast act is ${JSON.stringify(fit?.cast)}, the bar's boxes are ` +
+			`${JSON.stringify([fit?.strong?.box, fit?.sub?.box, fit?.at?.box, ...(fit?.acts ?? [])])}`
+	)
+	// **Where the incident's blob was** — two points, the phone's and the desk's,
+	// asked of the DOM rather than of the picture: who paints there, and with
+	// what. Evidence, not asserted: the hand's act may legitimately stand over the
+	// bar's own ground; what it must not cover is `cast_holds`' claim.
+	const [hit_x, hit_y] = size.width <= 600 ? [340, 790] : [1540, 960]
+	const hit = await page.eval(HIT(hit_x, hit_y))
+	console.log(
+		`[pixels]   probe (${size.name}) at (${hit_x}, ${hit_y}): ` +
+			`${JSON.stringify(hit.hits.map((h) => `${h.tag}${h.id ? "#" + h.id : ""}.${h.class ?? ""} ${h.box.w}x${h.box.h}`))}`
+	)
+	const LONG = Array(4).fill("A Star Is Born Soundtrack · Lady Gaga").join(" · ")
+	const words = await page.eval(
+		`(() => { const s = document.querySelector(".now .what span"); const was = s.textContent; s.textContent = ${JSON.stringify(LONG)}; return was })()`
+	)
+	const long_fit = await page.eval(BAR_FIT)
+	await page.eval(
+		`(() => { document.querySelector(".now .what span").textContent = ${JSON.stringify(words)} })()`
+	)
+	const red = { ...long_fit, at: { ...long_fit.at, box: { ...long_fit.at.box, x: long_fit.sub.box.x + 40 } } }
+	console.log(
+		`[pixels]   red proof (${size.name}): “${LONG}” on the bar — the column cuts it ` +
+			`(${long_fit?.sub?.clientW}px of ${long_fit?.sub?.scrollW}px, ${JSON.stringify(long_fit?.sub?.textOverflow)}), ` +
+			`the number stays at ${JSON.stringify(long_fit?.at?.box)}; with the number moved onto the line ` +
+			`(${red.at.box.x}) the same test ${bar_fit_holds(red) ? "PASSES (vacuous!)" : "fails, as it must"}`
+	)
+	add(
+		"playing: the bar cuts a library-length line with its own ellipsis, clear of the number",
+		!!long_fit?.sub?.ellipsized && bar_fit_holds(long_fit),
+		`the library-length line is ${JSON.stringify(long_fit?.sub)} and the number ${JSON.stringify(long_fit?.at)}`
+	)
+	add(
+		"playing: the red proof, the number moved onto the line, fails the gap test",
+		!bar_fit_holds(red),
+		`the line ends at ${long_fit?.sub?.box?.right}, the moved number starts at ${red.at.box.x}`
+	)
+	return { fit, hit, red_proof: { long_fit, red } }
+}
+
+/**
  * Drive `rilti-library` for one size: **the owner's real files, and no seed**.
  *
  * The ground is `ctx.corpus` (`rilti_library`): the box's own audio rows and
@@ -1385,6 +1597,7 @@ async function drive_library(flow, page, size, shoot, ctx = {}) {
 		}
 		const m = await shoot("playing", size)
 		no_overflow("playing", m)
+		const { fit, hit, red_proof } = await bar_holds(page, size, add)
 		keep("playing", {
 			bar: {
 				title: moving.title,
@@ -1397,10 +1610,13 @@ async function drive_library(flow, page, size, shoot, ctx = {}) {
 				cover: bar_landed,
 				box: now_facts?.bar,
 				progress: now_facts?.progress,
+				fit,
 			},
 			div: { where: album.title, artist: album.artist, key: album.key, cover: album.cover },
 			element: moving.element,
 			started: started.element,
+			hit,
+			red_proof,
 			overflowX: m.doc.overflowX,
 		})
 	} catch (e) {
@@ -2125,11 +2341,14 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 		)
 		const m = await shoot("playing", size)
 		no_overflow("playing", m)
+		const { fit, hit, red_proof } = await bar_holds(page, size, add)
 		keep("playing", {
-			bar: { title: moving.title, index: moving.index, tracks: moving.tracks, album: moving.album },
+			bar: { title: moving.title, index: moving.index, tracks: moving.tracks, album: moving.album, fit },
 			playing: moving.playing,
 			element: moving.element,
 			clock: { from: started.element?.time, to: moving.element?.time },
+			hit,
+			red_proof,
 			overflowX: m.doc.overflowX,
 		})
 	} catch (e) {

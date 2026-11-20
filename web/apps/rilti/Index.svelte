@@ -1186,6 +1186,23 @@
 			padding-inline: 1.15em;
 		}
 	}
+	/* **The shell's one floating act has the corner, so the strip gives it up.**
+	   A hand with a sound held draws the cast disc fixed in the viewport's
+	   bottom-right (`apps/talebox/Cast.svelte`: 1.2rem from each edge, 3rem
+	   across) — right where this bar ends, and the first phone shot through the
+	   bar had it standing on the album · artist line. The strip pays it out of
+	   its own right padding: the disc's reach (`1.2rem + 3rem`, plus the bar's
+	   0.5em of air) less whatever a centred `--measure` already leaves at the
+	   right — nothing on a desk whose bar is narrower than the screen, all of it
+	   on a phone whose bar spans it, and the difference exactly in between. The
+	   dark side: the disc still floats over the bar's own ground at the phone,
+	   which is the shell's furniture and not this strip's to move. */
+	.now .strip {
+		padding-right: max(
+			var(--pad, 1.15em),
+			calc(4.2rem + 0.5em - max(0px, (100% - var(--measure, 68em)) / 2))
+		);
+	}
 	.now .cover {
 		grid-area: cover;
 		width: 2.6em;

@@ -1,36 +1,48 @@
-//! The wheel, proved with a real window.
+//! The wheel, in two halves: the page's, and the window's.
 //!
 //! ```sh
-//! cargo test -p talebox-app --test wheel -- --nocapture            # the page's half
-//! WHEEL_PROBE=1 cargo test -p talebox-app --test wheel -- --nocapture   # + a real wheel
+//! cargo test -p talebox-app --test wheel -- --nocapture   # the page's half; the window's skips
 //! ```
 //!
-//! Three legs, and the last one is the bug.
+//! **The page's half** (`the_page_half_*`) drives `wheel.js` itself, in a real
+//! `WebKitWebView`, through the one seam `wheel.rs` uses:
+//! `window.__talebox_wheel__(x, y, dx, dy, nx, ny)`. No GDK event and no
+//! toplevel on the path, so a notch, a smooth delta, fifteen of those units
+//! adding up to the notch, a stream of fractional ones, reduced motion and the
+//! glide's own shape are all provable on any machine with a webview. The view
+//! is laid out in a `GtkWindow` that is realised but **never shown** — no
+//! window opens on anybody's session, and the view still has the 600x400 it
+//! needs to hit-test and scroll — and its frames are the page's own (`CLOCK`),
+//! because a view nobody shows has no compositor's display link to give it
+//! `requestAnimationFrame`.
 //!
-//! 1. **The page's half** — a real `WebKitWebView`, laid out like an island
-//!    (`shell.scss`), called exactly the way `wheel.rs` calls it: a notch and a
-//!    smooth delta must each move the box their own step, and the document is
-//!    never the page's to move.
-//! 2. **The rule, on a display this desk is not** (simulated, and labelled):
-//!    an engine that moves its document 240px for one axis unit — which is the
-//!    shape of the owner's report if a notch there is one unit, fifteen times
-//!    the pixels-per-unit seed — must make an island move 240px for the same
-//!    unit. Nothing on this desk can make this engine answer a smooth wheel it
-//!    never receives, so the engine's half is played by hand here.
+//! **The window's half** (`the_window_carries_the_wheel_*`) is the wiring: a
+//! real toplevel, `wheel.rs::attach`, a real wheel from an X pointer, and the
+//! same six gestures on home and on an island, side by side. It is **skipped on
+//! a plain run**, because it needs what a plain run does not have: a real wheel
+//! (XTest `xdotool` notches) at a window of the probe's own, with the pointer
+//! and the display link a shown window gets. On this engine/display — measured
+//! on both backends — the webview's scrolling thread consumes the wheel before
+//! the toplevel sees it (`the window heard 0 wheel(s)`), so home's column is the
+//! engine's own animation and an island's is the page's own half played by
+//! hand. It runs under the probe's own display, never the session's:
 //!
-//! 3. **A real wheel** — only with `WHEEL_PROBE=1`, because it takes the screen
-//!    and the pointer for half a minute: a fullscreen window and a virtual
-//!    mouse on `/dev/uinput` (the `input` group). A Wayland client cannot be
-//!    sent input from outside any other way. It measures the engine's own step
-//!    on its own scroller (home's document) and then an island's, over the same
-//!    gestures, and holds the two together: the island's step is the engine's
-//!    own, learned on the way through, on whichever backend runs this.
+//! ```sh
+//! mkdir -p /tmp/wheel-probe && printf 'xwayland enable\n' > /tmp/wheel-probe/sway.conf
+//! XDG_RUNTIME_DIR=/tmp/wheel-probe WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 \
+//!     sway --config /tmp/wheel-probe/sway.conf &            # gives an Xwayland, :1
+//! DISPLAY=:1 GDK_BACKEND=x11 WHEEL_NESTED=1 WHEEL_PROBE=1 \
+//!     cargo test --test wheel -- --nocapture                # the window's half runs
+//! ```
 //!
-//! Leg 3 assumes no number: it gives the engine's own **document** the same
-//! wheel first and holds the island to what comes back. The two are different
-//! numbers on different backends — 168px a notch on Wayland and 112px under
-//! `GDK_BACKEND=x11` on one machine (2026-11-21) — which is why the step is
-//! measured and not written down.
+//! `WHEEL_NESTED=1` says "the display you were handed is the probe's own", and
+//! it is required: without it the window's half prints one `skip:` line and
+//! returns **before creating a window**. `WHEEL_PROBE=1` is what takes the
+//! pointer (XTest `xdotool` notches at wherever the pointer is) and measures the
+//! engine's own step on its own scroller, home's document, against an island's
+//! over the same six gestures. It assumes no number: the step is measured and
+//! not written down, because it is 168px a notch on Wayland and 112px under
+//! `GDK_BACKEND=x11` on one machine (2026-11-21).
 //!
 //! The pages are `shell.scss`'s shape reduced to the scroll seam; the real
 //! sheet's numbers are `web/e2e/pixels/scroll.mjs`'s job, not this one's.
@@ -89,6 +101,9 @@ fn tall(page: &str) -> String { page.replace("TALL", &"<p>line</p>".repeat(150))
 /// what comes out is the engine's own curve rather than this harness's poll
 /// rate. `performance.timeOrigin + performance.now()` is the wall clock, in
 /// milliseconds, so a point can be measured from the wheel that caused it.
+///
+/// The window's half runs this on a shown window's real display link; the
+/// page's half reads the same curve out frame by frame (`curve`).
 const SAMPLER: &str = r#"
 window.__start_profile__ = (js) => {
 	const get = new Function('return (' + js + ')')
@@ -164,38 +179,21 @@ fn watch(window: &gtk::Window) -> Rc<RefCell<Vec<Raw>>> {
 }
 
 #[test]
-fn the_wheel_that_reaches_the_window_scrolls_the_island() {
+fn the_page_half_scrolls_the_island_by_the_wheels_own_step() { on_gtk(page_half); }
+
+/// The page's half, as a body rather than a test: see `on_gtk` for why it runs
+/// on the harness's one GTK thread.
+fn page_half() {
 	if gtk::init().is_err() {
 		eprintln!("SKIP: no display — this probe needs one (`gtk::init` failed)");
 		return;
 	}
-	let window = gtk::Window::new(gtk::WindowType::Toplevel);
-	let page = webkit2gtk::WebView::new();
-	window.set_title("talebox-wheel-probe");
-	window.set_default_size(600, 400);
-	window.add(&page);
-	// Out of the way, where a client may place itself (X11): a probe that pops a
-	// window over someone's work is a probe they stop running. Wayland has no
-	// placement, so there the window is wherever the compositor puts it — which
-	// is why the real-wheel leg below is the only one that wants a toplevel at
-	// all, and asks for it in so many words (`WHEEL_PROBE`).
-	//
-	// **`WHEEL_NESTED` says the display is the probe's own** — Xvfb, or the
-	// Xwayland a headless compositor started — where a window at the origin is
-	// invisible to everyone but the probe, and where the compositor only runs a
-	// display link for a window it is actually showing (an off-screen window's
-	// `requestAnimationFrame` is not a clock a glide can be measured on).
-	if std::env::var("WHEEL_NESTED").is_ok() {
-		window.move_(0, 0);
-	} else {
-		window.move_(-4000, -4000);
-	}
-	window.show_all();
-	// The recorder first: `Proceed` there hands the same wheel to `attach`'s
-	// handler, which is the one that answers `Stop`.
-	let seen = watch(&window);
-	talebox_app_lib::wheel::attach(&window, &page);
-
+	// A real webview, laid out and hit-testable, with no window on anybody's
+	// screen. No GDK event is on this half's path at all: every gesture below is
+	// `window.__talebox_wheel__` called exactly as `wheel.rs` calls it, and the
+	// page's frames are its own (`CLOCK`) — a view nobody shows has no display
+	// link to run one.
+	let (_host, page) = hosted();
 	// The skeleton above is the shape; `WHEEL_PAGE=<file>` puts the real sheet
 	// in its place, which is how a rule that stops the engine scrolling an
 	// island was found (2026-11-20).
@@ -209,7 +207,7 @@ fn the_wheel_that_reaches_the_window_scrolls_the_island() {
 	]);
 
 	// ── 1. the page's half: a notch moves a notch, a unit its own step ─────
-	open(&page, &server.url("/island"), true);
+	open_page(&page, &server.url("/island"), true);
 	let notch = hand(&page, 300.0, 200.0, 0.0, 0.0, 0, 1);
 	let unit = hand(&page, 300.0, 200.0, 0.0, 1.0, 0, 0) - notch;
 	println!("island: one notch moved {notch:.1}px, one unit {unit:.2}px");
@@ -239,13 +237,9 @@ fn the_wheel_that_reaches_the_window_scrolls_the_island() {
 	// call is a step here (10-90% in one change), and that is the cell a
 	// regression to `scrollTop += dy` turns red.
 	set(&page, "document.querySelector('.doc').scrollTop", 2000.0);
-	pump(200);
-	sample_start(&page, "document.querySelector('.doc').scrollTop");
-	let wheeled_at = now_ms();
-	hand(&page, 300.0, 200.0, 0.0, 0.0, 0, 1);
-	pump(600);
-	let glide = Profile::new("1 notch", wheeled_at, sample_read(&page));
-	sample_stop(&page);
+	frames(&page, 4);
+	eval_json(&page, "void window.__talebox_wheel__(300, 200, 0, 0, 0, 1)");
+	let glide = Profile::new("1 notch", 0.0, curve(&page, 24));
 	glide.print("page");
 	glide.trace("page");
 	assert!(glide.total() > 0.0, "the notch moved nothing to profile");
@@ -265,8 +259,7 @@ fn the_wheel_that_reaches_the_window_scrolls_the_island() {
 	// console into the app's log, so this is the line that appears in the
 	// terminal beside `wheel.rs`'s raw shape — events, what home gets for them,
 	// and what the island got.
-	pump(500);
-	let logged = eval_json(&page, "String((window.__wheel_logs || []).slice(-1)[0])");
+	let logged = wait_log(&page);
 	println!("wheel.js's own line: {logged}");
 	assert!(
 		logged.contains("gesture:") && logged.contains("home"),
@@ -283,7 +276,7 @@ fn the_wheel_that_reaches_the_window_scrolls_the_island() {
 	// lives in the page, the box is only ever written.
 	let unit = number(&page, "window.__talebox_wheel__.step.unit");
 	set(&page, "document.querySelector('.doc').scrollTop", 0.0);
-	pump(100);
+	frames(&page, 4);
 	let one = number(
 		&page,
 		"(() => { const el = document.querySelector('.doc'); el.scrollTop = 0.35; return el.scrollTop })()",
@@ -299,7 +292,7 @@ fn the_wheel_that_reaches_the_window_scrolls_the_island() {
 	);
 	for (px, events) in [(0.35, 40_u32), (0.55, 60)] {
 		set(&page, "document.querySelector('.doc').scrollTop", 0.0);
-		pump(60);
+		frames(&page, 4);
 		let moved = stream(&page, px, events, unit);
 		let sum = px * f64::from(events);
 		println!(
@@ -317,7 +310,7 @@ fn the_wheel_that_reaches_the_window_scrolls_the_island() {
 	// (`web/common/utils/expand.js`, `stores/cover.js`): under it the box is
 	// put where the gesture said, in one write, with no frames in between.
 	set(&page, "document.querySelector('.doc').scrollTop", 2000.0);
-	pump(100);
+	frames(&page, 4);
 	eval_json(
 		&page,
 		"window.__real_match_media = window.matchMedia; \
@@ -325,18 +318,23 @@ fn the_wheel_that_reaches_the_window_scrolls_the_island() {
 		 delete window.__talebox_wheel__; 'calm'",
 	);
 	install(&page);
-	sample_start(&page, "document.querySelector('.doc').scrollTop");
-	let wheeled_at = now_ms();
-	hand(&page, 300.0, 200.0, 0.0, 0.0, 0, 1);
-	pump(300);
-	let still = Profile::new("1 notch, calm", wheeled_at, sample_read(&page));
-	sample_stop(&page);
+	let before = number(&page, BOX);
+	eval_json(&page, "void window.__talebox_wheel__(300, 200, 0, 0, 0, 1)");
+	// No frame has been stepped: whatever the call itself did is the gesture.
+	let jumped = number(&page, BOX) - before;
+	let mut points = vec![(0.0, before)];
+	points.extend(curve(&page, 8).into_iter().filter(|(_, at)| *at != before));
+	let still = Profile::new("1 notch, calm", 0.0, points);
 	still.print("page");
 	println!(
 		"page: reduced motion moved {:.1}px in {} change(s) over {:.1}ms",
 		still.total(),
 		still.points.len(),
 		still.rest()
+	);
+	assert!(
+		near(jumped, notch),
+		"reduced motion moved {jumped:.1}px on the call where the notch is {notch:.1}px"
 	);
 	assert!(
 		still.rise() <= 10.0 && still.points.len() <= 3,
@@ -351,7 +349,7 @@ fn the_wheel_that_reaches_the_window_scrolls_the_island() {
 	);
 	install(&page);
 
-	open(&page, &server.url("/home"), false);
+	open_page(&page, &server.url("/home"), false);
 	let moved = hand(&page, 300.0, 200.0, 0.0, 0.0, 0, 1);
 	println!("document: the page under the pointer moved {moved} (must be 0)");
 	assert!(
@@ -362,18 +360,31 @@ fn the_wheel_that_reaches_the_window_scrolls_the_island() {
 	// ── 2. the rule, on a display whose notch is one unit (simulated) ─────
 	//
 	// **Simulated, and labelled so.** This engine reports a notched wheel as a
-	// direction on both backends (leg 3's raw lines), so a smooth event's shape
-	// belongs to another desktop — the owner's, if a notch there really is the
-	// single axis unit that leaves an island fifteen times slower than home.
-	// The engine's half is played here by hand, because nothing on this desk can
-	// make this engine answer a smooth wheel it never receives. What it proves
-	// is the rule, not the desktop: the page takes its step from the engine's
-	// own movement, so a notch of one unit is worth a whole notch.
-	open(&page, &server.url("/both"), true);
+	// direction on both backends (the window's half's raw lines), so a smooth
+	// event's shape belongs to another desktop — the owner's, if a notch there
+	// really is the single axis unit that leaves an island fifteen times slower
+	// than home. The engine's half is played here by hand, because nothing on
+	// this desk can make this engine answer a smooth wheel it never receives.
+	// What it proves is the rule, not the desktop: the page takes its step from
+	// the engine's own movement, so a notch of one unit is worth a whole notch.
+	open_page(&page, &server.url("/both"), true);
 	let engine = 240.0; // deliberately not the seed's 167: no constant can pass this
-	hand(&page, 300.0, 350.0, 0.0, 1.0, 0, 0); // one unit, over the document
-	set(&page, "document.scrollingElement.scrollTop", engine);
-	pump(900); // the page reads the document back once it has come to rest
+	// One unit over the document, then the engine's own answer to it — in one
+	// turn of the page's clock, because `wheel.js` reads the document back once
+	// the gesture has come to rest (400ms later): two calls would let the
+	// measurement read a document that had not moved yet.
+	eval_json(
+		&page,
+		&format!(
+			"void window.__talebox_wheel__(300, 350, 0, 1.0, 0, 0); \
+			 document.scrollingElement.scrollTop = {engine}; 'taught'"
+		),
+	);
+	let taught = wait_step(&page, engine);
+	println!(
+		"page: the engine's own step here is {taught:.2}px a unit (it moved {engine:.1} for \
+		 one)"
+	);
 	let moved = hand(&page, 300.0, 100.0, 0.0, 1.0, 0, 0); // the same unit, over the island
 	println!(
 		"page: that unit on the island moved {moved:.1}px (the engine moved {engine:.1})"
@@ -382,10 +393,70 @@ fn the_wheel_that_reaches_the_window_scrolls_the_island() {
 		near(moved, engine),
 		"an island moved {moved:.1}px where the engine moved {engine:.1}px for the same unit"
 	);
+}
+
+/// The window's half: a real toplevel, `wheel.rs::attach`, and a real wheel.
+///
+/// **Skipped unless `WHEEL_NESTED=1`** — and the skip is the first thing that
+/// happens, before any window exists: on the owner's engine/display the
+/// webview's scrolling thread consumes the wheel before the toplevel sees it,
+/// so the window path drives nothing there (`the window heard 0 wheel(s)`), and
+/// a probe that opens a window on somebody's session is a probe they stop
+/// running. Under a nested display (`WLR_BACKENDS=headless` + Xwayland, the
+/// header's recipe) the wheel is an XTest one at the probe's own window, the
+/// six-gesture table is real, and nobody's session is on it.
+#[test]
+fn the_window_carries_the_wheel_to_the_island() { on_gtk(window_half); }
+
+/// The window's half, as a body rather than a test (see `on_gtk`).
+fn window_half() {
+	if std::env::var("WHEEL_NESTED").as_deref() != Ok("1") {
+		eprintln!(
+			"skip: this display's engine consumes the wheel before the toplevel (0 heard) — \
+			 run under a nested display (WHEEL_NESTED=1, see the header); the page's half \
+			 above runs anywhere"
+		);
+		return;
+	}
+	if gtk::init().is_err() {
+		eprintln!("SKIP: no display — this probe needs one (`gtk::init` failed)");
+		return;
+	}
+	let window = gtk::Window::new(gtk::WindowType::Toplevel);
+	let page = webkit2gtk::WebView::new();
+	window.set_title("talebox-wheel-probe");
+	window.set_default_size(600, 400);
+	window.add(&page);
+	// `WHEEL_NESTED` says the display is the probe's own — the Xwayland a
+	// headless compositor started — where a window at the origin is invisible to
+	// everyone but the probe, and where the compositor runs a display link for a
+	// window it is actually showing (an off-screen window's
+	// `requestAnimationFrame` is not a clock a glide can be measured on).
+	window.move_(0, 0);
+	window.show_all();
+	// The recorder first: `Proceed` there hands the same wheel to `attach`'s
+	// handler, which is the one that answers `Stop`.
+	let seen = watch(&window);
+	talebox_app_lib::wheel::attach(&window, &page);
+
+	// The skeleton above is the shape; `WHEEL_PAGE=<file>` puts the real sheet
+	// in its place, which is how a rule that stops the engine scrolling an
+	// island was found (2026-11-20).
+	let island = std::env::var("WHEEL_PAGE")
+		.map(|path| std::fs::read_to_string(path).expect("WHEEL_PAGE is readable"))
+		.unwrap_or_else(|_| tall(ISLAND));
+	let server = Server::start(vec![
+		("/island", island.clone()),
+		("/home", tall(DOCUMENT)),
+		("/both", tall(BOTH)),
+	]);
 
 	// ── 3. a real wheel, on both sides of the same seam ────────────────────
 	if std::env::var("WHEEL_PROBE").is_err() {
-		eprintln!("note: WHEEL_PROBE is unset — the real-wheel leg was not run");
+		eprintln!(
+			"note: WHEEL_PROBE is unset — the window was attached but no real wheel was \
+			 played"
+		);
 		return;
 	}
 	let mut mouse = match mouse::Mouse::new() {
@@ -654,6 +725,125 @@ fn set(page: &webkit2gtk::WebView, js: &str, top: f64) {
 	eval_json(page, &format!("{js} = {top}"));
 }
 
+/// GTK may be initialised from **one thread only** — gtk-rs panics on a second
+/// one — and `cargo test` gives each test a thread of its own. So each half
+/// hands its body to the harness's one GTK thread, one at a time; a panic in a
+/// body comes back here and is resumed, so it is still the test's failure.
+fn on_gtk(body: impl FnOnce() + Send + 'static) {
+	type Job = Box<dyn FnOnce() + Send>;
+	static QUEUE: std::sync::OnceLock<std::sync::mpsc::Sender<Job>> =
+		std::sync::OnceLock::new();
+	let queue = QUEUE.get_or_init(|| {
+		let (queue, jobs) = std::sync::mpsc::channel::<Job>();
+		std::thread::spawn(move || {
+			for job in jobs {
+				job();
+			}
+		});
+		queue
+	});
+	let (answer, answered) = std::sync::mpsc::channel::<std::thread::Result<()>>();
+	queue
+		.send(Box::new(move || {
+			let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body()));
+			let _ = answer.send(said);
+		}))
+		.expect("the GTK thread is gone");
+	match answered.recv().expect("the GTK thread answered") {
+		Ok(()) => {},
+		Err(panic) => std::panic::resume_unwind(panic),
+	}
+}
+
+/// A real `WebKitWebView`, laid out and hit-testable, with **no window on
+/// anybody's screen**: a `GtkWindow` realised (so the view has its size, and
+/// `elementFromPoint` has a page to find an island in) and never shown (so no
+/// surface ever reaches the session — a test must not open a window on `:0`).
+/// A view nobody shows has no display link; its frames come from `CLOCK`.
+fn hosted() -> (gtk::Window, webkit2gtk::WebView) {
+	let host = gtk::Window::new(gtk::WindowType::Toplevel);
+	let page = webkit2gtk::WebView::new();
+	host.set_title("talebox-wheel-page");
+	host.set_default_size(600, 400);
+	host.add(&page);
+	host.realize();
+	host.size_allocate(&gdk::Rectangle::new(0, 0, 600, 400));
+	(host, page)
+}
+
+/// The page's own frame clock, for a view nobody shows.
+///
+/// Measured: an unmapped `WebKitWebView` calls `requestAnimationFrame` zero
+/// times in 1.5s — no compositor, no display link — so a glide measured against
+/// it is a glide measured against nothing. This gives the page a clock the
+/// harness turns: `performance.now` is `window.__now`, `requestAnimationFrame`
+/// queues, and `window.__steps(n, ms)` runs `n` frames of `ms` exactly as a
+/// display link would have. A frame is 16ms — a 60Hz link — so the curve is a
+/// fact of `wheel.js`, not of the window manager, on any machine with a webview.
+const CLOCK: &str = r#"
+(() => {
+	window.__now = performance.now()
+	performance.now = () => window.__now
+	window.__raf = []
+	window.__raf_id = 0
+	window.requestAnimationFrame = (cb) => {
+		const id = ++window.__raf_id
+		window.__raf.push([id, cb])
+		return id
+	}
+	window.cancelAnimationFrame = (id) => {
+		window.__raf = window.__raf.filter((pair) => pair[0] !== id)
+	}
+	/** One frame: advance the clock, then call everything due in it. */
+	window.__step = (ms) => {
+		window.__now += ms
+		const due = window.__raf
+		window.__raf = []
+		for (const [, cb] of due) cb(window.__now)
+		return window.__raf.length
+	}
+	window.__steps = (n, ms) => {
+		for (let i = 0; i < n; i++) window.__step(ms)
+		return window.__raf.length
+	}
+	return 'clock'
+})()
+"#;
+
+/// Give the page the harness's clock (`CLOCK`); it goes in before the wheel is
+/// installed, so every `requestAnimationFrame` the page asks for afterwards is
+/// the harness's — `wheel.js`'s glide and the sampler's alike.
+fn clock(page: &webkit2gtk::WebView) {
+	let said = eval_json(page, CLOCK);
+	assert!(
+		said.contains("clock"),
+		"the page's clock did not install: {said}"
+	);
+}
+
+/// Turn the page's clock: `n` frames of 16ms — `n` display links' worth.
+fn frames(page: &webkit2gtk::WebView, n: u32) {
+	eval_json(page, &format!("void window.__steps({n}, 16)"));
+}
+
+/// The box `BOX`'s curve over `n` frames of the page's clock, from where it
+/// stands now: (millisecond, position) for every frame that *changed* it — the
+/// same list `SAMPLER` records in a page, read out here where the frame's own
+/// time is known, so the curve does not depend on when the page's timer or its
+/// scroll event happened to be dispatched.
+fn curve(page: &webkit2gtk::WebView, n: u32) -> Vec<(f64, f64)> {
+	let mut points = vec![(0.0, number(page, BOX))];
+	for frame in 1..=n {
+		frames(page, 1);
+		let at = f64::from(frame) * 16.0;
+		let now = number(page, BOX);
+		if now != points.last().expect("a start").1 {
+			points.push((at, now));
+		}
+	}
+	points
+}
+
 /// The page as the app hands it over: the wheel's own script, plus counters, so
 /// a failure can say which link broke — no script, no scroll, or no wheel. An
 /// install that did not land says so here rather than as a zero three asserts
@@ -693,9 +883,9 @@ fn install(page: &webkit2gtk::WebView) {
 	);
 }
 
-/// Load a page over the probe's own origin and install the wheel; `fresh`
-/// forgets the step an earlier leg taught, so this leg starts from the seed.
-fn open(page: &webkit2gtk::WebView, url: &str, fresh: bool) {
+/// Load a page over the probe's own origin; `fresh` forgets the step an earlier
+/// leg taught, so this leg starts from the seed.
+fn load(page: &webkit2gtk::WebView, url: &str, fresh: bool) {
 	page.load_uri(url);
 	// Not a fixed sleep: a fresh web process's first layout can take any amount
 	// of time, and a page that is not laid out yet has nothing under the pointer.
@@ -711,6 +901,18 @@ fn open(page: &webkit2gtk::WebView, url: &str, fresh: bool) {
 	if fresh {
 		eval_json(page, "localStorage.clear()");
 	}
+}
+
+/// A page for the window's half: loaded, and installed on a real display link.
+fn open(page: &webkit2gtk::WebView, url: &str, fresh: bool) {
+	load(page, url, fresh);
+	install(page);
+}
+
+/// A page for the page's half: loaded, given the harness's clock, and installed.
+fn open_page(page: &webkit2gtk::WebView, url: &str, fresh: bool) {
+	load(page, url, fresh);
+	clock(page);
 	install(page);
 }
 
@@ -723,9 +925,9 @@ const BOX: &str = "document.querySelector('.doc') ? document.querySelector('.doc
 /// the wheel's shape — and answer with what the box it aimed at is now at: the
 /// island's `.doc`, or the document on a page that has no island.
 ///
-/// **Reads from rest.** The page glides (`wheel.js`), so the position one turn
-/// after the call is a fraction of the distance; four quiet frames are the
-/// gesture's answer, not its first frame.
+/// **Reads from rest.** The page glides (`wheel.js`), so the position one frame
+/// after the call is a fraction of the distance; the frames are stepped until
+/// the box is quiet, which is the gesture's answer.
 fn hand(
 	page: &webkit2gtk::WebView,
 	x: f64,
@@ -739,28 +941,27 @@ fn hand(
 		page,
 		&format!("window.__talebox_wheel__({x}, {y}, {dx}, {dy}, {nx}, {ny})"),
 	);
-	// The page decides on the next turn (the engine's own wheel, if any, lands
+	// The page decides on the next frame (the engine's own wheel, if any, lands
 	// after the call that asked — see `wheel.js`), and a glide arrives over many.
 	landed(page)
 }
 
-/// Wait until the box `BOX` stops moving, and answer with where it landed.
-///
-/// Quiet for four frames *after it started moving*: a glide's first frame can
-/// be a whole display-link late on a window the compositor is not showing, and
-/// four quiet polls straight after the call would call that a rest of 0.
+/// Step the page's clock until the box `BOX` stops moving, and answer with
+/// where it landed: quiet for four frames *after it started moving*, or — for a
+/// gesture that moved nothing at all (a wall) — a quarter of a second of frames.
 fn landed(page: &webkit2gtk::WebView) -> f64 {
 	let first = number(page, BOX);
 	let mut was = first;
 	let mut still = 0;
-	let began = Instant::now();
-	let end = Instant::now() + Duration::from_secs(3);
-	while Instant::now() < end {
-		pump(16);
+	for frame in 1..=240 {
+		frames(page, 1);
 		let now = number(page, BOX);
 		if now == was {
 			still += 1;
-			if still >= 4 && (was != first || began.elapsed() > Duration::from_millis(250)) {
+			if was != first && still >= 4 {
+				break;
+			}
+			if was == first && frame >= 16 {
 				break;
 			}
 		} else {
@@ -771,7 +972,37 @@ fn landed(page: &webkit2gtk::WebView) -> f64 {
 	was
 }
 
-/// A trackpad's stream: `events` calls of `px` each, a few ms apart, and where
+/// The page's last gesture line, once it has said it: `wheel.js` logs on a
+/// timer, and a view nobody shows runs timers late (WebKit throttles them).
+fn wait_log(page: &webkit2gtk::WebView) -> String {
+	let end = Instant::now() + Duration::from_secs(5);
+	loop {
+		let said = eval_json(page, "String((window.__wheel_logs || []).slice(-1)[0])");
+		if !said.is_empty() && said != "undefined" {
+			return said;
+		}
+		if Instant::now() > end {
+			return said;
+		}
+		pump(50);
+	}
+}
+
+/// The step the page has learned, once it has read its document back: the
+/// measurement runs on a timer after the gesture comes to rest, so this waits
+/// for the page to answer rather than a fixed sleep.
+fn wait_step(page: &webkit2gtk::WebView, want: f64) -> f64 {
+	let end = Instant::now() + Duration::from_secs(5);
+	loop {
+		let step = number(page, "window.__talebox_wheel__.step.unit");
+		if (step - want).abs() <= 0.5 || Instant::now() > end {
+			return step;
+		}
+		pump(50);
+	}
+}
+
+/// A trackpad's stream: `events` calls of `px` each, a frame apart, and where
 /// the box landed. The page's own seam, called exactly as `wheel.rs` calls it
 /// (a smooth event carries axis units, so `px` is turned back into them here).
 fn stream(page: &webkit2gtk::WebView, px: f64, events: u32, unit: f64) -> f64 {
@@ -783,12 +1014,14 @@ fn stream(page: &webkit2gtk::WebView, px: f64, events: u32, unit: f64) -> f64 {
 				px / unit
 			),
 		);
-		pump(3);
+		frames(page, 1);
 	}
 	landed(page)
 }
 
-/// The wall clock in milliseconds, the same clock `SAMPLER` timestamps with.
+/// The wall clock in milliseconds — the window's half's clock, which a shown
+/// window's real display link stamps with. The page's half steps the page's own
+/// (`CLOCK`).
 fn now_ms() -> f64 {
 	SystemTime::now()
 		.duration_since(SystemTime::UNIX_EPOCH)

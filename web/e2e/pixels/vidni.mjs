@@ -750,6 +750,73 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		`the cover's response is '${cover_mime || "no response"}'`,
 	)
 	await shoot("sound", size)
+	// ── the mark inside the middle button, in both states ───────────────
+	// A pause mark is two strokes with no area: **filled, it draws nothing** —
+	// the app's pause button was an empty circle on WebKitGTK (2026-11-21),
+	// and the lane never looked inside the button. Pixels are the only honest
+	// test of "is it drawn": white ink on the button's own dark plate, inset
+	// past the ring so a border can never be mistaken for a mark.
+	const ink_of = async () => {
+		if (!sound.go) return null
+		const clip = {
+			x: Math.round(sound.go.x + sound.go.w * 0.15),
+			y: Math.round(sound.go.y + sound.go.h * 0.15),
+			width: Math.max(2, Math.round(sound.go.w * 0.7)),
+			height: Math.max(2, Math.round(sound.go.h * 0.7)),
+		}
+		const px = pixels(await page.screenshot(clip))
+		return { bright: +(px.bright * 100).toFixed(2), mean: +px.mean.toFixed(1) }
+	}
+	const GO = `document.querySelector('.vidni .transport .go')`
+	const GO_SAID = `${GO}?.getAttribute('aria-label')`
+	// The screen may arrive paused (headless chromium refuses a play it was not
+	// given a gesture for), so the two states are *made*, not assumed: a press on
+	// the button is a gesture, and each state gets its own picture.
+	const said = () => page.eval(GO_SAID)
+	// **Press until the state changes**, not once: a real click is the only kind
+	// this browser will start a sound for, and a press that lands while the
+	// element is still getting its source is a press that did nothing (a lane
+	// flake seen twice). The element is given a source first, then pressed.
+	const press_until = async (want, tries = 10) => {
+		if ((await said()) === want) return true
+		await wait_for(
+			page,
+			`!!document.querySelector('[data-sound]')?.currentSrc`,
+			"the screen's sound has a source",
+			20000,
+		).catch(() => {})
+		for (let i = 0; i < tries; i++) {
+			await page.click_expr(GO).catch(() => {})
+			await sleep(400)
+			if ((await said()) === want) return true
+		}
+		return false
+	}
+	const playing_ok = await press_until("Pause")
+	await sleep(400)
+	const playing_mark = await ink_of()
+	const playing_said = await said()
+	await shoot("paused-mark", size)
+	add(
+		"the_pause_mark_is_drawn",
+		playing_ok && !!playing_mark && playing_mark.bright > 0.5 && playing_said === "Pause",
+		`the button says "${playing_said}", ${playing_mark?.bright ?? 0}% of its middle is ink (mean ${playing_mark?.mean ?? 0})`,
+	)
+	// …and the other state, because a mark that only exists when playing is the
+	// same bug from the other side (`M8 5v14M16 5v14` is two strokes, no area).
+	const paused_ok = await press_until("Play")
+	await sleep(300)
+	const paused_mark = await ink_of()
+	const paused_said = await said()
+	await shoot("play-mark", size)
+	add(
+		"the_play_mark_is_drawn",
+		paused_ok && !!paused_mark && paused_mark.bright > 0.5 && paused_said === "Play",
+		`the button says "${paused_said}", ${paused_mark?.bright ?? 0}% of its middle is ink (mean ${paused_mark?.mean ?? 0})`,
+	)
+	// back to playing, so the fade below moves a sound that is on
+	await press_until("Pause", 4)
+	await sleep(300)
 	evidence(`sound-${size.name}`, {
 		cover: sound.cover?.src,
 		cover_bytes: cover_mime,
@@ -760,6 +827,9 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		room_centre: +roomCx.toFixed(1),
 		box_bound: { lo: +hBound.lo.toFixed(1), hi: +hBound.hi.toFixed(1), said: boundSaid },
 		viewport: sound.viewport,
+		// the mark inside the middle button, both states: white ink on the
+		// button's plate, inset past its ring (`paused-mark`/`play-mark` shots)
+		marks: { pause: playing_mark, play: paused_mark },
 	})
 	console.log(
 		`[pixels]   vidni sound ${size.name}: ${sound.mode}, cover ${sound.cover?.natural}px ` +

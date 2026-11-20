@@ -166,7 +166,10 @@
 								on:click={() => toggle()}
 							>
 								{#if $sound.playing}
-									<svg viewBox="0 0 24 24" aria-hidden="true">
+									<!-- Two bars, **stroked**: this path has no area, so a filled
+									     one is an invisible button (seen on WebKitGTK 2026-11-21) —
+									     `.bars` turns the fill off and the stroke on. -->
+									<svg class="bars" viewBox="0 0 24 24" aria-hidden="true">
 										<path d="M8 5v14M16 5v14" />
 									</svg>
 								{:else}
@@ -360,6 +363,14 @@
 	.transport .go svg {
 		fill: currentColor;
 		stroke: none;
+	}
+
+	/* The pause mark is two strokes, not a shape: filled, it draws nothing. */
+	.transport .go svg.bars {
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 3;
+		stroke-linecap: round;
 	}
 
 	/* the cut: the fade is the only motion this cut removes */

@@ -27,10 +27,12 @@
  */
 import { POSTER_Q, poster_at } from "../../common/utils/media.js"
 
-/** The closed verb list as slice A obeys it (§7.1) — the built acts and a
- *  screen's answer. `here` is the stage row now; `load`/`seek`/… arrive with
- *  B–D, and the same five words are what `db/cue.rs::VERBS` refuses. */
-export const VERBS = ["play", "pause", "skip", "stop", "refused"]
+/** The closed verb list as slices A and B obey it (§7.1, §7.2) — the built
+ *  acts, **B's** `load` (a session), `seek` (a position) and `name` (a hand
+ *  naming a screen, §7.4), and a screen's answer. `here` is the stage row now;
+ *  `present`/`dismiss`/`pin`/`release` arrive with C–D, and the same words are
+ *  what `db/cue.rs::VERBS` refuses. */
+export const VERBS = ["load", "play", "pause", "skip", "stop", "seek", "name", "refused"]
 
 /**
  * A chunk note's family word. A note is the one record that is not kurji's, so
@@ -196,18 +198,27 @@ export const clock_of = (position, duration) => `${clock(position)} / ${clock(du
 
 /**
  * **What a hand's strip says about a screen** (`docs/vidni.md` §7.7): the name
- * if a hand gave one, else the device id; the echo's clock; and whether it is
- * playing. Pure, so the strip is a cell and not a browser.
+ * if a hand gave one, else the device id; the echo's clock; whether it is
+ * playing; and — with the cue the hand is watching (`cue.session`) — the item's
+ * own **title** and the session's **place** (`2 of 9`), so a strip that has a
+ * session says what is on, not only how far in it is. The display fields are
+ * on the wire (the session's `items`), so this is a fold of two rows and never
+ * a catalogue read.
  *
- * The item's **title** is the one seam left to B: a stage row's
- * `session`/`index` name an item, and `session.items[index]` against the kurji
- * rows the hand already holds is B's to fold in — until a `load` exists there
- * is no session to resolve, and the strip says the clock and nothing it cannot
- * know.
+ * `cue` is the hand's own row, or the session it holds for the screen it is
+ * watching (`@stores/screens` keeps it across the later intents a row would
+ * otherwise erase) — `{session}` is all this needs. A stage row whose `session`
+ * disagrees with it is another session, and no title is drawn from a session
+ * that is not the one on screen.
  */
-export function strip_of(device, stage) {
+export function strip_of(device, stage, cue = null) {
 	const row = stage_of(stage)
 	if (!row) return null
+	const session =
+		cue?.session && Array.isArray(cue.session.items) && (!row.session || cue.session.id === row.session)
+			? cue.session
+			: null
+	const item = session ? session.items[row.index] : null
 	return {
 		name: row.name || String(device || ""),
 		clock: clock_of(row.position, row.duration),
@@ -215,8 +226,11 @@ export function strip_of(device, stage) {
 		said: row.playing ? "playing" : "paused",
 		session: row.session,
 		index: row.index,
-		// B: `title: title_of(row.session, row.index, records)`
-		title: "",
+		title: String(item?.title ?? ""),
+		artist: String(item?.artist ?? ""),
+		// `1 of N` when the hand holds the session on screen; `""` otherwise
+		place: session && session.items.length ? `${row.index + 1} of ${session.items.length}` : "",
+		of: session?.items?.length ?? 0,
 	}
 }
 
@@ -224,17 +238,34 @@ export function strip_of(device, stage) {
  * **What a cue row asks a screen to do** — the verb→act rule, and nothing about
  * what is drawn. `none` is a row a screen does nothing for: a `refused` (an
  * answer, not a request), or a row that is no cue at all.
+ *
+ * **B's verbs carry their payload** (§7.2): a `load` its session, a `seek` its
+ * position, a `name` its name — a row missing one asks for nothing. A `play`
+ * with no record is **resume** (the hand's pause/play toggle after a pause); a
+ * `play` with a record is the built single-record act, unchanged.
  */
 export function request_of(row) {
 	const cue = row_of(row)
 	if (!cue) return { action: "none" }
 	switch (cue.verb) {
+		case "load":
+			return cue.session && Array.isArray(cue.session.items) && cue.session.items.length
+				? { action: "load", session: cue.session }
+				: { action: "none" }
 		case "play":
-			return cue.record ? { action: "play", record: cue.record, kind: cue.kind } : { action: "none" }
+			return cue.record
+				? { action: "play", record: cue.record, kind: cue.kind }
+				: { action: "resume" }
 		case "pause":
 		case "skip":
 		case "stop":
 			return { action: cue.verb }
+		case "seek":
+			return Number.isFinite(cue.position) && cue.position >= 0
+				? { action: "seek", position: cue.position }
+				: { action: "none" }
+		case "name":
+			return cue.name ? { action: "name", name: cue.name } : { action: "none" }
 		default:
 			return { action: "none" }
 	}

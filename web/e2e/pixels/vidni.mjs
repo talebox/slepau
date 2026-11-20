@@ -49,6 +49,24 @@
  *                and the first hand's page says so.
  *   refused      a hand casts to a device that is a hand: that device answers
  *                `refused`, and the casting hand is told.
+ *
+ * **Slice B's checkpoints** (§7.2, §7.7), on a hand whose rilti queue is a real
+ * seeded album:
+ *
+ *   session      the hand's queue cast as a `load`: the screen plays item 1 of
+ *                the session, and the strip says `1 of N` and the item's title
+ *                while its clock moves. The hand's own element is paused, and
+ *                the rilti bar draws the *echo* (its clock, its playing) — the
+ *                screen's bar, not the hand's.
+ *   skip         a press on the hand's Skip: the screen moves to item 2, the
+ *                strip follows, and the echo's index is 2.
+ *   paused       a press on the hand's Pause: the screen's element pauses and
+ *                the echo says paused.
+ *   drift        a forced 4 s offset on the screen's element: the hand writes
+ *                exactly one `seek` and the echo comes back inside 1.5 s.
+ *   here          "Also play here": the hand's own element plays the same
+ *                record while the screen does.
+ *   named        a hand names the screen, and the strip says that name.
  */
 import { spawnSync } from "node:child_process"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -56,6 +74,7 @@ import { join } from "node:path"
 import { inflateSync } from "node:zlib"
 import { open_page } from "./cdp.mjs"
 import { upload } from "./seed.mjs"
+import { audio_rows } from "./rilti.mjs"
 import { mint_id } from "../../apps/tavla/lib/ids.js"
 
 /** The flow(s) this module drives; `shoot.mjs` dispatches on the name. */
@@ -194,11 +213,52 @@ const CAST_STRIP = `(() => {
 	const strip = document.querySelector("[data-cast-strip]")
 	if (!strip) return null
 	const box = strip.getBoundingClientRect()
+	const text = (sel) => strip.querySelector(sel)?.textContent.trim() ?? ""
 	return {
-		name: strip.querySelector("[data-cast-name]")?.textContent.trim() ?? "",
-		clock: strip.querySelector("[data-cast-clock]")?.textContent.trim() ?? "",
-		what: strip.querySelector("[data-cast-what]")?.textContent.trim() ?? "",
+		name: text("[data-cast-name]"),
+		clock: text("[data-cast-clock]"),
+		what: text("[data-cast-what]"),
+		place: text("[data-cast-place]"),
+		title: text("[data-cast-title]"),
+		index: strip.getAttribute("data-cast-index") ?? "",
+		session: strip.getAttribute("data-cast-session") ?? "",
+		drift: strip.getAttribute("data-cast-drift") ?? "",
+		corrections: Number(strip.getAttribute("data-cast-corrections") ?? 0),
 		box: { x: box.x, y: box.y, w: box.width, h: box.height },
+	}
+})()`
+
+/** The hand's rilti bar, which becomes the screen's bar while a cast stands. */
+const BAR = `(() => {
+	const now = document.querySelector(".now")
+	if (!now) return null
+	return {
+		playing: now.dataset.playing,
+		index: Number(now.dataset.index ?? 0),
+		tracks: Number(now.dataset.tracks ?? 0),
+		place: now.querySelector(".at .place")?.textContent.trim() ?? "",
+		clock: now.querySelector(".at .clock")?.textContent.trim() ?? "",
+		title: now.querySelector(".what strong")?.textContent.trim() ?? "",
+		by: now.querySelector(".what span")?.textContent.trim() ?? "",
+		remote: now.classList.contains("remote"),
+	}
+})()`
+
+/** The strip and the bar read together — they are two drawings of the same
+ *  echo, and a beat landing between two reads would make an honest bar look
+ *  one clock out of date. */
+const CAST_AND_BAR = `(() => ({ strip: ${CAST_STRIP}, bar: ${BAR} }))()`
+
+/** The screen's one element — the shell's `<video>`, wherever it is roosting. */
+const ELEMENT = `(() => {
+	const v = document.querySelector("[data-sound]")
+	if (!v) return null
+	return {
+		src: v.currentSrc,
+		paused: v.paused,
+		time: v.currentTime,
+		duration: Number.isFinite(v.duration) ? v.duration : null,
+		error: v.error ? v.error.code : null,
 	}
 })()`
 
@@ -315,6 +375,18 @@ export function pixels(png, box) {
 
 // ── the corpus, landed once per run ─────────────────────────────────────
 
+/** **The hand's queue is a real album** (§7.2's `load` is proved on a session
+ *  the box grouped from files' own tags, not on a lane's invented object): two
+ *  tagged sounds, in the shelf's filename order. */
+const ALBUM = {
+	artist: "Mira Vane",
+	title: "Night Ferry",
+	tracks: [
+		{ n: 1, title: "Slack Tide" },
+		{ n: 2, title: "Windward" },
+	],
+}
+
 /** Two sounds and a clip: ffmpeg writes the bytes (a repo dependency), and
  *  each one's cover is a real gradient — not the solid greys the fade used to
  *  be shot with, because a blurred solid proves less than a blurred picture. */
@@ -331,15 +403,18 @@ function media_files(dir) {
 	}
 	// A sound's cover is its *attached picture* (`probe.rs`'s `has_cover`), and
 	// an mp3's `<audio>` body plays in the screen's one element. The picture is
-	// one gradient frame and the tone is thirty seconds of sine — **two passes**,
+	// one gradient frame and the tone is two minutes of sine — **two passes**,
 	// because one pass with `-shortest`/`-frames:v 1` ends the whole output with
-	// the picture (measured: a 0.99 s "song", which no clock can move in).
-	const sound = (name, tone, c0, c1) => {
+	// the picture (measured: a 0.99 s "song", which no clock can move in). Two
+	// minutes, not thirty seconds: slice B's checkpoints sit a pause, a skip and
+	// a drift correction on one track, and a track that runs out under them tests
+	// a different thing than the one each checkpoint names.
+	const sound = (name, tone, c0, c1, title) => {
 		const bare = write(`bare-${name}`, [
 			"-f",
 			"lavfi",
 			"-i",
-			`sine=frequency=${tone}:duration=30`,
+			`sine=frequency=${tone}:duration=120`,
 			"-c:a",
 			"libmp3lame",
 		])
@@ -368,11 +443,21 @@ function media_files(dir) {
 			"attached_pic",
 			"-id3v2_version",
 			"3",
+			// **Slice B's album is tagged, so rilti's shelf can group it**: the
+			// probe reads the file's own tags (`db/probe.rs`), never a lane's word.
+			"-metadata",
+			`track=${ALBUM.tracks.find((t) => t.title === title)?.n ?? 1}`,
+			"-metadata",
+			`title=${title}`,
+			"-metadata",
+			`artist=${ALBUM.artist}`,
+			"-metadata",
+			`album=${ALBUM.title}`,
 		])
 	}
 	return {
-		first: sound("vidni-first.mp3", 220, "0x1f3a5f", "0x2a5f7a"),
-		second: sound("vidni-second.mp3", 330, "0xffd166", "0xef476f"),
+		first: sound("vidni-first.mp3", 220, "0x1f3a5f", "0x2a5f7a", ALBUM.tracks[0].title),
+		second: sound("vidni-second.mp3", 330, "0xffd166", "0xef476f", ALBUM.tracks[1].title),
 		clip: write("vidni-clip.mp4", [
 			"-f",
 			"lavfi",
@@ -397,6 +482,25 @@ async function corpus({ base, token, out }) {
 		const record = await upload(base, token, name, readFileSync(path))
 		landed[key] = record.id
 	}
+	// **The box must have read the tags before the shelf can group them**: an
+	// album is the probe's `(artist, album)` pair (`slepau/rilti/src/shelf.rs`),
+	// so wait for the two records' own probes rather than for a sleep that feels
+	// long enough.
+	const ids = new Set([landed.first, landed.second])
+	const until = Date.now() + 120_000
+	for (;;) {
+		const rows = (await audio_rows(base, token)).filter((r) => ids.has(r.id))
+		const tagged = rows.filter(
+			(r) => r.meta?.probe?.artist === ALBUM.artist && r.meta?.probe?.album === ALBUM.title,
+		)
+		if (tagged.length === 2) break
+		if (Date.now() > until)
+			throw new Error(
+				`the box probed ${tagged.length} of 2 seeded album tracks in 120 s; ` +
+					`it read: ${JSON.stringify(rows.map((r) => r.meta?.probe ?? null)).slice(0, 400)}`,
+			)
+		await sleep(500)
+	}
 	// **A chunk note** through chunk's own door: line 1 is the title, the block
 	// names the note's own id (`docs/notes.md`), and the web never parses the
 	// text — the screen reads `props.title` and `body`.
@@ -410,7 +514,20 @@ async function corpus({ base, token, out }) {
 	})
 	const said = await r.text()
 	if (!r.ok) throw new Error(`landing the note: ${r.status} ${said.slice(0, 300)}`)
-	media = { ...landed, note }
+	media = {
+		...landed,
+		note,
+		// the album as the shelf will draw it: the filename order, with the ids
+		// the upload door minted (the lane's waits are by record, not by title)
+		album: {
+			artist: ALBUM.artist,
+			title: ALBUM.title,
+			tracks: ALBUM.tracks.map((t) => ({
+				...t,
+				id: t.title === ALBUM.tracks[0].title ? landed.first : landed.second,
+			})),
+		},
+	}
 	// **The pictures warm before a screen asks for one.** kurji answers `202`
 	// for a rung it is still building, and a screen's `<img>` has no retry (a
 	// viewer's has) — the lane's own uploads queue the rung, so the lane waits
@@ -553,6 +670,11 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// fetched this run.
 	await page.cmd("Network.setCacheDisabled", { cacheDisabled: true })
 	await page.goto(`${base}/app`)
+	// **The screen is the page being walked, so it owns the foreground.** A
+	// second size boots on a page a previous size's hand had brought forward;
+	// a background tab never runs `requestAnimationFrame`, so `settle` (and
+	// every shot) would wait forever for a frame nobody draws.
+	await foreground(page)
 	await wait_for(page, `!!document.querySelector(".vidni svg.gear")`, "the screen pose's gear")
 	await page.settle()
 
@@ -998,7 +1120,13 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`(${TOP_COVER}).includes(${JSON.stringify(records.second)})`,
 		"the second record's layer",
 	)
-	await sleep(1000)
+	// **Sampled at ~1.3 s, not at the exact half.** A 2 s crossfade has the
+	// leaving layer fading to 0 and the arriving fading up over black, so at the
+	// exact half the composite is *darker* than either end (0.5·new +
+	// 0.25·old) — the mean is different from both ends but not between them.
+	// A touch past the middle keeps every assertion honest: opacity strictly
+	// inside (0, 1), and a mean between the two landed ends'.
+	await sleep(1300)
 	const mid_opacity = await page.eval(TOP_OPACITY)
 	await shoot("fade-mid", size)
 	const mid_px = pixels(await page.screenshot())
@@ -1207,6 +1335,385 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	add("a_hand_refuses", refused_said.includes("This device is a hand"), `the casting hand says "${refused_said}"`)
 	evidence(`refused-${size.name}`, { hand: refused_said })
 	console.log(`[pixels]   vidni refused ${size.name}: "${refused_said}"`)
+
+	// ── B: the session follows the hand ──────────────────────────────
+	// **The hand's queue is rilti's own** (`docs/vidni.md` §7.2): a real album
+	// from the seeded corpus, tapped on the shelf's ▶ into the shell's queue,
+	// then cast as a `load`. The screen plays item 1 of N, and every later
+	// transport press below is a cue the screen obeys — the hand's own element
+	// is paused by the cast.
+	mark("session-cast")
+	const album = records.album
+	const queue_hand = await open_page(ctx.browser)
+	await queue_hand.set_viewport({ width: 1200, height: 800, touch: true })
+	await be(queue_hand, { device: `hahad-${size.width > 1700 ? "fusop" : "fosop"}-${size.width}` })
+	await queue_hand.goto(`${base}/app/rilti`)
+	await foreground(page)
+	await wait_for(queue_hand, `!!document.querySelector(".tabs .lens")`, "rilti's tabs")
+	await queue_hand.eval(
+		`[...document.querySelectorAll(".tabs .lens")].find((b) => b.textContent.trim() === "Artists").click()`,
+	)
+	await wait_for(queue_hand, `!!document.querySelector(".shelf li .pick")`, "the artist's card")
+	await queue_hand.eval(`document.querySelector(".shelf li .pick").click()`)
+	await wait_for(queue_hand, `!!document.querySelector(".shelf li .sleeve .play")`, "the album's ▶")
+	await queue_hand.eval(`document.querySelector(".shelf li .sleeve .play").click()`)
+	await wait_for(queue_hand, `!!document.querySelector(".now")`, "the album on the hand's bar")
+	await wait_for(
+		queue_hand,
+		`document.querySelector(".now")?.dataset.playing === "true"`,
+		"the hand's own element to start the album",
+	)
+	mark("session-pick")
+	await pick_screen(queue_hand, SCREEN)
+	await foreground(page)
+	try {
+		await wait_for(
+			page,
+			`(() => { const v = document.querySelector("[data-sound]"); return !!v && !!v.currentSrc && v.currentSrc.includes(${JSON.stringify(album.tracks[0].id)}) })()`,
+			"the screen playing the session's first item",
+			60000,
+		)
+	} catch (e) {
+		const panel = await queue_hand.eval(`document.querySelector(".cast .picker")?.innerText ?? ""`)
+		const strip = await queue_hand.eval(CAST_STRIP)
+		const screen = await page.eval(
+			`(() => { const v = document.querySelector("[data-sound]"); return v ? { src: v.currentSrc, paused: v.paused } : null })()`,
+		)
+		throw new Error(
+			`${e.message}\n--- hand panel:\n${panel}\n--- strip: ${JSON.stringify(strip)}\n` +
+				`--- screen element: ${JSON.stringify(screen)}`,
+		)
+	}
+	await foreground(page)
+	await wait_for(queue_hand, `(${CAST_STRIP})?.place === "1 of 2"`, "the strip's place", 30000)
+	await wait_for(queue_hand, `(${CAST_STRIP})?.title === ${JSON.stringify(album.tracks[0].title)}`, "the strip's title")
+
+	const both = await queue_hand.eval(CAST_AND_BAR)
+	const cast_strip = both?.strip ?? null
+	const screen_el = await page.eval(ELEMENT)
+	const hand_el = await queue_hand.eval(ELEMENT)
+	const bar = both?.bar ?? null
+	add(
+		"the_screen_plays_the_sessions_first_item",
+		!!screen_el?.src && screen_el.src.includes(album.tracks[0].id),
+		`the screen's element is ${screen_el?.src}`,
+	)
+	add(
+		"the_strip_says_1_of_N",
+		cast_strip?.place === "1 of 2",
+		`the strip's place is "${cast_strip?.place}"`,
+	)
+	add(
+		"the_strip_says_the_items_title",
+		cast_strip?.title === album.tracks[0].title,
+		`the strip's title is "${cast_strip?.title}" (want ${album.tracks[0].title})`,
+	)
+	add(
+		"the_strip_names_the_session",
+		!!cast_strip?.session && !!cast_strip?.index,
+		`the strip's session "${cast_strip?.session}" is on item ${cast_strip?.index}`,
+	)
+	add("the_strip_has_a_clock", shape(cast_strip?.clock), `the clock reads "${cast_strip?.clock}"`)
+	// the clock moves while the screen plays the session
+	const cast_began = seconds_of(cast_strip?.clock) ?? 0
+	await wait_for(
+		queue_hand,
+		`(() => { const m = /^(\\d+):(\\d{2}) \\/ (\\d+):(\\d{2})$/.exec((${CAST_STRIP})?.clock ?? ""); `+
+			`return !!m && Number(m[1]) * 60 + Number(m[2]) > ${cast_began} })()`,
+		"the session strip's clock did not move",
+		15000,
+	)
+	const cast_strip2 = await queue_hand.eval(CAST_STRIP)
+	add(
+		"the_sessions_clock_moves",
+		seconds_of(cast_strip2?.clock) > seconds_of(cast_strip?.clock),
+		`the clock went "${cast_strip?.clock}" → "${cast_strip2?.clock}"`,
+	)
+	// **Casting moves the sound** (§7.2): the hand's own element is paused, and
+	// its bar draws the screen's echo — playing, with the screen's clock.
+	add(
+		"casting_pauses_the_hands_own_element",
+		hand_el?.paused === true,
+		`the hand's element is ${hand_el?.paused ? "paused" : "still playing"} on ${hand_el?.src}`,
+	)
+	add(
+		"the_hands_bar_is_the_screens_bar",
+		bar?.remote === true && bar?.playing === "true" && bar?.place === "1 of 2",
+		`the bar says ${bar?.playing} ${bar?.place} ("${bar?.title}") while the element is `+
+			`${hand_el?.paused ? "paused" : "playing"}`,
+	)
+	add(
+		"the_hands_bar_clock_is_the_echo",
+		bar?.clock === cast_strip?.clock,
+		`the bar reads "${bar?.clock}", the strip reads "${cast_strip?.clock}"`,
+	)
+	await foreground(page)
+	await shoot("session", size)
+	await foreground(queue_hand)
+	await queue_hand.settle()
+	if (cast_strip?.box) {
+		const b = cast_strip.box
+		const png = await queue_hand.screenshot({
+			x: Math.max(0, Math.floor(b.x) - 6),
+			y: Math.max(0, Math.floor(b.y) - 6),
+			width: Math.ceil(b.w) + 12,
+			height: Math.ceil(b.h) + 12,
+		})
+		writeFileSync(join(ctx.out, "vidni", `session-hand-${size.name}.png`), png)
+	}
+	// the screen stays the page being walked: its echoes and its media must not
+	// be the background tab's
+	await foreground(page)
+	evidence(`session-${size.name}`, {
+		screen: screen_el,
+		hand: { paused: hand_el?.paused, src: hand_el?.src },
+		strip: cast_strip,
+		session: cast_strip?.session,
+		echo_index: Number(cast_strip?.index ?? 0),
+		bar,
+	})
+	console.log(
+		`[pixels]   vidni session ${size.name}: screen ${screen_el?.src?.split("/").pop()} ` +
+			`"${cast_strip?.place}" "${cast_strip?.title}" ${cast_strip?.clock} ` +
+			`(hand element ${hand_el?.paused ? "paused" : "playing"}, bar ${bar?.playing} ${bar?.clock})`,
+	)
+
+	// ── skip: the session's next item (§7.9's answered question) ──────
+	mark("session-skip")
+	await queue_hand.eval(`document.querySelector("[data-cast-skip]")?.click()`)
+	await foreground(page)
+	try {
+		await wait_for(
+			page,
+			`(() => { const v = document.querySelector("[data-sound]"); return !!v && !!v.currentSrc && v.currentSrc.includes(${JSON.stringify(album.tracks[1].id)}) })()`,
+			"the screen did not move to the next item",
+			15000,
+		)
+	} catch (e) {
+		const strip = await queue_hand.eval(CAST_STRIP)
+		const screen = await page.eval(ELEMENT)
+		throw new Error(`${e.message}\n--- strip: ${JSON.stringify(strip)}\n--- screen: ${JSON.stringify(screen)}`)
+	}
+	await foreground(page)
+	await wait_for(
+		queue_hand,
+		`(${CAST_STRIP})?.place === "2 of 2"`,
+		"the strip did not follow the skip",
+		20000,
+	)
+	await wait_for(
+		queue_hand,
+		`(${CAST_STRIP})?.index === "2"`,
+		"the echo's index did not become 2",
+		20000,
+	)
+	const skip_strip = await queue_hand.eval(CAST_STRIP)
+	add(
+		"the_strip_followed_the_skip",
+		skip_strip?.place === "2 of 2" && skip_strip?.title === album.tracks[1].title,
+		`the strip says "${skip_strip?.place}" "${skip_strip?.title}"`,
+	)
+	add("the_echo_index_is_two", skip_strip?.index === "2", `the echo's index is ${skip_strip?.index}`)
+	await foreground(page)
+	await shoot("session-skip", size)
+	evidence(`skip-${size.name}`, { strip: skip_strip, echo_index: Number(skip_strip?.index ?? 0) })
+	console.log(
+		`[pixels]   vidni skip ${size.name}: "${skip_strip?.place}" "${skip_strip?.title}" ` +
+			`echo index ${skip_strip?.index}`,
+	)
+
+	// ── named: a hand gives the screen its name (§7.4's first half) ────
+	mark("session-named")
+	const NAME = `Kitchen ${size.width}`
+	const prefill = await queue_hand.eval(
+		`document.querySelector("[data-cast-name-input]")?.value ?? ""`,
+	)
+	add(
+		"the_name_prompt_defaults_to_the_device_id",
+		prefill === SCREEN,
+		`the prompt is prefilled "${prefill}" (want ${SCREEN})`,
+	)
+	await queue_hand.eval(`(() => {
+		const i = document.querySelector("[data-cast-name-input]")
+		if (!i) return false
+		i.value = ${JSON.stringify(NAME)}
+		i.dispatchEvent(new Event("input", { bubbles: true }))
+		return true
+	})()`)
+	await queue_hand.eval(`document.querySelector("[data-cast-name-save]")?.click()`)
+	await wait_for(
+		queue_hand,
+		`(${CAST_STRIP})?.name === ${JSON.stringify(NAME)}`,
+		"the strip to show the name a hand gave the screen",
+		20000,
+	)
+	const named = await queue_hand.eval(CAST_STRIP)
+	add("the_strip_shows_the_name", named?.name === NAME, `the strip's name is "${named?.name}"`)
+	// the name is on the **stage row** the screen writes, and the strip reads it
+	// from there — so this also proves the row, not just a UI word
+	add(
+		"the_name_rides_the_screens_echo",
+		(named?.place ?? "") !== "" && named?.name === NAME,
+		`the strip says "${named?.name}" over "${named?.place}"`,
+	)
+	await foreground(queue_hand)
+	await queue_hand.settle()
+	if (named?.box) {
+		const b = named.box
+		const png = await queue_hand.screenshot({
+			x: Math.max(0, Math.floor(b.x) - 6),
+			y: Math.max(0, Math.floor(b.y) - 6),
+			width: Math.ceil(b.w) + 12,
+			height: Math.ceil(b.h) + 12,
+		})
+		writeFileSync(join(ctx.out, "vidni", `named-hand-${size.name}.png`), png)
+	}
+	await foreground(page)
+	evidence(`named-${size.name}`, { name: named?.name, prefill })
+	console.log(`[pixels]   vidni named ${size.name}: the strip says "${named?.name}"`)
+
+	// ── paused: the hand's pause is the screen's pause ────────────────
+	mark("session-paused")
+	await queue_hand.eval(`document.querySelector("[data-cast-toggle]")?.click()`)
+	await foreground(page)
+	await wait_for(
+		page,
+		`document.querySelector("[data-sound]")?.paused === true`,
+		"the screen's element did not pause",
+		20000,
+	)
+	await foreground(page)
+	await wait_for(
+		queue_hand,
+		`(${CAST_STRIP})?.what === "paused"`,
+		"the echo did not say paused",
+		20000,
+	)
+	const paused_strip = await queue_hand.eval(CAST_STRIP)
+	const paused_el = await page.eval(ELEMENT)
+	add("the_screen_is_paused", paused_el?.paused === true, `the screen's element is ${paused_el?.paused}`)
+	add("the_echo_says_paused", paused_strip?.what === "paused", `the echo says "${paused_strip?.what}"`)
+	add(
+		"the_hands_toggle_offers_play",
+		(await queue_hand.eval(`document.querySelector("[data-cast-toggle]")?.textContent.trim()`)) === "Play",
+		"the transport offers Play once the echo says paused",
+	)
+	await foreground(page)
+	await shoot("session-paused", size)
+	evidence(`paused-${size.name}`, { element: paused_el, strip: paused_strip })
+	console.log(`[pixels]   vidni paused ${size.name}: element paused ${paused_el?.paused}, echo "${paused_strip?.what}"`)
+
+	// resume the screen, so the drift below is judged on a moving clock
+	await queue_hand.eval(`document.querySelector("[data-cast-toggle]")?.click()`)
+	await foreground(page)
+	await wait_for(
+		page,
+		`document.querySelector("[data-sound]")?.paused === false`,
+		"the screen to resume",
+		20000,
+	)
+
+	// ── drift: one seek past 1.5 s, no storm ─────────────────────────
+	mark("session-drift")
+	const before_drift = await queue_hand.eval(CAST_STRIP)
+	const forced = await page.eval(`(() => {
+		const v = document.querySelector("[data-sound]")
+		if (!v) return null
+		const top = Number.isFinite(v.duration) ? v.duration - 1 : v.currentTime + 4
+		v.currentTime = Math.min(top, v.currentTime + 4)
+		return v.currentTime
+	})()`)
+	let drift_state = null
+	const drift_until = Date.now() + 20000
+	for (;;) {
+		drift_state = await queue_hand.eval(CAST_STRIP)
+		const seen = drift_state?.corrections ?? 0
+		const off = drift_state?.drift === "" ? null : Math.abs(Number(drift_state?.drift))
+		if (seen > (before_drift?.corrections ?? 0) && off != null && off <= 1.5) break
+		if (Date.now() > drift_until) break
+		await sleep(300)
+	}
+	const seeks = (drift_state?.corrections ?? 0) - (before_drift?.corrections ?? 0)
+	const drift_now = drift_state?.drift === "" ? null : Math.abs(Number(drift_state?.drift))
+	add(
+		"the_drift_came_back_inside_1_5s",
+		drift_now != null && drift_now <= 1.5,
+		`the hand's drift is ${drift_state?.drift} s after a forced 4 s offset`,
+	)
+	add(
+		"exactly_one_seek",
+		seeks === 1,
+		`the hand wrote ${seeks} correction(s) for the forced offset`,
+	)
+	await foreground(page)
+	await shoot("session-drift", size)
+	evidence(`drift-${size.name}`, {
+		forced_position: forced,
+		drift: drift_state?.drift,
+		corrections: seeks,
+		before: before_drift?.corrections,
+	})
+	console.log(
+		`[pixels]   vidni drift ${size.name}: forced ${forced?.toFixed(2)} s; ` +
+			`drift now ${drift_state?.drift} s, ${seeks} seek(s)`,
+	)
+
+	// ── also play here: the same record in the hand's element ────────
+	mark("session-here")
+	await queue_hand.eval(`document.querySelector("[data-cast-here]")?.click()`)
+	await foreground(queue_hand)
+	await wait_for(
+		queue_hand,
+		`(() => { const v = document.querySelector("[data-sound]"); return !!v && v.paused === false })()`,
+		"the hand's own element did not start",
+		30000,
+	)
+	await wait_for(
+		queue_hand,
+		`(() => { const v = document.querySelector("[data-sound]"); return !!v && !!v.currentSrc && v.currentSrc.includes(${JSON.stringify(album.tracks[1].id)}) })()`,
+		"the hand's element is not on the screen's item",
+		30000,
+	)
+	const here_hand = await queue_hand.eval(ELEMENT)
+	const here_screen = await page.eval(ELEMENT)
+	add(
+		"also_play_here_plays_the_same_record",
+		!!here_hand?.src &&
+			here_hand.src.includes(album.tracks[1].id) &&
+			here_hand.paused === false &&
+			!!here_screen?.src &&
+			here_screen.src.includes(album.tracks[1].id) &&
+			here_screen.paused === false,
+		`the hand is ${here_hand?.paused ? "paused" : "playing"} ${here_hand?.src}, ` +
+			`the screen ${here_screen?.paused ? "paused" : "playing"} ${here_screen?.src}`,
+	)
+	await foreground(queue_hand)
+	await queue_hand.settle()
+	const bar_box = await queue_hand.eval(`(() => {
+		const n = document.querySelector(".now")
+		if (!n) return null
+		const r = n.getBoundingClientRect()
+		return { x: r.x, y: r.y, w: r.width, h: r.height }
+	})()`)
+	if (bar_box) {
+		const png = await queue_hand.screenshot({
+			x: Math.max(0, Math.floor(bar_box.x) - 6),
+			y: Math.max(0, Math.floor(bar_box.y) - 6),
+			width: Math.ceil(bar_box.w) + 12,
+			height: Math.ceil(bar_box.h) + 12,
+		})
+		writeFileSync(join(ctx.out, "vidni", `here-bar-${size.name}.png`), png)
+	}
+	evidence(`here-${size.name}`, { hand: here_hand, screen: here_screen })
+	console.log(
+		`[pixels]   vidni here ${size.name}: hand ${here_hand?.paused ? "paused" : "playing"} ` +
+			`${here_hand?.src?.split("/").pop()}, screen ${here_screen?.paused ? "paused" : "playing"}`,
+	)
+
+	// leave the screen forward for the next size's boot: a hand its walk brought
+	// to the front would leave the next size's page a background tab, whose
+	// `requestAnimationFrame` never runs
+	await foreground(page)
 
 	if (bad.length) throw new Error(`vidni, ${size.name}:\n  - ${bad.join("\n  - ")}`)
 }
@@ -1576,7 +2083,13 @@ async function walk_web(flow, page, size, shoot, ctx = {}) {
 		`(${TOP_COVER}).includes(${JSON.stringify(records.second)})`,
 		"the second record's layer",
 	)
-	await sleep(1000)
+	// **Sampled at ~1.3 s, not at the exact half.** A 2 s crossfade has the
+	// leaving layer fading to 0 and the arriving fading up over black, so at the
+	// exact half the composite is *darker* than either end (0.5·new +
+	// 0.25·old) — the mean is different from both ends but not between them.
+	// A touch past the middle keeps every assertion honest: opacity strictly
+	// inside (0, 1), and a mean between the two landed ends'.
+	await sleep(1300)
 	const mid_opacity = await page.eval(TOP_OPACITY)
 	await shoot("fade-mid", size)
 	const mid_px = pixels(await page.screenshot())

@@ -66,6 +66,12 @@
 	import Notifications from "@comps/Notifications.svelte";
 	import { user_assert_logged_in, user_claims } from "@stores/user";
 	import { sound, toggle } from "@stores/sound";
+	/** **The screen a hand is following** (`docs/vidni.md` §7.2): while a cast
+	 *  stands, this bar is the *screen's* bar — its item, its place and its clock —
+	 *  and the transport presses write intents at it rather than moving the
+	 *  hand's own element. */
+	import { cast as cast_at, remote$ } from "@stores/screens";
+	import { clock_of } from "../talebox/cue.js";
 	/** **The queue is the shell's, not this island's** (`@stores/queue`): a track
 	 *  that plays out advances it with any island on screen, and coming back
 	 *  reads the queue that is *playing* rather than a fresh one. This screen
@@ -242,6 +248,24 @@
 	 *  `stop` there — a hand left it, not a skip — and this screen only asks. */
 	const open = (album) => begin(album);
 
+	/** **A transport press goes to the screen while a cast stands** (§7.2): one
+	 *  intent, and the echo comes back — the hand's bar is the screen's bar. */
+	async function remote_act(verb) {
+		if (!remote) return;
+		refused = "";
+		try {
+			await cast_at(remote.device, verb);
+		} catch (e) {
+			refused = e?.message ?? "The box wouldn't take that.";
+		}
+	}
+
+	/** Next/previous: the screen's session's next item while following, the
+	 *  hand's own queue otherwise. A session has no `previous` intent in B, so
+	 *  the back control is disabled while following. */
+	const go = (by) =>
+		remote ? (by > 0 ? remote_act("skip") : undefined) : step(by);
+
 	/** **Start the album at a tap's track**: the whole album is the queue and
 	 *  the tap chooses where it stands (`@stores/queue`'s `begin_at`), so the
 	 *  bar says `3 of 9` and the rest of the album follows. */
@@ -289,20 +313,39 @@
 	}
 
 	$: current = $queue$ ? track_of($queue$) : undefined;
+	/** **The screen's bar** (§7.2): the echo the hand follows, or `null` when no
+	 *  cast stands — then the bar is the hand's element's, as it always was. */
+	$: remote = $remote$;
 	/** The queue's place in the album — `2 of 9`, the *other* number the bar
 	 *  says, kept apart from the track's own clock (`@stores/queue`'s
 	 *  `place_of`). */
-	$: place = place_of($queue$);
-	/** **The hairline is the track's own** — where the element is in the song,
-	 *  never where the album is in the queue (the owner's report: the bar's one
-	 *  line was the album's place, and the song's position was nowhere). */
-	$: played =
-		$sound.duration > 0
+	$: place = remote ? remote.place : place_of($queue$);
+	/** What the bar is on: the screen's item, or the hand's own queue's. */
+	$: on_bar = remote
+		? { id: "", title: remote.title || remote.name }
+		: current;
+	/** The album line under the title: the screen's name while following. */
+	$: album_line = remote
+		? remote.name
+		: `${$queue$?.title ?? ""}${$queue$?.artist ? ` · ${$queue$.artist}` : ""}`;
+	/** The cover is the hand's queue's, when the screen is on that same session. */
+	$: local_session = $queue$
+		? `${$queue$.kind === "playlist" ? "playlist" : $queue$.kind}:${$queue$.key}`
+		: "";
+	$: cover = $queue$ && (!remote || remote.session === local_session) ? $queue$.cover : null;
+	/** **The clock is the screen's while following** (§7.2) — never the paused
+	 *  element's, which is why a cast hand's bar still moves. */
+	$: playing = remote ? remote.playing : $sound.playing;
+	$: played = remote
+		? remote.duration > 0
+			? Math.min(100, (remote.position / remote.duration) * 100)
+			: 0
+		: $sound.duration > 0
 			? Math.min(100, ($sound.position / $sound.duration) * 100)
 			: 0;
 	/** …and its clock, `0:07 / 0:44` (`@utils/media::time_readout`, the house's
 	 *  player readout, so this bar and a Player say a second the same way). */
-	$: clock = time_readout($sound.position, $sound.duration);
+	$: clock = remote ? clock_of(remote.position, remote.duration) : time_readout($sound.position, $sound.duration);
 
 	$: title =
 		tab === "play"
@@ -729,23 +772,25 @@
 			</div>
 		</div>
 
-		{#if current}
+		{#if on_bar}
 			<!-- The bar's own numbers, as hooks: the pixels lane (`web/e2e/pixels/rilti.mjs`)
 			     asserts the bar against the shell's one sound store, and a picture of a bar
 			     cannot say which track it is on, where in it the element is, or that
 			     `$sound.playing` is true. `data-position`/`data-duration` are the *track's*
 			     clock in whole seconds — rounded exactly as the words are
 			     (`@utils/media::duration_pretty`) — and `data-place` is the album's place
-			     (`2 of 9`): two different numbers, the whole of the owner's report. -->
+			     (`2 of 9`): two different numbers, the whole of the owner's report.
+			     While a cast stands these are the **echo's** numbers, not the element's. -->
 			<div
 				class="now"
-				data-playing={$sound.playing}
-				data-track={current.id}
-				data-index={$queue$.index + 1}
-				data-tracks={$queue$.tracks.length}
-				data-album={$queue$.key}
-				data-position={Math.round($sound.position)}
-				data-duration={Math.round($sound.duration)}
+				class:remote
+				data-playing={playing}
+				data-track={on_bar.id}
+				data-index={(remote ? remote.index : $queue$.index) + 1}
+				data-tracks={remote ? remote.of : $queue$.tracks.length}
+				data-album={remote ? remote.session : $queue$.key}
+				data-position={Math.round(remote ? remote.position : $sound.position)}
+				data-duration={Math.round(remote ? remote.duration : $sound.duration)}
 				data-place={place}
 			>
 				<!-- The strip's own top edge is **this track's** clock: a hairline that fills
@@ -756,8 +801,8 @@
 				<span class="progress" aria-hidden="true"><i style:width={`${played}%`} /></span>
 				<div class="strip">
 					<span class="cover">
-						{#if $queue$.cover}
-							<img src={cover_src($queue$.cover)} alt="" />
+						{#if cover}
+							<img src={cover_src(cover)} alt="" />
 						{:else}
 							<span class="blank" aria-hidden="true">
 								<svg viewBox="0 0 16 16" fill="currentColor"><path d={DISC_OUT} /><path d={DISC_HOLE} /></svg>
@@ -765,10 +810,8 @@
 						{/if}
 					</span>
 					<span class="what">
-						<strong>{current.title}</strong>
-						<span>
-							{$queue$.title}{$queue$.artist ? ` · ${$queue$.artist}` : ""}
-						</span>
+						<strong>{on_bar.title}</strong>
+						<span>{album_line}</span>
 					</span>
 					<!-- **Two numbers, and they are not the same number.** The clock is where
 					     the element is in the song (`0:07 / 0:44`, `@utils/media::time_readout`);
@@ -781,8 +824,8 @@
 					</span>
 					<span class="acts">
 						<button
-							on:click={() => step(-1)}
-							disabled={!previous($queue$)}
+							on:click={() => go(-1)}
+							disabled={remote ? true : !previous($queue$)}
 							aria-label="Previous track"
 							title="Previous track"
 						>
@@ -792,17 +835,17 @@
 						</button>
 						<button
 							class="main"
-							on:click={toggle}
-							aria-label={$sound.playing ? "Pause" : "Play"}
-							title={$sound.playing ? "Pause" : "Play"}
+							on:click={() => (remote ? remote_act(remote.playing ? "pause" : "play") : toggle())}
+							aria-label={playing ? "Pause" : "Play"}
+							title={playing ? "Pause" : "Play"}
 						>
 							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-								><path d={$sound.playing ? PAUSE : PLAY} /></svg
+								><path d={playing ? PAUSE : PLAY} /></svg
 							>
 						</button>
 						<button
-							on:click={() => step(1)}
-							disabled={!next($queue$)}
+							on:click={() => go(1)}
+							disabled={remote ? !!remote.of && remote.index >= remote.of - 1 : !next($queue$)}
 							aria-label="Next track"
 							title="Next track"
 						>
@@ -810,7 +853,11 @@
 								><path d={FORWARD} /></svg
 							>
 						</button>
-						<button on:click={stop} aria-label="Stop the album" title="Stop the album">
+						<button
+							on:click={() => (remote ? remote_act("stop") : stop())}
+							aria-label="Stop the album"
+							title="Stop the album"
+						>
 							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
 								><path d={STOP} /></svg
 							>

@@ -42,7 +42,7 @@
  */
 import { get, writable } from "svelte/store";
 import { fetchJson } from "../utils/network.ts";
-import { pause, play as sound_play, sound } from "./sound.js";
+import { pause, play as sound_play, seek, sound } from "./sound.js";
 import { plays } from "../../apps/rilti/report.js";
 
 /**
@@ -192,6 +192,39 @@ function start(queue) {
 	if (!track) return halt();
 	listening.started(track);
 	sound_play(item_of(queue, track));
+}
+
+/** The same start, awaited — [`mirror`] wants to seek the element only once the
+ *  body it is seeking is the one loaded. */
+async function start_and_wait(queue) {
+	const track = track_of(queue);
+	if (!track) return;
+	listening.started(track);
+	await sound_play(item_of(queue, track));
+}
+
+/**
+ * **Mirror a queue into the element** — "also play here" (`docs/vidni.md` §7.2),
+ * the hand's explicit second toggle: never implicit, and the reason a cast
+ * pauses the hand's own element at all.
+ *
+ * `queue` is the queue shape (`apps/talebox/session.js::queue_of` folds the
+ * wire's session into one). A **different** queue leaves the hand's old listen
+ * as `stop`, exactly as [`begin`] does; the **same** queue on the same track is
+ * the same listen (`report.js::plays` dedupes a start by record), so mirroring
+ * the screen's session into the hand costs no second play fact. The element is
+ * then put on the screen's own second, so "here" and "there" are the same
+ * record at the same place.
+ */
+export async function mirror(queue, position = 0) {
+	if (!queue || !track_of(queue)) return false;
+	const held = get(queue$);
+	if (held && held.key !== queue.key) listening.left(get(sound), "stop");
+	queue$.set(queue);
+	await start_and_wait(queue);
+	const at = Number(position);
+	if (Number.isFinite(at) && at > 0) seek(at);
+	return true;
 }
 
 /** Put the queue down: no bar, no element. The track that was on is the one the

@@ -1,25 +1,33 @@
 <script>
 	/**
-	 * **A hand's one act** (`docs/vidni.md` §2, §3, §5.7): "play this on the
-	 * screen", a picker of the screens that are up, and — once cast — the
-	 * three things a hand may do to a screen. It lives in the shell, beside the
-	 * one sound, because that is the surface that already names a record
-	 * (`@stores/sound`): a video's and a sound's cast are the same act, and the
-	 * record is whatever the shell is holding.
+	 * **A hand's one act** (`docs/vidni.md` §2, §3, §5.7, §7.2): "play this on
+	 * the screen", a picker of the screens that are up, and — once cast — the
+	 * screen's own bar and the transport that writes intents at it. It lives in
+	 * the shell, beside the one sound, because that is the surface that already
+	 * names a record (`@stores/sound`) and now the queue (`@stores/queue`): a
+	 * record's cast and an album's `load` are the same act, and the queue makes
+	 * it a session.
 	 *
 	 * **The picker is not a directory read.** There is no member-visible device
 	 * list in this tree; a screen makes itself pickable by echoing its `stage`
 	 * row (`@stores/screens::screens$`, the box's own freshness window). A device
 	 * left in the list since made a hand is still offered — a pose replicates to
-	 * nobody — so the *named device* refuses it and the sentence says so.
+	 * nobody — so the *named device* refuses it and the sentence says so. A name
+	 * a hand gave it (§7.4) is what the row says, else the device id.
 	 *
-	 * **A hand reads the screen's clock** (`docs/vidni.md` §7.1, §7.7): once it
-	 * has cast, the screen's own echo (`@stores/screens::claim`) draws a live
-	 * strip here — the name if there is one, else the device id; `m:ss / m:ss`;
-	 * and playing or paused. That is the answer the old one-row cue could not
-	 * give, because the screen overwrote the hand's row with its own heartbeat.
-	 * Drift correction (a `seek` when the echo is more than ~1.5 s off) is slice
-	 * B's; the seam is this strip's clock.
+	 * **A cast now carries a session** (§7.2): when the hand has a queue (rilti
+	 * playing an album or a playlist) the act writes `load`, and the screen plays
+	 * item `index`; with only a record held it writes `play`, exactly as A did.
+	 * **Casting moves the sound**: the hand's own element pauses and the panel
+	 * becomes the screen's bar — the name, `2 of 9`, the item's title, the
+	 * screen's clock (`m:ss / m:ss`), playing or paused — and every transport
+	 * press here writes one intent (`play`/`pause`/`skip`), never a local move.
+	 * "Also play here" is the one explicit mirror (§7.2), off until pressed.
+	 *
+	 * **The hand is authoritative for *what* and the screen for *where*** (§7.2):
+	 * `@stores/screens` compares the echo with the hand's expectation and writes
+	 * one `seek` past ~1.5 s; this panel only reads. The last drift is on the
+	 * strip as a hook (`data-cast-drift`), because a picture cannot say it.
 	 *
 	 * **The hand is told when it loses the screen** (§7.4): it holds the cue row it
 	 * wrote (`@stores/screens::claim`), and a hand's act from another device
@@ -29,8 +37,10 @@
 	import { onDestroy } from "svelte";
 	import { sound } from "@stores/sound";
 	import { pose$ } from "@stores/pose";
-	import { cast, claim, claimed$, refresh_screens, screens$ } from "@stores/screens";
+	import { queue$ } from "@stores/queue";
+	import { cast, claim, claimed$, here$, play_here, refresh_screens, screens$ } from "@stores/screens";
 	import { strip_of } from "./cue.js";
+	import { session_of } from "./session.js";
 
 	/** The screen this hand most recently cast to, and the release of its row. */
 	let device = "";
@@ -39,12 +49,18 @@
 	let open = false;
 	let said = "";
 	let busy = false;
+	/** **The one-time name prompt** (§7.4's first half): shown when a hand first
+	 *  casts at a screen that has no name yet, defaulted to its device id. */
+	let naming = false;
+	let name_in = "";
 
 	$: hand = $pose$ === "hand";
 	$: held = !!$sound.src;
 	// **The live strip** (`docs/vidni.md` §7.7): the screen's own echo, read as
-	// the name (or the device id), the clock and whether it is playing.
-	$: strip = strip_of(device, $claimed$?.stage);
+	// the name (or the device id), the clock, whether it is playing — and, with
+	// the cue's session, the item's title and the session's place.
+	$: strip = strip_of(device, $claimed$?.stage, $claimed$?.session ? { session: $claimed$.session } : null);
+	$: drift = $claimed$?.drift;
 	// A hand with nothing held has nothing to cast: the act goes with the sound,
 	// as the machine's gear goes with the pause.
 	$: if (!hand || !held) close();
@@ -68,6 +84,7 @@
 		device = "";
 		open = false;
 		said = "";
+		naming = false;
 	}
 
 	onDestroy(close);
@@ -86,11 +103,12 @@
 		}
 	}
 
-	/** **Send what the shell is holding** — the one act, to the screen this
-	 *  hand has chosen. A hand that picks a second record on its own player
-	 *  presses this again, and the screen changes under the cue. */
+	/** **Send what the hand is holding**: the queue as a session when there is
+	 *  one (§7.2), else the single record A's act sent. */
 	function send_current() {
-		send("play", {
+		const session = $queue$ ? session_of($queue$) : null;
+		if (session) return send("load", { session });
+		return send("play", {
 			record: $sound.id || "",
 			// the hand's believed kind — a hint the screen gates against the
 			// record's fetched probe (`docs/vidni.md` §4)
@@ -98,13 +116,16 @@
 		});
 	}
 
-	/** Cast to a screen, and start watching its row: the line, the three
-	 *  controls, and whether another hand takes it (§2). */
+	/** Cast to a screen, start watching its row, and ask for a name if nobody
+	 *  has named it yet (§7.4). */
 	function pick(next) {
+		const row = $screens$.find((r) => r.device === next);
 		close();
 		device = next;
 		releasing = claim(next);
 		open = true;
+		name_in = row?.name || next;
+		naming = !row?.name || row.name === next;
 		send_current();
 	}
 
@@ -114,6 +135,7 @@
 		releasing = null;
 		device = "";
 		said = "";
+		naming = false;
 		refresh_screens();
 		open = true;
 	}
@@ -130,6 +152,31 @@
 	 *  `stage` row: `playing` and the element's clock). */
 	const shown = (row) =>
 		row.playing ? "playing" : row.position > 0 ? "paused" : "nothing playing";
+
+	/** The row's name, or its id — a screen a hand has named is that name. */
+	const name_of = (row) => row.name || row.device;
+
+	/** **The transport writes intents** (§7.2): pause when the echo says the
+	 *  screen is playing, play (resume) when it says it is paused. */
+	function toggle_remote() {
+		return send(strip?.playing ? "pause" : "play");
+	}
+
+	function toggle_here() {
+		return play_here(!$here$);
+	}
+
+	/** Name the screen: the cue is the hand's, the `stage` row's one writer (the
+	 *  screen) carries it, and the strip and the picker read it. */
+	function save_name() {
+		const value = (name_in || "").trim() || device;
+		naming = false;
+		return send("name", { name: value });
+	}
+
+	function name_key(e) {
+		if (e.key === "Enter") save_name();
+	}
 
 	async function stop() {
 		await send("stop");
@@ -155,30 +202,59 @@
 			<div class="picker">
 				{#if device}
 					<p class="line" data-cast-status>{status}</p>
-					<!-- the screen's own echo: its name (or the device id), its clock,
-					     and whether it is playing (`docs/vidni.md` §7.7) -->
+					<!-- the screen's own echo: its name (or the device id), the item's
+					     place and title, its clock, and whether it is playing (§7.7) -->
 					{#if strip}
-						<p class="strip" data-cast-strip>
+						<p
+							class="strip"
+							data-cast-strip
+							data-cast-drift={drift == null ? "" : Number(drift).toFixed(2)}
+							data-cast-corrections={$claimed$?.corrections ?? 0}
+							data-cast-index={$claimed$?.stage ? $claimed$.stage.index + 1 : ""}
+							data-cast-session={$claimed$?.stage?.session ?? ""}
+						>
 							<span class="who" data-cast-name>{strip.name}</span>
+							{#if strip.place}<span class="place" data-cast-place>{strip.place}</span>{/if}
 							<span class="clock" data-cast-clock>{strip.clock}</span>
 							<span class="what" data-cast-what>{strip.said}</span>
+							{#if strip.title}<span class="title" data-cast-title>{strip.title}</span>{/if}
 						</p>
+					{/if}
+					{#if naming}
+						<div class="name">
+							<input
+								data-cast-name-input
+								bind:value={name_in}
+								on:keydown={name_key}
+								aria-label="Name this screen"
+								placeholder="Name this screen"
+							/>
+							<button data-cast-name-save on:click={save_name}>Name</button>
+						</div>
 					{/if}
 					{#if said}<p class="said">{said}</p>{/if}
 					<div class="acts">
 						<button on:click={send_current} disabled={busy}>Play this</button>
-						<button on:click={() => send("pause")} disabled={busy}>Pause</button>
+						<button data-cast-toggle on:click={toggle_remote} disabled={busy}>
+							{strip?.playing ? "Pause" : "Play"}
+						</button>
 					</div>
 					<div class="acts">
-						<button on:click={() => send("skip")} disabled={busy}>Skip</button>
+						<button data-cast-skip on:click={() => send("skip")} disabled={busy}>Skip</button>
 						<button on:click={stop} disabled={busy}>Stop</button>
 						<button class="another" on:click={another}>Another screen…</button>
 					</div>
+					{#if strip?.of}
+						<label class="here">
+							<input type="checkbox" data-cast-here checked={$here$} on:change={toggle_here} />
+							Also play here
+						</label>
+					{/if}
 				{:else}
 					<p class="line">Play on the screen…</p>
 					{#each $screens$ as row (row.device)}
 						<button class="screen" on:click={() => pick(row.device)}>
-							<span class="name">{row.device}</span>
+							<span class="name">{name_of(row)}</span>
 							<span class="what">{shown(row)}</span>
 						</button>
 					{:else}
@@ -264,8 +340,9 @@
 	}
 
 	/* The screen's live echo — legible, not a debug line: the name on one line
-	   (a screen has almost no input, so a hand may name it, §7.4), and its clock
-	   and state under it. Tabular figures so the moving seconds do not jitter. */
+	   (a screen has almost no input, so a hand may name it, §7.4), the session's
+	   place and the item's title, and the clock and state under it. Tabular
+	   figures so the moving seconds do not jitter. */
 	.strip {
 		margin: 0 0.2rem 0.35rem;
 		display: flex;
@@ -278,6 +355,12 @@
 	.strip .who {
 		font-size: 0.95rem;
 		font-weight: 600;
+	}
+
+	.strip .place,
+	.strip .title {
+		font-size: 0.85rem;
+		opacity: 0.8;
 	}
 
 	.strip .clock {
@@ -295,6 +378,42 @@
 		margin: 0 0.2rem;
 		font-size: 0.82rem;
 		opacity: 0.7;
+	}
+
+	.name {
+		display: flex;
+		gap: 0.4rem;
+		margin: 0 0.2rem;
+	}
+
+	.name input {
+		flex: 1;
+		min-width: 0;
+		padding: 0.35rem 0.5rem;
+		border-radius: 0.4rem;
+		border: 1px solid var(--border, rgba(127, 127, 127, 0.4));
+		background: transparent;
+		color: inherit;
+		font: inherit;
+	}
+
+	.name button {
+		padding: 0.35rem 0.6rem;
+		border-radius: 0.4rem;
+		border: 1px solid transparent;
+		background: rgba(127, 127, 127, 0.12);
+		color: inherit;
+		font: inherit;
+		cursor: pointer;
+	}
+
+	.here {
+		display: flex;
+		align-items: center;
+		gap: 0.4rem;
+		margin: 0.1rem 0.2rem;
+		font-size: 0.85rem;
+		cursor: pointer;
 	}
 
 	.screen,

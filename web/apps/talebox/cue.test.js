@@ -34,8 +34,8 @@ const play = (from = "phone", when = at, kind = "audio") =>
 const echo = (when = at, position = 161, playing = true) =>
 	stage_row({ at: when, position, duration: 252, playing })
 
-test("a cue row is the five built fields, and the verb is the only closed word", () => {
-	assert.deepEqual(VERBS, ["play", "pause", "skip", "stop", "refused"])
+test("a cue row is the built fields, and the verb is the only closed word", () => {
+	assert.deepEqual(VERBS, ["load", "play", "pause", "skip", "stop", "seek", "name", "refused"])
 	assert.deepEqual(row_of(JSON.stringify(play())), {
 		verb: "play",
 		record: "babab_dabab",
@@ -47,13 +47,20 @@ test("a cue row is the five built fields, and the verb is the only closed word",
 	assert.equal(row_of(play()).verb, "play")
 	// a verb this build does not know is no cue at all — a screen that obeyed
 	// it would be taking orders in a stranger's vocabulary
-	for (const bad of ["cast", "PLAY", "here", "load", "", undefined])
+	for (const bad of ["cast", "PLAY", "here", "present", "pin", "release", "", undefined])
 		assert.equal(row_of({ verb: bad, at, from: "phone" }), null, `'${bad}' is no verb`)
 	assert.equal(row_of("not json"), null)
 	assert.equal(row_of(null), null)
 	// no author, no clock: nothing to supersede and nothing to order
 	assert.equal(row_of({ verb: "play" }), null)
 	assert.equal(row_of({ verb: "play", from: "phone" }), null)
+	// B's payloads ride the row as written: a session is an object, a seek's
+	// position and a name's name are the verb's own
+	const session = { id: "album:k", kind: "album", key: "k", title: "T", items: [{ id: "r1", title: "one" }], index: 0 }
+	const load = row_of(cast("load", { from: "phone", at, session }))
+	assert.deepEqual(load.session, session)
+	assert.equal(row_of(cast("seek", { from: "phone", at, position: 12.5 })).position, 12.5)
+	assert.equal(row_of(cast("name", { from: "phone", at, name: "Kitchen" })).name, "Kitchen")
 })
 
 test("a stage row parses into the drawer state, and its clock is the element's", () => {
@@ -172,7 +179,18 @@ test("a verb asks for one act, and a screen answers nothing to a refusal", () =>
 	assert.deepEqual(request_of(cast("skip", { from: "phone", at })), { action: "skip" })
 	assert.deepEqual(request_of(cast("stop", { from: "phone", at })), { action: "stop" })
 	assert.deepEqual(request_of(cast("refused", { from: "tv", at })), { action: "none" })
-	assert.deepEqual(request_of(cast("play", { from: "phone", at })), { action: "none" }, "a play with no record")
+	// a play with no record is **resume** (the hand's pause/play toggle, §7.2)
+	assert.deepEqual(request_of(cast("play", { from: "phone", at })), { action: "resume" })
+
+	// B's verbs carry their own payload; a row missing one asks for nothing
+	const session = { id: "album:k", kind: "album", key: "k", title: "T", items: [{ id: "r1", title: "one" }], index: 0 }
+	assert.deepEqual(request_of(cast("load", { from: "phone", at, session })), { action: "load", session })
+	assert.deepEqual(request_of(cast("load", { from: "phone", at })), { action: "none" })
+	assert.deepEqual(request_of(cast("load", { from: "phone", at, session: { id: "x", items: [] } })), { action: "none" })
+	assert.deepEqual(request_of(cast("seek", { from: "phone", at, position: 12.5 })), { action: "seek", position: 12.5 })
+	assert.deepEqual(request_of(cast("seek", { from: "phone", at })), { action: "none" })
+	assert.deepEqual(request_of(cast("name", { from: "phone", at, name: "Kitchen" })), { action: "name", name: "Kitchen" })
+	assert.deepEqual(request_of(cast("name", { from: "phone", at })), { action: "none" })
 	assert.deepEqual(request_of(null), { action: "none" })
 })
 
@@ -201,6 +219,37 @@ test("a play draws by the fetched kind, and a disagreeing hint draws nothing", (
 	// a hint the truth agrees with is not a disagreement
 	assert.equal(shown_of(request_of(play("phone", at, "note")), { kind: NOTE, title: "t", body: "b" }).mode, "note")
 	assert.equal(shown_of(request_of(play("phone", at, "audio")), { kind: "audio" }).mode, "sound")
+})
+
+test("a strip with a session says the item's title and the session's place", () => {
+	const session = {
+		id: "album:k",
+		kind: "album",
+		key: "k",
+		title: "Night Ferry",
+		items: [
+			{ id: "babab_dabad", title: "Slack Tide", artist: "Mira Vane" },
+			{ id: "babab_dabab", title: "Windward", artist: "Mira Vane" },
+		],
+		index: 0,
+	}
+	const cue = cast("load", { from: "phone", at, session })
+	const row = stage_of({ ...echo(at, 12), session: "album:k", index: 1, duration: 30 })
+	const view = strip_of("kitchen", row, cue)
+	assert.equal(view.place, "2 of 2")
+	assert.equal(view.title, "Windward")
+	assert.equal(view.artist, "Mira Vane")
+	assert.equal(view.clock, "0:12 / 0:30")
+	assert.equal(view.of, 2)
+
+	// a stage row on another session draws no title from a session it is not on
+	assert.equal(strip_of("kitchen", { ...row, session: "album:other" }, cue).title, "")
+	assert.equal(strip_of("kitchen", { ...row, session: "album:other" }, cue).place, "")
+	// A's shape: no session on either row, and the strip is the clock and the name
+	const plain = strip_of("kitchen", echo(at, 161))
+	assert.equal(plain.title, "")
+	assert.equal(plain.place, "")
+	assert.equal(plain.of, 0)
 })
 
 test("a note is drawn from its fields, and unknown draws the id and a sentence", () => {

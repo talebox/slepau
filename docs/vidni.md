@@ -1,17 +1,19 @@
 # vidni — the screen pose
 
 > **Status: design decided, 2026-11-16; slices 1–4 built 2026-11-19; §7 is the
-> redesign the owner asked for on 2026-11-21, agreed the same day — slice A (the
-> backbone: two rows and the echo) is built, B–E are not.** §5 is the owner's
-> done-list and has not moved a word; §1–§4 are the decisions, each with the
-> alternative it rejected; §6 says how a screen is proved and carries the ledger.
+> redesign the owner asked for on 2026-11-21, agreed the same day — slices A (the
+> backbone: two rows and the echo) and B (the session follows the hand) are
+> built, C–E are not.** §5 is the owner's done-list and has not moved a word;
+> §1–§4 are the decisions, each with the alternative it rejected; §6 says how a
+> screen is proved and carries the ledger.
 > The built wire is **two rows per screen** — `stage/{device}`, the screen's echo,
 > and `cue/{device}`, a hand's intent — on chunk
 > (`slepau/chunk/src/db/cue.rs`, `web/common/stores/screens.js`, §2). What is
 > still unverified is §8. The pixel lane's `vidni` walk proves the pose through
-> `idle`, `sound`, `echo`, `fade`, `cut`, `note` and `video`, and the hand's
-> sentences through `superseded` and `refused`; `--flow vidni-web` proves a
-> browser may choose to be a screen; `docs/readme.md` indexes this.
+> `idle`, `sound`, `echo`, `fade`, `cut`, `note` and `video`, the hand's
+> sentences through `superseded` and `refused`, and slice B's session through
+> `session`, `skip`, `paused`, `drift`, `named` and `here`; `--flow vidni-web`
+> proves a browser may choose to be a screen; `docs/readme.md` indexes this.
 
 **`vidni`** is Lojban for *screen, display*. It is the name of the mode and the
 settings row — and in prose a phone is **a hand** and a TV is **a screen**, two
@@ -114,8 +116,8 @@ is built.
 
 | row | written by | shape | law |
 |---|---|---|---|
-| `stage/{device}` | **the screen**, and nothing else | `{at, name?, home, session?, index, position, duration, playing, present?, error?}` | newest `at` wins; the hand never writes it |
-| `cue/{device}` | **a hand**, and nothing else | `{at, from, verb, record?, kind?, session?, index?, position?, present?, name?, home?}` | LWW by `(at, from)`; the screen never writes it |
+| `stage/{device}` | **the screen**, and nothing else | `{at, name?, home, session?, index, position, duration, playing, present?, error?}` — `session` is the session **id** the screen is on | newest `at` wins; the hand never writes it |
+| `cue/{device}` | **a hand**, and nothing else | `{at, from, verb, record?, kind?, session?, index?, position?, present?, name?, home?}` — `session` is the whole **session** (below) | LWW by `(at, from)`; the screen never writes it |
 
 Both ride chunk's resource table — the one service every hand and every screen
 already holds a socket to, and the one place in the tree where "a value, an
@@ -133,14 +135,26 @@ restarted owes nobody a replay (a screen re-echoes on boot and a hand re-casts).
   "what's it playing, where's it at?" has an answer a hand can read.
 - **`cue` is a hand's intent**: `play` names a record by id (`record`, plus the
   `kind` the sender believed — a hint, §4), `pause`, `skip` and `stop` are the
-  built acts, and `refused` is the screen's one answer in a hand's row. Later
-  wins by `(at, from)`; no queue and no merge.
-- **Declared, not obeyed yet** (B–E, §7.7): the cue's `session`, `index`,
-  `position`, `present`, `name` and `home`, and the stage's `name`, `home`,
-  `present` and `error`. The wire carries them when a writer sends them;
-  nothing acts on one until its slice lands (the verbs `load`, `seek`,
-  `present`, `dismiss`, `name`, `pin` and `release` are B–D's too — today a cue
-  naming one is refused, which is what the closed verb list is for).
+  built acts, and `refused` is the screen's one answer in a hand's row. **Slice
+  B's three verbs are built too**: `load` carries a **session** (below), `seek`
+  the position a drifting hand corrects to, and `name` the name a hand gives the
+  screen (§7.4's first half). Later wins by `(at, from)`; no queue and no merge.
+- **`load`: the hand's queue becomes the session** (§7.2, B). A hand with a
+  queue (rilti playing an album or a playlist) casts it as
+  `session = {id, kind: "album" | "playlist" | "reel", key, title, items, index}`,
+  where an item is `{id, title, artist, duration?}` — **display fields
+  included**, so a screen (or a second hand) draws a bar of `2 of 9 · Night
+  Ferry` without re-resolving a catalogue. The box bounds it: at most **100
+  items** (`db/cue.rs::SESSION_ITEMS_MAX`), a non-empty `id`/`kind` and an
+  `index` that is one of the items' own. **A later `load` replaces the session
+  whole** — no merging of items — and every later intent (`play`, `pause`,
+  `skip`, `seek`, `name`) carries the session it is acting on, because one row
+  is LWW and a `pause` that left the session off would erase what is playing.
+- **Declared, not obeyed yet** (C–E, §7.7): the cue's `present` and `home`, and
+  the stage's `home`, `present` and `error`. The wire carries them when a writer
+  sends them; nothing acts on one until its slice lands (the verbs `present`,
+  `dismiss`, `pin` and `release` are C–D's too — a cue naming one is refused,
+  which is what the closed verb list is for).
 
 **Who may send**: any member of the family — a cue is family state and the hand
 that wrote it is in `from`. **How a hand is refused.** The pose replicates to
@@ -153,12 +167,30 @@ box checking a pose it does not hold, is the wrong owner of the fact.
 **What the sending hand sees**: the cue row it wrote — the picker's line is read
 off the row, not off an ack — and, because the screen now echoes separately, the
 screen's own clock: a live strip on the hand's cast panel with the name (when a
-hand has given one, D) or the device id, `m:ss / m:ss`, and playing or paused
-(§7.7's `echo`). When a **second hand** writes the same cue, the first reads
-`from` move off it and is told in the place it asked: "Another hand took the
-screen." Not a notification — `docs/notifications.md` is the machine talking to a
-pocket, and this is a hand's own act being answered. Drift correction (a `seek`
-when the echo is more than ~1.5 s off) is slice B's.
+hand has given one, §7.4) or the device id, the session's place and the item's
+title, `m:ss / m:ss`, and playing or paused (§7.7's `echo`). When a **second
+hand** writes the same cue, the first reads `from` move off it and is told in
+the place it asked: "Another hand took the screen." Not a notification —
+`docs/notifications.md` is the machine talking to a pocket, and this is a hand's
+own act being answered.
+
+**Every transport action follows the cast** (§7.2, B). Once a session stands the
+hand writes **intents**, never a local move: `play` (resume), `pause`, `skip`
+(the session's **next item**, §7.9's answered question), `seek` (a position in
+seconds) and `stop`; the screen obeys and echoes, and the hand's own bar becomes
+the screen's bar — the item, the place and the **echo's** clock, not its paused
+element's. **Casting moves the sound**: the hand's element pauses on a `load`,
+and a second, explicit **"also play here"** toggle mirrors the same session into
+it (`@stores/queue::mirror`) — never implicit, and it reports no second play
+fact, because the fact is owed when a listen is *left*.
+
+**Drift correction is built** (B): the hand is authoritative for *what* and the
+screen for *where*. Each echo is compared with the hand's expectation at the
+echo's own `at`, and past **~1.5 s** — and never more than once per **5 s**, so a
+buffering screen cannot cause a storm — the hand writes exactly one `seek` to
+where it believes the screen should be. A screen that plays a session's track
+out moves on to the next item itself; an album is not a ring, so its last track
+stops there.
 
 A note and a video arrive over **this same verb**: one verb carries a record, and
 what the record *is* is the record's kind (§4), never a verb of its own.
@@ -309,7 +341,7 @@ assertions throw (the lane's habit since `tavla-chat`'s `drop-middle`):
 - **`fade`** — **the pair, and the only reason this checkpoint exists**: with
   motion allowed (`Emulation.setEmulatedMedia` `no-preference` — `cdp.mjs`'s
   `open_page` turns reduced motion **on** for every flow, so a flow wanting a fade
-  must switch it back deliberately), a shot ~1 s into a change and one landed at
+  must switch it back deliberately), a shot **~1.3 s** into a change and one landed at
   3 s; the assertion is `0 < opacity(mid) < 1` **and** the mid shot's mean
   luminance between the two ends' — a single shot of either end passes with no
   fade at all. Then the same change under `reduce` at 1 s must be **landed**
@@ -319,9 +351,35 @@ assertions throw (the lane's habit since `tavla-chat`'s `drop-middle`):
   of the screen's own `stage` echo. Two samples ~2 s apart: the clock matches
   `^\d+:\d{2} / \d+:\d{2}$` (**the shape, not a fixed number** — nothing this
   walk wrote), it is **strictly growing** between the samples, the strip says
-  `playing`, and it names the screen (the device id: no hand has named one yet,
-  D). A PNG of the hand's strip (`echo-hand-<w>x<h>.png`) and one of the screen
-  (`echo-<w>x<h>.png`).
+  `playing`, and it names the screen (the device id: no hand has named one in
+  this checkpoint, D). A PNG of the hand's strip (`echo-hand-<w>x<h>.png`) and
+  one of the screen (`echo-<w>x<h>.png`).
+- **`session`** — **slice B's cast** (§7.2, §7.7): a hand whose rilti queue holds
+  a seeded album (two tagged mp3s, grouped by the box's own probe) taps the
+  album's ▶ and casts it through the picker. The screen plays item 1 of the
+  session (its `[data-sound]` src is the first item's record), and the hand's
+  strip says `1 of 2`, `Slack Tide`, and a clock that **grows**. Casting paused
+  the hand's own element, and the hand's **rilti bar is the screen's bar** — it
+  says `playing`, the same clock and the same place while the hand's element is
+  paused. PNGs: `session-<w>x<h>.png` (screen playing a session item) and
+  `session-hand-<w>x<h>.png` (the strip).
+- **`skip`** — the hand's **Skip** writes one `skip` intent: the screen moves to
+  item 2 (its src is the second record), the strip follows to `2 of 2` /
+  `Windward`, and the echo's `index` is 2. PNG `session-skip-<w>x<h>.png`.
+- **`paused`** — the hand's transport toggle writes a `pause`: the screen's
+  element is `paused`, the echo says `paused`, and the toggle now offers Play.
+  PNG `session-paused-<w>x<h>.png`.
+- **`drift`** — **the rule and its rate limit** (§7.2): the screen's element is
+  forced **4 s** off its echoed position; the hand's `data-cast-drift` hook must
+  come back inside **1.5 s** and its correction counter must have moved by
+  **exactly one** (`data-cast-corrections`). PNG `session-drift-<w>x<h>.png`.
+- **`here`** — the explicit **"also play here"** (§7.2): the hand's own element
+  is playing the same record as the screen, at the same item. PNG
+  `here-bar-<w>x<h>.png` (the hand's bar).
+- **`named`** — §7.4's first half: the first cast opens a one-time prompt
+  prefilled with the device id; a hand names the screen, and the strip reads the
+  name off the screen's `stage` echo (the screen writes it; the hand only asked).
+  PNG `named-hand-<w>x<h>.png`.
 - **`refused`** and **`superseded`** are not pixels: the hand's own page is read
   for its sentence, and the screen's DOM still shows the second hand's record.
 
@@ -331,23 +389,40 @@ lane's chromium runs `--autoplay-policy=no-user-gesture-required` — a screen i
 told to play by a hand over the socket, and no tap ever lands on its page; a
 headless box has **no sound card**, so it also runs `--disable-audio-output` —
 without it the element reads `playing: true` and its clock never leaves `0:00`;
-the corpus's two sounds are **thirty seconds** (`ffmpeg`'s one pass with
+the corpus's two sounds are **two minutes each** (`ffmpeg`'s one pass with
 `-shortest` ended the whole output with the cover, a 0.99 s "song" no clock can
-move in); and each size's screen needs **a name of its own** — a shared name
-means the first size's `cue` row is still the second size's on boot, which is
-exactly right of the box and wrong for a checkpoint that opens on the gear.
+move in — and thirty seconds ran out under B's pause, skip and drift checks, so
+those would have been testing a track's end instead); they are **one tagged
+album** (`artist`/`album`/`title` in the file's own ID3 tags, read by kurji's
+probe) so rilti's shelf can group the hand's queue, which is why `vidni` runs
+the stack's one binary — rilti is not a service a per-service stack raises; and
+each size's screen needs **a name of its own** — a shared name means the first
+size's `cue` row is still the second size's on boot, which is exactly right of
+the box and wrong for a checkpoint that opens on the gear.
 
 **The row-count witnesses.** The two rows are counted where they live, so the
 one-row bug cannot come back quietly: `db/cue.rs`'s cells hold that a stage write
 cannot clear a cue and a cue write cannot clear a stage, that the picker lists
 fresh `stage` rows only, and that a stale stage drops out while its cue survives;
-the socket cells (`a_stage_write_cannot_clear_a_cue_and_no_note_appears_either`,
+`load`'s session round-trips intact, a later `load` replaces it **whole** (no
+merging of items), and a session is bounded at 100 items with an index of its
+own; the socket cells
+(`a_stage_write_cannot_clear_a_cue_and_no_note_appears_either`,
+`a_load_carries_a_session_and_the_future_verbs_stay_refused`,
 `the_directory_lists_fresh_stage_rows_only`) witness the same on a real chunk,
 with `read.counts() == (1, 1)` per device and `read.get_chunks("john").len() == 1`
-— two more rows and still no note, no history step. The lane's red proof is the
-same pressure from the other side: comment the screen's echo tick and the walk
-fails by name ("the hand's strip has no clock"), because the strip has no row to
-read.
+— two more rows and still no note, no history step. The lane's first red proof
+is the same pressure from the other side: comment the screen's echo tick and the
+walk fails by name ("the hand's strip has no clock"), because the strip has no
+row to read.
+
+**Slice B's two red proofs** are named failures, not prose. (a) Make the
+screen's `skip` a no-op (`cue.js::request_of` answers `none` for `skip`): the
+walk stops at "the screen did not move to the next item". (b) Make
+`session.js::correction_of` answer `null` while the walk still forces its 4 s
+offset: the drift checkpoint fails by name — "the drift came back inside 1.5 s"
+— with the echo still four seconds out; the correction counter stays where it was,
+so the storm-and-single-seek check fails with it. Both were run and restored.
 
 **`--flow vidni-web`** is that same screen reached the way a person reaches
 it: a browser hand opens `/app/auth/account`, taps **Screen** on the row, and
@@ -491,9 +566,10 @@ to a certain note (example a tablet on a fridge)"*.
    `seek` that corrects it is B's. *Proof:* two rows on the box; a hand reads a
    position it did not write; a reloaded screen echoes what it is doing; the
    pixel lane draws the echo (`echo`, §6).
-2. **B — the session follows the hand.** `load`/`play`/`pause`/`skip`/`seek`,
-   index follow, "also play here". *Proof:* a hand's skip moves the screen's
-   item; the hand's bar and the screen agree to 1.5 s.
+2. **B — the session follows the hand. Built.** `load`/`play`/`pause`/`skip`/`seek`,
+   index follow, "also play here", and the drift correction A left here. *Proof:*
+   a hand's skip moves the screen's item; the hand's bar and the screen agree to
+   1.5 s (`session`, `skip`, `paused`, `drift`, `named`, `here`, §6).
 3. **C — the two-channel stage.** Notes and images over a playing bed, video
    exclusive, the 8 s hold, the hairline transport, the 2 s fade between items;
    rilti's queue castable as a reel. *Proof:* the lane's `note` and `video`
@@ -603,9 +679,8 @@ lands the same exchange can happen entirely on the LAN, though it never needs to
 - **Whether a screen's socket survives a television's doze** as a phone's does:
   the cue rides the socket (§2), so a frozen screen misses a cast, and a wake
   that names one device is deliberately not this mode.
-- **§7 B–E are unbuilt.** Slice A — the two rows and the echo — is built (§2,
-  §7.1, §7.7): a screen echoes `stage/{device}` and a hand reads it. The
-  two-channel stage, the session, names, pins and expiry are the agreed design
-  and exist only on this page; the hand's cast panel shows the echo but has no
-  `seek` of its own yet, so a drifting hand still renders the screen's clock
-  rather than correcting it (B).
+- **§7 C–E are unbuilt.** Slices A — the two rows and the echo — and B — the
+  session follows the hand — are built (§2, §6, §7.1, §7.2, §7.7): a screen
+  echoes `stage/{device}`, a hand reads it, and a hand's cast session is followed
+  by the screen with one drift-correcting `seek`. The two-channel stage, pins,
+  expiry and the pairing code are the agreed design and exist only on this page.

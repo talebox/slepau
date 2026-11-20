@@ -61,6 +61,7 @@ import {
 	next_of,
 	place_of,
 	queue_of,
+	session_of,
 } from "../../apps/talebox/session.js"
 import {
 	channel_of,
@@ -77,7 +78,7 @@ import {
 	sound,
 	stop as sound_stop,
 } from "./sound.js"
-import { mirror, step as queue_step, stop as queue_stop } from "./queue.js"
+import { attached$, route_music, take } from "./queue.js"
 
 /** **The screens that are up** — the hand's picker, straight off the box
  *  (`Chunk::Stages`: the fresh `stage/{device}` rows, whose freshness window is
@@ -121,14 +122,10 @@ const ACTS = ["load", "play", "pause", "skip", "stop", "seek", "present", "dismi
 /** **The hand is following a screen's session** (`docs/vidni.md` §7.2, §7.7 B)
  *  — the screen's echo as the hand's bar draws it: the name, the item's title
  *  and artist, the session's place, and the screen's own clock. `null` when the
- *  watched screen echoes no session. `@stores/queue`'s bar reads this instead of
- *  its own element while a cast stands. */
+ *  watched screen echoes no session, **or when the hand is detached**: a
+ *  detached bar is the hand's own sound, and the screen is read through the
+ *  quiet chip instead (§7.2's three states). */
 export const remote$ = writable(null)
-
-/** **"Also play here"** — the hand's explicit second toggle (§7.2). Off by
- *  default and never implicit: casting pauses the hand's own element, and only
- *  this mirrors the session into it. */
-export const here$ = writable(false)
 
 /** The hand's expectation per screen, ms (`session.js::expect_of`), and when it
  *  last wrote a correction. */
@@ -177,8 +174,11 @@ function put_stage(device, row) {
  *
  * **Every transport action follows a cast** (§7.2): the hand writes an intent
  * and re-anchors its expectation of where the screen is, so the echo can be
- * judged (and corrected, if it drifts). While "also play here" is on the same
- * action also moves the hand's own element — never on its own.
+ * judged (and corrected, if it drifts).
+ *
+ * **A music cast is an attachment** (§7.2): the hand's bar becomes the screen's
+ * and its own element goes quiet — there is no second player to mirror. A
+ * `stop` is the screen going home, so the hand lets go with it.
  */
 export function cast(device, verb, { record = "", kind = "", session = null, position = null, name = "", present = "" } = {}) {
 	const my = me()
@@ -197,7 +197,6 @@ export function cast(device, verb, { record = "", kind = "", session = null, pos
 	if (known && (keeps.includes(verb) || (verb === "play" && !record))) extra.session = known
 	const row = make_cue(verb, { record, kind, from: my, ...extra })
 	mine_at[device] = row.at
-	const here = get(here$)
 	// the hand's expectation, anchored by the intent it just wrote
 	if (verb === "load" && session) {
 		sessions[device] = session
@@ -233,45 +232,73 @@ export function cast(device, verb, { record = "", kind = "", session = null, pos
 		delete corrected[device]
 		delete sessions[device]
 	}
-	// **"also play here" is the explicit mirror** (§7.2) — the same record at
-	// the same second, and the same listen never reported twice (`queue.js`).
-	if (verb === "load") {
-		// **Casting moves the sound**: the hand's own element is paused, and the
-		// bar becomes the screen's bar. "Also play here" is what turns it back on.
-		here$.set(false)
+	// **Casting moves the sound, and an attached hand is a remote** (§7.2): its
+	// own element is paused and the bar becomes the screen's bar. There is no
+	// mirror — starting music in the palm while attached is a `load` instead.
+	if (verb === "load" || (verb === "play" && record)) {
+		if (device) attached$.set(device)
 		sound_pause()
-	} else if (here) {
-		if (verb === "pause") sound_pause()
-		else if (verb === "play") sound_resume()
-		else if (verb === "skip") queue_step(1)
-		else if (verb === "stop") queue_stop()
-		else if (verb === "seek" && position != null) sound_seek(position)
+	} else if (verb === "stop") {
+		// the screen going home is this hand letting go of it
+		attached$.set(null)
 	}
 	return new Promise((resolve, reject) => put(device, row, resolve, reject))
 }
 
 /**
- * **"Also play here"** (§7.2): mirror the session the watched screen is on into
- * the hand's own element, or pause it again. Never implicit — the only road in
- * is the hand's own toggle.
+ * **Attach the hand's bar to a screen** (§7.2) — one press: the bar becomes the
+ * screen's and the hand's own element goes quiet. Its own music is not lost,
+ * only paused; detaching hands the bar back to it.
  */
-export function play_here(on) {
-	here$.set(!!on)
-	if (!on) return sound_pause()
-	return mirror_watched()
+export function attach(device) {
+	if (!device) return
+	attached$.set(device)
+	sound_pause()
 }
 
-/** Put the watched session into the hand's element, on the screen's item and
- *  second. */
-async function mirror_watched() {
+/**
+ * **Detach** (§7.2) — one press, and only ever explicit: the hand's bar is its
+ * own sound again, and the screen keeps playing what it was. Nothing is
+ * written to the wire: attachment is the hand's own state, and the screen is
+ * read through the quiet chip instead.
+ */
+export function detach() {
+	attached$.set(null)
+}
+
+/**
+ * **Take it with me** (§7.2) — detaching's useful sibling: the hand adopts the
+ * session at the echo's position and carries on locally, and the screen goes
+ * back to its home.
+ *
+ * The position is the hand's **expectation now**, not the echo's raw second: an
+ * echo is up to a beat old, and one two seconds behind would hand the music back
+ * two seconds behind itself. The expectation is the echo anchored at its own
+ * `at` (`session.js::expected_at`), so the take lands where the screen actually
+ * is. `@stores/queue::take` sends the `stop`; D replaces it with
+ * `release`/home.
+ */
+export async function take_with_me() {
 	const held = get(claimed$)
-	const session = held?.session ?? held?.row?.session
+	const session = held?.session
 	if (!session) return false
-	const index = held.stage?.index ?? session.index
+	const index = Number(held.stage?.index) || 0
 	const queue = queue_of({ ...session, index })
 	if (!queue) return false
-	return mirror(queue, held.stage?.position ?? 0)
+	const position = held.expect
+		? expected_at(held.expect, Date.now())
+		: Number(held.stage?.position) || 0
+	return take(queue, position)
 }
+
+// **The queue's road to a screen** (§7.2): `@stores/queue` owns the hand's
+// music start and this store owns the cue, so the queue is handed one cast at
+// boot — a `load` of the queue as the wire's session, or the transport intent
+// (`skip`) that follows. A refused write leaves the hand's own sound alone; the
+// screen's echo says the rest.
+route_music((device, verb, queue) =>
+	cast(device, verb, queue ? { session: session_of(queue) } : {}).catch(() => {}),
+)
 
 /**
  * **Watch the screen a hand cast to**: its cue is the hand's line ("playing on
@@ -305,7 +332,7 @@ export function claim(device) {
 			session: shown_session,
 			corrections: corrected[device] ?? 0,
 		})
-		if (echo && echo.session) {
+		if (get(attached$) === device && echo && echo.session) {
 			const item = shown_session ? item_of(shown_session, echo.index) : null
 			remote$.set({
 				device,
@@ -338,7 +365,7 @@ export function claim(device) {
 				at,
 				playing: want.playing,
 			})
-			if (get(here$)) sound_seek(fix.position)
+			if (get(attached$) === device) sound_seek(fix.position)
 			// the correction rides the row too: one row is LWW, and a seek that
 			// left the session off would erase what the screen is playing
 			const known = sessions[device]
@@ -370,11 +397,10 @@ export function claim(device) {
 			taken[device] = false
 		} else if (ACTS.includes(row.verb) && row.at > (mine_at[device] ?? 0)) {
 			taken[device] = true
-			// the screen is another hand's now: this hand stops pretending it is here
-			if (get(here$)) {
-				here$.set(false)
-				sound_pause()
-			}
+			// the screen is another hand's now: this hand stops pretending it is
+			// here, and its own bar is its own again — the subscription below
+			// republishes, so `remote$` goes null with it
+			attached$.set(null)
 		}
 		publish()
 	})
@@ -386,9 +412,14 @@ export function claim(device) {
 		follow()
 		publish()
 	})
+	// **Attach/detach is the bar's, and this claim draws it** (§7.2): a press
+	// changes which bar the hand has without a row moving, so the echo is
+	// republished rather than waited for.
+	const stop_attached = attached$.subscribe(() => publish())
 	return () => {
 		stop_cue()
 		stop_stage()
+		stop_attached()
 		claimed$.set(null)
 		remote$.set(null)
 	}

@@ -13,7 +13,8 @@
 > still unverified is §8. The pixel lane's `vidni` walk proves the pose through
 > `idle`, `sound`, `echo`, `fade`, `cut`, `note` and `video`, the hand's
 > sentences through `superseded` and `refused`, slice B's session through
-> `session`, `skip`, `paused`, `drift`, `named` and `here`, and slice C's two
+> `session`, `skip`, `paused`, `drift`, `named` and its follow-up's `attached`,
+> `one-off`, `detach`, `reattach` and `take`, and slice C's two
 > channels through `present-cast`, `present-note`, `note-skip`, `dismiss`,
 > `present-image`, `present-video` and `reel`; `--flow vidni-web` proves a browser
 > may choose to be a screen; `docs/readme.md` indexes this.
@@ -197,10 +198,19 @@ hand writes **intents**, never a local move: `play` (resume), `pause`, `skip`
 (the session's **next item**, §7.9's answered question), `seek` (a position in
 seconds) and `stop`; the screen obeys and echoes, and the hand's own bar becomes
 the screen's bar — the item, the place and the **echo's** clock, not its paused
-element's. **Casting moves the sound**: the hand's element pauses on a `load`,
-and a second, explicit **"also play here"** toggle mirrors the same session into
-it (`@stores/queue::mirror`) — never implicit, and it reports no second play
-fact, because the fact is owed when a listen is *left*.
+element's. **Casting moves the sound, and the hand is a remote while it is
+attached**: the hand's element pauses on a `load`, and starting something else
+in rilti while attached is another `load` — not a local play, because there is
+one player, not two. **There is no mirror** (the owner's correction, 2026-11-21):
+an **explicit detach** hands the bar back to the hand's own sound while the
+screen plays on behind a quiet `Kitchen · playing X · Attach` chip, and **take it
+with me** adopts the session at the echo's position and sends the screen home.
+The relationship is the hand's own state, never a wire field (`attached$`, one
+store value, page-session: a reload loses it and a hand re-attaches with one
+press). A sound that is **not a session** — a chunk voice note, a chat clip, a
+sound from any other island — plays in the hand and leaves the bed alone: a
+different medium, not a change of what the room is watching. `take`'s `stop` is
+the seam D replaces with `release`/home (§7.5).
 
 **Drift correction is built** (B): the hand is authoritative for *what* and the
 screen for *where*. Each echo is compared with the hand's expectation at the
@@ -396,13 +406,34 @@ assertions throw (the lane's habit since `tavla-chat`'s `drop-middle`):
   forced **4 s** off its echoed position; the hand's `data-cast-drift` hook must
   come back inside **1.5 s** and its correction counter must have moved by
   **exactly one** (`data-cast-corrections`). PNG `session-drift-<w>x<h>.png`.
-- **`here`** — the explicit **"also play here"** (§7.2): the hand's own element
-  is playing the same record as the screen, at the same item. PNG
-  `here-bar-<w>x<h>.png` (the hand's bar).
 - **`named`** — §7.4's first half: the first cast opens a one-time prompt
   prefilled with the device id; a hand names the screen, and the strip reads the
   name off the screen's `stage` echo (the screen writes it; the hand only asked).
   PNG `named-hand-<w>x<h>.png`.
+- **`attached`** — **the owner's correction** (2026-11-21, §7.2): a *new* album
+  ("Harbour Lights") is started in rilti **while attached** — a real tap on its
+  ▶. The screen plays its item 1 (the strip says `1 of 1` / `Breakwater`), and
+  **the hand's own element does not play it**: two samples of `[data-sound]` on
+  the hand page are paused with the same clock, while the screen's item is on
+  the screen. PNGs: `attached-<w>x<h>.png` (the screen) and
+  `attached-bar-<w>x<h>.png` (the hand's bar).
+- **`one-off`** — **a different medium** (§7.2): a voice note (a seeded sound
+  with no album tag, so nobody's session) plays through the hand's one element
+  while the bed's clock **keeps moving** — two samples ~2 s apart — and the
+  screen is still on its item. PNGs: `one-off-<w>x<h>.png` and
+  `one-off-hand-<w>x<h>.png` (the hand's panel).
+- **`detach`** — one press: the hand's bar is **its own** again (not `.remote`),
+  the screen's clock keeps moving (two samples), and the quiet chip names the
+  screen and its item — `Kitchen · playing Breakwater · Attach`. PNGs:
+  `detached-<w>x<h>.png` (the screen, still playing) and
+  `detached-chip-<w>x<h>.png` (the chip).
+- **`reattach`** — one press on the chip: the bar is the screen's again
+  (`.remote`, playing) and the palm is silent. PNGs `reattached-<w>x<h>.png` and
+  `reattached-bar-<w>x<h>.png`.
+- **`take`** — detaching's sibling (§7.2): the hand adopts the session at the
+  echo's position (within **1.5 s** of the screen's own clock when the button
+  was pressed) and the screen is **back at its gear**. PNGs `take-<w>x<h>.png`
+  (the gear) and `take-bar-<w>x<h>.png` (the hand's bar).
 - **`refused`** and **`superseded`** are not pixels: the hand's own page is read
   for its sentence, and the screen's DOM still shows the second hand's record.
 
@@ -715,10 +746,14 @@ to a certain note (example a tablet on a fridge)"*.
    `seek` that corrects it is B's. *Proof:* two rows on the box; a hand reads a
    position it did not write; a reloaded screen echoes what it is doing; the
    pixel lane draws the echo (`echo`, §6).
-2. **B — the session follows the hand. Built.** `load`/`play`/`pause`/`skip`/`seek`,
-   index follow, "also play here", and the drift correction A left here. *Proof:*
+2. **B — the session follows the hand. Built**, including **the owner's
+   correction of 2026-11-21 as B's follow-up** (also built): `load`/`play`/
+   `pause`/`skip`/`seek`, index follow, **attach / detach / take it with me** —
+   the "also play here" mirror is gone, and a start while attached is a `load`,
+   never a play in the palm — and the drift correction A left here. *Proof:*
    a hand's skip moves the screen's item; the hand's bar and the screen agree to
-   1.5 s (`session`, `skip`, `paused`, `drift`, `named`, `here`, §6).
+   1.5 s (`session`, `skip`, `paused`, `drift`, `named`, and the follow-up's
+   `attached`, `one-off`, `detach`, `reattach`, `take`, §6).
 3. **C — the two-channel stage. Built.** Notes and images over a playing bed,
    video exclusive, the 8 s hold, the hairline transport, the 2 s fade between
    items; rilti's queue castable as a reel. The rules are `apps/talebox/stage.js`

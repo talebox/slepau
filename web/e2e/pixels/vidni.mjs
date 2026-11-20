@@ -64,9 +64,24 @@
  *                the echo says paused.
  *   drift        a forced 4 s offset on the screen's element: the hand writes
  *                exactly one `seek` and the echo comes back inside 1.5 s.
- *   here          "Also play here": the hand's own element plays the same
- *                record while the screen does.
  *   named        a hand names the screen, and the strip says that name.
+ *
+ * **B's follow-up — attached / detached / take it with me** (the owner's
+ * correction, 2026-11-21; §7.2), in place of the removed "also play here"
+ * mirror:
+ *
+ *   attached     a *new* album started in rilti while attached is a `load`: the
+ *                screen plays its item 1, and the hand's own element stays
+ *                paused with its clock still.
+ *   one-off      a voice note (a record outside the session) plays in the hand
+ *                while the bed's clock keeps moving: a different medium, not a
+ *                change of what the room is watching.
+ *   detach       one press: the hand's bar is its own again, the screen's clock
+ *                keeps moving, and the chip names the screen and its item.
+ *   reattach     one press on the chip: the bar is the screen's again and the
+ *                palm is silent.
+ *   take         the hand adopts the session at the echo's position and the
+ *                screen goes back to its gear.
  */
 import { spawnSync } from "node:child_process"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -132,6 +147,37 @@ async function open_cast(hand) {
 		if (!document.querySelector(".cast .picker")) document.querySelector(".cast .act").click()
 		return true
 	})()`)
+}
+
+/** **A real tap that starts an album in rilti** — the Artists tab, the artist's
+ *  own card, then the album's ▶ (`apps/rilti/Index.svelte`'s controls). A
+ *  *start* in this walk is a person's tap, never a queue seeded behind them. */
+async function play_album(hand, { artist, title }) {
+	await hand.eval(
+		`[...document.querySelectorAll(".tabs .lens")].find((b) => b.textContent.trim() === "Artists")?.click()`,
+	)
+	await wait_for(hand, `[...document.querySelectorAll(".shelf li .pick")].length > 0`, "the artists")
+	const opened = await hand.eval(`(() => {
+		const li = [...document.querySelectorAll(".shelf li")]
+			.find((l) => l.querySelector(".pick .name")?.textContent.trim() === ${JSON.stringify(artist)})
+		if (!li) return false
+		li.querySelector(".pick").click()
+		return true
+	})()`)
+	if (opened !== true) throw new Error(`rilti has no artist card for ${artist}`)
+	await wait_for(
+		hand,
+		`[...document.querySelectorAll(".shelf li")].some((l) => l.querySelector(".pick .name")?.textContent.trim() === ${JSON.stringify(title)})`,
+		`${artist}'s album ${title}`,
+	)
+	const played = await hand.eval(`(() => {
+		const li = [...document.querySelectorAll(".shelf li")]
+			.find((l) => l.querySelector(".pick .name")?.textContent.trim() === ${JSON.stringify(title)})
+		if (!li) return false
+		li.querySelector(".sleeve .play").click()
+		return true
+	})()`)
+	if (played !== true) throw new Error(`rilti has no ▶ for ${title}`)
 }
 
 /** The hand picks up a record on its own player (`@stores/sound`, slice 2's
@@ -232,6 +278,26 @@ const CAST_STRIP = `(() => {
 	}
 })()`
 
+/** **A sound that is not a session** (§7.2) — a voice note, a chat clip —
+ *  played through the shell's one element and **left playing**: the walk then
+ *  asks whether the screen's bed moved because of it. */
+const ONE_OFF = (item) => `(async () => {
+	await ${SEED}
+	await Promise.race([
+		window.__vidni_sound.play(${JSON.stringify(item)}),
+		new Promise((r) => setTimeout(r, 3000)),
+	])
+	return true
+})()`
+
+/** Let go of the one-off, so the hand's element is empty for the next
+ *  checkpoint (a detached hand's bar is its own queue, not the last clip). */
+const SOUND_STOP = `(async () => {
+	await ${SEED}
+	window.__vidni_sound.stop()
+	return true
+})()`
+
 /** The hand's rilti bar, which becomes the screen's bar while a cast stands. */
 const BAR = `(() => {
 	const now = document.querySelector(".now")
@@ -252,6 +318,48 @@ const BAR = `(() => {
  *  echo, and a beat landing between two reads would make an honest bar look
  *  one clock out of date. */
 const CAST_AND_BAR = `(() => ({ strip: ${CAST_STRIP}, bar: ${BAR} }))()`
+
+/** **The detached hand's quiet chip** (§7.2): the screen's name, what it is
+ *  doing and its item — and the one word that attaches again. */
+const CHIP = `(() => {
+	const chip = document.querySelector("[data-cast-chip]")
+	if (!chip) return null
+	const text = (sel) => chip.querySelector(sel)?.textContent.trim() ?? ""
+	return {
+		name: text("[data-cast-chip-name]"),
+		what: text("[data-cast-chip-what]"),
+		title: text("[data-cast-chip-title]"),
+		act: chip.querySelector(".do")?.textContent.trim() ?? "",
+		text: chip.textContent.trim(),
+	}
+})()`
+
+/** The screen's own clock, from its one element — what a detached hand's chip
+ *  cannot say and a `load` must not stop. */
+const screen_time = (page) =>
+	page.eval(`(() => { const v = document.querySelector("[data-sound]"); return v ? v.currentTime : null })()`)
+
+/** A picture of one element on a page — the hand's bar or chip is a
+ *  checkpoint's own evidence, not the screen's shot. */
+async function crop(page, selector, name, size, ctx) {
+	const box = await page.eval(`(() => {
+		const el = document.querySelector(${JSON.stringify(selector)})
+		if (!el) return null
+		const r = el.getBoundingClientRect()
+		return { x: r.x, y: r.y, w: r.width, h: r.height }
+	})()`)
+	if (!box) return false
+	await foreground(page)
+	await page.settle().catch(() => {})
+	const png = await page.screenshot({
+		x: Math.max(0, Math.floor(box.x) - 8),
+		y: Math.max(0, Math.floor(box.y) - 8),
+		width: Math.ceil(box.w) + 16,
+		height: Math.ceil(box.h) + 16,
+	})
+	writeFileSync(join(ctx.out, "vidni", `${name}-${size.name}.png`), png)
+	return true
+}
 
 /** The screen's one element — the shell's `<video>`, wherever it is roosting. */
 const ELEMENT = `(() => {
@@ -531,6 +639,16 @@ const ALBUM = {
 	],
 }
 
+/** **A second album** — the one the hand starts *while attached*: a start there
+ *  must be the screen's `load`, never a play in the palm, and a second album is
+ *  how the walk tells "the screen changed" from "the same song again". One
+ *  track, because the checkpoint is item 1 of it. */
+const OTHER = {
+	artist: "Oren Vale",
+	title: "Harbour Lights",
+	tracks: [{ n: 1, title: "Breakwater" }],
+}
+
 /** Two sounds and a clip: ffmpeg writes the bytes (a repo dependency), and
  *  each one's cover is a real gradient — not the solid greys the fade used to
  *  be shot with, because a blurred solid proves less than a blurred picture. */
@@ -553,7 +671,7 @@ function media_files(dir) {
 	// minutes, not thirty seconds: slice B's checkpoints sit a pause, a skip and
 	// a drift correction on one track, and a track that runs out under them tests
 	// a different thing than the one each checkpoint names.
-	const sound = (name, tone, c0, c1, title) => {
+	const sound = (name, tone, c0, c1, tags) => {
 		const bare = write(`bare-${name}`, [
 			"-f",
 			"lavfi",
@@ -570,6 +688,14 @@ function media_files(dir) {
 			"-frames:v",
 			"1",
 		])
+		// **A tagged sound is an album to the shelf** (`db/probe.rs` reads the
+		// file, never a lane's word; `shelf.rs` groups the pair). A sound with no
+		// album tag — the voice note below — is left off the shelf, which is
+		// exactly what a one-off sound is: nobody's album.
+		const meta = ["-id3v2_version", "3", "-metadata", `title=${tags.title}`]
+		if (tags.track) meta.push("-metadata", `track=${tags.track}`)
+		if (tags.artist) meta.push("-metadata", `artist=${tags.artist}`)
+		if (tags.album) meta.push("-metadata", `album=${tags.album}`)
 		return write(name, [
 			"-i",
 			bare,
@@ -585,23 +711,33 @@ function media_files(dir) {
 			"mjpeg",
 			"-disposition:v",
 			"attached_pic",
-			"-id3v2_version",
-			"3",
-			// **Slice B's album is tagged, so rilti's shelf can group it**: the
-			// probe reads the file's own tags (`db/probe.rs`), never a lane's word.
-			"-metadata",
-			`track=${ALBUM.tracks.find((t) => t.title === title)?.n ?? 1}`,
-			"-metadata",
-			`title=${title}`,
-			"-metadata",
-			`artist=${ALBUM.artist}`,
-			"-metadata",
-			`album=${ALBUM.title}`,
+			...meta,
 		])
 	}
 	return {
-		first: sound("vidni-first.mp3", 220, "0x1f3a5f", "0x2a5f7a", ALBUM.tracks[0].title),
-		second: sound("vidni-second.mp3", 330, "0xffd166", "0xef476f", ALBUM.tracks[1].title),
+		first: sound("vidni-first.mp3", 220, "0x1f3a5f", "0x2a5f7a", {
+			title: ALBUM.tracks[0].title,
+			track: ALBUM.tracks[0].n,
+			artist: ALBUM.artist,
+			album: ALBUM.title,
+		}),
+		second: sound("vidni-second.mp3", 330, "0xffd166", "0xef476f", {
+			title: ALBUM.tracks[1].title,
+			track: ALBUM.tracks[1].n,
+			artist: ALBUM.artist,
+			album: ALBUM.title,
+		}),
+		harbour: sound("vidni-harbour.mp3", 440, "0x0f4d5a", "0x2f8f6a", {
+			title: OTHER.tracks[0].title,
+			track: OTHER.tracks[0].n,
+			artist: OTHER.artist,
+			album: OTHER.title,
+		}),
+		// **The voice note the one-off checkpoint plays** (§7.2): a sound that is
+		// nobody's album — the seam every chat and every other island starts a
+		// sound through (`@stores/sound::play`) — so the walk can prove it never
+		// touches the bed.
+		voice: sound("vidni-voice.mp3", 180, "0x30343a", "0x5a5f66", { title: "A voice note" }),
 		clip: write("vidni-clip.mp4", [
 			"-f",
 			"lavfi",
@@ -653,19 +789,24 @@ async function corpus({ base, token, out }) {
 	}
 	// **The box must have read the tags before the shelf can group them**: an
 	// album is the probe's `(artist, album)` pair (`slepau/rilti/src/shelf.rs`),
-	// so wait for the two records' own probes rather than for a sleep that feels
-	// long enough.
-	const ids = new Set([landed.first, landed.second])
+	// so wait for the records' own probes rather than for a sleep that feels long
+	// enough. The second album is waited for too: the `attached` checkpoint taps
+	// its ▶ on the shelf.
+	const ids = new Set([landed.first, landed.second, landed.harbour])
 	const until = Date.now() + 120_000
 	for (;;) {
 		const rows = (await audio_rows(base, token)).filter((r) => ids.has(r.id))
 		const tagged = rows.filter(
 			(r) => r.meta?.probe?.artist === ALBUM.artist && r.meta?.probe?.album === ALBUM.title,
 		)
-		if (tagged.length === 2) break
+		const other = rows.find(
+			(r) => r.id === landed.harbour && r.meta?.probe?.album === OTHER.title,
+		)
+		if (tagged.length === 2 && other) break
 		if (Date.now() > until)
 			throw new Error(
-				`the box probed ${tagged.length} of 2 seeded album tracks in 120 s; ` +
+				`the box probed ${tagged.length} of 2 ${ALBUM.title} tracks` +
+					` and ${other ? "the" : "no"} ${OTHER.title} track in 120 s; ` +
 					`it read: ${JSON.stringify(rows.map((r) => r.meta?.probe ?? null)).slice(0, 400)}`,
 			)
 		await sleep(500)
@@ -696,6 +837,14 @@ async function corpus({ base, token, out }) {
 				id: t.title === ALBUM.tracks[0].title ? landed.first : landed.second,
 			})),
 		},
+		// the second album, as the shelf will draw it and the `attached` tap starts it
+		other_album: {
+			artist: OTHER.artist,
+			title: OTHER.title,
+			tracks: OTHER.tracks.map((t) => ({ ...t, id: landed.harbour })),
+		},
+		// the one-off: a sound that is nobody's album
+		voice: landed.voice,
 	}
 	// **The pictures warm before a screen asks for one.** kurji answers `202`
 	// for a rung it is still building, and a screen's `<img>` has no retry (a
@@ -704,6 +853,7 @@ async function corpus({ base, token, out }) {
 	await warm(base, token, [
 		`/kurji/kurji/${landed.first}?type=image/webp&max=500_2`,
 		`/kurji/kurji/${landed.second}?type=image/webp&max=500_2`,
+		`/kurji/kurji/${landed.harbour}?type=image/webp&max=500_2`,
 		`/kurji/kurji/${landed.clip}?type=image/webp&max=1000_2&ss=1`,
 		// a full-bleed picture is drawn from the larger rung (`cue.js::PICTURE_Q`)
 		`/kurji/kurji/${landed.picture}?type=image/webp&max=2000_2`,
@@ -711,6 +861,7 @@ async function corpus({ base, token, out }) {
 	])
 	console.log(
 		`[pixels]   vidni corpus: sound ${landed.first}, sound ${landed.second}, ` +
+			`sound ${landed.harbour} (${OTHER.title}), voice ${landed.voice}, ` +
 			`video ${landed.clip}, picture ${landed.picture}, picture ${landed.picture2}, note ${note.id}`,
 	)
 	return media
@@ -1586,13 +1737,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	await queue_hand.goto(`${base}/app/rilti`)
 	await foreground(page)
 	await wait_for(queue_hand, `!!document.querySelector(".tabs .lens")`, "rilti's tabs")
-	await queue_hand.eval(
-		`[...document.querySelectorAll(".tabs .lens")].find((b) => b.textContent.trim() === "Artists").click()`,
-	)
-	await wait_for(queue_hand, `!!document.querySelector(".shelf li .pick")`, "the artist's card")
-	await queue_hand.eval(`document.querySelector(".shelf li .pick").click()`)
-	await wait_for(queue_hand, `!!document.querySelector(".shelf li .sleeve .play")`, "the album's ▶")
-	await queue_hand.eval(`document.querySelector(".shelf li .sleeve .play").click()`)
+	await play_album(queue_hand, ALBUM)
 	await wait_for(queue_hand, `!!document.querySelector(".now")`, "the album on the hand's bar")
 	await wait_for(
 		queue_hand,
@@ -1906,56 +2051,201 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`drift now ${drift_state?.drift} s, ${seeks} seek(s)`,
 	)
 
-	// ── also play here: the same record in the hand's element ────────
-	mark("session-here")
-	await queue_hand.eval(`document.querySelector("[data-cast-here]")?.click()`)
-	await foreground(queue_hand)
-	await wait_for(
-		queue_hand,
-		`(() => { const v = document.querySelector("[data-sound]"); return !!v && v.paused === false })()`,
-		"the hand's own element did not start",
-		30000,
-	)
-	await wait_for(
-		queue_hand,
-		`(() => { const v = document.querySelector("[data-sound]"); return !!v && !!v.currentSrc && v.currentSrc.includes(${JSON.stringify(album.tracks[1].id)}) })()`,
-		"the hand's element is not on the screen's item",
-		30000,
-	)
-	const here_hand = await queue_hand.eval(ELEMENT)
-	const here_screen = await page.eval(ELEMENT)
-	add(
-		"also_play_here_plays_the_same_record",
-		!!here_hand?.src &&
-			here_hand.src.includes(album.tracks[1].id) &&
-			here_hand.paused === false &&
-			!!here_screen?.src &&
-			here_screen.src.includes(album.tracks[1].id) &&
-			here_screen.paused === false,
-		`the hand is ${here_hand?.paused ? "paused" : "playing"} ${here_hand?.src}, ` +
-			`the screen ${here_screen?.paused ? "paused" : "playing"} ${here_screen?.src}`,
-	)
-	await foreground(queue_hand)
-	await queue_hand.settle()
-	const bar_box = await queue_hand.eval(`(() => {
-		const n = document.querySelector(".now")
-		if (!n) return null
-		const r = n.getBoundingClientRect()
-		return { x: r.x, y: r.y, w: r.width, h: r.height }
-	})()`)
-	if (bar_box) {
-		const png = await queue_hand.screenshot({
-			x: Math.max(0, Math.floor(bar_box.x) - 6),
-			y: Math.max(0, Math.floor(bar_box.y) - 6),
-			width: Math.ceil(bar_box.w) + 12,
-			height: Math.ceil(bar_box.h) + 12,
-		})
-		writeFileSync(join(ctx.out, "vidni", `here-bar-${size.name}.png`), png)
+	// ── attached: a start is a `load`, and the palm stays quiet ────────
+	// **The owner's correction** (2026-11-21): *"if u start playing something
+	// while attached it SHOULD mirror … the user is just changing what's being
+	// played"* — and it is not a mirror: the hand's music is the screen's, so a
+	// start is a `load` and nothing plays in the palm.
+	mark("attached")
+	const new_album = records.other_album
+	const new_track = new_album.tracks[0]
+	await play_album(queue_hand, new_album)
+	await foreground(page)
+	try {
+		await wait_for(
+			page,
+			`(() => { const v = document.querySelector("[data-sound]"); return !!v && !!v.currentSrc && v.currentSrc.includes(${JSON.stringify(new_track.id)}) && v.paused === false })()`,
+			"the screen playing the new album's first item",
+			60000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, queue_hand)}`)
 	}
-	evidence(`here-${size.name}`, { hand: here_hand, screen: here_screen })
+	await wait_for(
+		queue_hand,
+		`(${CAST_STRIP})?.title === ${JSON.stringify(new_track.title)}`,
+		"the strip on the new album's item",
+		20000,
+	)
+	const attached_strip = await queue_hand.eval(CAST_STRIP)
+	// **The palm is not playing it**: two samples of the hand's own element, and
+	// the screen's item is not on it at all.
+	const palm_a = await queue_hand.eval(ELEMENT)
+	await sleep(1300)
+	const palm_b = await queue_hand.eval(ELEMENT)
+	add(
+		"the_screen_plays_the_new_albums_first_item",
+		attached_strip?.place === "1 of 1" && attached_strip?.title === new_track.title,
+		`the strip says "${attached_strip?.place}" "${attached_strip?.title}"`,
+	)
+	add(
+		"the_palm_stays_quiet",
+		palm_b?.paused === true &&
+			Math.abs(Number(palm_b?.time ?? 0) - Number(palm_a?.time ?? 0)) < 0.25,
+		`the hand's element is ${palm_b?.paused ? "paused" : "playing"} at ${palm_b?.time} s ` +
+			`(was ${palm_a?.time} s on ${palm_a?.src})`,
+	)
+	await foreground(page)
+	await shoot("attached", size)
+	await crop(queue_hand, ".now", "attached-bar", size, ctx)
+	await foreground(page)
+	evidence(`attached-${size.name}`, {
+		album: { artist: new_album.artist, title: new_album.title, item: new_track.title, record: new_track.id },
+		strip: attached_strip,
+		palm: { paused: palm_b?.paused, time: palm_b?.time, was: palm_a?.time, src: palm_a?.src },
+	})
 	console.log(
-		`[pixels]   vidni here ${size.name}: hand ${here_hand?.paused ? "paused" : "playing"} ` +
-			`${here_hand?.src?.split("/").pop()}, screen ${here_screen?.paused ? "paused" : "playing"}`,
+		`[pixels]   vidni attached ${size.name}: the screen plays "${attached_strip?.title}" ` +
+			`(${attached_strip?.place}); the palm is ${palm_b?.paused ? "paused" : "playing"} ` +
+			`at ${palm_b?.time} s`,
+	)
+
+	// ── a sound that is not a session plays in the hand ───────────────
+	// **"A different medium, not a change of what the room is watching"**
+	// (§7.2): the voice note is nobody's album (no album tag), it plays through
+	// the palm's one element, and the bed must not move.
+	mark("one-off")
+	await queue_hand.eval(
+		ONE_OFF({
+			id: records.voice,
+			src: `/kurji/kurji/${records.voice}`,
+			kind: "audio",
+			title: "A voice note",
+		}),
+	)
+	await wait_for(
+		queue_hand,
+		`(() => { const v = document.querySelector("[data-sound]"); return !!v && !!v.currentSrc && v.currentSrc.includes(${JSON.stringify(records.voice)}) && v.paused === false })()`,
+		"the voice note playing in the hand",
+		30000,
+	)
+	const oneoff_hand = await queue_hand.eval(ELEMENT)
+	await foreground(page)
+	const bed_a = await screen_time(page)
+	await sleep(2200)
+	const bed_b = await screen_time(page)
+	const oneoff_screen = await page.eval(ELEMENT)
+	const oneoff_strip = await queue_hand.eval(CAST_STRIP)
+	add(
+		"a_voice_note_plays_in_the_hand",
+		!!oneoff_hand?.src && oneoff_hand.src.includes(records.voice) && oneoff_hand.paused === false,
+		`the hand's element is ${oneoff_hand?.paused ? "paused" : "playing"} ${oneoff_hand?.src}`,
+	)
+	add(
+		"the_beds_clock_keeps_moving_under_a_voice_note",
+		Number(bed_b) > Number(bed_a) + 1,
+		`the screen's clock went ${Number(bed_a).toFixed(2)} → ${Number(bed_b).toFixed(2)} s ` +
+			`under the voice note`,
+	)
+	add(
+		"the_bed_is_still_the_screens_item",
+		!!oneoff_screen?.src &&
+			oneoff_screen.src.includes(new_track.id) &&
+			oneoff_screen.paused === false &&
+			oneoff_strip?.title === new_track.title,
+		`the screen is ${oneoff_screen?.paused ? "paused" : "playing"} ${oneoff_screen?.src}; ` +
+			`the strip says "${oneoff_strip?.title}"`,
+	)
+	await foreground(page)
+	await shoot("one-off", size)
+	await crop(queue_hand, ".cast .picker", "one-off-hand", size, ctx)
+	await foreground(page)
+	await queue_hand.eval(SOUND_STOP)
+	evidence(`one-off-${size.name}`, {
+		voice: records.voice,
+		hand: { src: oneoff_hand?.src, paused: oneoff_hand?.paused },
+		bed: { before: bed_a, after: bed_b, src: oneoff_screen?.src, paused: oneoff_screen?.paused },
+		strip: { title: oneoff_strip?.title, place: oneoff_strip?.place },
+	})
+	console.log(
+		`[pixels]   vidni one-off ${size.name}: the hand plays the voice note; the bed's clock ` +
+			`${Number(bed_a).toFixed(2)} → ${Number(bed_b).toFixed(2)} s ("${oneoff_strip?.title}")`,
+	)
+
+	// ── detach: one press, the bar is the hand's own, the screen plays on ──
+	mark("detach")
+	await queue_hand.eval(`document.querySelector("[data-cast-detach]")?.click()`)
+	try {
+		await wait_for(queue_hand, `!!document.querySelector("[data-cast-chip]")`, "the detached chip", 15000)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, queue_hand)}`)
+	}
+	const chip = await queue_hand.eval(CHIP)
+	const detach_bar = await queue_hand.eval(BAR)
+	const moved_a = await screen_time(page)
+	await sleep(2200)
+	const moved_b = await screen_time(page)
+	add(
+		"detaching_returns_the_hands_own_bar",
+		!detach_bar || detach_bar.remote === false,
+		detach_bar
+			? `the bar says remote ${detach_bar.remote} ("${detach_bar.title}")`
+			: "the hand's bar is gone (it had nothing of its own)",
+	)
+	add(
+		"the_screens_clock_keeps_moving_after_detach",
+		Number(moved_b) > Number(moved_a) + 1,
+		`the screen's clock went ${Number(moved_a).toFixed(2)} → ${Number(moved_b).toFixed(2)} s`,
+	)
+	add(
+		"the_chip_names_the_screen_and_its_item",
+		chip?.name === NAME && chip?.title === new_track.title && chip?.act === "Attach",
+		`the chip says "${chip?.text}"`,
+	)
+	await foreground(page)
+	await shoot("detached", size)
+	await crop(queue_hand, "[data-cast-chip]", "detached-chip", size, ctx)
+	await foreground(page)
+	evidence(`detach-${size.name}`, { chip, bar: detach_bar, screen: { before: moved_a, after: moved_b } })
+	console.log(
+		`[pixels]   vidni detach ${size.name}: the chip says "${chip?.text}"; ` +
+			`the screen's clock ${Number(moved_a).toFixed(1)} → ${Number(moved_b).toFixed(1)} s`,
+	)
+
+	// ── re-attach: one press on the chip, the bar is the screen's again ──
+	mark("reattach")
+	await queue_hand.eval(`document.querySelector("[data-cast-chip]")?.click()`)
+	try {
+		await wait_for(
+			queue_hand,
+			`!document.querySelector("[data-cast-chip]") && !!document.querySelector("[data-cast-strip]")`,
+			"the bar attached again",
+			15000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, queue_hand)}`)
+	}
+	const re_bar = await queue_hand.eval(BAR)
+	const re_hand = await queue_hand.eval(ELEMENT)
+	add(
+		"reattaching_makes_the_bar_the_screens_again",
+		re_bar?.remote === true && re_bar?.playing === "true",
+		`the bar says remote ${re_bar?.remote}, ${re_bar?.playing} ("${re_bar?.title}")`,
+	)
+	add(
+		"the_palm_is_silent_again",
+		!re_hand?.src || re_hand?.paused === true,
+		`the hand's element is ${re_hand?.src ? (re_hand.paused ? "paused" : "playing") : "empty"}`,
+	)
+	await foreground(page)
+	await shoot("reattached", size)
+	await crop(queue_hand, ".cast .picker", "reattached-bar", size, ctx)
+	await foreground(page)
+	evidence(`reattach-${size.name}`, { bar: re_bar, hand: { src: re_hand?.src, paused: re_hand?.paused } })
+	console.log(
+		`[pixels]   vidni reattach ${size.name}: the bar says remote ${re_bar?.remote}, ` +
+			`${re_bar?.playing} ("${re_bar?.title}"); the palm is ` +
+			`${re_hand?.src ? (re_hand.paused ? "paused" : "playing") : "empty"}`,
 	)
 
 	// ── C: the two-channel stage (§7.3, §7.7 C) ──────────────────────
@@ -2554,6 +2844,81 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		`[pixels]   vidni reel ${size.name}: [${reel.tracks.map((t) => t.kind).join(" → ")}] ` +
 			`drew ${reel_one.mode} → ${reel_two.mode ?? "image"} (${(reel_advanced_ms / 1000).toFixed(1)} s) ` +
 			`→ ${reel_three.mode} on a skip ("${reel_under_strip?.place}")`,
+	)
+
+	// ── take it with me: the hand adopts at the echo's position ──────
+	// **Detaching's useful sibling** (§7.2): the hand carries the music out and
+	// the screen goes back to its gear. `stop` is the seam D's `release`/home
+	// replaces (`@stores/queue::take`).
+	mark("take")
+	// let the screen get somewhere in its track, so "at the echo's position" is a
+	// number a hand can be wrong about (a take at 0:00 would pass by accident)
+	await sleep(4000)
+	const take_echo = await queue_hand.eval(CAST_STRIP)
+	const screen_before = await page.eval(ELEMENT)
+	const read_at = Date.now()
+	const took = await queue_hand.eval(`(() => {
+		const b = document.querySelector("[data-cast-take]")
+		if (!b) return "no Take it with me on the hand's panel"
+		b.click()
+		return true
+	})()`)
+	if (took !== true) throw new Error(`the hand's panel: ${took}`)
+	const press_at = Date.now()
+	const taken_record = album.tracks[0].id
+	try {
+		await wait_for(
+			queue_hand,
+			`(() => { const v = document.querySelector("[data-sound]"); return !!v && !!v.currentSrc && v.currentSrc.includes(${JSON.stringify(taken_record)}) && v.paused === false })()`,
+			"the hand to take the music",
+			30000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, queue_hand)}`)
+	}
+	// the seek follows the play by a frame; read it after that frame, not inside it
+	await sleep(400)
+	const taken_hand = await queue_hand.eval(ELEMENT)
+	// where the screen was when the button was pressed — the echo's position, one
+	// reading old, moved on by the press
+	const want = Number(screen_before?.time ?? 0) + (press_at - read_at) / 1000
+	add(
+		"take_it_with_me_plays_at_the_echo",
+		taken_hand?.paused === false && Math.abs(Number(taken_hand?.time ?? 0) - want) <= 1.5,
+		`the hand is at ${Number(taken_hand?.time).toFixed(2)} s; the screen was at ` +
+			`${Number(screen_before?.time).toFixed(2)} s when the button was pressed ` +
+			`(want ${want.toFixed(2)} ±1.5)`,
+	)
+	await foreground(page)
+	try {
+		await wait_for(page, `!!document.querySelector(".vidni svg.gear")`, "the screen back at its gear", 20000)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, queue_hand)}`)
+	}
+	const after_take = await page.eval(`(() => ({
+		gear: !!document.querySelector(".vidni svg.gear"),
+		layers: document.querySelectorAll(".vidni .layer").length,
+		bed: document.querySelector("[data-sound]") ? document.querySelector("[data-sound]").currentSrc : "",
+		playing: document.querySelector("[data-sound]") ? !document.querySelector("[data-sound]").paused : false,
+	}))()`)
+	add(
+		"the_screen_is_back_at_its_gear",
+		after_take.gear && after_take.layers === 0 && !after_take.playing,
+		`the gear is ${after_take.gear ? "drawn" : "missing"}, ${after_take.layers} layer(s), ` +
+			`the bed is ${after_take.playing ? "still playing" : "quiet"} (${after_take.bed})`,
+	)
+	await shoot("take", size)
+	await crop(queue_hand, ".now", "take-bar", size, ctx)
+	await foreground(page)
+	evidence(`take-${size.name}`, {
+		echo: { place: take_echo?.place, title: take_echo?.title, position: screen_before?.time },
+		hand: { src: taken_hand?.src, paused: taken_hand?.paused, time: taken_hand?.time, want },
+		screen: after_take,
+	})
+	console.log(
+		`[pixels]   vidni take ${size.name}: the hand plays at ${Number(taken_hand?.time).toFixed(2)} s ` +
+			`(the echo said ${take_echo?.clock}, the screen ${Number(screen_before?.time).toFixed(2)} s); ` +
+			`the screen is ${after_take.gear ? "at its gear" : "not at its gear"}`,
 	)
 
 	// leave the screen forward for the next size's boot: a hand its walk brought

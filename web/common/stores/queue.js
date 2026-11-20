@@ -165,6 +165,33 @@ export const departure = (queue, sound) => {
 /** What is loaded and which track of it is on; `null` when nothing is. */
 export const queue$ = writable(null);
 
+/**
+ * **The screen this hand's bar is bound to** (`docs/vidni.md` §7.2) — the
+ * hand's own state and never a wire field: the device id whose bar the hand's
+ * music *is*, or `null` when the bar is the hand's own sound.
+ *
+ * **Page-session, like the queue and the element.** A reload loses it; a
+ * reloaded hand sees the screen in the picker (the screen is still echoing its
+ * `stage` row) and re-attaches with one press. It is one value because the
+ * relationship is one: a bar cannot be two screens' at once, and a hand
+ * without it is simply itself.
+ */
+export const attached$ = writable(null);
+
+/**
+ * **Where a music intent rides while a screen is attached.** `@stores/screens`
+ * installs its cast once at boot — a `load` carries the session it builds from
+ * the queue, a `step` is the screen's `skip`, `take` sends its `stop` — so this
+ * file writes the hand's intent without importing the store that owns cues
+ * (`screens.js` imports *this* file, and a cycle would be two stores each
+ * waiting on the other's top level). `null` before that install: a test says
+ * its own road, and a page that never loaded the screens has no cast to write.
+ */
+let ride_to_screen = null;
+export const route_music = (send) => {
+	ride_to_screen = send;
+};
+
 /** The track the queue last left, as `{id}` (`null` before the first) — the
  *  ranker's "what just ended" seed (`apps/rilti/suggest.js`'s `ask_of`). A
  *  fresh object each time, so a listener can act on every departure even when
@@ -198,7 +225,7 @@ function start(queue) {
 	sound_play(item_of(queue, track));
 }
 
-/** The same start, awaited — [`mirror`] wants to seek the element only once the
+/** The same start, awaited — [`take`] wants to seek the element only once the
  *  body it is seeking is the one loaded. */
 async function start_and_wait(queue) {
 	const track = track_of(queue);
@@ -208,20 +235,27 @@ async function start_and_wait(queue) {
 }
 
 /**
- * **Mirror a queue into the element** — "also play here" (`docs/vidni.md` §7.2),
- * the hand's explicit second toggle: never implicit, and the reason a cast
- * pauses the hand's own element at all.
+ * **Take it with me** (`docs/vidni.md` §7.2) — detaching's useful sibling: the
+ * hand adopts the session **at the echo's position**, starts its own element
+ * there, and leaves the screen behind.
+ *
+ * **This is not a mirror.** While attached the hand's element is quiet, so
+ * taking the music is a *move*: the queue is set on the screen's item, the one
+ * element starts on that second, and the screen is sent home. There is one
+ * player left playing, which is what walking out of a room with the music is —
+ * the old "also play here" had two clocks and read as a mistake.
  *
  * `queue` is the queue shape (`apps/talebox/session.js::queue_of` folds the
- * wire's session into one). A **different** queue leaves the hand's old listen
- * as `stop`, exactly as [`begin`] does; the **same** queue on the same track is
- * the same listen (`report.js::plays` dedupes a start by record), so mirroring
- * the screen's session into the hand costs no second play fact. The element is
- * then put on the screen's own second, so "here" and "there" are the same
- * record at the same place.
+ * wire's session into one). **D: replace this `stop` with `release`/home**
+ * (§7.5): `stop` is the only verb this build has that puts a screen back to its
+ * gear, and the seam is the one line below.
  */
-export async function mirror(queue, position = 0) {
+export async function take(queue, position = 0) {
 	if (!queue || !track_of(queue)) return false;
+	const screen = get(attached$);
+	attached$.set(null);
+	// D: replace this stop with release/home
+	if (screen) ride_to_screen?.(screen, "stop");
 	const held = get(queue$);
 	if (held && held.key !== queue.key) listening.left(get(sound), "stop");
 	queue$.set(queue);
@@ -254,10 +288,18 @@ export function begin(album) {
  * chosen track is where it is standing, so the bar can say `3 of 9` and the
  * rest plays on from there (`queue_at`). This is the row tap's road; the sleeve
  * tap is [`begin`], which is this same road at index 0.
+ *
+ * **While attached the hand's music is the screen's** (§7.2): a start is a
+ * `load` to that screen and **nothing is started in the palm**. That is not a
+ * mirror — it is the same player in another body — so the hand's own queue is
+ * not touched: its bar is the screen's (`@stores/screens::remote$`), and what
+ * it last played locally is what detaching hands back.
  */
 export function begin_at(album, index) {
-	if (get(queue$)) listening.left(get(sound), "stop");
 	const queue = queue_at(album, index);
+	const screen = get(attached$);
+	if (screen) return ride_to_screen?.(screen, "load", queue);
+	if (get(queue$)) listening.left(get(sound), "stop");
 	queue$.set(queue);
 	start(queue);
 }
@@ -270,6 +312,13 @@ export function begin_at(album, index) {
  * (then it is `done`, and the fact carries where it was left).
  */
 export function step(by) {
+	const screen = get(attached$);
+	if (screen) {
+		// the session's next item is the screen's `skip`; B has no `previous`
+		// intent, so back is the hand's own key doing nothing
+		if (by > 0) ride_to_screen?.(screen, "skip");
+		return;
+	}
 	const queue = get(queue$);
 	if (!queue) return;
 	const to = by > 0 ? next(queue) : previous(queue);
@@ -301,7 +350,15 @@ export function stop() {
  * owner's report). `sound` says what happened; `departure` says whether it is
  * the queue's to answer; `step(1)` does the rest — the last track's own end
  * included, which is the `done` fact.
+ *
+ * **A sound heard in the palm while a screen is attached is not a session**
+ * (§7.2): a voice note in a chunk, a clip in a chat, a sound from any other
+ * island all play through this same one element, and none of them is a change
+ * of what the room is watching. They leave the bed alone — no `load`, no
+ * `pause`, no detach — so the gate is the attachment itself, not the record's
+ * id: while attached there is no hand's session for an element to advance.
  */
 sound.subscribe((s) => {
+	if (get(attached$)) return;
 	if (departure(get(queue$), s)) step(1);
 });

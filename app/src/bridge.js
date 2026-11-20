@@ -782,7 +782,8 @@
 				word: s.word,
 				touch: s.touch,
 				// This device's own name — the id a cue is addressed to
-				// (`docs/vidni.md` §2: `screens/{device}`), never a credential.
+				// (`docs/vidni.md` §7.1: `stage/{device}` and `cue/{device}`), never
+				// a credential.
 				device: s.device,
 			})),
 		// The account page's row writes the member's word back, and the answer

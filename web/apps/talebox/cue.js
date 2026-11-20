@@ -1,31 +1,36 @@
 /**
- * **The cue** (`docs/vidni.md` §2, §5.7) — the one row a hand writes and a
- * screen obeys, as pure rules, so the wire's shape, the order and the gate are
- * testable with no browser and no box in the room.
+ * **The screen's two rows** (`docs/vidni.md` §7.1) — `stage/{device}`, the
+ * screen's own echo, and `cue/{device}`, a hand's intent — as pure rules, so
+ * the wire's shapes, the order and the clock are testable with no browser and
+ * no box in the room.
  *
- * The row is `{verb, record?, kind?, at, from}` on chunk's resource table
- * (`screens/{device}`), and this module is the only place the browser spells
- * it: `web/apps/talebox/cue.test.js` holds the cells, and
- * `@stores/screens` is the store that holds the socket.
+ * The rows are `{at, name?, home, session?, index, position, duration,
+ * playing, present?, error?}` on the screen's side and `{at, from, verb, …}`
+ * on the hand's, on chunk's memory-only resource table; this module is the only
+ * place the browser spells either, `web/apps/talebox/cue.test.js` holds the
+ * cells, and `@stores/screens` is the store that holds the sockets. The Rust
+ * half is `slepau/chunk/src/db/cue.rs`.
  *
- * Three rules, and no fourth (the Rust half is `slepau/chunk/src/db/cue.rs`;
- * the verb list is the one thing spelled twice — a closed word is worth a
- * copy in each language, and both are pinned by their own cells):
+ * Three rules, and no fourth:
  *
- * - **The verb is a closed word.** `play` names a record; `pause`, `skip` and
- *   `stop` are the three things a hand may do to a screen; `here` is the
- *   screen saying it is up; `refused` is its answer to a row it cannot obey.
- * - **Later wins**, by `(at, from)` — no queue and no merge. The row read is
- *   the row that holds the pen, so a second hand's write is told apart from
- *   the first's by `from` and by nothing else.
- * - **The sender's `kind` is a hint, never the truth** (§4). The screen draws
- *   the record's *fetched* answer, and a hint that disagrees draws nothing:
- *   that is the kind gate, and it is [`shown_of`]'s whole job.
+ * - **One writer each.** Only the screen writes a stage row, only a hand writes
+ *   a cue row; the two are folded in two separate maps (`fold` and
+ *   `fold_stage`), so no heartbeat can overwrite an intent — the bug §7.1
+ *   removes.
+ * - **The cue's verb is a closed word**: the built acts (`play`, `pause`,
+ *   `skip`, `stop`) and a screen's `refused`. Later wins by `(at, from)` — no
+ *   queue and no merge. The stage's law is newest-`at`-wins, one writer
+ *   needing no tie-break.
+ * - **The sender's cue `kind` is a hint, never the truth** (§4). The screen
+ *   draws the record's *fetched* answer, and a hint that disagrees draws
+ *   nothing: that is the kind gate, and it is [`shown_of`]'s whole job.
  */
 import { POSTER_Q, poster_at } from "../../common/utils/media.js"
 
-/** The closed verb list (§2) — the same six words `db/cue.rs::VERBS` refuses. */
-export const VERBS = ["play", "pause", "skip", "stop", "here", "refused"]
+/** The closed verb list as slice A obeys it (§7.1) — the built acts and a
+ *  screen's answer. `here` is the stage row now; `load`/`seek`/… arrive with
+ *  B–D, and the same five words are what `db/cue.rs::VERBS` refuses. */
+export const VERBS = ["play", "pause", "skip", "stop", "refused"]
 
 /**
  * A chunk note's family word. A note is the one record that is not kurji's, so
@@ -34,20 +39,26 @@ export const VERBS = ["play", "pause", "skip", "stop", "here", "refused"]
  */
 export const NOTE = "note"
 
-/** How long a screen's `here` is a screen that is up, ms — the box's own
- *  window (`db/cue.rs::HERE_FRESH_MS`); a picker never judges freshness. */
-export const HERE_MS = 45_000
+/** How long a screen's echo makes it a screen that is up, ms — the box's own
+ *  window (`db/cue.rs::STAGE_FRESH_MS`); a picker never judges freshness. */
+export const STAGE_FRESH_MS = 45_000
 
-/** How long a screen waits between `here`s, ms (`db/cue.rs::HEARTBEAT_MS`):
- *  three fit in the window above, so one lost beat is not a screen gone. */
-export const BEAT_MS = 15_000
+/** How often a **playing** screen echoes its stage, ms
+ *  (`db/cue.rs::STAGE_BEAT_MS`): the two-second clock a hand's strip reads. */
+export const STAGE_BEAT_MS = 2_000
+
+/** How often an **idle** screen echoes, ms (`db/cue.rs::IDLE_BEAT_MS`) — the
+ *  old `here`'s heartbeat, now the stage row's slow beat. Three fit the window
+ *  above, so one lost beat is not a screen gone. */
+export const IDLE_BEAT_MS = 15_000
 
 /**
- * **A row, as the box reads it** — a JSON string (the socket's `value`) or an
- * object, normalized to the five fields, or `null` when it is not a cue at
- * all. The verb is the only closed part: a row that names a word this build
- * does not know is no cue, and a screen that acted on one would be obeying a
- * stranger's new verb.
+ * **A cue row, as the box reads it** — a JSON string (the socket's `value`) or
+ * an object, normalized, or `null` when it is not a cue at all. The verb is the
+ * only closed part: a row that names a word this build does not know is no cue,
+ * and a screen that acted on one would be obeying a stranger's new verb.
+ *
+ * A stage row is **not** a cue and never parses as one: it carries no `verb`.
  */
 export function row_of(value) {
 	if (value == null) return null
@@ -65,17 +76,59 @@ export function row_of(value) {
 	const at = Number(row.at ?? 0)
 	const from = String(row.from ?? "")
 	if (!from || !at) return null
-	return {
+	const cue = {
 		verb,
 		record: row.record ? String(row.record) : "",
 		kind: row.kind ? String(row.kind) : "",
 		at,
 		from,
 	}
+	// The redesign's own fields are carried when present and obeyed when their
+	// slice lands (§7.7): `session`/`index` are B, `present` C, `name`/`home` D.
+	for (const key of ["session", "name", "home"])
+		if (row[key] != null && row[key] !== "") cue[key] = row[key]
+	for (const key of ["index", "position"])
+		if (Number.isFinite(Number(row[key]))) cue[key] = Number(row[key])
+	return cue
 }
 
-/** **Later wins, by `(at, from)`** (§2). The device id breaks an equal
- *  millisecond, so two hands are always told apart by the row itself. */
+/** **A stage row, as the box and a hand read it** — the screen's echo,
+ *  normalized, or `null` when it is not one. A cue row is **not** a stage row:
+ *  it carries no `playing`, and the two shapes never parse as each other. */
+export function stage_of(value) {
+	if (value == null) return null
+	let row = value
+	if (typeof value === "string") {
+		try {
+			row = JSON.parse(value)
+		} catch {
+			return null
+		}
+	}
+	if (!row || typeof row !== "object") return null
+	const at = Number(row.at ?? 0)
+	if (!at) return null
+	// `playing` is the one field a cue never carries: without it this is not an
+	// echo, whatever else it looks like.
+	if (typeof row.playing !== "boolean") return null
+	const num = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : 0)
+	return {
+		at,
+		name: row.name ? String(row.name) : "",
+		home: row.home ?? "gear",
+		session: row.session ? String(row.session) : "",
+		index: num(row.index),
+		position: num(row.position),
+		duration: num(row.duration),
+		playing: row.playing,
+		present: row.present ? String(row.present) : "",
+		error: row.error ? String(row.error) : "",
+	}
+}
+
+/** **Later wins, by `(at, from)`** (§7.1) — one hand's cue row against
+ *  another's. The device id breaks an equal millisecond, so two hands are
+ *  always told apart by the row itself. */
 export function later(a, b) {
 	if (!a) return true
 	if (!b) return false
@@ -83,26 +136,94 @@ export function later(a, b) {
 	return String(a.from) > String(b.from)
 }
 
-/** The row after `next` is written: `next` when it wins, else the row held. */
+/** The cue row after `next` is written: `next` when it wins, else the row
+ *  held. A stage row is never folded here — its writer is the screen alone. */
 export const fold = (held, next) => (later(next, held) ? next : held)
 
-/** Is this row a screen that is up, at `now`? A `here` whose clock is fresh
- *  (§2, §7.3) — the picker's whole directory. */
-export const up = (row, now, window = HERE_MS) =>
-	!!row && row.verb === "here" && now - row.at <= window
+/** The stage row after `next` is written: newest `at` wins, and only the
+ *  screen writes it. Kept apart from [`fold`] on purpose — one shared fold is
+ *  the one-row bug of §7.1. */
+export const fold_stage = (held, next) => (!held || !next ? next ?? held : next.at >= held.at ? next : held)
 
-/** A row, as written — the one place its five fields are laid out. */
-export function cast(verb, { record = "", kind = "", from = "", at = Date.now() } = {}) {
+/** Is this stage row a screen that is up, at `now`? (§7.1, §7.4) — the
+ *  picker's whole directory, and a `cue` row is never one. */
+export const up = (stage, now, window = STAGE_FRESH_MS) =>
+	!!stage && Number.isFinite(stage.at) && now - stage.at <= window
+
+/** A cue row, as written — the one place its fields are laid out. */
+export function cast(verb, { record = "", kind = "", from = "", at = Date.now(), ...rest } = {}) {
 	const row = { verb, at, from }
 	if (record) row.record = record
 	if (kind) row.kind = kind
+	// slice B's and D's fields, when a caller already has them (declared on the
+	// wire, and obeyed when their slice lands)
+	for (const [key, value] of Object.entries(rest))
+		if (value != null && value !== "") row[key] = value
 	return row
 }
 
+/** **A stage row, as written** — the screen's echo, in one place. Only the
+ *  fields slice A carries: the element's real `position`/`duration`/`playing`.
+ *  `session` and `index` are present so B fills them without a wire change. */
+export function stage_row({
+	at = Date.now(),
+	name = "",
+	home = "gear",
+	session = "",
+	index = 0,
+	position = 0,
+	duration = 0,
+	playing = false,
+} = {}) {
+	const row = { at, home, index, position, duration, playing }
+	if (name) row.name = name
+	if (session) row.session = session
+	return row
+}
+
+/** One clock, `m:ss` — and **never a dash**: a strip that said `—:—` would be
+ *  a screen telling a hand nothing (`docs/vidni.md` §7.7's proof). Not a
+ *  Number, or less than nothing, is `0:00`. */
+export function clock(seconds) {
+	const s = Math.max(0, Math.floor(Number.isFinite(Number(seconds)) ? Number(seconds) : 0))
+	const m = Math.floor(s / 60)
+	const rest = s % 60
+	return `${m}:${String(rest).padStart(2, "0")}`
+}
+
+/** The echo's clock as a hand's strip draws it: `m:ss / m:ss`. */
+export const clock_of = (position, duration) => `${clock(position)} / ${clock(duration)}`
+
 /**
- * **What a row asks a screen to do** — the verb→act rule, and nothing about
- * what is drawn. `none` is a row a screen does nothing for: its own `here`, a
- * `refused` (an answer, not a request), or a row that is no cue at all.
+ * **What a hand's strip says about a screen** (`docs/vidni.md` §7.7): the name
+ * if a hand gave one, else the device id; the echo's clock; and whether it is
+ * playing. Pure, so the strip is a cell and not a browser.
+ *
+ * The item's **title** is the one seam left to B: a stage row's
+ * `session`/`index` name an item, and `session.items[index]` against the kurji
+ * rows the hand already holds is B's to fold in — until a `load` exists there
+ * is no session to resolve, and the strip says the clock and nothing it cannot
+ * know.
+ */
+export function strip_of(device, stage) {
+	const row = stage_of(stage)
+	if (!row) return null
+	return {
+		name: row.name || String(device || ""),
+		clock: clock_of(row.position, row.duration),
+		playing: row.playing,
+		said: row.playing ? "playing" : "paused",
+		session: row.session,
+		index: row.index,
+		// B: `title: title_of(row.session, row.index, records)`
+		title: "",
+	}
+}
+
+/**
+ * **What a cue row asks a screen to do** — the verb→act rule, and nothing about
+ * what is drawn. `none` is a row a screen does nothing for: a `refused` (an
+ * answer, not a request), or a row that is no cue at all.
  */
 export function request_of(row) {
 	const cue = row_of(row)

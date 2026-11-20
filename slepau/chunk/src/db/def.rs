@@ -571,11 +571,12 @@ impl From<DBData> for DB {
 			history: data.history,
 			marks: data.marks,
 			reads: data.reads,
-			// **A cue is not in a backup** (`docs/vidni.md` §2, §5): it is the
-			// live word about a room, not the family's journal, and `DBData`
-			// — the shape a backup and a pool snapshot carry — deliberately
-			// has no field for it. A box that restarted has no screen until
-			// one says `here` again, which is one heartbeat away.
+			// **A screen's rows are not in a backup** (`docs/vidni.md` §7.1): they
+			// are the live word about a room (`stage/{device}` and `cue/{device}`),
+			// not the family's journal, and `DBData` — the shape a backup and a pool
+			// snapshot carry — deliberately has no field for either. A box that
+			// restarted has no screen until one echoes its stage again, which is
+			// one beat away.
 			cues: Default::default(),
 			spine: None,
 		}

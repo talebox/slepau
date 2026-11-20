@@ -1,15 +1,17 @@
 # vidni — the screen pose
 
 > **Status: design decided, 2026-11-16; slices 1–4 built 2026-11-19; §7 is the
-> redesign the owner asked for on 2026-11-21, agreed the same day and not yet
-> built.** §5 is the owner's done-list and has not moved a word; §1–§4 are the
-> decisions, each with the alternative it rejected; §6 says how a screen is
-> proved and carries the ledger. The cue is `screens/{device}` on chunk
-> (`slepau/chunk/src/db/cue.rs`, `web/common/stores/screens.js`), and §9 is what
-> is still unverified. The pixel lane's `vidni` walk proves the cue path through
-> `sound`, `fade`, `cut`, `note` and `video`, and through `superseded` and
-> `refused`; `--flow vidni-web` proves a browser may choose to be a screen;
-> `docs/readme.md` indexes this.
+> redesign the owner asked for on 2026-11-21, agreed the same day — slice A (the
+> backbone: two rows and the echo) is built, B–E are not.** §5 is the owner's
+> done-list and has not moved a word; §1–§4 are the decisions, each with the
+> alternative it rejected; §6 says how a screen is proved and carries the ledger.
+> The built wire is **two rows per screen** — `stage/{device}`, the screen's echo,
+> and `cue/{device}`, a hand's intent — on chunk
+> (`slepau/chunk/src/db/cue.rs`, `web/common/stores/screens.js`, §2). What is
+> still unverified is §8. The pixel lane's `vidni` walk proves the pose through
+> `idle`, `sound`, `echo`, `fade`, `cut`, `note` and `video`, and the hand's
+> sentences through `superseded` and `refused`; `--flow vidni-web` proves a
+> browser may choose to be a screen; `docs/readme.md` indexes this.
 
 **`vidni`** is Lojban for *screen, display*. It is the name of the mode and the
 settings row — and in prose a phone is **a hand** and a TV is **a screen**, two
@@ -88,7 +90,7 @@ through. The app answers the file; a browser, only itself. The pixel lane also
 runs the bundle in chromium, so the word is what a shot sets and the hardware
 half is the unit test.
 
-## 2. The transport: the cue
+## 2. The transport: two rows on chunk
 
 **`common::push` stays exactly as it is: a wake carries nothing** — "there is no
 body parameter anywhere in this file" (`common/src/push.rs`'s header, promise 16,
@@ -102,44 +104,61 @@ the screen does not need it, because **while a screen shows it holds the family'
 socket**, and a socket ping is the same body-less "something moved". A screen
 whose app is dark is out of scope (§8).
 
-**The one new thing is the cue** — one row per screen, addressed by the device's
-own id, in chunk's resource table: the one service every hand and every screen
+**What runs today is the redesign's backbone, §7.1: two rows per screen, one
+writer each** — `slepau/chunk/src/db/cue.rs`, `web/common/stores/screens.js`.
+The one-row cue this section used to describe (a screen's `here` heartbeat and a
+hand's intent on the same last-writer-wins row) is gone: every fifteen seconds
+the heartbeat overwrote "play X", so the row stopped saying what was playing and
+a hand had nothing to read. §7 is the design of record; this section says what
+is built.
+
+| row | written by | shape | law |
+|---|---|---|---|
+| `stage/{device}` | **the screen**, and nothing else | `{at, name?, home, session?, index, position, duration, playing, present?, error?}` | newest `at` wins; the hand never writes it |
+| `cue/{device}` | **a hand**, and nothing else | `{at, from, verb, record?, kind?, session?, index?, position?, present?, name?, home?}` | LWW by `(at, from)`; the screen never writes it |
+
+Both ride chunk's resource table — the one service every hand and every screen
 already holds a socket to, and the one place in the tree where "a value, an
-author, a second" is already the shape. One row, one closed word:
+author, a second" is already the shape (`Chunk::Stages = stage`,
+`Chunk::Stage = stage/{device}`, `Chunk::Cue = cue/{device}`). **Neither is a
+record**: no graph, no journal, no backup, no replication — the two maps live in
+`db/cue.rs::Cues` and are deliberately absent from `DBData`, so a box that
+restarted owes nobody a replay (a screen re-echoes on boot and a hand re-casts).
 
-```
-screens/{device} = {verb, record?, kind?, at, from}
-verb = play | pause | skip | stop | here | refused
-```
+- **`stage` is the screen's echo**, and it is what makes a screen pickable: the
+  picker is the `stage` rows whose `at` is fresh (45 s, `STAGE_FRESH_MS`), and
+  there is no other device directory here. A screen echoes every 2 s while
+  something plays and every 15 s when it is idle — the old `here`, now a field —
+  with the element's *real* `position`, `duration` and `playing`, which is why
+  "what's it playing, where's it at?" has an answer a hand can read.
+- **`cue` is a hand's intent**: `play` names a record by id (`record`, plus the
+  `kind` the sender believed — a hint, §4), `pause`, `skip` and `stop` are the
+  built acts, and `refused` is the screen's one answer in a hand's row. Later
+  wins by `(at, from)`; no queue and no merge.
+- **Declared, not obeyed yet** (B–E, §7.7): the cue's `session`, `index`,
+  `position`, `present`, `name` and `home`, and the stage's `name`, `home`,
+  `present` and `error`. The wire carries them when a writer sends them;
+  nothing acts on one until its slice lands (the verbs `load`, `seek`,
+  `present`, `dismiss`, `name`, `pin` and `release` are B–D's too — today a cue
+  naming one is refused, which is what the closed verb list is for).
 
-- `play` names a record by id — a chunk note or a kurji record — plus the `kind`
-  the sender *believed* it was: a hint for the draw, never the truth (§4).
-- `pause`, `skip`, `stop` are the three things a hand may do to a screen;
-  `stop` is "take it back".
-- `here` is the screen itself: it is up, and this is what it is showing. **It is
-  what makes a screen pickable** — the picker is the rows whose last word is
-  `here` and whose `at` is fresh. There is no member-visible device list here
-  today (`/auth/fed/wake` is the keeper's registry of *push* enrolments), so the
-  picker is not a directory read: it is the screens themselves saying so.
-- `refused` is the screen's answer when it is not one.
+**Who may send**: any member of the family — a cue is family state and the hand
+that wrote it is in `from`. **How a hand is refused.** The pose replicates to
+nobody, so the box cannot promise the roster holds only screens: a `stage` row
+left by a television since made a hand is still there. The named device is
+therefore the one that refuses — it reads its own cue, sees its own pose is
+`hand`, and answers `refused` with "this device is a hand". The alternative, the
+box checking a pose it does not hold, is the wrong owner of the fact.
 
-**Who may send**: any member of the family — the row is family state and the hand
-that wrote it is in `from`. **Later wins**: last-write-wins by `(at, from)`, no
-queue and no merge; a hand that wants the screen back writes again.
-
-**How a hand is refused.** The pose replicates to nobody, so the box cannot
-promise the roster holds only screens: a row left by a television since made a
-hand is still there. The named device is therefore the one that refuses — it
-reads its own row, sees its own pose is `hand`, and answers `refused` with "this
-device is a hand". The alternative, the box checking a pose it does not hold, is
-the wrong owner of the fact.
-
-**What the sending hand sees**: the row it wrote. The picker's line is read off
-the cue — "Playing on *living room*" — not off an ack, so a screen that went away
-says so by not moving the row. When a **second hand** writes the same row, the
-first reads `from` move off it and is told in the place it asked: "Another hand
-took the screen." Not a notification — `docs/notifications.md` is the machine
-talking to a pocket, and this is a hand's own act being answered.
+**What the sending hand sees**: the cue row it wrote — the picker's line is read
+off the row, not off an ack — and, because the screen now echoes separately, the
+screen's own clock: a live strip on the hand's cast panel with the name (when a
+hand has given one, D) or the device id, `m:ss / m:ss`, and playing or paused
+(§7.7's `echo`). When a **second hand** writes the same cue, the first reads
+`from` move off it and is told in the place it asked: "Another hand took the
+screen." Not a notification — `docs/notifications.md` is the machine talking to a
+pocket, and this is a hand's own act being answered. Drift correction (a `seek`
+when the echo is more than ~1.5 s off) is slice B's.
 
 A note and a video arrive over **this same verb**: one verb carries a record, and
 what the record *is* is the record's kind (§4), never a verb of its own.
@@ -275,7 +294,7 @@ assertions throw (the lane's habit since `tavla-chat`'s `drop-middle`):
   drawn (a non-empty `d`), centred within a few pixels of the viewport; **zero**
   `[href]`, `button` and `[role=button]` under the screen root; the shot's pixels
   outside the gear's own box are black.
-- **`sound`** — a second page (the hand) writes `play` into the cue. The
+- **`sound`** — a second page (the hand) writes `play` into `cue/{device}`. The
   backdrop's `currentSrc`, and that response's `content-type` in
   `page.responses`, say **`image/webp`** — the crash's own assertion, made in the
   one lane that sees the bytes that came back; the backdrop's computed `filter`
@@ -295,8 +314,40 @@ assertions throw (the lane's habit since `tavla-chat`'s `drop-middle`):
   luminance between the two ends' — a single shot of either end passes with no
   fade at all. Then the same change under `reduce` at 1 s must be **landed**
   (`opacity === 1`): the cut.
+- **`echo`** — **the redesign's checkpoint, and the owner's sore thumb**
+  (§7.1, §7.7): while the screen plays, the hand's cast panel shows a live strip
+  of the screen's own `stage` echo. Two samples ~2 s apart: the clock matches
+  `^\d+:\d{2} / \d+:\d{2}$` (**the shape, not a fixed number** — nothing this
+  walk wrote), it is **strictly growing** between the samples, the strip says
+  `playing`, and it names the screen (the device id: no hand has named one yet,
+  D). A PNG of the hand's strip (`echo-hand-<w>x<h>.png`) and one of the screen
+  (`echo-<w>x<h>.png`).
 - **`refused`** and **`superseded`** are not pixels: the hand's own page is read
   for its sentence, and the screen's DOM still shows the second hand's record.
+
+**What the lane had to be told** (each a harness fact, not a design change, and
+each found by this checkpoint failing first): a **cast is the gesture**, so the
+lane's chromium runs `--autoplay-policy=no-user-gesture-required` — a screen is
+told to play by a hand over the socket, and no tap ever lands on its page; a
+headless box has **no sound card**, so it also runs `--disable-audio-output` —
+without it the element reads `playing: true` and its clock never leaves `0:00`;
+the corpus's two sounds are **thirty seconds** (`ffmpeg`'s one pass with
+`-shortest` ended the whole output with the cover, a 0.99 s "song" no clock can
+move in); and each size's screen needs **a name of its own** — a shared name
+means the first size's `cue` row is still the second size's on boot, which is
+exactly right of the box and wrong for a checkpoint that opens on the gear.
+
+**The row-count witnesses.** The two rows are counted where they live, so the
+one-row bug cannot come back quietly: `db/cue.rs`'s cells hold that a stage write
+cannot clear a cue and a cue write cannot clear a stage, that the picker lists
+fresh `stage` rows only, and that a stale stage drops out while its cue survives;
+the socket cells (`a_stage_write_cannot_clear_a_cue_and_no_note_appears_either`,
+`the_directory_lists_fresh_stage_rows_only`) witness the same on a real chunk,
+with `read.counts() == (1, 1)` per device and `read.get_chunks("john").len() == 1`
+— two more rows and still no note, no history step. The lane's red proof is the
+same pressure from the other side: comment the screen's echo tick and the walk
+fails by name ("the hand's strip has no clock"), because the strip has no row to
+read.
 
 **`--flow vidni-web`** is that same screen reached the way a person reaches
 it: a browser hand opens `/app/auth/account`, taps **Screen** on the row, and
@@ -321,7 +372,7 @@ The four slices, §5's list cut into shippable pieces:
 |---|---|---|---|
 | 1 | the device fact: `device.json` beside `device.key`, the Kotlin hardware answer, `resolve()`, the account page's row | `resolve()`'s tests — no touch answers `screen` and offers no switch; a television answers `screen`; a tablet remembers its answer — `agent test app`, and a shot of the pose with the word forced | none |
 | 2 | the pose and the fade: `Shell.svelte`'s branch, `body[data-vidni]`, the gear at room size, the stage and its 2 s fade | the `idle` and `fade` checkpoints; the `shell.test.js` guard | none |
-| 3 | one verb end to end: `screens/{device}` on chunk's table with its generated JS copy, the picker on the hand, the screen's reader | two hands fold to the later (`superseded`); a hand addressed answers `refused`; a chunk test that the row is no record and never enters the journal; the `sound` checkpoint | Q2 — whether the box keeps a cue at all |
+| 3 | one verb end to end: the cue row on chunk's table with its generated JS copy (the redesign later split it into `stage/{device}` and `cue/{device}`, §7.1), the picker on the hand, the screen's reader | two hands fold to the later (`superseded`); a hand addressed answers `refused`; a chunk test that the row is no record and never enters the journal; the `sound` checkpoint | Q2 — whether the box keeps a cue at all |
 | 4 | a note and a video over the same verb, `kind_of` as the one check, `unknown` drawing no element | the `note` and `video` checkpoints; a unit test that a cue claiming `raster` for a probed video draws nothing; `agent test` on the web suite | none |
 
 ## 7. The redesign (2026-11-21) — one session, two rows, two channels
@@ -434,10 +485,12 @@ to a certain note (example a tablet on a fridge)"*.
 
 ### 7.7 The slices
 
-1. **A — the backbone.** Two rows, the screen's echo, a hand's bar showing the
-   screen's clock (`Kitchen · 2:41 / 4:12 · playing`) with drift correction.
-   *Proof:* two rows on the box; a hand reads a position it did not write; a
-   reloaded screen echoes what it is doing; the pixel lane draws the echo.
+1. **A — the backbone. Built.** Two rows, the screen's echo, a hand's bar
+   showing the screen's clock (`Kitchen · 2:41 / 4:12 · playing`). Drift
+   correction is the one piece of A's sentence left to B: the echo is here, the
+   `seek` that corrects it is B's. *Proof:* two rows on the box; a hand reads a
+   position it did not write; a reloaded screen echoes what it is doing; the
+   pixel lane draws the echo (`echo`, §6).
 2. **B — the session follows the hand.** `load`/`play`/`pause`/`skip`/`seek`,
    index follow, "also play here". *Proof:* a hand's skip moves the screen's
    item; the hand's bar and the screen agree to 1.5 s.
@@ -475,7 +528,9 @@ to a certain note (example a tablet on a fridge)"*.
 - **Whether a screen's socket survives a television's doze** as a phone's does:
   the cue rides the socket (§2), so a frozen screen misses a cast, and a wake
   that names one device is deliberately not this mode.
-- **§7 as a whole is unbuilt.** The two rows, the echo, the two-channel stage,
-  names, pins and expiry are the agreed design and exist only on this page; the
-  built slices still run the one-row cue of §2, which is why the sync reads as
-  it does.
+- **§7 B–E are unbuilt.** Slice A — the two rows and the echo — is built (§2,
+  §7.1, §7.7): a screen echoes `stage/{device}` and a hand reads it. The
+  two-channel stage, the session, names, pins and expiry are the agreed design
+  and exist only on this page; the hand's cast panel shows the echo but has no
+  `seek` of its own yet, so a drifting hand still renders the screen's clock
+  rather than correcting it (B).

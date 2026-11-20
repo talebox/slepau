@@ -58,6 +58,21 @@ export async function launch({ profile, timeout = 20000, hover = false }) {
 			"--disable-dev-shm-usage",
 			"--no-first-run",
 			"--no-default-browser-check",
+			// **A cast is the gesture.** A screen is told to play by a hand, over
+			// the socket, so no tap ever lands on the screen's own page — and
+			// chromium's default play policy would refuse the sound the cue asks
+			// for. The app's webview has no such policy (a television plays what
+			// it is sent), so the lane's browser is pointed at the same answer:
+			// without this the `echo` checkpoint would read `0:00 / 0:00 ·
+			// paused` for a screen that the box and the design both call playing.
+			"--autoplay-policy=no-user-gesture-required",
+			// **A headless box has no sound card.** With the play policy out of the
+			// way the element starts (`playing: true`) but its clock never leaves
+			// 0:00 — the audio renderer waits on a device that is not there — and a
+			// screen's echo would say `0:00 / 0:30` forever. Chromium's own test
+			// switch gives the renderer a fake sink, so the element's clock is the
+			// element's real clock, which is the whole point of the echo.
+			"--disable-audio-output",
 			// **No OS keyring.** On a headless box whose Secret Service is not
 			// unlocked, chromium's cookie store blocks on a D-Bus lookup: every
 			// `Network.setCookie` — the lane's login cookie, before the first

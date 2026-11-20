@@ -143,16 +143,20 @@ common::resources! {
 		HistoryUnder = "chunks/{id}/history/{n}/{under}" (Refused),
 		/// A third segment a note doesn't answer.
 		NoteUnder = "chunks/{id}/{under}" (Refused),
-		/// **The screens that are up** (`docs/vidni.md` §2): one row per screen
-		/// whose last word is `here` and whose clock is fresh — the hand's
-		/// picker, and the only device directory there is (`screens/{device}`
-		/// is what makes a screen say so).
-		Screens = "screens" (Read),
-		/// **One screen's cue** — `{verb, record?, kind?, at, from}`, later
-		/// wins by `(at, from)` (`docs/vidni.md` §2, §5.7). Read without a
-		/// value, written with one; a write answers with the row that now
-		/// stands, so a hand that lost the screen is told by the answer.
-		Screen = "screens/{device}" (ReadWrite),
+		/// **The screens that are up** (`docs/vidni.md` §7.1): the fresh
+		/// `stage/{device}` rows — the hand's picker, and the only device
+		/// directory there is (`stage/{device}` is what makes a screen say so).
+		Stages = "stage" (Read),
+		/// **One screen's echo** — `{at, name?, home, session?, index,
+		/// position, duration, playing, present?, error?}`, written **only by
+		/// the screen** (`docs/vidni.md` §7.1). Read without a value, written
+		/// with one; the newest `at` wins.
+		Stage = "stage/{device}" (ReadWrite),
+		/// **One hand's intent at a screen** — `{at, from, verb, …}`, later
+		/// wins by `(at, from)` (`docs/vidni.md` §7.1). Read without a value,
+		/// written with one; a write answers with the row that now stands, so
+		/// a hand that lost the screen is told by the answer.
+		Cue = "cue/{device}" (ReadWrite),
 		/// Every note this user can see, newest first.
 		ViewNotes = "views/notes" (Read),
 		/// The conflicts inbox: every copy the user can see.
@@ -250,8 +254,9 @@ mod table {
 			("chunks/babab_dabab/value/anything", Chunk::ValueUnder),
 			("chunks/babab_dabab/history/0/anything", Chunk::HistoryUnder),
 			("chunks/babab_dabab/anything", Chunk::NoteUnder),
-			("screens", Chunk::Screens),
-			("screens/nunup_batum", Chunk::Screen),
+			("stage", Chunk::Stages),
+			("stage/nunup_batum", Chunk::Stage),
+			("cue/nunup_batum", Chunk::Cue),
 			("views", Chunk::Views),
 			("views/nope", Chunk::Views),
 		];
@@ -633,18 +638,19 @@ fn dispatch(
 			not_found()
 		},
 
-		// **The screens that are up** — the hand's picker (`docs/vidni.md` §2,
-		// §7.3): no directory read, because there is none in this tree; the
-		// screens themselves say `here`, and a row that went quiet is a screen
-		// that went away. `now` is the box's clock, the one that receives the
-		// rows, so freshness is judged by one clock rather than a picker's.
-		Chunk::Screens => {
+		// **The screens that are up** — the hand's picker (`docs/vidni.md` §7.1,
+		// §7.4): no directory read, because there is none in this tree; the
+		// screens themselves echo their `stage` row, and a row that went quiet
+		// is a screen that went away. `now` is the box's clock, the one that
+		// receives the rows, so freshness is judged by one clock rather than a
+		// picker's.
+		Chunk::Stages => {
 			let now = common::utils::get_ms();
 			let rows: Vec<Value> = db::read(db)
 				.screens_up(now)
 				.into_iter()
-				.map(|(device, cue)| {
-					let mut row = cue.to_json();
+				.map(|(device, stage)| {
+					let mut row = stage.to_json();
 					if let Value::Object(row) = &mut row {
 						row.insert("device".into(), Value::String(device.into()));
 					}
@@ -654,14 +660,39 @@ fn dispatch(
 			Ok(Some((&json!(rows)).into()))
 		},
 
-		// **One screen's cue** (`docs/vidni.md` §2, §5.7): the one word a hand
-		// says and the screen obeys — `play | pause | skip | stop | here |
-		// refused`, later wins by `(at, from)`. Any member may hold the pen
+		// **One screen's echo** (`docs/vidni.md` §7.1): the screen's own row, the
+		// one a hand's strip reads (`{index, position, duration, playing}`). The
+		// writer is the screen; any member may read it. A write pings its own
+		// row and the picker's list, because a stage landing is the list itself
+		// moving.
+		Chunk::Stage => {
+			let device = hit.param("device").unwrap_or_default();
+			let Some(raw) = m.value else {
+				return Ok(Some((&db::read(db).stage(device)).into()));
+			};
+			if user == "public" {
+				return Err("A stage is family state; this socket is nobody's.".into());
+			}
+			let stage = crate::db::cue::Stage::parse(&raw)?;
+			let applied = db::write(db).stage_set(device, stage);
+			if applied {
+				for resource in [format!("stage/{device}"), "stage".into()] {
+					ctx.notify(authored(ResourceMessage::from(resource.as_str()), user));
+				}
+			}
+			// The row that stands, whether this echo was the newer word or not —
+			// one writer has no loser to console, but the answer is the same row.
+			Ok(Some((&db::read(db).stage(device)).into()))
+		},
+
+		// **One hand's intent** (`docs/vidni.md` §7.1): the one word a hand
+		// says and the screen obeys — `play | pause | skip | stop | refused`,
+		// later wins by `(at, from)`. Any member may hold the pen
 		// (the row is family state, and its own `from` is who did), so the
 		// ping names no audience: it goes to whoever holds this box's socket.
 		// It wakes nobody either — a wake wants a user list
 		// (`common::push::news`), and a dark screen is out of scope (§8).
-		Chunk::Screen => {
+		Chunk::Cue => {
 			let device = hit.param("device").unwrap_or_default();
 			let Some(raw) = m.value else {
 				// A read: the row, or `null` for a screen nobody has spoken to
@@ -675,11 +706,10 @@ fn dispatch(
 			if applied {
 				// The ping carries no value: a screen re-reads its row, which is
 				// the one copy of the state (a push's body is how two copies
-				// start disagreeing). The `screens` ping is the pickers' — a
-				// `here` landing is the list itself moving.
-				for resource in [format!("screens/{device}"), "screens".into()] {
-					ctx.notify(authored(ResourceMessage::from(resource.as_str()), user));
-				}
+				// start disagreeing). **Only the row**: a cue is a hand's act and
+				// cannot move the picker's list, which is the `stage` rows' own
+				// word (`docs/vidni.md` §7.1).
+				ctx.notify(authored(ResourceMessage::from(format!("cue/{device}").as_str()), user));
 			}
 			// **The row that stands, either way**: a write that lost the
 			// screen is handed the hand that won it — that is how the first
@@ -1475,6 +1505,19 @@ mod tests {
 	/// The id of the one seeded chunk
 	fn seed_id(db: &LockedAtomic<DB>) -> ChunkId {
 		db.rlock().get_chunks("john").first().unwrap().chunk().id
+	}
+
+	/// A screen's echo, as `stage/{device}` carries it (`docs/vidni.md` §7.1).
+	fn stage_value(at: u64, position: f64, playing: bool) -> String {
+		json!({
+			"at": at,
+			"session": "babab_dabab",
+			"index": 0,
+			"position": position,
+			"duration": 242.0,
+			"playing": playing,
+		})
+		.to_string()
 	}
 
 	/// Parses a reply's value as JSON
@@ -4699,12 +4742,12 @@ mod tests {
 	}
 
 	/// **The cue's row, end to end on a real chunk** (`docs/vidni.md` §2,
-	/// §5.7): a hand writes `screens/{device}`, the screen reads its own row,
-	/// a later write folds over an earlier one, a losing write is handed the
-	/// row that won — and the row is **no record**: the seeded note is still
-	/// the only note, with the same history it had.
+	/// §7.1): a hand writes `cue/{device}`, the screen reads its own row, a later
+	/// write folds over an earlier one, a losing write is handed the row that
+	/// won — and the row is **no record**: the seeded note is still the only
+	/// note, with the same history it had.
 	#[test]
-	fn a_hand_writes_a_row_a_screen_reads_and_no_note_appears() {
+	fn a_hand_writes_a_cue_a_screen_reads_and_no_note_appears() {
 		let (db, ctx, mut rx) = test_setup();
 		let seeded_id = seed_id(&db);
 		let steps = db::read(&db)
@@ -4714,7 +4757,7 @@ mod tests {
 		let now = common::utils::get_ms();
 
 		// a hand casts
-		let mut write = msg("screens/nunup_batum");
+		let mut write = msg("cue/nunup_batum");
 		write.value = Some(
 			json!({"verb":"play","record":"babab_dabab","kind":"audio","at":now,"from":"hahad_bodok"})
 				.to_string(),
@@ -4728,23 +4771,24 @@ mod tests {
 			"a write answers with the row that stands"
 		);
 
-		// one write, two pings: the row's own watcher, and the pickers' list
+		// one write, one ping: a cue cannot move the picker's list, which is
+		// the `stage` rows' own word
 		let mut pings = Vec::new();
 		while let Ok(ping) = rx.try_recv() {
 			pings.push(ping.message.resource);
 		}
-		assert!(pings.iter().any(|r| r == "screens/nunup_batum"));
-		assert!(pings.iter().any(|r| r == "screens"));
+		assert!(pings.iter().any(|r| r == "cue/nunup_batum"), "the row's own watcher");
+		assert!(!pings.iter().any(|r| r == "stage"), "a cue is no screen saying it is up");
 
 		// the screen reads its own row
-		let read = dispatch(msg("screens/nunup_batum"), &ctx, &db, &user("john"), test_ip())
+		let read = dispatch(msg("cue/nunup_batum"), &ctx, &db, &user("john"), test_ip())
 			.unwrap()
 			.unwrap();
 		assert_eq!(value_json(&read)["verb"], "play");
 
 		// a second hand writes an earlier clock: it loses, and is told by the
 		// answer which hand holds the screen
-		let mut old = msg("screens/nunup_batum");
+		let mut old = msg("cue/nunup_batum");
 		old.value = Some(
 			json!({"verb":"pause","at":now - 1,"from":"tilit_fosop"}).to_string(),
 		);
@@ -4757,24 +4801,10 @@ mod tests {
 			"a losing write is answered the row that won"
 		);
 
-		// the screen says `here`: that row, and only that row, is a screen up
-		let mut here = msg("screens/nunup_batum");
-		here.value = Some(
-			json!({"verb":"here","at":common::utils::get_ms(),"from":"nunup_batum"})
-				.to_string(),
-		);
-		dispatch(here, &ctx, &db, &user("john"), test_ip()).unwrap();
-		let up = dispatch(msg("screens"), &ctx, &db, &user("john"), test_ip())
-			.unwrap()
-			.unwrap();
-		let rows = value_json(&up);
-		assert_eq!(rows.as_array().map(Vec::len), Some(1));
-		assert_eq!(rows[0]["device"], "nunup_batum");
-
 		// **No record was made**: one note (the seed), one cue, one history.
 		let read = db::read(&db);
 		assert_eq!(read.get_chunks("john").len(), 1, "a cue is not a note");
-		assert_eq!(read.cue("nunup_batum").unwrap().verb, "here");
+		assert_eq!(read.cue("nunup_batum").unwrap().verb, "play");
 		assert_eq!(
 			read.history_views(seeded_id, "john")
 				.map(|v| v.len())
@@ -4793,12 +4823,128 @@ mod tests {
 			"not json",
 			r#"{"verb":"cast","at":1,"from":"a"}"#,
 			r#"{"verb":"play","at":1}"#,
+			// `here` is the stage's word now, not a cue's (§7.1)
+			r#"{"verb":"here","at":1,"from":"a"}"#,
 		] {
-			let mut write = msg("screens/nunup_batum");
+			let mut write = msg("cue/nunup_batum");
 			write.value = Some(bad.into());
 			let answer = dispatch(write, &ctx, &db, &user("john"), test_ip());
 			assert!(answer.is_err(), "'{bad}' is no cue");
 		}
 		assert!(db::read(&db).cue("nunup_batum").is_none(), "nothing was stored");
 	}
+
+	/// **Two rows per device on a real chunk** (`docs/vidni.md` §7.1): the
+	/// screen writes `stage/{device}`, the hand writes `cue/{device}`, and
+	/// neither write can clear the other's row — the bug the redesign removes.
+	/// The row-count witnesses are the box's own: one stage and one cue.
+	#[test]
+	fn a_stage_write_cannot_clear_a_cue_and_no_note_appears_either() {
+		let (db, ctx, mut rx) = test_setup();
+		let now = common::utils::get_ms();
+
+		// the hand's intent
+		let mut cast = msg("cue/nunup_batum");
+		cast.value = Some(
+			json!({"verb":"play","record":"babab_dabab","kind":"audio","at":now,"from":"hahad_bodok"})
+				.to_string(),
+		);
+		dispatch(cast, &ctx, &db, &user("john"), test_ip()).unwrap();
+
+		// the screen's echo, twice
+		for (at, position) in [(now, 0.0), (now + 2_000, 2.0)] {
+			let mut echo = msg("stage/nunup_batum");
+			echo.value = Some(stage_value(at, position, true));
+			let reply = dispatch(echo, &ctx, &db, &user("john"), test_ip())
+				.unwrap()
+				.unwrap();
+			assert_eq!(value_json(&reply)["position"], position, "the echo answered back");
+		}
+		// one echo, two pings: its own row and the picker's list
+		let mut pings = Vec::new();
+		while let Ok(ping) = rx.try_recv() {
+			pings.push(ping.message.resource);
+		}
+		assert!(pings.iter().any(|r| r == "stage/nunup_batum"));
+		assert!(pings.iter().any(|r| r == "stage"));
+
+		// **The two rows are independent**, and neither cleared the other
+		{
+			let read = db::read(&db);
+			let (stages, cues) = read.counts();
+			assert_eq!((stages, cues), (1, 1), "one stage and one cue, and no more");
+			let stage = read.stage("nunup_batum").unwrap();
+			assert_eq!(
+				(stage.position, stage.duration, stage.playing),
+				(2.0, 242.0, true),
+				"the screen's echo is the element's real clock"
+			);
+			let cue = read.cue("nunup_batum").unwrap();
+			assert_eq!(
+				(cue.verb.as_str(), cue.from.as_str()),
+				("play", "hahad_bodok"),
+				"the heartbeat did not overwrite the hand's intent"
+			);
+			assert_eq!(read.get_chunks("john").len(), 1, "two more rows are still no note");
+		}
+
+		// and a later hand's act leaves the echo exactly where it was
+		let mut pause = msg("cue/nunup_batum");
+		pause.value = Some(
+			json!({"verb":"pause","at":now + 2_500,"from":"tilit_fosop"}).to_string(),
+		);
+		dispatch(pause, &ctx, &db, &user("john"), test_ip()).unwrap();
+		let read = db::read(&db);
+		assert_eq!(read.cue("nunup_batum").unwrap().verb, "pause");
+		assert_eq!(read.stage("nunup_batum").unwrap().position, 2.0);
+		assert_eq!(read.counts(), (1, 1));
+	}
+
+	/// **The picker is the fresh `stage` rows, and a stale stage drops out while
+	/// its cue survives** (`docs/vidni.md` §7.1, §7.4) — a screen that went quiet
+	/// is not offered, and the hand's intent is still the row a woken screen
+	/// reads.
+	#[test]
+	fn the_directory_lists_fresh_stage_rows_only() {
+		let (db, ctx, _rx) = test_setup();
+		let now = common::utils::get_ms();
+
+		// a hand's act on a device that never echoed: not a screen that is up
+		let mut cast = msg("cue/hahad_bodok");
+		cast.value = Some(
+			json!({"verb":"play","record":"babab_dabab","at":now,"from":"hahad_bodok"}).to_string(),
+		);
+		dispatch(cast, &ctx, &db, &user("john"), test_ip()).unwrap();
+
+		// a fresh screen and a stale one
+		for (device, at) in [("nunup_batum", now), ("nunup_bunup", now - 46_000)] {
+			let mut echo = msg(&format!("stage/{device}"));
+			echo.value = Some(stage_value(at, 0.0, false));
+			dispatch(echo, &ctx, &db, &user("john"), test_ip()).unwrap();
+		}
+		let mut cue = msg("cue/nunup_bunup");
+		cue.value = Some(
+			json!({"verb":"play","record":"babab_dabab","at":now - 46_000,"from":"hahad_bodok"})
+				.to_string(),
+		);
+		dispatch(cue, &ctx, &db, &user("john"), test_ip()).unwrap();
+
+		let up = dispatch(msg("stage"), &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		let rows = value_json(&up);
+		assert_eq!(rows.as_array().map(Vec::len), Some(1), "one fresh stage row");
+		assert_eq!(rows[0]["device"], "nunup_batum");
+
+		// the stale screen is gone from the directory; its cue still stands
+		let read = db::read(&db);
+		assert!(read.stage("nunup_bunup").is_some(), "the row is still held");
+		assert_eq!(
+			read.cue("nunup_bunup").unwrap().verb,
+			"play",
+			"a screen that went quiet does not take the hand's word with it"
+		);
+		assert_eq!(read.cue("hahad_bodok").unwrap().verb, "play", "a cue is not a screen");
+	}
+
 }

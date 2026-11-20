@@ -8,12 +8,20 @@
 	 * record is whatever the shell is holding.
 	 *
 	 * **The picker is not a directory read.** There is no member-visible device
-	 * list in this tree; a screen makes itself pickable by saying `here`
-	 * (`@stores/screens::screens$`, the box's own freshness window). A row left
-	 * by a television since made a hand is still offered — a pose replicates to
+	 * list in this tree; a screen makes itself pickable by echoing its `stage`
+	 * row (`@stores/screens::screens$`, the box's own freshness window). A device
+	 * left in the list since made a hand is still offered — a pose replicates to
 	 * nobody — so the *named device* refuses it and the sentence says so.
 	 *
-	 * **The hand is told when it loses the screen** (§2): it holds the row it
+	 * **A hand reads the screen's clock** (`docs/vidni.md` §7.1, §7.7): once it
+	 * has cast, the screen's own echo (`@stores/screens::claim`) draws a live
+	 * strip here — the name if there is one, else the device id; `m:ss / m:ss`;
+	 * and playing or paused. That is the answer the old one-row cue could not
+	 * give, because the screen overwrote the hand's row with its own heartbeat.
+	 * Drift correction (a `seek` when the echo is more than ~1.5 s off) is slice
+	 * B's; the seam is this strip's clock.
+	 *
+	 * **The hand is told when it loses the screen** (§7.4): it holds the cue row it
 	 * wrote (`@stores/screens::claim`), and a hand's act from another device
 	 * after its own word is "Another hand took the screen." — said here, in the
 	 * place it asked, because a hand's own act answered is not a notification.
@@ -22,6 +30,7 @@
 	import { sound } from "@stores/sound";
 	import { pose$ } from "@stores/pose";
 	import { cast, claim, claimed$, refresh_screens, screens$ } from "@stores/screens";
+	import { strip_of } from "./cue.js";
 
 	/** The screen this hand most recently cast to, and the release of its row. */
 	let device = "";
@@ -33,6 +42,9 @@
 
 	$: hand = $pose$ === "hand";
 	$: held = !!$sound.src;
+	// **The live strip** (`docs/vidni.md` §7.7): the screen's own echo, read as
+	// the name (or the device id), the clock and whether it is playing.
+	$: strip = strip_of(device, $claimed$?.stage);
 	// A hand with nothing held has nothing to cast: the act goes with the sound,
 	// as the machine's gear goes with the pause.
 	$: if (!hand || !held) close();
@@ -114,9 +126,10 @@
 		open = true;
 	}
 
-	/** What a picker row says a screen is showing, in the row's own words. */
+	/** What a picker row says a screen is showing, in the row's own words (a
+	 *  `stage` row: `playing` and the element's clock). */
 	const shown = (row) =>
-		row.verb !== "here" ? "" : row.record ? row.kind || "showing" : "nothing playing";
+		row.playing ? "playing" : row.position > 0 ? "paused" : "nothing playing";
 
 	async function stop() {
 		await send("stop");
@@ -142,6 +155,15 @@
 			<div class="picker">
 				{#if device}
 					<p class="line" data-cast-status>{status}</p>
+					<!-- the screen's own echo: its name (or the device id), its clock,
+					     and whether it is playing (`docs/vidni.md` §7.7) -->
+					{#if strip}
+						<p class="strip" data-cast-strip>
+							<span class="who" data-cast-name>{strip.name}</span>
+							<span class="clock" data-cast-clock>{strip.clock}</span>
+							<span class="what" data-cast-what>{strip.said}</span>
+						</p>
+					{/if}
 					{#if said}<p class="said">{said}</p>{/if}
 					<div class="acts">
 						<button on:click={send_current} disabled={busy}>Play this</button>
@@ -239,6 +261,34 @@
 		margin: 0 0.2rem 0.2rem;
 		font-size: 0.88rem;
 		opacity: 0.85;
+	}
+
+	/* The screen's live echo — legible, not a debug line: the name on one line
+	   (a screen has almost no input, so a hand may name it, §7.4), and its clock
+	   and state under it. Tabular figures so the moving seconds do not jitter. */
+	.strip {
+		margin: 0 0.2rem 0.35rem;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 0.15rem 0.6rem;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.strip .who {
+		font-size: 0.95rem;
+		font-weight: 600;
+	}
+
+	.strip .clock {
+		font-size: 1.15rem;
+		letter-spacing: 0.02em;
+	}
+
+	.strip .what {
+		font-size: 0.82rem;
+		opacity: 0.7;
+		text-transform: lowercase;
 	}
 
 	.said {

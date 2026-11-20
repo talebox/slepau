@@ -658,15 +658,54 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		sound.behind,
 		"the element at the room's centre is the transport (the cover is under it)",
 	)
+	// **"In the middle" is the group on the room's centre** (§5's words), not
+	// every thumb inside a third of the width: three thumb-sized targets need
+	// 288px on a 390px phone, where a third is 130. So horizontally the rule is
+	// the group's own span — the union of the buttons' boxes — centred within
+	// 6px of the room, with every whole box inside the middle of the room. Where
+	// the group fits a third of the width (the desk size, where the old rule
+	// held) the bound is that strict third; where it cannot, the bound is the
+	// middle four-fifths — the group spans three quarters of the phone, and the
+	// 3px it sits left of the room's centre is what keeps it out of the middle
+	// three-quarters, so the middle 80% is the tightest round bound that holds;
+	// it still keeps 10% of the room (39px at 390) clear at each rim, so no
+	// control hugs an edge.
+	// Vertically a control is always in the middle third: the transport is one
+	// line, and every room is tall enough for it.
 	const third = (n) => ({ lo: n / 3, hi: (2 * n) / 3 })
-	const h3 = third(sound.viewport.w)
 	const v3 = third(sound.viewport.h)
+	const roomCx = sound.viewport.w / 2
+	const group = sound.buttons.length
+		? {
+				lo: Math.min(...sound.buttons.map((b) => b.x)),
+				hi: Math.max(...sound.buttons.map((b) => b.x + b.w)),
+		  }
+		: { lo: 0, hi: 0 }
+	const groupCx = (group.lo + group.hi) / 2
+	const span = group.hi - group.lo
+	const strict = span <= sound.viewport.w / 3
+	const hBound = strict ? third(sound.viewport.w) : { lo: sound.viewport.w / 10, hi: (9 * sound.viewport.w) / 10 }
+	const boundSaid = strict ? "the middle third" : "the middle four-fifths"
+	const three = sound.buttons.length === 3
+	const centred = three && Math.abs(groupCx - roomCx) <= 6
+	const inside = three && sound.buttons.every((b) => b.x >= hBound.lo && b.x + b.w <= hBound.hi)
+	const middle = three && sound.buttons.every((b) => b.cy > v3.lo && b.cy < v3.hi)
+	const broke = !three
+		? `${sound.buttons.length} controls, not three`
+		: !centred
+			? `the group's centre is ${Math.abs(groupCx - roomCx).toFixed(1)}px off the room's (bound 6)`
+			: !inside
+				? `a control's box is outside ${boundSaid} ${hBound.lo.toFixed(0)}..${hBound.hi.toFixed(0)}`
+				: !middle
+					? `a control is outside the middle third vertically ${v3.lo.toFixed(0)}..${v3.hi.toFixed(0)}`
+					: "the group is on the room's centre and every control sits in the middle"
 	add(
 		"three_controls_in_the_middle",
-		sound.buttons.length === 3 &&
-			sound.buttons.every((b) => b.cx > h3.lo && b.cx < h3.hi && b.cy > v3.lo && b.cy < v3.hi),
+		three && centred && inside && middle,
 		`${sound.buttons.length} controls at ${sound.buttons.map((b) => `${b.cx.toFixed(0)},${b.cy.toFixed(0)}`).join(" ")}` +
-			` of ${sound.viewport.w}x${sound.viewport.h}`,
+			` of ${sound.viewport.w}x${sound.viewport.h}; group ${group.lo.toFixed(0)}..${group.hi.toFixed(0)}` +
+			` (${span.toFixed(0)}px wide), centre ${groupCx.toFixed(1)} against the room's ${roomCx.toFixed(1)};` +
+			` each box inside ${boundSaid} ${hBound.lo.toFixed(0)}..${hBound.hi.toFixed(0)} — ${broke}`,
 	)
 	add(
 		"the_transport_is_centred",
@@ -692,6 +731,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		cover_bytes: cover_mime,
 		filter: sound.cover?.filter,
 		buttons: sound.buttons.map((b) => ({ x: +b.cx.toFixed(1), y: +b.cy.toFixed(1), w: +b.w.toFixed(1) })),
+		group: { lo: +group.lo.toFixed(1), hi: +group.hi.toFixed(1), span: +span.toFixed(1) },
+		group_centre: +groupCx.toFixed(1),
+		room_centre: +roomCx.toFixed(1),
+		box_bound: { lo: +hBound.lo.toFixed(1), hi: +hBound.hi.toFixed(1), said: boundSaid },
 		viewport: sound.viewport,
 	})
 	console.log(

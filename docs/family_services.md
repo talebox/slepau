@@ -14,8 +14,10 @@
 > (`Fold::fold_over` landed, so `DB::trim_oplog` drops what the fold
 > covers; `docs/kurji.md` owns the real-box smoke), zarci's events door
 > and its savefile-row migration, samn's `Intake` (a carried entry at a
-> non-writer door), and vreji's registration — deliberately not called,
-> its stop condition stands below. `docs/timeline.md` §2 carries the
+> non-writer door), vreji's registration — deliberately not called,
+> its stop condition stands below — and rilti's two-box `it` cell over the
+> join ceremony (its in-process cells hold the fold and the carriage;
+> slice 2, below). `docs/timeline.md` §2 carries the
 > order.
 
 ## The seam, and the checklist
@@ -459,6 +461,51 @@ same repo at both boxes converges to one id; concurrent pushes with
 different bases pick one deterministic winner and name the loser; a
 re-push of the standing bundle is `Unchanged`. No matrix cell: two
 registers. **Retires:** nothing with a pen; the savefile ladder.
+
+## rilti — the listening is the fact
+
+**Vocabulary.** One op, `Played { id, at, heard_ms, ended }`: the record it
+is about (kurji's media id, the shelf's `id`), the second the listener
+started it, how far it got, and `ended` = `done` | `skip` | `stop`. A skip is
+not a second shape — it is `ended: "skip"` with `heard_ms` saying where the
+hand left the bar. `Stamped`'s `counter` is the author's ordinal and rides
+inside the hashed op, so two identical plays are still two facts. Author: the
+person the session names, never the body — ownership *is* the fact's author,
+and the fold keys every read by it (`docs/rilti.md` §1). Proof the session,
+committed by the box's node key.
+
+**The dataset.** `[datasets.rilti] blobs = 0`, `facts = "everywhere"`,
+`write = "member"`, `history = "90d,12m"` — the record's own line
+(`docs/doc_format.toml`), because a phone's copies are never pool placement
+and the play log's cut is the record's `history` word, never a job of ours.
+
+**Merge.** Append-only union by construction, ordered by `(counter, author,
+op_id)` — never arrival. Two boxes that wrote while parted keep both plays;
+a counter two parted devices both minted ties on `op_id`, so both survive in
+one order on every box. Nothing is deleted and nothing merges into a
+neighbour's play.
+
+**Materialize. Migrate. No lane.** rilti keeps **no state table**: the log is
+the whole state and every read is a fold over it, scoped to the asker —
+`GET /rilti/history` is `fold(facts) -> History`, never a stored view
+(`docs/rilti.md` §1, "A spine and no rows"). So there is nothing to
+materialize, nothing to import, and **no seal lane deliberately**: a
+checkpoint's other half is a rows snapshot, and this schema has none — the
+lane would spool an empty world in front of every play the box still holds.
+The log's durability is the family's own replication (`facts =
+"everywhere"`: every member box keeps it whole, so a dead box costs no
+listening) and its cut is the record's `history` word; rilti trims nothing
+(`docs/rilti.md` Q2).
+
+**Tests.** `slepau/rilti/tests/fold.rs`: two in-process spines, plays pushed
+in both orders (one re-delivered) fold to one `History`; a play committed on
+one box is offered, carried and landed on the other by the union verb's own
+three calls (`held`, `cargo`, `union_facts`), and reads there as the same
+listening. `tests/door.rs` drives the real router with a real session: a play
+posted, a history folded back, a skip keeping its position, another member's
+play out of the asker's read. No matrix cell: the merge is append-only union,
+and a real two-box cell waits on the harness's join ceremony.
+**Retires:** nothing — slice 2 adds a dataset and two doors.
 
 ## the library — told is a register, meaning is derived columns
 

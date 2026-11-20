@@ -103,9 +103,11 @@ pub fn carried() -> Vec<Carried> {
 			build: |rx| Box::pin(vreji::serve::build(rx)),
 		},
 		Carried {
-			// The shelf keeps nothing (`docs/rilti.md`, slice 1), so there is
-			// no spine to seal and no dataset to name — the service is its
-			// door.
+			// The listening (`docs/rilti.md`, slices 1–2): the shelf keeps
+			// nothing, and the play log is its own spine at
+			// `<home>/rilti.spine.redb` with no state table — so there is no
+			// lane to seal and no stream to push. The dataset is `rilti`, bare
+			// like every other.
 			name: rilti::serve::SERVICE,
 			build: |rx| Box::pin(rilti::serve::build(rx)),
 		},

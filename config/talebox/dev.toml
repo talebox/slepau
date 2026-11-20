@@ -51,8 +51,9 @@ PROGRA_SOCKET="0.0.0.0:4010"
 PROGRA_URL="http://localhost:4010"
 
 # The listening (`docs/rilti.md`): the shell's Albums tab posts the audio rows
-# it read from kurji to `/rilti/shelf`, so the lane needs this socket up even
-# though rilti keeps no store of its own.
+# it read from kurji to `/rilti/shelf`, and the app reports each play it starts
+# to `/rilti/played` — a member's listening kept in this box's own spine
+# (`<home>/rilti.spine.redb`).
 RILTI_SOCKET="0.0.0.0:4011"
 RILTI_URL="http://localhost:4011"
 

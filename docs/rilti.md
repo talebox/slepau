@@ -1,8 +1,10 @@
 # rilti — the listening
 
-> **Status: slice 1 built, 2026-11-20** — the crate `slepau/rilti`, the one door
-> `POST /rilti/shelf` and the app's Albums tab (`web/apps/rilti`); slices 2–6 are
-> still planned. Every ruling here is the owner's (2026-11-16); every path and number
+> **Status: slices 1–2 built, 2026-11-20** — the crate `slepau/rilti`, the
+> shelf's door `POST /rilti/shelf` with the app's Albums tab (slice 1), and the
+> play log: a `rilti` spine with the fact, `POST /rilti/played`,
+> `GET /rilti/history`, and the app reporting every track it starts (slice 2);
+> slices 3–6 are still planned. Every ruling here is the owner's (2026-11-16); every path and number
 > was read in the tree that day, and §Unverified names the two that could not be. Parents: `docs/kurji.md`, `docs/family.md`,
 > `docs/replication.md`, `docs/offline.md`, `docs/smuni.md` (v2, parked).
 
@@ -77,6 +79,11 @@ identity.
 | `rilti/playlist/<owner>/<slug>/value` | `{name, tracks: [b3…], rev}` | the playlist, entries in order; `base` is the value hash it was written against |
 | `rilti/nothing/<…>/value` | `{deleted: true, at}` | the tombstone a deleted playlist leaves — a fact, never an absence |
 
+**The play, as built** (`slepau/rilti/src/play.rs`): one op, `played {id, at, heard_ms,
+ended}`, with `Stamped`'s `counter` beside it — the resource path's subject rides in the body
+because a spine's fact is one JSON value. `id` is kurji's media id (the shelf's `Track::id`),
+a bare string nothing here parses.
+
 **How a concurrent reorder folds.** Plays are append-only union by construction, ordered by
 `(author, counter, op_id)`, never arrival (`docs/replication.md`). A playlist is the
 interesting one — ordered shared mutable state in a universe of facts — and v1 folds it
@@ -88,11 +95,19 @@ a playlist is a preference, not a document. Q1 buys the other answer.
 for a running turn: two devices must not fight over what a third plays next. What follows the
 member is the history.
 
-**A spine and no rows.** The log *is* the dataset: a `rilti` schema joins
-`slepau/talebox/src/spine.rs`, a facts face joins the union verb on
-`slepau/kurji/src/relay.rs`'s model, and v1 has no savefile and no table —
-`fold(facts) -> History` is the pure function `docs/replication.md` requires, memoized by
-`(author, minute)`. ~22k facts a member a year, asked once a track: a range scan does it.
+**A spine and no rows — as built.** The log *is* the dataset: `RiltiSchema`
+joins `slepau/talebox/src/spine.rs`'s service list (its spine at
+`<home>/rilti.spine.redb`), a facts face joins the union verb on
+`slepau/kurji/src/relay.rs`'s model (`slepau/rilti/src/relay.rs`), and the
+build has **no savefile and no table** — `fold(facts) -> History` is the pure
+function `docs/replication.md` requires, run on every read and scoped to the
+asker by the fact's author. ~22k facts a member a year, asked once a track: a
+range scan does it; the `(author, minute)` memo is slice 3's if a screen ever
+shows the fold is felt. **No seal lane**, deliberately: a checkpoint's other
+half is a state-table snapshot and this schema has none — the lane would
+spool an empty world in front of every play the box still holds. The log's
+durability is the family's own replication (`facts = "everywhere"`) and its
+cut is the record's `history` word, which is why no job here trims it (Q2).
 
 ## 2. The boundary with kurji
 
@@ -206,9 +221,9 @@ one-line reason `why` gave each. Tap it and it never stops: the queue refills fr
 runs dry, the element is the shell's and survives a route change, and the phone's media card says
 what is on. Tabs: **Albums** (from tags), **Artists**, **All music**, **Playlists**.
 
-**Absent from slice 1, deliberately:** a history screen, the recommender, the what's-next rail,
-playlists, download, search, tag editing, a liked button, a second player. Slice 1 is one album,
-played through.
+**Absent from slices 1–2, deliberately:** a history screen, the recommender, the what's-next rail,
+playlists, download, search, tag editing, a liked button, a second player. Slice 2 records what is
+played but draws none of it; the log is read by slice 3's ranker and, one day, a history screen.
 
 ## The slices
 
@@ -222,11 +237,19 @@ Each ships alone and has its proof; "plain work" means no decision is owed first
    that plays one album through — server-side, so no two clients can group differently. *Proof:*
    `an_album_is_its_tags_and_its_order_is_the_filename`, `agent test rilti`, a screen that plays
    an album to its end.
-2. **The playing is a fact** — plain work. The dataset line, the spine schema, the facts face,
-   and two doors: `POST /rilti/played` and `GET /rilti/history` (a fold on read). Owed beside
-   it: rilti's section in `docs/family_services.md` (`zarci`'s shape at
-   `docs/family_services.md:118`) and the record's one line. *Proof:* two spines, plays pushed
-   in both orders, one `History`; a play made on one box visible on another.
+2. **The playing is a fact** — plain work, **built 2026-11-20** (`slepau/rilti`:
+   `play.rs`, `spine.rs`, `relay.rs`, `ends.rs`). The dataset line
+   (`[datasets.rilti] blobs = 0`, `docs/doc_format.toml`), the spine schema
+   with no state table, the facts face, and two doors: `POST /rilti/played`
+   and `GET /rilti/history` (a fold on read). The app reports every track it
+   starts (`web/apps/rilti/report.js`); rilti's section is in
+   `docs/family_services.md`. *Proof:*
+   `two_spines_and_plays_in_both_orders_fold_to_one_history`,
+   `a_play_made_on_one_box_is_visible_on_the_other`,
+   `a_play_lands_and_the_history_folds_it_back`, and the app's
+   `report.test.js`. A real two-box cell (`it`, over the join ceremony) is not
+   built — the in-process carriage is the union verb's own three calls, which
+   is what that cell would drive.
 3. **What's next** — plain work. `rank` (§3) and `POST /rilti/suggest`; the Play screen's
    reason lines. *Proof:* the test in §3, and a first pick that survives a reload.
 4. **Playlists** — Q1's word, plain work otherwise. The second shape and its LWW fold; a

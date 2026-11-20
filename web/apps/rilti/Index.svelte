@@ -1,17 +1,19 @@
 <script>
 	/**
-	 * Rilti's root — the shelf (`docs/rilti.md`, slice 1).
+	 * Rilti's root — the shelf and the playing (`docs/rilti.md`, slices 1–2).
 	 *
 	 * **One screen, one tab: Albums.** The shelf is grouped by the box
 	 * (`POST /rilti/shelf`), so this draws what it is handed and never folds a
 	 * row itself — two phones cannot group the library differently. Tap an
 	 * album and it plays through, track by track: the queue is this device's
 	 * (`queue.js`) and the element is the shell's (`@stores/sound`), so the
-	 * sound survives a route change.
+	 * sound survives a route change. Every track start is reported to the box
+	 * as one fact (`report.js`, `POST /rilti/played`), so the family's listening
+	 * is real data before the ranker needs it.
 	 *
-	 * Deliberately absent (`docs/rilti.md` §"The slices"): history, the
-	 * ranker, the what's-next rail, playlists, download, search, tag editing,
-	 * a liked button, a second player.
+	 * Deliberately absent (`docs/rilti.md` §"The slices"): a history screen, the
+	 * ranker, the what's-next rail, playlists, download, search, tag editing, a
+	 * liked button, a second player.
 	 */
 	import Gate from "@comps/Gate.svelte";
 	import Notifications from "@comps/Notifications.svelte";
@@ -19,6 +21,7 @@
 	import { sound, pause, play, toggle } from "@stores/sound";
 	import { POSTER_Q } from "@utils/media";
 	import { media_url } from "@utils/origin";
+	import { fetchJson } from "@utils/network";
 	import { load_shelf } from "./shelf.js";
 	import {
 		finished,
@@ -28,6 +31,7 @@
 		queue_of,
 		track_of,
 	} from "./queue.js";
+	import { plays } from "./report.js";
 
 	let albums = [];
 	let loading = true;
@@ -35,6 +39,14 @@
 	let said = "";
 	let refused = "";
 	let queue = null;
+
+	/** **The playing is a fact** (`docs/rilti.md`, slice 2): every track start
+	 *  becomes one `rilti/played` fact when the queue leaves it, and a skip
+	 *  carries the position it was left at. Best effort by design — a play the
+	 *  box refuses must never stop the album. */
+	const listening = plays((fact) => {
+		fetchJson("/rilti/played", { body: fact, quiet: true }).catch(() => {});
+	});
 
 	load();
 
@@ -55,16 +67,20 @@
 		}
 	}
 
-	/** Open an album: its queue, on its first track. */
+	/** Open an album: its queue, on its first track. An album opened over a
+	 *  playing one leaves it as `stop` — a hand left it, not a skip. */
 	function open(album) {
+		listening.left($sound, "stop");
 		queue = queue_of(album);
 		start();
 	}
 
-	/** Hand the shell's one element the track the queue is on. */
+	/** Hand the shell's one element the track the queue is on, and remember
+	 *  that this listen began now. */
 	function start() {
 		const track = track_of(queue);
 		if (!track) return stop();
+		listening.started(track);
 		play(item_of(queue.album, track));
 	}
 
@@ -73,14 +89,21 @@
 	function step(by) {
 		const to = by > 0 ? next(queue) : previous(queue);
 		if (!to) {
-			if (by > 0) stop();
+			if (by > 0) {
+				// The album's own end: its last track ran out.
+				listening.left($sound, "done");
+				stop();
+			}
 			return;
 		}
+		// A track left for another is a skip, unless it is the one that ran out.
+		listening.left($sound, finished($sound) ? "done" : "skip");
 		queue = to;
 		start();
 	}
 
 	function stop() {
+		listening.left($sound, "stop");
 		queue = null;
 		pause();
 	}

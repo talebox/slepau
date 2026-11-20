@@ -106,7 +106,7 @@ import { brotliDecompressSync } from "node:zlib"
 import { json_at, upload } from "./seed.mjs"
 
 /** The flows this module drives; `shoot.mjs` dispatches on the name. */
-export const RILTI_FLOWS = ["rilti-albums"]
+export const RILTI_FLOWS = ["rilti-albums", "rilti-library"]
 
 /** The app's own route: the shell island's prefix (`island_prefix("rilti")`). */
 const APP = "/app/rilti"
@@ -409,7 +409,7 @@ function socket(base, token, timeout = 15000) {
  * Every audio row the box lists, paged by cursor — `shelf.js`'s `rows_of`,
  * with `complete: false` still the honesty line it is on screen.
  */
-async function audio_rows(base, token) {
+export async function audio_rows(base, token) {
 	const s = socket(base, token)
 	try {
 		const views = await s.ask("views")
@@ -579,6 +579,48 @@ export async function rilti_seed({ base, token, dir, log = console.log }) {
 			}),
 		})),
 	}
+}
+
+/**
+ * **The box's own library, read before the browser opens** — the `rilti-library`
+ * flow's ground, and its whole point: nothing is seeded and nothing is
+ * generated. Kurji's one listing door answers the audio rows already in the
+ * box, `POST /rilti/shelf` groups them, and the walk holds the screen to that
+ * answer. The only corpus this flow needs is the one the owner imported.
+ *
+ * The covers are pre-warmed here for the same reason the seeded seed warms its
+ * sleeve: a tile's lazy `<img>` on a spelled-out url has no upgrade latch, and
+ * a grid build would be a picture that never arrives. Ten albums is ten asks.
+ */
+export async function rilti_library({ base, token, log = console.log }) {
+	const rows = await audio_rows(base, token)
+	const shelf = await json_at(base, token, "/rilti/shelf", { method: "POST", body: rows })
+	const tagged = rows.filter((r) => r.meta?.probe?.album != null)
+	log(
+		`[rilti] the box's own library: ${rows.length} audio rows, ${tagged.length} with an ` +
+			`album tag, folded into ${shelf.length} albums`
+	)
+	const covers = []
+	for (const album of shelf) {
+		if (!album.cover) {
+			covers.push({ album: album.title, cover: null, status: 0, type: "", bytes: 0 })
+			continue
+		}
+		const url = `${base}/kurji/kurji/${album.cover}?type=image/webp&max=500_2`
+		let last = { album: album.title, cover: album.cover, status: 0, type: "", bytes: 0 }
+		for (let tries = 0; tries < 12; tries++) {
+			const r = await fetch(url, { headers: { cookie: `auth=${token}` } })
+			const type = (r.headers.get("content-type") ?? "").split(";")[0]
+			const eta = Number(r.headers.get("x-upgrade-eta") ?? 0)
+			const bytes = (await r.arrayBuffer().catch(() => new ArrayBuffer(0))).byteLength
+			last = { album: album.title, cover: album.cover, status: r.status, type, bytes }
+			if (type.startsWith("image/")) break
+			await sleep(eta > 0 ? Math.min(eta, 5) * 1000 : 1000)
+		}
+		covers.push(last)
+		log(`[rilti] “${album.title}”'s sleeve: ${last.status} ${last.type} ${last.bytes} B`)
+	}
+	return { rows, shelf, covers }
 }
 
 // ── the app's own shapes, as expressions ────────────────────────────────
@@ -882,6 +924,603 @@ function notch_red_proof(corner) {
 // ── the walk ────────────────────────────────────────────────────────────
 
 /**
+ * **A card's words, inside the card's own box** — the real library's album
+ * titles are longer than the seed's (“A Star Is Born Soundtrack”, “Dawn Of
+ * Chromatica”), so the shelf's ellipsis is a real path here and a card that
+ * spilled its column would be a real fault. The `.name`/`.by`/`.count` are
+ * `white-space: nowrap` with `text-overflow: ellipsis` (`Index.svelte`), so an
+ * ellipsized line is `scrollWidth > clientWidth` — recorded, not failed: it is
+ * the design. What is a failure is a card outside the shelf it lives in.
+ */
+const CARD_CLIP = `[...document.querySelectorAll(".rilti .shelf li")].map((li) => {
+	const box = (el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height } }
+	const words = (sel) => {
+		const el = li.querySelector(sel)
+		return el ? { text: (el.textContent || "").trim(), w: el.clientWidth, sw: el.scrollWidth, ellipsized: el.scrollWidth > el.clientWidth + 1 } : null
+	}
+	return {
+		name: words(".name"),
+		by: words(".by"),
+		count: words(".count"),
+		card: box(li),
+		cover: box(li.querySelector(".cover")),
+		shelf: box(li.parentElement),
+	}
+})`
+
+/**
+ * Drive `rilti-library` for one size: **the owner's real files, and no seed**.
+ *
+ * The ground is `ctx.corpus` (`rilti_library`): the box's own audio rows and
+ * the shelf `POST /rilti/shelf` folded for them. The walk recomputes the
+ * grouping from the rows itself — `(artist, album)` pairs, tracks by filename,
+ * cover = the first track by filename with a picture — so the door is held to
+ * the shelf's own rule by a second implementation, never by its own answer.
+ * With the red proof's scratch patch (`grouped by artist only`) the door's
+ * count moves and this fails by name.
+ *
+ * The albums are the real ones (the copy the dev lane imported holds ten:
+ * nine by Lady Gaga, one by Tony Bennett, over 44 tagged files), the pictures
+ * are the files' own attached art, and the play is a real FLAC streamed out of
+ * kurji. A four-minute track cannot be heard out in a pixel lane, so the
+ * history's departure is proved on `skip` and `stop`; `done` is named as the
+ * one ending this walk does not reach, rather than faked by a seeded two-second
+ * tone (which is what `rilti-albums` is for).
+ */
+async function drive_library(flow, page, size, shoot, ctx = {}) {
+	const { base, token, corpus } = ctx
+	const evidence = ctx.evidence ?? (() => {})
+	if (!base || !token) throw new Error("rilti-library needs the stack's base and a session token")
+	const rows = Array.isArray(corpus?.rows) ? corpus.rows : []
+	const shelf = Array.isArray(corpus?.shelf) ? corpus.shelf : []
+	if (!rows.length || !shelf.length)
+		throw new Error(
+			"rilti-library needs the box's own audio rows and shelf — shoot.mjs reads " +
+				"them before the browser opens"
+		)
+
+	const bad = []
+	const add = (what, ok, said) => {
+		if (!ok) bad.push(`${what} — ${said}`)
+	}
+	const keep = (checkpoint, numbers) => evidence(`${checkpoint}-${size.name}`, numbers)
+	const no_overflow = (checkpoint, m) =>
+		add(
+			`${checkpoint}: no_overflow`,
+			m.doc.overflowX <= 1,
+			`documentElement scrollWidth ${m.doc.scrollW} vs clientWidth ${m.doc.clientW} ` +
+				`(overflow ${m.doc.overflowX})`
+		)
+
+	// The browser's own arrival for a picture's url — one page serves every
+	// size and every checkpoint, so the last row for a url is the one to read.
+	const arrival = (url) => (page.responses ?? []).filter((r) => r.url === url).pop() ?? null
+
+	// ── the shelf's own rule, run a second time ──
+	const tagged = rows.filter((r) => r.meta?.probe?.album != null)
+	const groups = new Map()
+	for (const r of tagged) {
+		const p = r.meta.probe
+		const artist = p.artist ?? ""
+		const key = `${artist}\u0000${p.album}`
+		if (!groups.has(key)) groups.set(key, { artist, title: p.album, rows: [] })
+		groups.get(key).rows.push(r)
+	}
+	const by_name = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+	const expected = [...groups.values()]
+		.map((g) => {
+			g.rows.sort(by_name)
+			return {
+				artist: g.artist,
+				title: g.title,
+				cover: g.rows.find((r) => r.meta.probe.has_cover)?.id ?? null,
+				tracks: g.rows.map((r) => ({
+					id: r.id,
+					title: r.meta.probe.title ?? r.name,
+					name: r.name,
+				})),
+			}
+		})
+		.sort((a, b) =>
+			a.artist === b.artist
+				? a.title < b.title
+					? -1
+					: a.title > b.title
+						? 1
+						: 0
+				: a.artist < b.artist
+					? -1
+					: 1
+		)
+
+	// ── the door, on the box's own rows ───────────────────────────────
+	try {
+		add(
+			"albums: the door groups the library by its (artist, album) tags",
+			shelf.length === expected.length,
+			`POST /rilti/shelf answered ${shelf.length} albums, the rows' own tags make ` +
+				`${expected.length}: ${JSON.stringify(shelf.map((a) => `${a.artist} / ${a.title}`))}`
+		)
+		const door_order = shelf.map((a) => `${a.artist}\u0000${a.title}`)
+		add(
+			"albums: the door's order is the shelf's (artist, album)",
+			JSON.stringify(door_order) ===
+				JSON.stringify(expected.map((a) => `${a.artist}\u0000${a.title}`)),
+			`the door answered ${JSON.stringify(shelf.map((a) => a.title))}, ` +
+				`the (artist, album) order is ${JSON.stringify(expected.map((a) => a.title))}`
+		)
+		const door_by = new Map(shelf.map((a) => [`${a.artist}\u0000${a.title}`, a]))
+		const door_total = shelf.reduce((n, a) => n + a.tracks.length, 0)
+		add(
+			"albums: every tagged row is on exactly one album",
+			door_total === tagged.length,
+			`the shelf holds ${door_total} tracks, the rows hold ${tagged.length} tagged ` +
+				`(and ${rows.length - tagged.length} untagged rows are left off)`
+		)
+		for (const album of expected) {
+			const got = door_by.get(`${album.artist}\u0000${album.title}`)
+			if (!got) {
+				add("albums: the door's album", false, `no album “${album.title}” in the answer`)
+				continue
+			}
+			add(
+				`albums: “${album.title}”'s tracks are in filename order`,
+				JSON.stringify(got.tracks.map((t) => t.id)) ===
+					JSON.stringify(album.tracks.map((t) => t.id)),
+				`the door's tracks are ${JSON.stringify(got.tracks.map((t) => t.title))}, ` +
+					`the filenames say ${JSON.stringify(album.tracks.map((t) => t.name))}`
+			)
+			add(
+				`albums: “${album.title}” carries its own tags and cover`,
+				got.artist === album.artist &&
+					got.tracks.length === album.tracks.length &&
+					got.cover === album.cover,
+				`artist ${JSON.stringify(got.artist)}, ${got.tracks.length} tracks, cover ` +
+					`${JSON.stringify(got.cover)} (the first file by name with a picture is ` +
+					`${JSON.stringify(album.cover)})`
+			)
+		}
+		const answered = Array.isArray(corpus.covers) ? corpus.covers : []
+		add(
+			"albums: the box serves every album's sleeve as a picture",
+			answered.length === shelf.length &&
+				answered.every((c) => c.status === 200 && /^image\//.test(c.type)),
+			`the answers were ${JSON.stringify(answered.map((c) => `${c.album}: ${c.status} ${c.type}`))}`
+		)
+	} catch (e) {
+		add("albums: the door", false, e.message.split("\n")[0])
+	}
+
+	// ── the Albums tab, as drawn ─────────────────────────────────────
+	try {
+		await page.set_viewport(size)
+		await page.goto(`${base}${APP}`)
+		await wait_for(page, `!!document.querySelector(".rilti .tabs .lens")`, "the listening's own screen")
+		await page.click_expr(lens("Albums"))
+		await wait_for(
+			page,
+			`(document.querySelector(".rilti header h1")?.textContent || "").trim() === "Albums"`,
+			"the Albums tab"
+		)
+		await wait_for(page, `document.querySelectorAll(".rilti .shelf li").length >= 1`, "an album card")
+		await page.settle()
+
+		const cards = await page.eval(CARDS)
+		add(
+			"albums: one card per album",
+			cards.length === shelf.length,
+			`the shelf draws ${cards.length} cards: ${JSON.stringify(cards.map((c) => c.name))}`
+		)
+		add(
+			"albums: the cards are in the shelf's order",
+			JSON.stringify(cards.map((c) => c.name)) === JSON.stringify(shelf.map((a) => a.title)),
+			`the cards are ${JSON.stringify(cards.map((c) => c.name))}, the door's order is ` +
+				`${JSON.stringify(shelf.map((a) => a.title))}`
+		)
+		add(
+			"albums: each card names its artist",
+			cards.every((c, i) => c.by === (shelf[i].artist || "Unknown artist")),
+			`the cards say ${JSON.stringify(cards.map((c) => c.by))}`
+		)
+		add(
+			"albums: each card says its track count",
+			JSON.stringify(cards.map((c) => c.count)) ===
+				JSON.stringify(shelf.map((a) => `${a.tracks.length} track${a.tracks.length === 1 ? "" : "s"}`)),
+			`the counts are ${JSON.stringify(cards.map((c) => c.count))}`
+		)
+		add(
+			"albums: every album draws its own picture, none the bare sleeve",
+			cards.every((c) => c.picture && !c.blank),
+			`the cards draw ${JSON.stringify(cards.map((c) => `${c.name}: ${c.picture ? "a picture" : c.blank ? "the bare sleeve" : "nothing"}`))}`
+		)
+		const clip = await page.eval(CARD_CLIP)
+		add(
+			"albums: no card spills its shelf column",
+			clip.every(
+				(c) =>
+					!!c.card &&
+					c.card.x >= c.shelf.x - 1 &&
+					c.card.x + c.card.w <= c.shelf.x + c.shelf.w + 1 &&
+					c.cover.w > 0 &&
+					c.cover.h > 0 &&
+					c.card.w <= c.shelf.w + 1
+			),
+			`the card boxes are ${JSON.stringify(clip.map((c) => c.card))} in the shelf ` +
+				`${JSON.stringify(clip[0]?.shelf)}`
+		)
+		add(
+			"albums: the sleeves are square",
+			clip.every((c) => Math.abs(c.cover.w - c.cover.h) <= 1),
+			`the sleeve boxes are ${JSON.stringify(clip.map((c) => `${c.cover.w}x${c.cover.h}`))}`
+		)
+		// Long real titles may ellipsize: the design's own cut, recorded so the
+		// report can say which of the owner's titles it happens to.
+		const ellipsized = clip
+			.filter((c) => c.name?.ellipsized || c.by?.ellipsized || c.count?.ellipsized)
+			.map((c) => ({ name: c.name?.text, by: c.by?.text, count: c.count?.text }))
+		if (ellipsized.length)
+			console.log(
+				`[pixels]   ${size.name}: ${ellipsized.length} card line(s) ellipsize ` +
+					`(${JSON.stringify(ellipsized)}); the card keeps its box (measured)`
+			)
+
+		const m = await shoot("albums", size)
+		no_overflow("albums", m)
+		keep("albums", {
+			tab: m.named[".rilti header h1"]?.text,
+			active_lens: m.named[".rilti .tabs .lens.active"]?.text,
+			cards,
+			order: cards.map((c) => c.name),
+			expected_order: shelf.map((a) => a.title),
+			door: shelf.map((a) => ({
+				key: a.key,
+				artist: a.artist,
+				title: a.title,
+				cover: a.cover,
+				tracks: a.tracks.map((t) => t.title),
+				names: expected.find((e) => e.title === a.title)?.tracks.map((t) => t.name) ?? [],
+			})),
+			rows: { all: rows.length, tagged: tagged.length, untagged: rows.length - tagged.length },
+			covers: corpus.covers,
+			clip,
+			ellipsized,
+			overflowX: m.doc.overflowX,
+		})
+	} catch (e) {
+		add("albums", false, e.message.split("\n")[0])
+	}
+
+	// ── the shell's notch, over the real shelf ────────────────────────
+	try {
+		const clearance = await page.eval(NOTCH)
+		const red = notch_red_proof(clearance.corner)
+		console.log(
+			`[pixels]   red proof (${size.name}): a box in the gear's corner fails the clearance ` +
+				`test, as it must — “${red}”`
+		)
+		for (const [what, box] of [
+			[".rilti header h1", clearance.h1],
+			[".rilti header p", clearance.p],
+		]) {
+			add(
+				`notch: ${what} clears the gear's corner`,
+				clears_corner(clearance.corner, box),
+				`${JSON.stringify(box)} against the corner ${JSON.stringify(corner_rect(clearance.corner))}`
+			)
+			add(
+				`notch: ${what} starts below the serration`,
+				!!box && box.top >= clearance.corner.serration - 0.5,
+				`top ${box?.top} against --serration-h ${clearance.corner.serration}`
+			)
+		}
+		const m = await shoot("notch", size)
+		no_overflow("notch", m)
+		keep("notch", {
+			corner: clearance.corner,
+			corner_rect: corner_rect(clearance.corner),
+			h1: clearance.h1,
+			p: clearance.p,
+			tabs: clearance.tabs,
+			red_proof: red,
+			overflowX: m.doc.overflowX,
+		})
+	} catch (e) {
+		add("notch", false, e.message.split("\n")[0])
+	}
+
+	// ── the real sleeves, painted ────────────────────────────────────
+	try {
+		await page.click_expr(lens("Albums"))
+		await wait_for(
+			page,
+			`(document.querySelector(".rilti header h1")?.textContent || "").trim() === "Albums"`,
+			"the Albums tab"
+		)
+		const landed = []
+		for (const album of shelf) {
+			if (!album.cover) {
+				add(`cover: “${album.title}”`, false, "the shelf named no cover record")
+				continue
+			}
+			await page.eval(`(() => { const li = ${card_of(album.title)}; li && li.scrollIntoView({ block: "center" }) })()`)
+			await wait_for(
+				page,
+				`(() => { const im = ${card_of(album.title)}?.querySelector(".open .cover img"); return !!im && im.complete && im.naturalWidth > 0 })()`,
+				`“${album.title}”'s sleeve`,
+				30000
+			)
+			const tile = await page.eval(TILE(album.title))
+			if (tile?.img?.currentSrc) tile.response = arrival(tile.img.currentSrc)
+			try {
+				landed.push(cover_landed(tile, { cover: album.cover }))
+			} catch (e) {
+				add(`cover: “${album.title}”'s sleeve is the album's own landed picture`, false, e.message)
+			}
+		}
+		add(
+			"cover: every album's sleeve is a real landed picture",
+			landed.length === shelf.length,
+			`${landed.length} of ${shelf.length} sleeves landed: ` +
+				`${JSON.stringify(landed.map((l) => `${l.where}: ${l.src}`))}`
+		)
+		// Back to the top for the picture the reader looks at.
+		await page.eval(`(() => { const li = ${card_of(shelf[0].title)}; li && li.scrollIntoView({ block: "start" }) })()`)
+		await page.settle(200)
+		const m = await shoot("cover", size)
+		no_overflow("cover", m)
+		keep("cover", {
+			landed: landed.map((l) => ({
+				where: l.where,
+				cover: l.cover,
+				src: l.src,
+				natural: l.natural,
+				aspect: l.aspect,
+				response: l.response,
+			})),
+			poster_answers: corpus.covers,
+			shots: { tile_img: m.named[".rilti .shelf li .cover img"] },
+			overflowX: m.doc.overflowX,
+		})
+	} catch (e) {
+		add("cover", false, e.message.split("\n")[0])
+	}
+
+	// ── the play, the skip, and the history ──────────────────────────
+	const history = () => json_at(base, token, "/rilti/history").then((h) => h?.plays ?? [])
+	let baseline = 0
+	const wait_facts = async (what, pred, timeout = 20000) => {
+		const until = Date.now() + timeout
+		let plays = []
+		for (;;) {
+			plays = (await history()).slice(baseline)
+			if (pred(plays)) return plays
+			if (Date.now() > until)
+				throw new Error(`waited ${timeout}ms for ${what}; the history holds ${JSON.stringify(plays)}`)
+			await sleep(250)
+		}
+	}
+
+	const album = shelf[0]
+	const first = album.tracks[0]
+	const second = album.tracks[1]
+	try {
+		await page.click_expr(lens("Albums"))
+		await wait_for(page, `!!${card_of(album.title)}`, `the “${album.title}” card`)
+		baseline = (await history()).length
+		await page.click_expr(`${card_of(album.title)}.querySelector(".open")`)
+		await wait_for(
+			page,
+			`document.querySelector(".now")?.dataset.track === ${JSON.stringify(first.id)}`,
+			"the bar on the album's first track"
+		)
+		await wait_for(page, `document.querySelector(".now")?.dataset.playing === "true"`, "the album to play", 15000)
+		await wait_for(
+			page,
+			`(() => { const el = document.querySelector("[data-sound]"); return !!el && !el.paused })()`,
+			"the shell's element to play",
+			15000
+		)
+		const started = await page.eval(QUEUE)
+		await sleep(1200)
+		const moving = await page.eval(QUEUE)
+		add(
+			"playing: the store says playing",
+			moving.playing === "true",
+			`the bar's data-playing is “${moving.playing}” (the store's own $sound.playing)`
+		)
+		add(
+			"playing: the element is unpaused and the clock moves",
+			!!moving.element &&
+				moving.element.paused === false &&
+				moving.element.time > started.element.time &&
+				moving.element.time > 0,
+			`[data-sound] paused ${moving.element?.paused}, currentTime ` +
+				`${started.element?.time} → ${moving.element?.time} of ${moving.element?.duration} ` +
+				`(src ${moving.element?.src})`
+		)
+		add(
+			"playing: the element holds this record",
+			!!moving.element && moving.element.src.includes(`/kurji/kurji/${first.id}`),
+			`the element's src is “${moving.element?.src}”, the track's id is ${first.id}`
+		)
+		add(
+			"playing: the bar names the track and the queue's place",
+			moving.index === 1 &&
+				moving.tracks === album.tracks.length &&
+				moving.title === first.title,
+			`the bar says “${moving.title}”, ${moving.index} / ${moving.tracks} (“${moving.at}”)`
+		)
+		add("playing: no refusal", moving.element?.error == null, `the element carries error ${moving.element?.error}`)
+		const now_facts = await page.eval(NOW)
+		const named = await page.eval(`(() => {
+			const n = document.querySelector(".now")
+			return {
+				album: n?.dataset.album ?? null,
+				sub: (n?.querySelector(".what > span")?.textContent || "").trim(),
+			}
+		})()`)
+		add(
+			"playing: the bar names the album and its artist",
+			named.album === album.key &&
+				named.sub.includes(album.title) &&
+				(album.artist ? named.sub.includes(album.artist) : true),
+			`data-album ${JSON.stringify(named.album)}, the line under the title “${named.sub}”; ` +
+				`the door's key is ${JSON.stringify(album.key)}`
+		)
+		let bar_landed = null
+		try {
+			bar_landed = cover_landed(
+				{
+					album: "the now bar",
+					cover: now_facts?.coverBox,
+					picture: !!now_facts?.picture,
+					blank: !!now_facts?.blank,
+					img: now_facts?.img,
+					response: now_facts?.img?.currentSrc ? arrival(now_facts.img.currentSrc) : null,
+				},
+				{ cover: album.cover }
+			)
+		} catch (e) {
+			add("playing: the bar's own cover is the album's picture", false, e.message)
+		}
+		const m = await shoot("playing", size)
+		no_overflow("playing", m)
+		keep("playing", {
+			bar: {
+				title: moving.title,
+				at: moving.at,
+				index: moving.index,
+				tracks: moving.tracks,
+				album: named.album,
+				sub: named.sub,
+				acts: now_facts?.acts,
+				cover: bar_landed,
+				box: now_facts?.bar,
+				progress: now_facts?.progress,
+			},
+			div: { where: album.title, artist: album.artist, key: album.key, cover: album.cover },
+			element: moving.element,
+			started: started.element,
+			overflowX: m.doc.overflowX,
+		})
+	} catch (e) {
+		add("playing", false, e.message.split("\n")[0])
+	}
+
+	try {
+		await page.click_expr(act("Next track"))
+		await wait_for(
+			page,
+			`document.querySelector(".now")?.dataset.track === ${JSON.stringify(second.id)}`,
+			"the bar on the album's second track"
+		)
+		const facts = await wait_facts("the first track's skip fact", (p) => p.some((x) => x.id === first.id))
+		const fact = facts.filter((x) => x.id === first.id).at(-1)
+		add("skip: the first track's fact says skip", fact?.ended === "skip", `the fact for “${first.title}” is ${JSON.stringify(fact)}`)
+		add("skip: the skip carries where the hand left it", (fact?.heard_ms ?? 0) > 0, `heard_ms ${fact?.heard_ms}`)
+		const q = await page.eval(QUEUE)
+		add(
+			"skip: the queue landed the next track",
+			q.index === 2 && q.title === second.title,
+			`the bar says “${q.title}”, ${q.index} / ${q.tracks}`
+		)
+		await wait_for(page, `document.querySelector(".now")?.dataset.playing === "true"`, "the second track to play", 15000)
+		const after = await page.eval(QUEUE)
+		add(
+			"skip: still playing",
+			after.playing === "true" && after.element?.paused === false,
+			`data-playing “${after.playing}”, [data-sound] paused ${after.element?.paused}`
+		)
+		const m = await shoot("skip", size)
+		no_overflow("skip", m)
+		keep("skip", {
+			bar: { title: after.title, index: after.index, tracks: after.tracks },
+			playing: after.playing,
+			element: after.element,
+			played: { id: first.id, title: first.title, name: first.name },
+			fact,
+			history: facts.length,
+			overflowX: m.doc.overflowX,
+		})
+	} catch (e) {
+		add("skip", false, e.message.split("\n")[0])
+	}
+
+	try {
+		// **A handful of tracks, each left by the hand.** The real tracks are
+		// minutes long, so the walk steps rather than listens: two more presses
+		// land tracks 3 and 4, then Stop leaves the fourth — a `stop` fact, the
+		// departure this corpus *can* prove. `done` needs a track heard to its
+		// end, and no file in the owner's library is short enough to wait out in
+		// a lane; that is said, not faked.
+		const heard = [first, second]
+		for (const want of [2, 3]) {
+			if (!album.tracks[want]) break
+			const at = await page.eval(`Number(document.querySelector(".now")?.dataset.index ?? 0)`)
+			await page.click_expr(act("Next track"))
+			await wait_for(
+				page,
+				`Number(document.querySelector(".now")?.dataset.index ?? 0) > ${at}`,
+				`the queue past ${at}`,
+				10000
+			)
+			await sleep(300)
+			heard.push(album.tracks[want])
+		}
+		await page.click_expr(act("Stop the album"))
+		await wait_for(page, `!document.querySelector(".now")`, "the stop")
+		const ids = heard.map((t) => t.id)
+		const facts = await wait_facts("one fact per track heard", (p) => ids.every((id) => p.some((x) => x.id === id)))
+		const from = facts.findIndex((x) => x.id === ids[0])
+		const mine = facts.slice(from < 0 ? 0 : from).filter((x) => ids.includes(x.id))
+		add(
+			"history: one fact per track heard",
+			mine.length === ids.length && new Set(mine.map((x) => x.id)).size === ids.length,
+			`${mine.length} facts for ${ids.length} tracks: ${JSON.stringify(mine.map((x) => x.id))}`
+		)
+		add(
+			"history: the facts are in the order the queue played",
+			JSON.stringify(mine.map((x) => x.id)) === JSON.stringify(ids),
+			`the log reads ${JSON.stringify(mine.map((x) => x.title))}, the queue played ` +
+				`${JSON.stringify(heard.map((t) => t.title))}`
+		)
+		add(
+			"history: each departure has its ending and its milliseconds",
+			mine.every((x) => ["done", "skip", "stop"].includes(x.ended) && x.heard_ms >= 0),
+			`the facts are ${JSON.stringify(mine.map((x) => ({ id: x.id, ended: x.ended, heard_ms: x.heard_ms })))}`
+		)
+		add(
+			"history: the skips and the stop are both in the log",
+			mine.some((x) => x.ended === "skip") && mine.some((x) => x.ended === "stop"),
+			`the endings are ${JSON.stringify(mine.map((x) => x.ended))}`
+		)
+		const done = mine.filter((x) => x.ended === "done")
+		console.log(
+			`[pixels]   ${size.name}: ${mine.length} facts (${mine.map((x) => x.ended).join(", ")}); ` +
+				`“done” is NOT proved here — every file is 2–5 minutes (shortest ` +
+				`${Math.round(Math.min(...tagged.map((r) => r.meta.probe.duration ?? 1e9)))} s), ` +
+				`so the lane steps and stops instead of waiting a track out`
+		)
+		const m = await shoot("history", size)
+		no_overflow("history", m)
+		keep("history", {
+			facts: mine.map((x) => ({ id: x.id, ended: x.ended, heard_ms: x.heard_ms, at: x.at })),
+			heard: heard.map((t) => ({ id: t.id, title: t.title, name: t.name })),
+			endings: mine.map((x) => x.ended),
+			done_proved: done.length > 0,
+			done_unproven_because:
+				`the shortest tagged file is ${Math.round(Math.min(...tagged.map((r) => r.meta.probe.duration ?? 1e9)))} s; ` +
+				`the lane does not sleep for minutes`,
+			overflowX: m.doc.overflowX,
+		})
+	} catch (e) {
+		add("history", false, e.message.split("\n")[0])
+	}
+
+	if (bad.length) throw new Error(`rilti-library, ${size.name}:\n  - ${bad.join("\n  - ")}`)
+}
+
+/**
  * Drive `rilti-albums` for one size. `ctx` is `shoot.mjs`'s own: the stack's
  * base, the lane's login token (the history and the playlist fold are read with
  * the same session the app writes them as), the seeded corpus, and the sink
@@ -891,6 +1530,7 @@ function notch_red_proof(corner) {
  * keeps shooting, and the size's line throws at the end with every reason.
  */
 export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
+	if (flow === "rilti-library") return drive_library(flow, page, size, shoot, ctx)
 	if (flow !== "rilti-albums") throw new Error(`no listening walk named ${flow}`)
 	const { base, token, corpus } = ctx
 	const evidence = ctx.evidence ?? (() => {})

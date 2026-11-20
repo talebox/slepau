@@ -17,6 +17,17 @@ feature, or time.
    followed on a real phone still needs device verification.
 33. Chromium "tile memory limits exceeded" on the phone — soft failure,
     watch it; revisit only if content actually fails to draw.
+- **The wheel (owner, 2026-11-02: "the desktop talebox-app does not scroll
+  at all")** — carried from the toplevel's one `scroll-event` into the page
+  (`src-tauri/src/wheel.rs` + `wheel.js`), which moves the box under the
+  pointer and never the document. Proved with a real uinput wheel behind
+  `WHEEL_PROBE=1` (a notch moves an island 167 px, the same distance the
+  engine moves home) and by `tests/wheel.rs`. **It did not reproduce on
+  this desk** — WebKitGTK 2.54.2 scrolls an island itself here, so the
+  fallback is only ever exercised by the probe's own page — which means the
+  verdict is the owner's mouse: on a machine where a wheel really is
+  dropped, this is the scroll there is, and where the engine works it is
+  the same distance in one step instead of a glide.
 - **L2 (platform): `RunEvent::Exit` is theater on a phone** — every
   practical exit skips it. Mitigated: the Suspended-flush closes the
   window to crash-only; the residual is accepted.

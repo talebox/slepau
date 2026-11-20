@@ -157,7 +157,7 @@ async fn the_door_answers_the_shelf_the_plan_names() {
 				"artist": "Lady Gaga",
 				"title": "Born This Way",
 				"cover": null,
-				"tracks": [{ "id": "babab_dabaf", "title": "First" }],
+				"tracks": [{ "id": "babab_dabaf", "title": "First", "duration": 211.5 }],
 			},
 			{
 				"key": "[\"Lady Gaga\",\"The Fame\"]",
@@ -165,8 +165,8 @@ async fn the_door_answers_the_shelf_the_plan_names() {
 				"title": "The Fame",
 				"cover": "babab_dabab",
 				"tracks": [
-					{ "id": "babab_dabad", "title": "First" },
-					{ "id": "babab_dabab", "title": "Second" },
+					{ "id": "babab_dabad", "title": "First", "duration": 211.5 },
+					{ "id": "babab_dabab", "title": "Second", "duration": 211.5 },
 				],
 			},
 		])

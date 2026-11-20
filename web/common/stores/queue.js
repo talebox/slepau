@@ -32,7 +32,7 @@
  *
  * Two halves, and the seam between them is [`departure`]:
  *
- *   pure      `item_of`, `queue_of`, `next`, `previous`, `track_of`,
+ *   pure      `item_of`, `queue_of`, `queue_at`, `next`, `previous`, `track_of`,
  *             `finished`, `departure`, `place_of` — no socket, no element, no
  *             store (`queue.test.js`, which drives the store half too, on a
  *             stand-in element)
@@ -79,6 +79,23 @@ export const queue_of = (album) => ({
 	tracks: album?.tracks ?? [],
 	index: album?.tracks?.length ? 0 : null,
 });
+
+/**
+ * **The same album, opened on a chosen track** — a tap on track *n* starts the
+ * album there and the rest of it follows, which is the whole of the owner's
+ * "open an album to play a specific track" (2026-11-22).
+ *
+ * `index` is clamped to the album it is asked of: a queue's place is one of its
+ * tracks, and a caller that hands over -1 or 99 gets the first or last one
+ * rather than a queue that is nowhere. An album with no tracks has no place to
+ * be (`null`), whatever index is asked for.
+ */
+export const queue_at = (album, index) => {
+	const queue = queue_of(album);
+	if (queue.index === null) return queue;
+	const at = Math.min(Math.max(0, Math.trunc(index) || 0), queue.tracks.length - 1);
+	return { ...queue, index: at };
+};
 
 /** One step, or `null` when it would leave the album. */
 function step_of(queue, by) {
@@ -192,8 +209,18 @@ function halt() {
  * hand left it, not a skip.
  */
 export function begin(album) {
+	begin_at(album, 0);
+}
+
+/**
+ * **Open an album on one of its tracks**: the whole album is the queue and the
+ * chosen track is where it is standing, so the bar can say `3 of 9` and the
+ * rest plays on from there (`queue_at`). This is the row tap's road; the sleeve
+ * tap is [`begin`], which is this same road at index 0.
+ */
+export function begin_at(album, index) {
 	if (get(queue$)) listening.left(get(sound), "stop");
-	const queue = queue_of(album);
+	const queue = queue_at(album, index);
 	queue$.set(queue);
 	start(queue);
 }

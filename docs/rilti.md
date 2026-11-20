@@ -1,7 +1,7 @@
 # rilti — the listening
 
 > **Status: slices 1–4 built, 2026-11-20** — the crate `slepau/rilti`, the
-> shelf's door `POST /rilti/shelf` with the app's Albums tab (slice 1), the
+> shelf's door `POST /rilti/shelf` with the app's Artists tab (slice 1), the
 > play log: a `rilti` spine with the fact, `POST /rilti/played`,
 > `GET /rilti/history`, and the app reporting every track it starts (slice 2),
 > what's next: `rank`, `POST /rilti/suggest`, and the Play screen's rail of
@@ -184,9 +184,11 @@ from the fact's author and never handed in.
 ("built 2026-11-20"): a [`Candidate`] carries the names of the family lists its tracks are on
 (folded from the `playlist` facts by `suggest::candidate`), and the sentence is *she's on your
 Sunday list* — the witness is `a_playlist_membership_is_a_reason`. The remaining gap:
-`Candidate.duration` is 0 in this build — kurji's probe carries a duration and slice 1's shelf
-drops it — so no reason says *of 3:20*; the absolute `heard_ms` answers *skipped at 2:10*, which
-is what the screen prints.
+`Candidate.duration` is 0 in this build. **The shelf carries a duration now** (2026-11-22: a
+`Track` has `duration`, the length kurji's probe already had, and the app's track list prints
+`4:21`), but a `Candidate` is an *album* and nothing sums its tracks — so no reason says *of 3:20*
+yet, and the absolute `heard_ms` still answers *skipped at 2:10*, which is what the screen prints.
+The readout is one line in `suggest::candidate` the day a term divides by it.
 
 **The test that pins it:** `a_skipped_album_falls_below_one_heard_whole_at_the_same_hour`
 — two albums identical but for one track skipped at 20 s; the album heard whole ranks first,
@@ -255,13 +257,29 @@ push, `stream = true` is one line.
 **The first screen is Play.** One big control, the track playing, and the next few with the
 one-line reason `why` gave each. Tap it and it never stops: the queue refills from `rank` before it
 runs dry, the element is the shell's and survives a route change, and the phone's media card says
-what is on. Tabs: **Play** (the first screen: the rail of reasons), **Albums** (from tags), **Playlists**.
-**Artists** and **All music** are still planned and absent.
+what is on.
+
+**One surface, and the word for it is *the drill* (2026-11-22).** The middle tab is
+**Artists**: the library by the `artist` tag, then one artist's albums, then one album's tracks —
+a list of artists (a sleeve borrowed from one of their albums, the album count under it), a tap
+for that artist's **albums** in album-title order, a tap on one for its **tracks**, numbered from
+one in the shelf's filename order, each with the length kurji measured (`4:21`). The heading says
+which of the three you are standing in and a back chip goes up one; `Unknown artist` is the blank
+`artist` tag's own bucket, never a merge. **A tap in the drill never starts a sound by surprise**:
+the ▶ on an album's sleeve puts that album in the queue *as the album* and starts it — the owner's
+*"quickly put it AS the playlist and play it"* — and a tap on a track row starts that same album
+*at that track*, so the bar says `3 of 9` and the rest of it follows. The fold is the app's
+(`web/apps/rilti/browse.js`, unit-tested); where a person stands in the drill is the island's own
+and replicates to nobody.
+
+Tabs: **Play** (the first screen: the rail of reasons), **Artists** (the drill above), **Playlists**.
+**All music** — the tracks with no album tag, which the shelf leaves off — is still planned and
+absent; *Artists* was planned as a tab of its own and is the Artists tab's first level now.
 
 **Absent from slices 1–4, deliberately:** a history screen, download, search, tag
-editing, a liked button, a second player, Artists and All music. Slice 2 records what is played
-but draws none of it; the log is read by slice 3's ranker and slice 4's playlist fold and, one
-day, a history screen.
+editing, a liked button, a second player, All music, and search or sort *inside* the drill. Slice 2
+records what is played but draws none of it; the log is read by slice 3's ranker and slice 4's
+playlist fold and, one day, a history screen.
 
 ## The slices
 
@@ -271,10 +289,16 @@ Each ships alone and has its proof; "plain work" means no decision is owed first
    `an_album_is_its_tags_and_its_order_is_the_filename`). The crate `slepau/rilti`
    with the album shelf as a pure function,
    one door `POST /rilti/shelf` (the audio rows the app read from kurji in,
-   `[Album {key, artist, title, cover, tracks}]` out), and the rilti app's Albums tab with a queue
+   `[Album {key, artist, title, cover, tracks}]` out), and the rilti app's Artists tab with a queue
    that plays one album through — server-side, so no two clients can group differently. *Proof:*
    `an_album_is_its_tags_and_its_order_is_the_filename`, `agent test rilti`, a screen that plays
    an album to its end.
+   **The drill and the lengths (2026-11-22).** The tab walks artists → albums → tracks
+   (`web/apps/rilti/browse.js`, `browse.test.js`); an album's sleeve carries a ▶ that puts the
+   album in the queue and plays it; a track row starts that album *at* that track
+   (`@stores/queue`'s `begin_at`); and a `Track` carries the `duration` kurji's probe already had
+   (`a_track_carries_the_length_kurji_measured`), so the list reads `4:21` where it used to read
+   nothing.
 2. **The playing is a fact** — plain work, **built 2026-11-20** (`slepau/rilti`:
    `play.rs`, `spine.rs`, `relay.rs`, `ends.rs`). The dataset line
    (`[datasets.rilti] blobs = 0`, `docs/doc_format.toml`), the spine schema

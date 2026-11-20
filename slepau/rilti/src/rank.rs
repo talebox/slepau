@@ -35,10 +35,10 @@
 //! **A skip is only worth ranking because it carries its position**: a skip at
 //! 12 s says the album never got a chance, and one at 2:10 says something
 //! else. Slice 2's `heard_ms` answers *skipped at 2:10* exactly; what v1
-//! cannot say is *skipped at 2:10 of 3:20* — the track's duration is in
-//! kurji's probe but the shelf drops it (`slepau/rilti/src/shelf.rs`), so the
-//! [`Candidate`]'s `duration` is 0 and unused, and no signal here divides by
-//! it.
+//! cannot say is *skipped at 2:10 of 3:20* — the shelf carries each track's
+//! own duration (the app's track list prints `4:21`), but a [`Candidate`] is an
+//! album and nothing sums its tracks, so its `duration` is 0 and unused and no
+//! signal here divides by it.
 
 use serde::Serialize;
 

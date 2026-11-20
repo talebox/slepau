@@ -44,6 +44,7 @@ const {
 	next,
 	place_of,
 	previous,
+	queue_at,
 	queue_of,
 	track_of,
 } = await import("./queue.js");
@@ -94,6 +95,31 @@ test("played out is not merely paused", () => {
 	// no length known yet is never "finished"
 	assert.equal(finished({ playing: false, duration: 0, position: 0 }), false);
 	assert.equal(finished(undefined), false);
+});
+
+test("a track starts the album where the tap landed, and the rest follows", () => {
+	// The owner's ask, 2026-11-22: *no way to open an album to play a specific
+	// track*. The album is still the queue — nine tracks, one bar — and the tap
+	// chooses which one it is standing on.
+	const third = queue_at(album, 2);
+	assert.equal(track_of(third).title, "Tenth");
+	assert.equal(place_of(third), "3 of 3");
+	assert.equal(third.key, album.key, "the album is the queue, not the track");
+	assert.deepEqual(
+		third.tracks.map((t) => t.id),
+		album.tracks.map((t) => t.id),
+		"every track is still in it, in the shelf's order",
+	);
+
+	// A place is one of the album's own: the ends hold rather than pointing
+	// off the album.
+	assert.equal(queue_at(album, -1).index, 0);
+	assert.equal(queue_at(album, 99).index, album.tracks.length - 1);
+	assert.equal(queue_at(album, "1.7").index, 1, "a fraction is the track it is in");
+	assert.equal(queue_at(album, 0).index, 0, "the first track is the sleeve's own tap");
+
+	// …and an album with no tracks has no place to be, whatever is asked.
+	assert.equal(queue_at({ ...album, tracks: [] }, 3).index, null);
 });
 
 test("an album with no tracks opens on nothing", () => {
@@ -239,7 +265,7 @@ globalThis.fetch = async (url, init = {}) => {
 	return { ok: true, status: 200, json: async () => ({}) };
 };
 
-const { begin, last$, queue$, step, stop } = await import("./queue.js");
+const { begin, begin_at, last$, queue$, step, stop } = await import("./queue.js");
 const { sound } = await import("./sound.js");
 
 /** A track's body reaches its end: the element says so, and the store hears
@@ -314,4 +340,21 @@ test("a hand's skip is a skip, and a stop leaves the album", async () => {
 	await new Promise((r) => setTimeout(r, 0));
 	assert.equal(posted.at(-1).body.ended, "stop");
 	assert.equal(state().playing, false, "the element is paused with the queue gone");
+});
+
+test("a row tap opens the album at that track, and the element follows", async () => {
+	posted.length = 0;
+	begin_at(album, 2);
+	assert.equal(at().index, 2, "the album is the queue, standing on the tapped track");
+	assert.equal(state().id, "babab_dabaf", "the shell's element was handed that track");
+	assert.equal(state().playing, true);
+	await new Promise((r) => setTimeout(r, 0));
+
+	// …and the album continues from there: the next track is the last one, and
+	// the end of it ends the queue (the fact says `done`, as any ending does).
+	played_out();
+	assert.equal(at(), null, "the album ran out where the album ends");
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(posted.at(-1).body.id, "babab_dabaf");
+	assert.equal(posted.at(-1).body.ended, "done");
 });

@@ -9,9 +9,9 @@
 //!
 //! Nothing here opens a file, probes a tag or asks the box for one. A [`Row`]
 //! is what kurji already answered — `slepau/kurji/src/db/probe.rs` reads
-//! `title`/`artist`/`album` and `has_cover`, and no more — and the fields the
-//! shelf does not group on are ignored on the way in, so kurji may grow its
-//! row without moving this door.
+//! `title`/`artist`/`album`/`duration` and `has_cover`, and no more — and the
+//! fields the shelf does not group on are ignored on the way in, so kurji may
+//! grow its row without moving this door.
 
 use std::collections::BTreeMap;
 
@@ -38,13 +38,18 @@ pub struct Meta {
 	pub probe: Option<Probe>,
 }
 
-/// The three tags and the one flag, as kurji's probe carries them.
+/// The three tags, the one length and the one flag, as kurji's probe carries
+/// them.
 #[derive(Deserialize, Default, Clone)]
 #[serde(default)]
 pub struct Probe {
 	pub title: Option<String>,
 	pub artist: Option<String>,
 	pub album: Option<String>,
+	/// How long the file runs, in seconds (`probe.rs`'s `Probe::duration`, the
+	/// number the screen reads as `4:21`). `None` is an unmeasured track — a
+	/// record whose probe never landed — and is said as nothing at all.
+	pub duration: Option<f32>,
 	/// Is there an attached picture? A cover is drawn from a record that has
 	/// one (`slepau/kurji/src/db/task/convert.rs`, `audio_poster`).
 	pub has_cover: bool,
@@ -71,6 +76,12 @@ pub struct Album {
 pub struct Track {
 	pub id: String,
 	pub title: String,
+	/// The track's own length, as kurji measured it — `None`, never `0`, for a
+	/// track whose probe carried none (the same refusal the app's
+	/// `@utils/media::duration_pretty` makes). Skipped when absent, so a row the
+	/// box never measured answers the track it always did.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub duration: Option<f32>,
 }
 
 /// The shelf: the audio rows in, the albums out — one album per
@@ -100,6 +111,7 @@ pub fn shelf(rows: impl IntoIterator<Item = Row>) -> Vec<Album> {
 			// and all — the file is the only name it has, and inventing a
 			// prettier one would be rilti reading a name kurji never gave it.
 			title: probe.title.unwrap_or_else(|| row.name.clone()),
+			duration: probe.duration,
 		};
 		let album = found
 			.entry((artist.clone(), title.clone()))
@@ -166,6 +178,7 @@ mod tests {
 					title: title.map(Into::into),
 					artist: artist.map(Into::into),
 					album: album.map(Into::into),
+					duration: Some(211.5),
 					has_cover,
 				}),
 			},
@@ -242,6 +255,43 @@ mod tests {
 		assert_eq!(albums.len(), 2, "the album tag decides, not the filename");
 		assert_ne!(albums[0].key, albums[1].key);
 		assert_eq!(albums[0].cover, None, "no picture, no cover");
+	}
+
+	/// **A track carries its own length** — the number the screen reads as
+	/// `4:21` — and a track kurji never measured carries none, which is not the
+	/// same thing as a length of zero.
+	#[test]
+	fn a_track_carries_the_length_kurji_measured() {
+		let albums = shelf(vec![
+			row(
+				"babab_dabab",
+				"01. First.flac",
+				Some("First"),
+				Some("Mira Vane"),
+				Some("Night Ferry"),
+				false,
+			),
+			// The same album, one file whose probe carries no duration.
+			Row {
+				id: "babab_dabad".into(),
+				name: "02. Second.flac".into(),
+				meta: Meta {
+					probe: Some(Probe {
+						title: Some("Second".into()),
+						artist: Some("Mira Vane".into()),
+						album: Some("Night Ferry".into()),
+						..Default::default()
+					}),
+				},
+			},
+		]);
+
+		assert_eq!(albums.len(), 1);
+		assert_eq!(albums[0].tracks[0].duration, Some(211.5));
+		assert_eq!(
+			albums[0].tracks[1].duration, None,
+			"an unmeasured track says nothing, never 0:00"
+		);
 	}
 
 	/// The order is the shelf's own, not the rows': the same rows reversed are

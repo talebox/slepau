@@ -1,13 +1,15 @@
 # vidni — the screen pose
 
-> **Status: design decided, 2026-11-16; slices 1–4 built 2026-11-19.** §5 is
-> the owner's done-list and has not moved a word; §1–§4 are the decisions, each
-> with the alternative it rejected; §6 says how a screen is proved and carries
-> the ledger. The cue is `screens/{device}` on chunk (`slepau/chunk/src/db/cue.rs`,
-> `web/common/stores/screens.js`), and §8 is what is still unverified. The pixel
-> lane's `vidni` walk proves the cue path through `sound`, `fade`, `cut`, `note`
-> and `video`, and through `superseded` and `refused`; `docs/readme.md` indexes
-> this.
+> **Status: design decided, 2026-11-16; slices 1–4 built 2026-11-19; §7 is the
+> redesign the owner asked for on 2026-11-21, agreed the same day and not yet
+> built.** §5 is the owner's done-list and has not moved a word; §1–§4 are the
+> decisions, each with the alternative it rejected; §6 says how a screen is
+> proved and carries the ledger. The cue is `screens/{device}` on chunk
+> (`slepau/chunk/src/db/cue.rs`, `web/common/stores/screens.js`), and §9 is what
+> is still unverified. The pixel lane's `vidni` walk proves the cue path through
+> `sound`, `fade`, `cut`, `note` and `video`, and through `superseded` and
+> `refused`; `--flow vidni-web` proves a browser may choose to be a screen;
+> `docs/readme.md` indexes this.
 
 **`vidni`** is Lojban for *screen, display*. It is the name of the mode and the
 settings row — and in prose a phone is **a hand** and a TV is **a screen**, two
@@ -322,21 +324,143 @@ The four slices, §5's list cut into shippable pieces:
 | 3 | one verb end to end: `screens/{device}` on chunk's table with its generated JS copy, the picker on the hand, the screen's reader | two hands fold to the later (`superseded`); a hand addressed answers `refused`; a chunk test that the row is no record and never enters the journal; the `sound` checkpoint | Q2 — whether the box keeps a cue at all |
 | 4 | a note and a video over the same verb, `kind_of` as the one check, `unknown` drawing no element | the `note` and `video` checkpoints; a unit test that a cue claiming `raster` for a probed video draws nothing; `agent test` on the web suite | none |
 
-## 7. Open questions for the owner — the answer I take if he says nothing
+## 7. The redesign (2026-11-21) — one session, two rows, two channels
 
-1. **What does "skip" mean on a screen?** The phone's own card steps ±10 s
-   (`session_wire`), and a queue is rilti's business. *Silence:* ±10 s, no queue:
-   a screen shows one thing at a time, forever.
-2. **May the box keep a cue row per screen, or must a cast be live-only?** A row
-   is what lets a hand cast and walk away, and a reloaded screen show what the
-   room was watching; live-only needs nothing on the box and loses both.
-   *Silence:* the row, box-side, last-write-wins, never in the family's journal.
+**What was wrong, in one sentence.** The screen's `here` heartbeat and the hand's
+intent are *the same last-writer-wins row*, so every heartbeat overwrites the
+hand's "play X" with the screen's own "here" — the row stops saying what is
+playing, and a hand has nothing to read. The screen only looks in sync because it
+keeps local state. The owner's report on the built slices names the same thing as
+the sore thumb: *"what's it playing, where's it at? that should be made available
+to the hands"*.
+
+### 7.1 Two rows, one law each
+
+| row | written by | shape | law |
+|---|---|---|---|
+| `stage/{device}` | **the screen** — every ~2 s while it plays, every 15 s idle | `{at, name?, home, session?, index, position, duration, playing, present?, error?}` | newest wins; the hand never writes it |
+| `cue/{device}` | **a hand** | `{at, from, verb, session?, index?, position?, present?, name?, home?}` | LWW by `(at, from)`; the screen never writes it |
+
+Both stay on chunk's memory-only table (`db/cue.rs`): never in the graph, the
+journal or a backup, never replicated as facts. The picker reads the set of
+`stage` rows; the screen obeys `cue`; a hand draws `stage`.
+
+Verbs: `load` (a session), `play`, `pause`, `skip`, `seek`, `present`,
+`dismiss`, `name`, `pin`, `release`.
+
+### 7.2 The session
+
+```
+session = { id, kind: "album" | "playlist" | "reel", key, title, items: [recordId…], index }
+```
+
+An item is a **record id**; the record's own kind decides the channel (7.3). The
+hand owns **intent** (one write per action, never per tick); the screen owns the
+**clock** and echoes `{index, position, duration, playing}`; a hand that drifts
+past ~1.5 s corrects with one `seek`. That is the whole sync: an action, and an
+echo.
+
+**Casting moves the sound.** A cast pauses the hand's own element and the hand's
+bar becomes *the screen's* bar — the owner's answer, 2026-11-21. A second, explicit
+toggle ("also play here") mirrors the same session into the hand's element, for
+music that follows the person; it is never implicit.
+
+### 7.3 The stage has two channels
+
+The owner: a screen following a hand *"should probably keep playing music while
+the user navigates to a chunk … and the screen should show the note WHILE playing
+that music, though this probably wouldn't be true for a video/movie"*.
+
+| item kind | channel | the bed | the stage draws |
+|---|---|---|---|
+| music / audio | **bed** | replaced by the new item | blurred cover + transport, as built |
+| note / text | **present** | **keeps playing** | the note over the dimmed cover; the transport fades to a hairline |
+| image | **present** | **keeps playing** | full-bleed, held **8 s**, then the cover returns |
+| video | **present, exclusive** | **paused**, resumed when it ends | full-bleed; no cover behind it |
+
+Rules the owner settled:
+
+- **A bed action never dismisses a note.** Skip advances the bed and the note
+  stays until `dismiss` — or until a new bed `load`, because asking for a song
+  is asking for the song.
+- **A video owns the screen** until it ends or a hand stops it; a bed item never
+  interrupts one.
+- **The transport is the bed's** while a note or image is up, drawn as a hairline;
+  a video's own transport is the video's.
+- **A reel does not loop** unless it was cast from a source that loops; a *pinned*
+  reel may loop (7.5).
+- **Every change is the 2 s fade** (§5), including a note arriving over a cover
+  and the cover returning after it.
+
+### 7.4 Names, authority, takeover
+
+- **Hands name screens.** A screen has almost no input ("touch and go"), so the
+  name is a hand's `name` intent onto the `stage` row; the screen never writes
+  it. The idle gear wears it as a whisper.
+- **Authority is the hand that wrote the last intent**, told apart by `from`. A
+  second hand sees `held by <who>` and takes over with one press (a later `at`);
+  the loser is told "another hand took the screen" (built). Authority also
+  **expires**: 30 minutes with no intent and any hand may take it without a
+  fight.
+- **Stale screens are dropped for now** (the owner): the picker still lists only
+  what is up. A longer directory with "3 min ago" ghosts is a later nicety.
+
+### 7.5 The home: the gear, or a pin
+
+The owner: *"there would also be other kinds of screens, ones that will be pinned
+to a certain note (example a tablet on a fridge)"*.
+
+- A screen's `home` is the **gear** by default, or a **pin**: a fridge tablet
+  pinned to a note (a shopping list), a frame showing one **picture**, a photo
+  frame pinned to a **reel** of them (a slideshow, one every 8 s).
+- A pin is drawn by the same kind table as a cast (7.3) — the pin is *what a
+  screen does when nobody is casting*, nothing more. The one difference: **a
+  pinned reel may loop**, a cast's reel does not (7.3), because a photo frame's
+  whole job is to keep going.
+- A hand pins it (`pin` intent) — the same reason a hand names it: the screen has
+  no input.
+- A cast **takes** the screen (2 s fade) and, when it releases or ends, the screen
+  fades back to its **home**, not to a blank gear: the fridge returns to the list.
+- `release` puts a screen back to its home on demand.
+
+### 7.6 Expiry and failure
+
+- **A cue older than 2 minutes is not obeyed.** A screen that wakes goes to its
+  home rather than starting a ten-minute-old video to an empty room.
+- **A record that will not play writes `error`** to the `stage` row (a refusal
+  name, not a stack): the hand sees why, and the screen fades home after a beat.
+- `stop` releases the screen (7.5), so nothing is ever left on a screen nobody
+  asked for.
+
+### 7.7 The slices
+
+1. **A — the backbone.** Two rows, the screen's echo, a hand's bar showing the
+   screen's clock (`Kitchen · 2:41 / 4:12 · playing`) with drift correction.
+   *Proof:* two rows on the box; a hand reads a position it did not write; a
+   reloaded screen echoes what it is doing; the pixel lane draws the echo.
+2. **B — the session follows the hand.** `load`/`play`/`pause`/`skip`/`seek`,
+   index follow, "also play here". *Proof:* a hand's skip moves the screen's
+   item; the hand's bar and the screen agree to 1.5 s.
+3. **C — the two-channel stage.** Notes and images over a playing bed, video
+   exclusive, the 8 s hold, the hairline transport, the 2 s fade between items;
+   rilti's queue castable as a reel. *Proof:* the lane's `note` and `video`
+   checkpoints grown to assert the bed still plays under a note and pauses under
+   a video.
+4. **D — names, pins, takeover.** The name prompt on first cast, the whisper on
+   the gear, `pin`, `release`, authority and its expiry, the loser's sentence.
+   *Proof:* a second hand takes over; a pinned screen returns to its note.
+5. **E — expiry and errors.** The 2-minute rule, `error`, the fade home.
+   *Proof:* a stale row is not obeyed; an undecodable record says so.
+
+### 7.8 The old open questions, answered
+
+1. **What does "skip" mean on a screen?** A real queue now exists, so it is the
+   bed's next item; the phone card's ±10 s remains for a screen with no session.
+2. **May the box keep a row per screen?** Yes — two now (7.1), memory-only.
 3. **Does the picker list every device in the family, or only screens that are
-   up?** *Silence:* only what is up — a fresh `here` row; a hand is never offered,
-   and `refused` covers the stale row.
-4. **May a screen be named** ("living room") by the hand that casts to it?
-   *Silence:* no — the proquint the app says everywhere ("This device is …"); a
-   name is family state about a device, and nobody types one on a television.
+   up?** Only what is up (stale is dropped for now, the owner's call).
+4. **May a screen be named?** Yes — and by a **hand**, not by itself: a screen is
+   touch and go (the owner, 2026-11-21, reversing the earlier silence).
 
 ## 8. Unverified, and not built
 
@@ -351,3 +475,7 @@ The four slices, §5's list cut into shippable pieces:
 - **Whether a screen's socket survives a television's doze** as a phone's does:
   the cue rides the socket (§2), so a frozen screen misses a cast, and a wake
   that names one device is deliberately not this mode.
+- **§7 as a whole is unbuilt.** The two rows, the echo, the two-channel stage,
+  names, pins and expiry are the agreed design and exist only on this page; the
+  built slices still run the one-row cue of §2, which is why the sync reads as
+  it does.

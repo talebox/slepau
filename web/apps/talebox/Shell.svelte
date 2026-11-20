@@ -44,7 +44,8 @@
 	import Identity from "@comps/Identity.svelte";
 	import SoundPill from "@comps/SoundPill.svelte";
 	import { DIALECTS } from "@utils/atoms";
-	import { island$, search_sources } from "@stores/islands";	import { berth$, search$, open_search } from "@stores/chrome";
+	import { island$, search_sources } from "@stores/islands";
+	import { berth$, search$, open_search } from "@stores/chrome";
 	import { sound, toggle as sound_toggle, seek as sound_seek, stop as sound_stop } from "@stores/sound";
 	import { cover$, leaving$, leaving_dark$, arriving$, raised, UP, DOWN } from "@stores/cover";
 	import { CALM } from "@utils/calm";

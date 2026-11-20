@@ -4149,7 +4149,10 @@ dependencies = [
  "client",
  "env_logger",
  "futures-util",
+ "gtk",
+ "javascriptcore-rs",
  "ksni",
+ "libc",
  "log",
  "notify-rust",
  "rand 0.10.2",
@@ -4167,6 +4170,7 @@ dependencies = [
  "tokio",
  "toml 1.1.5+spec-1.1.0",
  "tungstenite",
+ "webkit2gtk",
 ]
 
 [[package]]

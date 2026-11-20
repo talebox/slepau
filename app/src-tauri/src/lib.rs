@@ -34,8 +34,9 @@ pub mod protocol;
 pub mod tray;
 pub mod wake;
 // The one thing the desktop's engine does not do for us: a wheel is scrolled
-// in its own process and never reaches the page (`wheel.rs`).
+// in its own process and never reaches an island's box (`wheel.rs`).
 #[cfg(target_os = "linux")]
+pub mod wheel;
 
 /// `window.__talebox__`, injected before the SPA boots so `SocketDB` and
 /// `fetchE` find a bridge the moment they look for one. An init script (not
@@ -309,6 +310,10 @@ The webview renders; the core owns the network.\n\n"
 			// below and the web stays on the door.
 			let media = media_origin::Origin::start(shell.clone());
 			let script = media_origin::script(BRIDGE, media.as_deref());
+			// The page's end of the wheel (`wheel.rs`). Linux only: every other
+			// platform's webview already delivers a wheel to the page.
+			#[cfg(target_os = "linux")]
+			let script = format!("{script}\n{}", wheel::PAGE);
 			app.manage(media);
 
 			// The window is built here rather than in tauri.conf.json so the
@@ -369,6 +374,20 @@ The webview renders; the core owns the network.\n\n"
 				true
 			});
 			let window = window.build()?;
+
+			// The wheel the engine keeps to itself, taken at the window
+			// (`wheel.rs`). Here rather than in the builder because it needs the
+			// webview that now exists; `with_webview` runs the closure on the
+			// main thread, which is the only thread GTK may be asked anything on.
+			#[cfg(target_os = "linux")]
+			{
+				let page = window.clone();
+				window.with_webview(move |webview| {
+					if let Ok(window) = page.gtk_window() {
+						wheel::attach(&window, &webview.inner());
+					}
+				})?;
+			}
 
 			let handle = app.handle().clone();
 

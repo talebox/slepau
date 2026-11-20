@@ -1172,7 +1172,7 @@ async function bar_holds(page, size, add) {
  * count moves and this fails by name.
  *
  * The albums are the real ones (the copy the dev lane imported holds ten:
- * nine by Lady Gaga, one by Tony Bennett, over 44 tagged files), the pictures
+ * eight by Lady Gaga, two with Tony Bennett, over 44 tagged files), the pictures
  * are the files' own attached art, and the play is a real FLAC streamed out of
  * kurji. A four-minute track cannot be heard out in a pixel lane, so the
  * history's departure is proved on `skip` and `stop`; `done` is named as the

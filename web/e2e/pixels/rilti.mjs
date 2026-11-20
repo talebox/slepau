@@ -24,7 +24,7 @@
  * kB — and the nine files of “Night Ferry” each wear it as the container's
  * attached-picture stream (`-disposition:v attached_pic`, the disposition
  * `probe.rs` reads as `has_cover`); “Paper Sun”'s five carry none. A corpus
- * with art on every album would leave the ♪ blank unproven, and the blank is
+ * with art on every album would leave the bare sleeve unproven, and that sleeve is
  * a path a library really has — it is the one the `cover` checkpoint's red
  * proof runs against. Art is the same picture in all nine files, which is
  * what an album's own art is.
@@ -45,14 +45,20 @@
  *             each with its own track count and its own album tag; the shelf
  *             door's tracks for the first album are the seeded ids of
  *             `01.` … `09.` in filename order, and no two are one album
+ *   notch     the machine's own numbers (`--serration-h`, `--gear-notch-w/h`
+ *             off `:root`, the island's `data-gear-corner`) read as a rect, and
+ *             the heading and the lede held out of it by their boxes at both
+ *             sizes — with the house's red proof: a box standing in the corner
+ *             must fail the same clearance test (docs/ui/chrome.md)
  *   cover     the art-bearing album's tile is a real landed picture — the
  *             app's `cover_src` of the album's own `cover` record, asked at
  *             the gallery's poster rung, decoded square — while the art-less
- *             album's tile is the ♪ blank and no picture at all; the same
+ *             album's tile is the bare sleeve and no picture at all; the same
  *             assertion run on the blank tile must throw (the red proof, so
  *             a green run shows the line that would have failed). The now
  *             bar's own cover, `.at`, `.acts`, `.what strong` and its
- *             hairline `.progress > i` are read while a track plays
+ *             hairline `.progress > i` are read while a track plays, and the
+ *             strip's box is held to the island's bottom edge
  *   playing   a tap on the album starts it: the shell's one element
  *             (`[data-sound]`, `web/common/stores/sound`) is unpaused with a
  *             moving `currentTime`, the store's `playing` is true in the app's
@@ -89,7 +95,7 @@
  * cover art as a library really has it. One generated sleeve on one album is
  * enough to prove the picture end to end — the record's id, the app's
  * `cover_src`, a decoded square picture in the tile and in the bar — and its
- * absence on the other album proves the ♪ blank; what is not here is a *real*
+ * absence on the other album proves the bare sleeve; what is not here is a *real*
  * sleeve (a JPEG at its own aspect, a different picture per track, an album
  * whose first file is the one without art) and a picture on every album.
  */
@@ -167,7 +173,7 @@ export const ALBUMS = [
 	{
 		album: "Night Ferry",
 		// The one album whose files wear the sleeve (`cover_of`). The picture and
-		// the ♪ blank are two paths a library has, so the corpus carries one of
+		// the bare sleeve are two paths a library has, so the corpus carries one of
 		// each and neither claim can be vacuous.
 		art: true,
 		tracks: [
@@ -488,7 +494,7 @@ export async function rilti_seed({ base, token, dir, log = console.log }) {
 	// sleep long enough to feel safe. A tag that disagrees with what ffmpeg was
 	// told is a failure here, not a confusing picture later — and so is the
 	// picture: `has_cover` must be true for exactly the album's files that were
-	// written with the sleeve, because the tiles' pictures and the ♪ blanks are
+	// written with the sleeve, because the tiles' pictures and the bare sleeves are
 	// read off this one fact.
 	const ids = new Set(landed.map((l) => l.id))
 	const want = new Map(landed.map((l) => [l.id, l]))
@@ -624,7 +630,7 @@ const QUEUE = `(() => {
 })()`
 
 /** The album cards as drawn: name, artist, the count it says, and whether it
- *  drew a picture or the ♪ blank. */
+ *  drew a picture or the bare sleeve. */
 const CARDS = `[...document.querySelectorAll(".rilti .shelf li")].map((li) => ({
 	name: (li.querySelector(".name")?.textContent || "").trim(),
 	by: (li.querySelector(".by")?.textContent || "").trim(),
@@ -707,6 +713,10 @@ const NOW = `(() => {
 			fills: progress.querySelectorAll("i").length,
 			fill: fill ? box(fill) : null,
 		},
+		// the strip's own box, and the screen it is standing on: a player's place
+		// is the bottom edge, and that is a claim about boxes
+		bar: box(now),
+		viewport: { w: innerWidth, h: innerHeight },
 		clock: el && { time: el.currentTime, duration: el.duration },
 	}
 })()`
@@ -736,7 +746,7 @@ function cover_landed(tile, want) {
 	if (!tile) throw new Error("no tile to read — the album's card is not on screen")
 	if (!tile.picture)
 		throw new Error(
-			`“${tile.album}” draws no picture: its .cover holds ${tile.blank ? "the ♪ blank" : "nothing"}`
+			`“${tile.album}” draws no picture: its .cover holds ${tile.blank ? "the bare sleeve (the record mark)" : "nothing"}`
 		)
 	const cover = want?.cover ?? null
 	if (!cover) throw new Error(`“${tile.album}” has no cover id to hold its picture to`)
@@ -795,6 +805,78 @@ function red_proof(tile, want) {
 				"so every cover claim here is vacuous"
 		)
 	return threw.message
+}
+
+// ── the notch discipline, as a rule to hold the screen to ───────────────
+
+/**
+ * **What the machine's parked pose covers, and the boxes that must not enter
+ * it.** The shell writes three custom properties on the document element
+ * (`Machine.svelte`'s `notch()`): the serration's height along the whole top
+ * edge, and the corner the gear owns by decree as `--gear-notch-w/h` — how far
+ * it stands off its own border (`docs/ui/chrome.md`, "Overlap: the notch
+ * discipline"). The corner is the island's (`body[data-gear-corner]`), so the
+ * same three numbers mean the left edge or the right.
+ *
+ * Read as boxes, never as arithmetic on the app's part: the claim this walk
+ * makes is the one a person makes with a thumb over the corner — the heading
+ * and the line under it start past it.
+ */
+const NOTCH = `(() => {
+	const root = getComputedStyle(document.documentElement)
+	const px = (n) => Number.parseFloat(n) || 0
+	const box = (el) => {
+		if (!el) return null
+		const r = el.getBoundingClientRect()
+		return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, w: r.width, h: r.height }
+	}
+	return {
+		corner: {
+			w: px(root.getPropertyValue("--gear-notch-w")),
+			h: px(root.getPropertyValue("--gear-notch-h")),
+			serration: px(root.getPropertyValue("--serration-h")),
+			right: document.body.dataset.gearCorner === "right",
+			viewport_w: innerWidth,
+		},
+		h1: box(document.querySelector(".rilti header h1")),
+		p: box(document.querySelector(".rilti header p")),
+		tabs: box(document.querySelector(".rilti .tabs")),
+	}
+})()`
+
+/** The rect the corner owns: from the top edge down `--gear-notch-h`, and in
+ *  from whichever side the gear sits, `--gear-notch-w` wide. */
+const corner_rect = (corner) => {
+	const left = corner.right ? corner.viewport_w - corner.w : 0
+	return { left, right: left + corner.w, top: 0, bottom: corner.h }
+}
+
+const overlaps = (a, b) =>
+	a.left < b.right - 0.5 &&
+	a.right > b.left + 0.5 &&
+	a.top < b.bottom - 0.5 &&
+	a.bottom > b.top + 0.5
+
+/** The one assertion a box is held to: it keeps out of the reserved corner. */
+const clears_corner = (corner, box) => !!box && !overlaps(box, corner_rect(corner))
+
+/** **The red proof.** The same `clears_corner` the headings run, against a box
+ *  standing in the gear's own corner — where it must fail. A run where it does
+ *  not is a run whose every notch line is vacuous, and it fails by name. */
+function notch_red_proof(corner) {
+	const r = corner_rect(corner)
+	if (!(r.right - r.left > 2 && r.bottom > 2))
+		throw new Error(
+			`the machine declared no corner to lay out around (${JSON.stringify(corner)}), ` +
+				`so nothing here can be judged`
+		)
+	const inside = { left: r.left + 1, right: r.left + 2, top: 1, bottom: 2 }
+	if (clears_corner(corner, inside))
+		throw new Error(
+			"the red proof did not throw: a box standing in the gear's own corner passes the " +
+				"clearance test, so every notch claim here is vacuous"
+		)
+	return `a box at (${inside.left}, 1)–(${inside.right}, 2) is inside the corner ${JSON.stringify(r)}`
 }
 
 // ── the walk ────────────────────────────────────────────────────────────
@@ -969,10 +1051,10 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 		// **Two covers, one of each.** The corpus carries art on one album only
 		// (`ALBUMS[0]`), so the honest claim is stronger than "every card is
 		// blank": “Night Ferry” — whose nine files each wear the sleeve — draws a
-		// picture and no ♪, and “Paper Sun” — whose five carry none — draws the ♪
+		// picture and no bare sleeve, and “Paper Sun” — whose five carry none — draws it
 		// and no picture. `cards` is in shelf order, which `titles` says.
 		const card_named = (title) => cards[titles.indexOf(title)]
-		const draws = (c) => (c?.picture ? "a picture" : c?.blank ? "the ♪ blank" : "nothing")
+		const draws = (c) => (c?.picture ? "a picture" : c?.blank ? "the bare sleeve" : "nothing")
 		add(
 			"albums: a cover is honest",
 			!!card_named(night.title)?.picture &&
@@ -1053,6 +1135,52 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 		})
 	} catch (e) {
 		add("albums", false, e.message.split("\n")[0])
+	}
+
+	// ── notch ─────────────────────────────────────────────────────────
+	//
+	// **The shell's corner is the island's to lay out around.** The machine says
+	// what its parked pose covers; the heading owes it an indent and no number of
+	// its own (`docs/ui/chrome.md`; `apps/auth/Index.svelte` pays it the same way
+	// for every page below it). This is that rule read back off the screen at both
+	// sizes — and it is the rule the screen this walk was built for broke:
+	// “Albums” stood at x 17 under a gear that reaches roughly 40, and the lede's
+	// first line ran through its teeth.
+	try {
+		const clearance = await page.eval(NOTCH)
+		const red = notch_red_proof(clearance.corner)
+		console.log(
+			`[pixels]   red proof (${size.name}): a box in the gear's corner fails the clearance ` +
+				`test, as it must — “${red}”`
+		)
+		for (const [what, box] of [
+			[".rilti header h1", clearance.h1],
+			[".rilti header p", clearance.p],
+		]) {
+			add(
+				`notch: ${what} clears the gear's corner`,
+				clears_corner(clearance.corner, box),
+				`${JSON.stringify(box)} against the corner ${JSON.stringify(corner_rect(clearance.corner))}`
+			)
+			add(
+				`notch: ${what} starts below the serration`,
+				!!box && box.top >= clearance.corner.serration - 0.5,
+				`top ${box?.top} against --serration-h ${clearance.corner.serration}`
+			)
+		}
+		const m = await shoot("notch", size)
+		no_overflow("notch", m)
+		keep("notch", {
+			corner: clearance.corner,
+			corner_rect: corner_rect(clearance.corner),
+			h1: clearance.h1,
+			p: clearance.p,
+			tabs: clearance.tabs,
+			red_proof: red,
+			overflowX: m.doc.overflowX,
+		})
+	} catch (e) {
+		add("notch", false, e.message.split("\n")[0])
 	}
 
 	// ── cover ─────────────────────────────────────────────────────────
@@ -1139,9 +1267,9 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 			cover_landed(night_tile, { cover: want_cover })
 		)
 		add(
-			`cover: “${paper.title}”'s tile is the ♪ blank, and no picture`,
+			`cover: “${paper.title}”'s tile is the bare sleeve, and no picture`,
 			!!paper_tile?.blank && !paper_tile?.picture,
-			`its .cover holds ${paper_tile?.picture ? "a picture" : paper_tile?.blank ? "the ♪ blank" : "nothing"}`
+			`its .cover holds ${paper_tile?.picture ? "a picture" : paper_tile?.blank ? "the bare sleeve" : "nothing"}`
 		)
 
 		// **The red proof.** The same assertion the art-bearing tile has just
@@ -1228,6 +1356,19 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 			`${JSON.stringify(bar?.progress)} — the fill is ` +
 				`${frac == null ? "missing" : `${Math.round(frac * 1000) / 10}%`} of the bar`
 		)
+		// **The strip is the island's bottom edge, not a float in the column.** It
+		// used to sit wherever its content happened to end — under the shelf, with
+		// the page's empty ground below it — because it was `position: sticky` in a
+		// document that did not scroll. A player at the bottom is furniture: its
+		// box ends where the screen does, and it spans it.
+		add(
+			"cover: the strip is the island's bottom",
+			!!bar?.bar &&
+				Math.abs(bar.bar.y + bar.bar.h - bar.viewport.h) <= 1 &&
+				Math.abs(bar.bar.x) <= 1 &&
+				Math.abs(bar.bar.x + bar.bar.w - bar.viewport.w) <= 1,
+			`the bar's box is ${JSON.stringify(bar?.bar)} on a ${JSON.stringify(bar?.viewport)} screen`
+		)
 		const m = await shoot("cover", size)
 		no_overflow("cover", m)
 		keep("cover", {
@@ -1250,6 +1391,8 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 				cover: bar_landed,
 				progress: bar?.progress,
 				fraction: frac,
+				box: bar?.bar,
+				viewport: bar?.viewport,
 				clock: bar?.clock,
 			},
 			red_proof: red,
@@ -1631,9 +1774,13 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 			JSON.stringify(list?.tracks) === JSON.stringify(want_ids),
 			`the fold holds ${JSON.stringify(list?.tracks?.map((id) => night.tracks.find((t) => t.id === id)?.title ?? id))}`
 		)
+		// A wait must not throw on the instant it asks about: the row is the app's
+		// to draw after its own read lands, so the expression tolerates its absence
+		// (`?.`) and the wait is what decides. A `TypeError` here would fail the
+		// checkpoint on a frame, with none of the page's own words in the report.
 		await wait_for(
 			page,
-			`JSON.stringify([...${list_of(night.title)}.querySelectorAll(".tracks li .title")].map((t) => t.textContent.trim())) === ` +
+			`JSON.stringify([...(${list_of(night.title)}?.querySelectorAll(".tracks li .title") ?? [])].map((t) => t.textContent.trim())) === ` +
 				JSON.stringify(JSON.stringify(night.tracks.map((t) => t.title))),
 			"the list's nine tracks in filename order"
 		)

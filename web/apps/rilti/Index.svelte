@@ -23,8 +23,8 @@
 	 * `(counter, author, op_id)` — exactly one reorder survives, no conflict
 	 * copies. The tab draws the fold (`GET /rilti/playlists`), resolves its
 	 * stored ids against the rows kurji still lists (`playlists.js`), and
-	 * plays one through slice 1's queue. Reorder is ↑/↓, deliberately not
-	 * drag and drop.
+	 * plays one through slice 1's queue. Reorder is a pair of arrows,
+	 * deliberately not drag and drop.
 	 *
 	 * **Three tabs, three shapes** — the house's own grammar, read off
 	 * `apps/kurji` and `apps/chunk`: the Play tab is a *rail* (one row per

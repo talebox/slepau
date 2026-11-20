@@ -67,6 +67,12 @@ tauri = { workspace = true, features = ["tray-icon"] }
 # Our own StatusNotifierItem, menu included (`src/tray/sni.rs`).
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni.workspace = true
+# The wheel (`src/wheel.rs`): GTK is the only place the event exists at all
+# once the engine has declined it, and WebKit is the page that has to be told.
+# Both ride in through Tauri already; they are named here because the module
+# (and its probe, `tests/wheel.rs`) names them.
+gtk = "0.18"
+webkit2gtk = { version = "2.0", features = ["v2_40"] }
 
 # Desktop-only, both of them. notify-rust: the bubble itself, on the
 # platforms that have one of their own — Android speaks its OS channel from
@@ -82,3 +88,11 @@ tauri-plugin-single-instance.workspace = true
 # Tests only — a loopback websocket server for `core`'s cold-wire cell.
 [dev-dependencies]
 tungstenite.workspace = true
+
+# The wheel probe (`tests/wheel.rs`) reads numbers back out of the page, and a
+# page's answer is this crate's `Value` — already in the tree through WebKit.
+# `libc` is what makes its virtual mouse (`/dev/uinput`): the only real wheel a
+# Wayland session accepts from a program. Linux only, both of them.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+javascriptcore = { package = "javascriptcore-rs", version = "1.1" }
+libc = "0.2"

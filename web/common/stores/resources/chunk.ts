@@ -25,10 +25,12 @@ export const CHUNK = {
 	history: (id: string | number) => `chunks/${id}/history`,
 	/** One step back: its text, or — with a value — a restore. */
 	history_step: (id: string | number, n: string | number) => `chunks/${id}/history/${n}`,
-	/** **The screens that are up** (`docs/vidni.md` §2): one row per screen whose last word is `here` and whose clock is fresh — the hand's picker, and the only device directory there is (`screens/{device}` is what makes a screen say so). */
-	screens: "screens",
-	/** **One screen's cue** — `{verb, record?, kind?, at, from}`, later wins by `(at, from)` (`docs/vidni.md` §2, §5.7). Read without a value, written with one; a write answers with the row that now stands, so a hand that lost the screen is told by the answer. */
-	screen: (device: string | number) => `screens/${device}`,
+	/** **The screens that are up** (`docs/vidni.md` §7.1): the fresh `stage/{device}` rows — the hand's picker, and the only device directory there is (`stage/{device}` is what makes a screen say so). */
+	stages: "stage",
+	/** **One screen's echo** — `{at, name?, home, session?, index, position, duration, playing, present?, error?}`, written **only by the screen** (`docs/vidni.md` §7.1). Read without a value, written with one; the newest `at` wins. */
+	stage: (device: string | number) => `stage/${device}`,
+	/** **One hand's intent at a screen** — `{at, from, verb, …}`, later wins by `(at, from)` (`docs/vidni.md` §7.1). Read without a value, written with one; a write answers with the row that now stands, so a hand that lost the screen is told by the answer. */
+	cue: (device: string | number) => `cue/${device}`,
 	/** Every note this user can see, newest first. */
 	view_notes: "views/notes",
 	/** The conflicts inbox: every copy the user can see. */

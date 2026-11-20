@@ -40,13 +40,14 @@ class ChunkDB extends SocketDB {
 		 * held view** for this ping, which is how the rows that carry `unread`
 		 * land.
 		 *
-		 * **And a cue is quiet too** (`docs/vidni.md` §2): a screen says `here`
-		 * every fifteen seconds so a picker still offers it, and a heartbeat
-		 * that rang the machine's gear would be a room ticked at for standing
-		 * still. A screen announcing itself to its family is not news for a
-		 * pocket.
+		 * **And a screen's two rows are quiet too** (`docs/vidni.md` §7.1): a
+		 * screen echoes its `stage` every two seconds while it plays, and a
+		 * heartbeat that rang the machine's gear would be a room ticked at for
+		 * standing still. A `cue` is a hand's act on a room, not news for a
+		 * pocket — the hand that wrote it did it, and the hand that lost the
+		 * screen reads it where it asked (`Cast.svelte`), not on its gear.
 		 */
-		this.quiet_resources = ["views/mark", "screens"]
+		this.quiet_resources = ["views/mark", "stage", "cue"]
 	}
 
 	/**

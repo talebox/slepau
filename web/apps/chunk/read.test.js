@@ -324,7 +324,7 @@ test("a ping for the member's own mark re-asks every held view, and never ticks 
 		store.match(/else if \(m\.resource === CHUNK\.view_mark\) \{[\s\S]*?\n\t\t\t\}/)?.[0] ??
 		"(no branch of its own)"
 	assert.match(branch, /this\.maybe_request_views\(\)/, `every held view: ${branch}`)
-	assert.match(store, /this\.quiet_resources = \["views\/mark"\]/)
+	assert.match(store, /this\.quiet_resources = \["views\/mark", "stage", "cue"\]/)
 })
 
 test("the one way out is the door tavla's own read already takes", () => {

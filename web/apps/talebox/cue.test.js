@@ -1,32 +1,41 @@
 /**
- * **The cue, without a browser** (`docs/vidni.md` §2, §5.7): the row's shape,
- * later-wins folding (a second hand supersedes the first), a screen that is up
- * and one that went quiet, and the verb→state rule — including the kind gate,
- * where a sender's word loses to the record's fetched answer.
+ * **The screen's two rows, without a browser** (`docs/vidni.md` §7.1): the
+ * stage row's shape and its clock, the cue row's later-wins fold, the two
+ * shapes never parsing as each other, and a fresh stage row being the picker's
+ * whole directory.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import {
-	BEAT_MS,
-	HERE_MS,
+	IDLE_BEAT_MS,
 	NOTE,
+	STAGE_BEAT_MS,
+	STAGE_FRESH_MS,
 	VERBS,
 	cast,
+	clock,
+	clock_of,
 	fold,
+	fold_stage,
 	later,
 	request_of,
 	row_of,
 	shown_of,
+	stage_of,
+	stage_row,
+	strip_of,
 	up,
 } from "./cue.js"
 
 const at = 1_700_000_000_000
 const play = (from = "phone", when = at, kind = "audio") =>
 	cast("play", { record: "babab_dabab", kind, from, at: when })
+const echo = (when = at, position = 161, playing = true) =>
+	stage_row({ at: when, position, duration: 252, playing })
 
-test("a row is the five fields, and the verb is the only closed word", () => {
-	assert.deepEqual(VERBS, ["play", "pause", "skip", "stop", "here", "refused"])
+test("a cue row is the five built fields, and the verb is the only closed word", () => {
+	assert.deepEqual(VERBS, ["play", "pause", "skip", "stop", "refused"])
 	assert.deepEqual(row_of(JSON.stringify(play())), {
 		verb: "play",
 		record: "babab_dabab",
@@ -38,13 +47,51 @@ test("a row is the five fields, and the verb is the only closed word", () => {
 	assert.equal(row_of(play()).verb, "play")
 	// a verb this build does not know is no cue at all — a screen that obeyed
 	// it would be taking orders in a stranger's vocabulary
-	for (const bad of ["cast", "PLAY", "", undefined])
+	for (const bad of ["cast", "PLAY", "here", "load", "", undefined])
 		assert.equal(row_of({ verb: bad, at, from: "phone" }), null, `'${bad}' is no verb`)
 	assert.equal(row_of("not json"), null)
 	assert.equal(row_of(null), null)
 	// no author, no clock: nothing to supersede and nothing to order
 	assert.equal(row_of({ verb: "play" }), null)
 	assert.equal(row_of({ verb: "play", from: "phone" }), null)
+})
+
+test("a stage row parses into the drawer state, and its clock is the element's", () => {
+	// a stage row as the box holds it, `device` folded in by `stage/{device}`
+	const row = stage_of({
+		at,
+		device: "kitchen",
+		session: "s1",
+		index: 2,
+		position: 161.4,
+		duration: 252,
+		playing: true,
+	})
+	assert.deepEqual(row, {
+		at,
+		name: "",
+		home: "gear",
+		session: "s1",
+		index: 2,
+		position: 161.4,
+		duration: 252,
+		playing: true,
+		present: "",
+		error: "",
+	})
+	// a string is the socket's value, parsed the same way
+	assert.equal(stage_of(JSON.stringify(echo())).position, 161)
+	// **not a stage row**: a cue carries no `playing`, and garbage is nothing
+	assert.equal(stage_of(play()), null, "a cue never parses as an echo")
+	assert.equal(stage_of({ at, position: 1, duration: 2 }), null)
+	assert.equal(stage_of("not json"), null)
+	assert.equal(stage_of(null), null)
+	// the numbers a strip may not draw are floored to zero, never NaN
+	assert.deepEqual(
+		[stage_of({ at, position: NaN, duration: -4, playing: false }).position,
+		 stage_of({ at, position: NaN, duration: -4, playing: false }).duration],
+		[0, 0],
+	)
 })
 
 test("later wins by (at, from), so a second hand supersedes the first", () => {
@@ -60,22 +107,70 @@ test("later wins by (at, from), so a second hand supersedes the first", () => {
 	assert.ok(later(play("phone", at + 5), play("phone", at)))
 })
 
-test("only a fresh `here` is a screen a hand may pick", () => {
-	const here = cast("here", { from: "tv", at, record: "babab_dabab", kind: "audio" })
-	assert.ok(up(here, at + HERE_MS), "fresh inside the window")
-	assert.ok(!up(here, at + HERE_MS + 1), "quiet past it is a screen that went away")
-	assert.ok(up(here, at), "the beat itself is fresh")
-	assert.ok(!up(play(), at), "a hand's cast is not a screen saying it is up")
-	assert.ok(!up(null, at))
-	assert.ok(BEAT_MS * 3 <= HERE_MS, "three beats fit the window: one lost beat is not a screen gone")
+test("the two rows never overwrite each other's fields", () => {
+	// a cue written over a stage, and a stage written over a cue: each fold
+	// keeps its own map, so neither row can lose the other's fields
+	const held_cue = play("phone", at, "audio")
+	const held_stage = stage_of(echo(at, 10))
+	const cue_after = fold(held_cue, play("tablet", at + 1, "note"))
+	assert.equal(cue_after.from, "tablet")
+	assert.equal(cue_after.record, "babab_dabab", "the cue keeps its record")
+	assert.equal(cue_after.position, undefined, "…and takes no clock from an echo")
+	assert.equal(held_stage.position, 10, "the echo is untouched by the cue's fold")
+
+	const stage_after = fold_stage(held_stage, stage_of(echo(at + 2000, 12)))
+	assert.equal(stage_after.position, 12)
+	assert.equal(stage_after.verb, undefined, "a stage row has no verb to obey")
+	assert.equal(stage_after.from, undefined, "…and no author, because it has one writer")
+	assert.equal(held_cue.at, at, "the cue is untouched by the echo's fold")
+	// newest wins, and an older echo is dropped rather than folded in
+	assert.equal(fold_stage(stage_after, stage_of(echo(at, 99))).position, 12)
+
+	// a stage row carries no verb and a cue row carries no playing, so a
+	// reader can never take one for the other (§7.1's whole point)
+	assert.equal(row_of(stage_row({ at, position: 1, duration: 2, playing: true })), null)
+	assert.equal(stage_of(play()), null)
 })
 
-test("a verb asks for one act, and a screen answers nothing to its own `here`", () => {
+test("only a fresh stage row is a screen a hand may pick", () => {
+	const fresh = stage_of(echo(at))
+	assert.ok(up(fresh, at + STAGE_FRESH_MS), "fresh inside the window")
+	assert.ok(!up(fresh, at + STAGE_FRESH_MS + 1), "quiet past it is a screen that went away")
+	assert.ok(up(fresh, at), "the beat itself is fresh")
+	assert.ok(!up(stage_of(play()), at), "a hand's cast is not a screen saying it is up")
+	assert.ok(!up(null, at))
+	assert.ok(STAGE_BEAT_MS * 3 <= STAGE_FRESH_MS, "a playing screen's beats fit the window")
+	assert.ok(IDLE_BEAT_MS < STAGE_FRESH_MS, "…and an idle screen's slow beat does too")
+	assert.ok(STAGE_BEAT_MS < IDLE_BEAT_MS, "playing beats faster than idle")
+})
+
+test("the echo's clock is m:ss / m:ss, and never a dash", () => {
+	assert.equal(clock(0), "0:00")
+	assert.equal(clock(9), "0:09")
+	assert.equal(clock(61), "1:01")
+	assert.equal(clock(161.9), "2:41", "the second is floored, as an element's clock reads")
+	assert.equal(clock(NaN), "0:00")
+	assert.equal(clock(-4), "0:00")
+	assert.equal(clock(Infinity), "0:00")
+	assert.equal(clock_of(161, 252), "2:41 / 4:12")
+	assert.equal(clock_of(0, 0), "0:00 / 0:00", "a screen with no length says zero, not —:—")
+	const view = strip_of("kitchen", stage_of(echo(at, 161)))
+	assert.match(view.clock, /^\d+:\d{2} \/ \d+:\d{2}$/)
+	assert.equal(view.clock, "2:41 / 4:12")
+	assert.equal(view.playing, true)
+	assert.equal(view.said, "playing")
+	assert.equal(view.name, "kitchen", "no name yet (D): the device id")
+	// a hand that named the screen says the name (§7.4, declared here)
+	assert.equal(strip_of("kitchen", { ...echo(), name: "Kitchen" }).name, "Kitchen")
+	assert.equal(strip_of("kitchen", { ...echo(), playing: false }).said, "paused")
+	assert.equal(strip_of("kitchen", play()), null, "a cue row is no strip")
+})
+
+test("a verb asks for one act, and a screen answers nothing to a refusal", () => {
 	assert.deepEqual(request_of(play()), { action: "play", record: "babab_dabab", kind: "audio" })
 	assert.deepEqual(request_of(cast("pause", { from: "phone", at })), { action: "pause" })
 	assert.deepEqual(request_of(cast("skip", { from: "phone", at })), { action: "skip" })
 	assert.deepEqual(request_of(cast("stop", { from: "phone", at })), { action: "stop" })
-	assert.deepEqual(request_of(cast("here", { from: "tv", at })), { action: "none" })
 	assert.deepEqual(request_of(cast("refused", { from: "tv", at })), { action: "none" })
 	assert.deepEqual(request_of(cast("play", { from: "phone", at })), { action: "none" }, "a play with no record")
 	assert.deepEqual(request_of(null), { action: "none" })

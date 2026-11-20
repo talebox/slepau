@@ -8,7 +8,7 @@
  * word — and `--flow vidni-web` is the other road, where a real tap on the
  * account page's Screen row keeps it and the boot that follows proves it. The
  * same trick gives a page a **name** (`talebox:device`), because a cue is
- * addressed `screens/{device}` — a browser has no shell to hand one over.
+ * addressed `cue/{device}` — a browser has no shell to hand one over.
  * Nothing here needs a television.
  *
  * **A hand is a second page.** The first page is the screen; the second is a
@@ -51,7 +51,7 @@
  *                `refused`, and the casting hand is told.
  */
 import { spawnSync } from "node:child_process"
-import { mkdirSync, readFileSync } from "node:fs"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { inflateSync } from "node:zlib"
 import { open_page } from "./cdp.mjs"
@@ -168,7 +168,14 @@ const SEED = `(async () => {
 
 const PLAY = (item) => `(async () => {
 	await ${SEED}
-	await window.__vidni_sound.play(${JSON.stringify(item)})
+	// **Bounded**: a background page's play() resolves on the element's own
+	// play event, and a media body whose bytes are still coming would keep this
+	// promise pending — the walk needs the hand to *hold* the record (its src,
+	// kind and title are what the cast panel draws), not to hear it.
+	await Promise.race([
+		window.__vidni_sound.play(${JSON.stringify(item)}),
+		new Promise((r) => setTimeout(r, 3000)),
+	])
 	// **The hand holds the record; it is not the thing being listened to.** A
 	// paused element keeps the item (@stores/sound holds it until stop), and
 	// a record that played to its end would be retired by the shell six seconds
@@ -179,6 +186,21 @@ const PLAY = (item) => `(async () => {
 
 /** The cast panel's own line — the sentence a hand is owed, in its place. */
 const CAST_STATUS = `(document.querySelector("[data-cast-status]")?.textContent ?? "").trim()`
+
+/** The hand's live strip of the screen's echo (`docs/vidni.md` §7.7): the name
+ *  (or the device id), the clock and whether it is playing — the screen's
+ *  `stage` row as `Cast.svelte` draws it. */
+const CAST_STRIP = `(() => {
+	const strip = document.querySelector("[data-cast-strip]")
+	if (!strip) return null
+	const box = strip.getBoundingClientRect()
+	return {
+		name: strip.querySelector("[data-cast-name]")?.textContent.trim() ?? "",
+		clock: strip.querySelector("[data-cast-clock]")?.textContent.trim() ?? "",
+		what: strip.querySelector("[data-cast-what]")?.textContent.trim() ?? "",
+		box: { x: box.x, y: box.y, w: box.width, h: box.height },
+	}
+})()`
 
 const TOP_OPACITY = `(() => {
 	const el = document.querySelector('.vidni .layer[data-vidni-layer="top"]')
@@ -308,34 +330,46 @@ function media_files(dir) {
 		return path
 	}
 	// A sound's cover is its *attached picture* (`probe.rs`'s `has_cover`), and
-	// an mp3's `<audio>` body plays in the screen's one element. `-frames:v 1`
-	// is the gradient still; `-shortest` ends the picture with the tone.
-	const sound = (name, tone, c0, c1) =>
-		write(name, [
+	// an mp3's `<audio>` body plays in the screen's one element. The picture is
+	// one gradient frame and the tone is thirty seconds of sine — **two passes**,
+	// because one pass with `-shortest`/`-frames:v 1` ends the whole output with
+	// the picture (measured: a 0.99 s "song", which no clock can move in).
+	const sound = (name, tone, c0, c1) => {
+		const bare = write(`bare-${name}`, [
 			"-f",
 			"lavfi",
 			"-i",
 			`sine=frequency=${tone}:duration=30`,
+			"-c:a",
+			"libmp3lame",
+		])
+		const cover = write(`cover-${tone}.png`, [
 			"-f",
 			"lavfi",
 			"-i",
 			`gradients=size=600x600:c0=${c0}:c1=${c1}`,
+			"-frames:v",
+			"1",
+		])
+		return write(name, [
+			"-i",
+			bare,
+			"-i",
+			cover,
 			"-map",
 			"0:a",
 			"-map",
 			"1:v",
 			"-c:a",
-			"libmp3lame",
+			"copy",
 			"-c:v",
 			"mjpeg",
-			"-frames:v",
-			"1",
 			"-disposition:v",
 			"attached_pic",
 			"-id3v2_version",
 			"3",
-			"-shortest",
 		])
+	}
 	return {
 		first: sound("vidni-first.mp3", 220, "0x1f3a5f", "0x2a5f7a"),
 		second: sound("vidni-second.mp3", 330, "0xffd166", "0xef476f"),
@@ -499,8 +533,15 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	}
 
 	const records = await corpus({ base, token: ctx.token, out: ctx.out })
-	const SCREEN = `nunup-${size.width > 1700 ? "batun" : "batum"}`
-	const HAND = `hahad-${size.width > 1700 ? "bodop" : "bodok"}`
+	// **A name per size.** The box keeps a screen's two rows for the run's life —
+	// the `stage` row for its freshness window (`db/cue.rs::STAGE_FRESH_MS`) and
+	// the hand's `cue` until a later one replaces it — and both sizes walk the
+	// same box, so a name shared between them would leave the first size's cast
+	// for the second size's screen to obey on boot (and its `idle` checkpoint
+	// would open on a record instead of the gear). The size's own width keeps
+	// them apart.
+	const SCREEN = `nunup-${size.width > 1700 ? "batun" : "batum"}-${size.width}`
+	const HAND = `hahad-${size.width > 1700 ? "bodop" : "bodok"}-${size.width}`
 
 	await page.set_viewport(size)
 	// **The word and the name, before the bundle boots** (§1's browser
@@ -617,15 +658,17 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// ── a hand, and its picker ────────────────────────────────────────
 	mark("hand")
 	// The hand is a page of its own: the shell's cast button, the screens that
-	// said `here`, and the one sound it is holding. A real tap on a real
+	// echoed its `stage` row, and the one sound it is holding. A real tap on a real
 	// button is the first cast of the run; every later change is a row.
 	const hand = await open_page(ctx.browser)
 	await hand.set_viewport({ width: 1200, height: 800, touch: true })
 	await be(hand, { device: HAND })
 	await hand.goto(`${base}/app`)
 	await foreground(page)
+	mark("hand-hold")
 	await hold(hand, { id: records.first, title: "the first" })
 	await wait_for(hand, `!!document.querySelector(".cast .act")`, "the hand's cast act")
+	mark("hand-pick")
 	await pick_screen(hand, SCREEN)
 	await wait_for(page, draws(records.first), "the screen playing the hand's first record", 45000)
 
@@ -838,6 +881,102 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`(middle ${sound.go?.cx.toFixed(1)}) of ${sound.viewport.w}`,
 	)
 
+	// ── the echo: the hand reads the screen's own clock ───────────────
+	mark("echo")
+	// **The owner's sore thumb** (`docs/vidni.md` §7.1, §7.7): while the screen
+	// plays it echoes its `stage` every ~2 s with the element's *real* clock,
+	// and the hand that cast draws it live. The clock's shape is `m:ss / m:ss`
+	// — never a fixed number this walk wrote, never a dash — and it must
+	// **move**: a strip that never changes is not a clock. That last wait is
+	// the red proof's named failure (`docs/vidni.md` §6), so it says it.
+	const SECONDS = /^(\d+):(\d{2}) \/ (\d+):(\d{2})$/
+	const seconds_of = (clock) => {
+		const m = SECONDS.exec(clock ?? "")
+		return m ? Number(m[1]) * 60 + Number(m[2]) : null
+	}
+	const shape = (clock) => SECONDS.test(clock ?? "")
+	await wait_for(hand, `(${CAST_STRIP})?.clock`, "the hand's strip", 20000)
+	// the sound is playing by now (the `sound` checkpoint stood on it); the
+	// strip must read that, not the boot's quiet row
+	await wait_for(hand, `(${CAST_STRIP})?.what === "playing"`, "the hand's strip to say playing", 10000)
+	const first_echo = await hand.eval(CAST_STRIP)
+	// what the screen's own element is doing — the echo's source of truth
+	const element = await page.eval(`(() => {
+		const v = document.querySelector("video")
+		if (!v) return null
+		return {
+			src: v.currentSrc,
+			paused: v.paused,
+			time: v.currentTime,
+			duration: Number.isFinite(v.duration) ? v.duration : null,
+			ready: v.readyState,
+			network: v.networkState,
+			err: v.error ? v.error.code : null,
+		}
+	})()`)
+	// **The clock moves** — the wait's name is the red proof's failure.
+	const began = seconds_of(first_echo?.clock) ?? 0
+	await wait_for(
+		hand,
+		`(() => { const m = /^(\\d+):(\\d{2}) \\/ (\\d+):(\\d{2})$/.exec((${CAST_STRIP})?.clock ?? ""); ` +
+			`return !!m && Number(m[1]) * 60 + Number(m[2]) > ${began} })()`,
+		"the hand's strip has no clock",
+		15000,
+	)
+	const second_echo = await hand.eval(CAST_STRIP)
+	add(
+		"the_strip_names_the_screen",
+		first_echo?.name === SCREEN,
+		`the strip's name is "${first_echo?.name}" (want ${SCREEN})`,
+	)
+	add(
+		"the_strip_has_the_screens_clock",
+		shape(first_echo?.clock),
+		`the clock reads "${first_echo?.clock}" (want \`m:ss / m:ss\`)`,
+	)
+	add(
+		"the_strip_says_playing",
+		first_echo?.what === "playing",
+		`the strip says "${first_echo?.what}"`,
+	)
+	add(
+		"the_clock_moves",
+		seconds_of(first_echo?.clock) !== null &&
+			seconds_of(second_echo?.clock) !== null &&
+			seconds_of(second_echo.clock) > seconds_of(first_echo.clock),
+		`the clock went "${first_echo?.clock}" → "${second_echo?.clock}" ~2 s apart`,
+	)
+	// **A PNG of the hand's strip** — the picture the numbers above are about —
+	// and the screen's own shot, still playing under it.
+	await foreground(hand)
+	await hand.settle()
+	if (first_echo?.box) {
+		const b = first_echo.box
+		const png = await hand.screenshot({
+			x: Math.max(0, Math.floor(b.x) - 6),
+			y: Math.max(0, Math.floor(b.y) - 6),
+			width: Math.ceil(b.w) + 12,
+			height: Math.ceil(b.h) + 12,
+		})
+		writeFileSync(join(ctx.out, "vidni", `echo-hand-${size.name}.png`), png)
+	}
+	await foreground(page)
+	await shoot("echo", size)
+	evidence(`echo-${size.name}`, {
+		first: first_echo?.clock,
+		second: second_echo?.clock,
+		seconds: seconds_of(second_echo?.clock) - seconds_of(first_echo?.clock),
+		name: first_echo?.name,
+		what: first_echo?.what,
+		strip: first_echo?.box,
+		element,
+	})
+	console.log(
+		`[pixels]   vidni echo ${size.name}: "${first_echo?.name}" ` +
+			`"${first_echo?.clock}" ${first_echo?.what} → "${second_echo?.clock}" ~2 s later; ` +
+			`element ${JSON.stringify(element)}`,
+	)
+
 	// ── the fade: two ends and a middle, over cue changes ──────────────
 	mark("fade")
 	// Motion is the lane's deliberate exception: `cdp.mjs` turns reduced motion
@@ -1041,17 +1180,17 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// ── a hand addressed is refused by that hand ──────────────────────
 	mark("refused")
 	// The pose replicates to nobody, so the box cannot promise a picker only
-	// holds screens: a `here` left by a device since made a hand is still
+	// holds screens: a `stage` row left by a device since made a hand is still
 	// offered, and **the named device is the one that refuses** (§2). So a
-	// third page says `here` as a screen, is reloaded as a hand (its word is a
+	// third page echoes `stage` as a screen, is reloaded as a hand (its word is a
 	// device fact), and is then cast at through the second hand's picker.
 	const stale = await open_page(ctx.browser)
 	await stale.set_viewport({ width: 1200, height: 800, touch: true })
-	const STALE = `nunup-${size.width > 1700 ? "bunup" : "bubup"}`
+	const STALE = `nunup-${size.width > 1700 ? "bunup" : "bubup"}-${size.width}`
 	await be(stale, { device: STALE, screen: true })
 	await stale.goto(`${base}/app`)
 	await wait_for(stale, `!!document.querySelector(".vidni svg.gear")`, "the stale screen's pose")
-	// Its `here` is a socket write, and a write queued behind a dial is lost by
+	// Its stage echo is a socket write, and a write queued behind a dial is lost by
 	// the reload below — the row has to *land* to be a stale row a picker offers.
 	await sleep(2000)
 	await be(stale, { device: STALE, screen: false })
@@ -1079,7 +1218,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
  * respect: the pose is not written into `localStorage` by the lane, it is
  * **chosen on the account page**, in a real tap, and taken by the boot that
  * follows. Everything after that boot is the pixel lane's ordinary screen —
- * the `here` a picker finds, the cover and the transport, the 2 s fade, a note,
+ * the `stage` echo a picker finds, the cover and the transport, the 2 s fade, a note,
  * a video, and a hand-addressed cue refused — so the row is not a switch that
  * changes a word and leaves the screen untested: it is the door to the whole
  * flow.
@@ -1097,7 +1236,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
  *                comes from `localStorage` alone, the darkroom is drawn, no
  *                island is mounted, and the device keeps its name.
  *   hand         the hand's own picker, while the other page is still a hand:
- *                a hand is not offered, because it has said no `here`.
+ *                a hand is not offered, because it has echoed no `stage`.
  *   picker       once the word has booted a screen, the same picker finds it
  *                by name, and does not offer the hand doing the asking.
  *   sound        the hand casts a sound: the record's own cover, blurred on a
@@ -1155,8 +1294,8 @@ async function walk_web(flow, page, size, shoot, ctx = {}) {
 	}
 
 	const records = await corpus({ base, token: ctx.token, out: ctx.out })
-	// **A name per size.** The box keeps a screen's `here` row for its freshness
-	// window (`db/cue.rs::HERE_FRESH_MS`), and both sizes walk the same box, so a
+	// **A name per size.** The box keeps a screen's `stage` row for its freshness
+	// window (`db/cue.rs::STAGE_FRESH_MS`), and both sizes walk the same box, so a
 	// name shared between them would leave the first size's screen in the second
 	// size's `hand` picker. The size's own width is enough to keep them apart.
 	const SCREEN = `nunup-${size.phone ? "batum" : "batun"}-${size.width}`
@@ -1567,7 +1706,7 @@ async function walk_web(flow, page, size, shoot, ctx = {}) {
 	// ── a cue addressed to a device that is a hand is refused ───────────
 	mark("refused")
 	// A pose replicates to nobody, so the picker cannot promise a list of
-	// screens: a `here` left by a device since made a hand is still offered,
+	// screens: a `stage` row left by a device since made a hand is still offered,
 	// and **the named device refuses** (§2). The page is a *virtual* device —
 	// it answers the pose word and its name without writing the origin's keys —
 	// so this last step does not take the word the settings row kept.
@@ -1576,7 +1715,7 @@ async function walk_web(flow, page, size, shoot, ctx = {}) {
 	await be_virtual(stale, { device: STALE, screen: true })
 	await stale.goto(`${base}/app`)
 	await wait_for(stale, `!!document.querySelector(".vidni svg.gear")`, "the stale screen's pose")
-	// Its `here` is a socket write, and a write queued behind a dial is lost by
+	// Its stage echo is a socket write, and a write queued behind a dial is lost by
 	// the reload below — the row has to *land* to be a stale row a picker offers.
 	await sleep(2000)
 	await be_virtual(stale, { device: STALE, screen: false })

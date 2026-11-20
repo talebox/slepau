@@ -2,11 +2,14 @@
  * Pixels: **the screen pose, its cue, and its fade** (`docs/vidni.md` §2, §3,
  * §5.3–§5.7) — `shoot.mjs`'s own walk for slices 3 and 4.
  *
- * A browser is never a screen (§1), so the word is what a shot sets: the flow
- * writes `talebox:pose = "screen"` into `localStorage` *before the shell's
- * bundle boots*, and the pose store obeys it. The same trick gives the page a
- * **name** (`talebox:device`), because a cue is addressed `screens/{device}`
- * — a browser has no shell to hand one over. Nothing here needs a television.
+ * A browser is never *forced* to be a screen (§1), but it may choose: the word
+ * lives in `localStorage` and a boot obeys it. This walk writes
+ * `talebox:pose = "screen"` *before the shell's bundle boots* — a shot sets the
+ * word — and `--flow vidni-web` is the other road, where a real tap on the
+ * account page's Screen row keeps it and the boot that follows proves it. The
+ * same trick gives a page a **name** (`talebox:device`), because a cue is
+ * addressed `screens/{device}` — a browser has no shell to hand one over.
+ * Nothing here needs a television.
  *
  * **A hand is a second page.** The first page is the screen; the second is a
  * hand — a real `/app` with the shell's cast button, a real picker of the
@@ -56,7 +59,7 @@ import { upload } from "./seed.mjs"
 import { mint_id } from "../../apps/tavla/lib/ids.js"
 
 /** The flow(s) this module drives; `shoot.mjs` dispatches on the name. */
-export const VIDNI_FLOWS = ["vidni"]
+export const VIDNI_FLOWS = ["vidni", "vidni-web"]
 
 /** The pose's own elements, measured and kept in `measurements.json`. */
 export const VIDNI_NAMED = [
@@ -411,11 +414,30 @@ async function warm(base, token, urls) {
  *  always written** — `localStorage` is one origin's, so the screen page's
  *  `screen` would otherwise be inherited by every later page that is a hand. */
 async function be(page, { device, screen = false }) {
-	await page.cmd("Page.addScriptToEvaluateOnNewDocument", {
+	return page.cmd("Page.addScriptToEvaluateOnNewDocument", {
 		source: `try {
 			localStorage.setItem("talebox:pose", ${JSON.stringify(screen ? "screen" : "hand")});
 			localStorage.setItem("talebox:device", ${JSON.stringify(device)});
 		} catch (e) {}`,
+	})
+}
+
+/** The same device, **without writing the origin's keys**: a page whose
+ *  `getItem` answers the pose word and the device name it is given, and keeps
+ *  nothing. The one walk that needs it is a *stale* screen (`refused`): it must
+ *  boot as a screen and reload as a hand, and a plain `be` would leave its
+ *  words in the one localStorage every page of the lane shares. */
+async function be_virtual(page, { device, screen = false }) {
+	const word = JSON.stringify(screen ? "screen" : "hand")
+	await page.cmd("Page.addScriptToEvaluateOnNewDocument", {
+		source: `(() => {
+			const from = Storage.prototype.getItem
+			Storage.prototype.getItem = function (key) {
+				if (key === "talebox:pose") return ${word}
+				if (key === "talebox:device") return ${JSON.stringify(device)}
+				return from.call(this, key)
+			}
+		})()`,
 	})
 }
 
@@ -454,7 +476,9 @@ export async function drive_vidni(flow, page, size, shoot, ctx = {}) {
 		)
 		t.unref?.()
 	})
-	const walk = walk_size(flow, page, size, shoot, ctx)
+	const walk = flow === "vidni-web"
+		? walk_web(flow, page, size, shoot, ctx)
+		: walk_size(flow, page, size, shoot, ctx)
 	walk.then(
 		() => clearTimeout(clock),
 		() => clearTimeout(clock),
@@ -976,4 +1000,529 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	console.log(`[pixels]   vidni refused ${size.name}: "${refused_said}"`)
 
 	if (bad.length) throw new Error(`vidni, ${size.name}:\n  - ${bad.join("\n  - ")}`)
+}
+
+// ── the web's own screen (`--flow vidni-web`) ───────────────────────────
+/**
+ * **A browser can choose to be a screen** (`docs/vidni.md` §1). This walk is
+ * the settings row's own proof, and it is the `vidni` walk's opposite in one
+ * respect: the pose is not written into `localStorage` by the lane, it is
+ * **chosen on the account page**, in a real tap, and taken by the boot that
+ * follows. Everything after that boot is the pixel lane's ordinary screen —
+ * the `here` a picker finds, the cover and the transport, the 2 s fade, a note,
+ * a video, and a hand-addressed cue refused — so the row is not a switch that
+ * changes a word and leaves the screen untested: it is the door to the whole
+ * flow.
+ *
+ * Checkpoints, per size:
+ *
+ *   settings     a browser hand at `/app/auth/account`: the Screen strip is
+ *                offered, says it is *this browser's* word and that it is kept
+ *                here, and the row reads "A hand" with Hand pressed.
+ *   kept         a real tap on Screen: the word in `localStorage` is `screen`,
+ *                the row now reads "A screen", and this page is still a hand —
+ *                the word is taken at the tab's next load, so the row it was
+ *                chosen on is still there to read.
+ *   boot         the tab reloads with the lane's boot script removed: the pose
+ *                comes from `localStorage` alone, the darkroom is drawn, no
+ *                island is mounted, and the device keeps its name.
+ *   hand         the hand's own picker, while the other page is still a hand:
+ *                a hand is not offered, because it has said no `here`.
+ *   picker       once the word has booted a screen, the same picker finds it
+ *                by name, and does not offer the hand doing the asking.
+ *   sound        the hand casts a sound: the record's own cover, blurred on a
+ *                still layer, and the three controls on the room's centre.
+ *   fade         ~1 s into a record change the arriving layer's opacity is
+ *                strictly between 0 and 1; at 3 s it is 1.
+ *   note         a chunk note: line 1 the title, the body under it, no props.
+ *   video        the shell's one `<video>`, full-bleed.
+ *   refused      a cue cast at a device that is now a hand is refused by that
+ *                device, and the casting hand is told.
+ */
+
+/** The account page's Screen strip, as a browser draws it. No class of its own
+ *  (`Account.svelte`), so it is found by its heading — which is also what the
+ *  red proof hides. */
+const ROW = `(() => {
+	const strip = [...document.querySelectorAll("section.strip")].find(
+		(s) => s.querySelector("h2")?.textContent.trim() === "Screen",
+	)
+	const seg = [...(strip?.querySelectorAll(".seg button") ?? [])]
+	return {
+		present: !!strip,
+		headings: [...document.querySelectorAll("section.strip h2")].map((h) => h.textContent.trim()),
+		labels: seg.map((b) => b.textContent.trim()),
+		pressed: seg.filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.textContent.trim()),
+		said: strip?.querySelector(".row > span")?.textContent.trim() ?? "",
+		text: strip ? strip.innerText.replace(/\\s+/g, " ").trim() : "",
+	}
+})()`
+
+/** The row as a sentence a failure can name. */
+const row_said = (row) =>
+	`${row.present ? `"${row.said}" pressed [${row.pressed.join("/")}]` : "no strip"}: ` +
+	`"${row.text.slice(0, 160)}"`
+
+/** Bring the strip into the shot: the account page is long and the row is what
+ *  a picture of this checkpoint is for. */
+const show_row = (page) =>
+	page.eval(`(() => {
+		const strip = [...document.querySelectorAll("section.strip")].find(
+			(s) => s.querySelector("h2")?.textContent.trim() === "Screen",
+		)
+		strip?.scrollIntoView({ block: "center" })
+		return !!strip
+	})()`)
+
+async function walk_web(flow, page, size, shoot, ctx = {}) {
+	const base = ctx.base
+	if (!base) throw new Error("vidni-web needs the stack's base url")
+	if (!ctx.browser) throw new Error("vidni-web needs the browser (a hand is a second page)")
+	const evidence = ctx.evidence ?? (() => {})
+	const bad = []
+	const add = (what, ok, said) => {
+		if (!ok) bad.push(`${what} — ${said}`)
+	}
+
+	const records = await corpus({ base, token: ctx.token, out: ctx.out })
+	// **A name per size.** The box keeps a screen's `here` row for its freshness
+	// window (`db/cue.rs::HERE_FRESH_MS`), and both sizes walk the same box, so a
+	// name shared between them would leave the first size's screen in the second
+	// size's `hand` picker. The size's own width is enough to keep them apart.
+	const SCREEN = `nunup-${size.phone ? "batum" : "batun"}-${size.width}`
+	const HAND = `hahad-${size.phone ? "bodok" : "bodop"}-${size.width}`
+	const STALE = `nunup-${size.phone ? "bubup" : "bunup"}-${size.width}`
+
+	await page.set_viewport(size)
+	// **Page A is the settings page, a browser hand.** The boot script writes
+	// the word the lane starts from and the name a cue is addressed to; its
+	// identifier is kept so the flow can take it away for the boot that must
+	// read `localStorage` alone.
+	mark("settings")
+	const boot = await be(page, { device: SCREEN })
+	await page.goto(`${base}/app/auth/account`)
+	await wait_for(
+		page,
+		`document.querySelector(".page h1")?.textContent.trim() === "Yourself"`,
+		"the account page",
+	)
+	await page.settle()
+	await show_row(page)
+	let row = await page.eval(ROW)
+	add("the_row_is_offered", row.present, `the account page's strips are [${row.headings.join(" | ")}]`)
+	add(
+		"the_choice_is_screen_or_hand",
+		row.labels.join("/") === "Screen/Hand",
+		`the row's controls are [${row.labels.join(" | ")}]`,
+	)
+	add(
+		"a_browser_is_a_hand_to_begin_with",
+		row.said === "A hand" && row.pressed.join("/") === "Hand",
+		`the row reads ${row_said(row)}`,
+	)
+	add(
+		"the_words_are_this_browsers",
+		/this browser/i.test(row.text) && /kept in this browser/i.test(row.text),
+		`the row reads ${row_said(row)}`,
+	)
+	evidence(`settings-${size.name}`, {
+		strip: row.present,
+		labels: row.labels,
+		said: row.said,
+		pressed: row.pressed,
+		text: row.text,
+	})
+	console.log(`[pixels]   vidni-web settings ${size.name}: ${row_said(row)}`)
+	await shoot("settings", size)
+	// **The row is this walk's premise.** With no Screen strip there is no tap to
+	// make and every later step would be a lie, so the checkpoint where it is
+	// missing is where the walk stops, by name (the red proof hides it).
+	if (!row.present) throw new Error(`vidni-web, ${size.name}:\n  - ${bad.join("\n  - ")}`)
+
+	// ── a hand, and the picker that must not offer it ───────────────────
+	mark("hand")
+	const hand = await open_page(ctx.browser)
+	await hand.set_viewport({ width: 1200, height: 800, touch: true })
+	// **The hand is virtual on purpose.** Two pages of one browser share one
+	// `localStorage`, and this browser's word is the `screen` the row just kept:
+	// a `be` here would write `hand` over it and take the screen's name with it.
+	// So the second page answers a hand's word and a name of its own, and the
+	// origin keeps exactly what page A chose.
+	await be_virtual(hand, { device: HAND })
+	await hand.goto(`${base}/app`)
+	await foreground(page)
+	await hold(hand, { id: records.first, title: "the first" })
+	await wait_for(hand, `!!document.querySelector(".cast .act")`, "the hand's cast act")
+	await open_cast(hand)
+	const at_first = await hand.eval(
+		`[...document.querySelectorAll(".cast .screen .name")].map((n) => n.textContent.trim())`,
+	)
+	add(
+		"picker_hides_a_hand",
+		!at_first.includes(SCREEN),
+		`the picker lists [${at_first.join(" | ")}] while ${SCREEN} is still a hand`,
+	)
+	console.log(
+		`[pixels]   vidni-web hand ${size.name}: the picker lists [${at_first.join(" | ")}] ` +
+			`before ${SCREEN} is a screen`,
+	)
+
+	// ── the tap: the word is kept, the page stays a hand ────────────────
+	mark("kept")
+	await foreground(page)
+	await page.click_expr(`[...document.querySelectorAll("section.strip")]
+		.find((s) => s.querySelector("h2")?.textContent.trim() === "Screen")
+		.querySelector(".seg button")`)
+	await wait_for(
+		page,
+		`localStorage.getItem("talebox:pose") === "screen"`,
+		"the kept word to be `screen`",
+	)
+	row = await page.eval(ROW)
+	const still_hand = await page.eval(`!document.body.hasAttribute("data-vidni")`)
+	add(
+		"the_row_reads_the_choice_it_kept",
+		row.said === "A screen" && row.pressed.join("/") === "Screen",
+		`the row reads ${row_said(row)}`,
+	)
+	add(
+		"the_row_says_it_is_kept_here",
+		/Kept in this browser: this tab opens as a screen/i.test(row.text),
+		`the row reads ${row_said(row)}`,
+	)
+	add(
+		"a_browser_kept_word_is_taken_at_the_load",
+		still_hand,
+		still_hand
+			? "the page is still a hand after the tap (the word is taken by the next boot)"
+			: "the page jumped to the screen on the tap",
+	)
+	evidence(`kept-${size.name}`, { said: row.said, pressed: row.pressed, text: row.text, word: "screen", still_hand })
+	console.log(`[pixels]   vidni-web kept ${size.name}: ${row_said(row)}`)
+	await shoot("kept", size)
+
+	// One origin, one set of keys: the hand's boot below takes `talebox:device`
+	// with it, so the screen's name is put back. The *word* is not touched —
+	// that is the one this row kept.
+	await page.eval(`localStorage.setItem("talebox:device", ${JSON.stringify(SCREEN)})`)
+	await page.cmd("Page.removeScriptToEvaluateOnNewDocument", { identifier: boot.identifier })
+	await page.cmd("Network.setCacheDisabled", { cacheDisabled: true })
+
+	// ── boot: the pose comes from what the row kept ─────────────────────
+	mark("boot")
+	await page.goto(`${base}/app/auth/account`)
+	await wait_for(page, `!!document.querySelector(".vidni svg.gear")`, "the screen's gear after the kept word")
+	await page.settle()
+	const booted = await page.eval(`(() => ({
+		vidni: document.body.hasAttribute("data-vidni"),
+		darkroom: document.body.classList.contains("darkroom"),
+		island: getComputedStyle(document.getElementById("island")).display,
+		word: localStorage.getItem("talebox:pose"),
+		device: localStorage.getItem("talebox:device"),
+		gear: (document.querySelector(".vidni svg.gear path")?.getAttribute("d") ?? "").length,
+	}))()`)
+	add(
+		"boots_into_the_pose",
+		booted.vidni && booted.darkroom && booted.island === "none" && booted.gear > 100,
+		`data-vidni ${booted.vidni}, darkroom ${booted.darkroom}, island ${booted.island}, gear d ${booted.gear} chars`,
+	)
+	add("the_kept_word_is_what_booted", booted.word === "screen", `localStorage says "${booted.word}"`)
+	add(
+		"the_screen_keeps_its_name",
+		booted.device === SCREEN,
+		`localStorage says the device is "${booted.device}", the picker will look for ${SCREEN}`,
+	)
+	evidence(`boot-${size.name}`, booted)
+	console.log(
+		`[pixels]   vidni-web boot ${size.name}: word "${booted.word}", device "${booted.device}", ` +
+			`island ${booted.island}, gear d ${booted.gear}`,
+	)
+	await shoot("boot", size)
+
+	// ── the picker, once the word has booted a screen ───────────────────
+	mark("picker")
+	await wait_for(
+		hand,
+		`[...document.querySelectorAll(".cast .screen .name")].some((n) => n.textContent.trim() === ${JSON.stringify(SCREEN)})`,
+		`the picker's row for ${SCREEN}`,
+		30000,
+	)
+	const listed = await hand.eval(
+		`[...document.querySelectorAll(".cast .screen .name")].map((n) => n.textContent.trim())`,
+	)
+	add("picker_offers_the_screen", listed.includes(SCREEN), `the picker lists [${listed.join(" | ")}]`)
+	add(
+		"picker_hides_the_asking_hand",
+		!listed.includes(HAND),
+		`the picker lists [${listed.join(" | ")}] although ${HAND} is the hand asking`,
+	)
+	evidence(`picker-${size.name}`, { before: at_first, after: listed, screen: SCREEN, hand: HAND })
+	console.log(
+		`[pixels]   vidni-web picker ${size.name}: before [${at_first.join(" | ")}] → ` +
+			`after [${listed.join(" | ")}]`,
+	)
+
+	await pick_screen(hand, SCREEN)
+	await wait_for(page, draws(records.first), "the screen playing the hand's first record", 45000)
+	// A new layer arrives at 0 and is moved to 1 on the second frame; the cover
+	// can be loaded and still be black for a frame. The shot waits for the pose
+	// to say it has landed (a cut, here: `cdp.mjs` leaves reduced motion on).
+	await wait_for(page, `(${TOP_OPACITY}) === 1`, "the sound's layer drawn at opacity 1")
+
+	// ── sound: the cover, blurred, behind three centred controls ────────
+	mark("sound")
+	const sound = await page.eval(`(() => {
+		const top = document.querySelector('.vidni .layer[data-vidni-layer="top"]')
+		const cover = top?.querySelector(".cover")
+		const transport = top?.querySelector(".transport")
+		const buttons = [...(transport?.querySelectorAll("button") ?? [])]
+		const vp = { w: innerWidth, h: innerHeight }
+		const box = (el) => {
+			const r = el.getBoundingClientRect()
+			return { x: r.x, y: r.y, w: r.width, h: r.height, cx: r.x + r.width / 2, cy: r.y + r.height / 2 }
+		}
+		const at = document.elementFromPoint(vp.w / 2, vp.h / 2)
+		return {
+			mode: top?.dataset.vidniMode ?? "",
+			cover: cover && { src: cover.currentSrc, natural: cover.naturalWidth, filter: getComputedStyle(cover).filter, ...box(cover) },
+			buttons: buttons.map(box),
+			go: transport?.querySelector(".go") ? box(transport.querySelector(".go")) : null,
+			behind:
+				!!cover &&
+				!!transport &&
+				[...top.children].indexOf(cover) < [...top.children].indexOf(transport) &&
+				!!at &&
+				!!at.closest(".transport"),
+			viewport: vp,
+		}
+	})()`)
+	add("a_sound_is_shown", sound.mode === "sound", `the top layer is ${sound.mode || "not there"}`)
+	add(
+		"the_cover_is_the_records_real_picture",
+		!!sound.cover && sound.cover.natural > 0 && sound.cover.src.includes(records.first),
+		sound.cover ? `cover ${sound.cover.src} natural ${sound.cover.natural}` : "no cover",
+	)
+	add(
+		"the_cover_is_blurred",
+		!!sound.cover && /blur\(48px\)/.test(sound.cover.filter),
+		`the cover's filter is ${sound.cover?.filter}`,
+	)
+	add(
+		"the_cover_is_behind_the_controls",
+		sound.behind,
+		"the element at the room's centre is the transport (the cover is under it)",
+	)
+	const three = sound.buttons.length === 3
+	const centre = three
+		? (Math.min(...sound.buttons.map((b) => b.x)) + Math.max(...sound.buttons.map((b) => b.x + b.w))) / 2
+		: 0
+	const middle = three && sound.buttons.every((b) => b.cy > sound.viewport.h / 3 && b.cy < (2 * sound.viewport.h) / 3)
+	add(
+		"three_controls_in_the_middle",
+		three && Math.abs(centre - sound.viewport.w / 2) <= 6 && middle,
+		`${sound.buttons.length} controls, group centre ${centre.toFixed(1)} vs the room's ${(sound.viewport.w / 2).toFixed(1)}; ` +
+			`${middle ? "all in the middle third" : "a control is outside the middle third"}`
+	)
+	add(
+		"the_transport_is_centred",
+		!!sound.go &&
+			Math.abs(sound.go.cx - sound.viewport.w / 2) <= 6 &&
+			Math.abs(sound.go.cy - sound.viewport.h / 2) <= 6,
+		sound.go ? `the middle control is at ${sound.go.cx.toFixed(1)},${sound.go.cy.toFixed(1)}` : "no middle control",
+	)
+	const cover_hit = (page.responses ?? []).find((r) => sound.cover && r.url === sound.cover.src)
+	const cover_mime = cover_hit?.contentType || cover_hit?.mimeType || ""
+	add(
+		"the_cover_came_back_an_image",
+		/image\/webp/.test(cover_mime),
+		`the cover's response is '${cover_mime || "no response"}'`,
+	)
+	evidence(`sound-${size.name}`, {
+		cover: sound.cover?.src,
+		cover_bytes: cover_mime,
+		filter: sound.cover?.filter,
+		buttons: sound.buttons.map((b) => ({ x: +b.cx.toFixed(1), y: +b.cy.toFixed(1) })),
+		group_centre: +centre.toFixed(1),
+		room_centre: sound.viewport.w / 2,
+		viewport: sound.viewport,
+	})
+	console.log(
+		`[pixels]   vidni-web sound ${size.name}: ${sound.mode}, cover ${sound.cover?.natural}px ` +
+			`'${cover_mime}', filter ${sound.cover?.filter}, ` +
+			`${sound.buttons.length} controls centred ${centre.toFixed(1)} of ${sound.viewport.w}`,
+	)
+	await shoot("sound", size)
+
+	// ── the fade ────────────────────────────────────────────────────────
+	mark("fade")
+	await page.cmd("Emulation.setEmulatedMedia", {
+		features: [{ name: "prefers-reduced-motion", value: "no-preference" }],
+	})
+	await sleep(300)
+	const a_px = pixels(await page.screenshot())
+	await hold(hand, { id: records.second, title: "the second" })
+	await play_this(hand)
+	await wait_for(
+		page,
+		`(${TOP_COVER}).includes(${JSON.stringify(records.second)})`,
+		"the second record's layer",
+	)
+	await sleep(1000)
+	const mid_opacity = await page.eval(TOP_OPACITY)
+	await shoot("fade-mid", size)
+	const mid_px = pixels(await page.screenshot())
+	await sleep(2000)
+	const end_opacity = await page.eval(TOP_OPACITY)
+	const b_px = pixels(await page.screenshot())
+	await shoot("fade-landed", size)
+	add(
+		"mid_is_between",
+		mid_opacity !== null && mid_opacity > 0 && mid_opacity < 1,
+		`the arriving layer's opacity at ~1 s is ${mid_opacity}`,
+	)
+	add("landed_is_one", end_opacity === 1, `at ~3 s the arriving layer's opacity is ${end_opacity}`)
+	add(
+		"the_middle_is_between_the_ends",
+		mid_px.mean > Math.min(a_px.mean, b_px.mean) && mid_px.mean < Math.max(a_px.mean, b_px.mean),
+		`means: first ${a_px.mean.toFixed(1)}, mid ${mid_px.mean.toFixed(1)}, landed ${b_px.mean.toFixed(1)}`,
+	)
+	evidence(`fade-${size.name}`, {
+		first_mean: +a_px.mean.toFixed(2),
+		mid_mean: +mid_px.mean.toFixed(2),
+		landed_mean: +b_px.mean.toFixed(2),
+		mid_opacity,
+		landed_opacity: end_opacity,
+	})
+	console.log(
+		`[pixels]   vidni-web fade ${size.name}: opacity mid ${mid_opacity}, landed ${end_opacity}; ` +
+			`mean ${a_px.mean.toFixed(1)} → ${mid_px.mean.toFixed(1)} → ${b_px.mean.toFixed(1)}`,
+	)
+
+	// ── a note, and a video ─────────────────────────────────────────────
+	mark("note")
+	// A note and a video are one frame's arrival (the cut), as in the `vidni`
+	// walk's own `cut` step: motion is the fade's deliberate exception above, and
+	// a shot of a note at opacity 0.05 is a shot of the cover it replaced.
+	await page.cmd("Emulation.setEmulatedMedia", {
+		features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+	})
+	await hold(hand, { id: records.note.id, kind: "note", title: records.note.title })
+	await play_this(hand)
+	await wait_for(
+		page,
+		`document.querySelector('.vidni .layer[data-vidni-layer="top"] .note h1')?.textContent === ${JSON.stringify(records.note.title)}`,
+		"the note's title",
+	)
+	await wait_for(page, `(${TOP_OPACITY}) === 1`, "the note's layer drawn at opacity 1")
+	await sleep(100)
+	const note = await page.eval(`(() => {
+		const top = document.querySelector('.vidni .layer[data-vidni-layer="top"]')
+		const h1 = top.querySelector(".note h1")
+		const p = top.querySelector(".note p")
+		const all = document.querySelector(".vidni").innerText
+		return {
+			mode: top.dataset.vidniMode,
+			title: h1?.textContent ?? "",
+			body: p?.textContent ?? "",
+			title_count: [...document.querySelectorAll(".vidni .note h1")].filter((n) => n.textContent === ${JSON.stringify(records.note.title)}).length,
+			props_drawn: /\bid:\s/.test(all),
+			font: p ? parseFloat(getComputedStyle(p).fontSize) : 0,
+			viewport: { w: innerWidth, h: innerHeight },
+		}
+	})()`)
+	add("a_note_is_shown", note.mode === "note", `the top layer is ${note.mode || "not there"}`)
+	add(
+		"the_title_is_line_one",
+		note.title === records.note.title && note.title_count === 1,
+		`title "${note.title}" ×${note.title_count}`,
+	)
+	add("the_body_is_under_it", note.body.includes("The power went at 2 a.m."), `body "${note.body.slice(0, 60)}"`)
+	add("the_props_block_is_not_drawn", !note.props_drawn, "no `id:` line is on the screen")
+	add(
+		"the_body_is_reading_size",
+		note.font >= Math.max(16, note.viewport.w / 80),
+		`${note.font}px on a ${note.viewport.w}px room (wants ≥ ${Math.max(16, note.viewport.w / 80).toFixed(0)})`,
+	)
+	evidence(`note-${size.name}`, { title: note.title, title_count: note.title_count, font_px: note.font })
+	console.log(
+		`[pixels]   vidni-web note ${size.name}: ${note.mode}, title "${note.title}" ×${note.title_count}, ` +
+			`body ${note.font}px, props drawn ${note.props_drawn}`,
+	)
+	await shoot("note", size)
+
+	mark("video")
+	await hold(hand, { id: records.clip, kind: "video", title: "the walk's clip" })
+	await play_this(hand)
+	await wait_for(
+		page,
+		`(() => { const v = document.querySelector(".vidni video"); return !!v && !!v.currentSrc })()`,
+		"the video's one element",
+		30000,
+	)
+	await wait_for(page, `(${TOP_OPACITY}) === 1`, "the video's layer drawn at opacity 1")
+	await sleep(600)
+	const video = await page.eval(`(() => {
+		const vids = [...document.querySelectorAll("video")]
+		const v = vids[0]
+		const r = v?.getBoundingClientRect()
+		return {
+			count: vids.length,
+			src: v?.currentSrc ?? "",
+			mode: document.querySelector('.vidni .layer[data-vidni-layer="top"]')?.dataset.vidniMode ?? "",
+			box: r && { w: r.width, h: r.height },
+			viewport: { w: innerWidth, h: innerHeight },
+			controls: document.querySelectorAll('.vidni .layer[data-vidni-layer="top"] .transport button').length,
+		}
+	})()`)
+	const video_hit = (page.responses ?? []).find((r) => r.url === video.src)
+	const video_mime = video_hit?.contentType || video_hit?.mimeType || ""
+	add("a_video_is_shown", video.mode === "video", `the top layer is ${video.mode || "not there"}`)
+	add("the_one_element", video.count === 1, `${video.count} <video> elements on the page`)
+	add("the_video_came_back_a_video", /video\//.test(video_mime), `the element's response is '${video_mime || "no response"}'`)
+	add(
+		"the_video_is_full_bleed",
+		!!video.box &&
+			Math.abs(video.box.w - video.viewport.w) <= 1 &&
+			Math.abs(video.box.h - video.viewport.h) <= 1,
+		video.box ? `${video.box.w.toFixed(0)}x${video.box.h.toFixed(0)} in ${video.viewport.w}x${video.viewport.h}` : "no box",
+	)
+	add("the_video_has_the_three_controls", video.controls === 3, `${video.controls} controls`)
+	evidence(`video-${size.name}`, { src: video.src, bytes: video_mime, box: video.box })
+	console.log(
+		`[pixels]   vidni-web video ${size.name}: ${video.count} element, ${video_mime || "no response"}, ` +
+			`${video.box?.w.toFixed(0)}x${video.box?.h.toFixed(0)}`,
+	)
+	await shoot("video", size)
+
+	// ── a cue addressed to a device that is a hand is refused ───────────
+	mark("refused")
+	// A pose replicates to nobody, so the picker cannot promise a list of
+	// screens: a `here` left by a device since made a hand is still offered,
+	// and **the named device refuses** (§2). The page is a *virtual* device —
+	// it answers the pose word and its name without writing the origin's keys —
+	// so this last step does not take the word the settings row kept.
+	const stale = await open_page(ctx.browser)
+	await stale.set_viewport({ width: 1200, height: 800, touch: true })
+	await be_virtual(stale, { device: STALE, screen: true })
+	await stale.goto(`${base}/app`)
+	await wait_for(stale, `!!document.querySelector(".vidni svg.gear")`, "the stale screen's pose")
+	// Its `here` is a socket write, and a write queued behind a dial is lost by
+	// the reload below — the row has to *land* to be a stale row a picker offers.
+	await sleep(2000)
+	await be_virtual(stale, { device: STALE, screen: false })
+	await stale.goto(`${base}/app`)
+	await wait_for(stale, `!!document.querySelector("#island > *")`, "the same page as a hand")
+	await foreground(page)
+	await pick_screen(hand, STALE)
+	await wait_for(
+		hand,
+		`${CAST_STATUS}.includes("This device is a hand")`,
+		"the device that is a hand refusing",
+	)
+	const refused_said = await hand.eval(CAST_STATUS)
+	add("a_hand_refuses", refused_said.includes("This device is a hand"), `the casting hand says "${refused_said}"`)
+	evidence(`refused-${size.name}`, { hand: refused_said })
+	console.log(`[pixels]   vidni-web refused ${size.name}: "${refused_said}"`)
+
+	if (bad.length) throw new Error(`vidni-web, ${size.name}:\n  - ${bad.join("\n  - ")}`)
 }

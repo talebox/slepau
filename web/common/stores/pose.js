@@ -12,13 +12,16 @@
  *                 the answer by Rust's one pure `resolve` — the page decides
  *                 nothing, it draws `pose` and obeys.
  *
- * **A browser has no hardware answer**, and a browser is never a screen: its
- * user-agent string cannot say whether a touchscreen is in the room. So the
- * word is the whole story there, in `localStorage`, exactly as
- * `@stores/background` keeps its wish — and for the same one reason: the pixel
- * lane runs the bundle in chromium, not the app, so the word is what a shot
- * sets. The app answers the file; a browser, only itself. The table itself is
- * Rust's, tested in `core::vidni`, and is not spelled a second time here.
+ * **A browser has no hardware answer** — a user-agent string cannot say
+ * whether a touchscreen is in the room — so a browser is never *forced* to be
+ * a screen: `screen` or `hand` is the person's word, offered on the account
+ * page like the app's row. The word is kept in `localStorage`, exactly as
+ * `@stores/background` keeps its wish, and is taken at the tab's next load (a
+ * page that is a screen has no settings row to come back through, so the seam
+ * is the load itself). The pixel lane also runs the bundle in chromium, so the
+ * word is what a shot sets. The app answers the file; a browser, only itself.
+ * The table itself is Rust's, tested in `core::vidni`, and is not spelled a
+ * second time here.
  */
 import { get, writable } from "svelte/store";
 import { app_info, device_word, in_app } from "./bridge";
@@ -34,8 +37,8 @@ export const WORDS = ["auto", "screen", "hand"];
  * shell's `ShellState::device` (`babab-dabab`, the name every entry the device
  * queues is signed under); a browser has none, so it mints one and keeps it,
  * exactly as it keeps the pose *word* and for the same reason — the pixel lane
- * runs the bundle in chromium, and a browser is never a screen. A minted id is
- * only ever a `from` and a row's address; it is never a credential.
+ * runs the bundle in chromium. A minted id is only ever a `from` and a row's
+ * address; it is never a credential.
  */
 export const DEVICE_KEY = "talebox:device";
 
@@ -141,13 +144,17 @@ export async function boot() {
 /**
  * The settings row's one tap: keep the member's word and apply the answer. In
  * the app that answer comes back from `device_word` (`resolve` read again with
- * this boot's hardware); in a browser it is this device's own spelling.
+ * this boot's hardware). **In a browser the word is kept and taken at the tab's
+ * next load** — a page that is a screen has no settings row to come back
+ * through, so the seam is the load itself, and only `word$` moves here (the row
+ * draws `browser_pose($word$)`). `pose$` stays what this page booted as until
+ * it loads again.
  */
 export async function turn(word) {
 	const next = WORDS.includes(word) ? word : "auto";
 	if (!in_app) {
 		keep(next);
-		settle(next, browser_pose(next), false, get(device$));
+		word$.set(next);
 		return next;
 	}
 	const answer = await device_word(next);

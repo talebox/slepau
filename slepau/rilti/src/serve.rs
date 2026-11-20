@@ -76,6 +76,8 @@ pub fn router(state: AppState) -> Router {
 		.route("/played", post(ends::played))
 		.route("/history", get(ends::history))
 		.route("/suggest", post(ends::suggest))
+		.route("/playlist", post(ends::playlist))
+		.route("/playlists", get(ends::playlists))
 		.layer(DefaultBodyLimit::max(SHELF_BODY))
 		// Every door is a member's own: the shelf is a member's library drawn
 		// back at them, a play is authored by the session, and a history is
@@ -165,6 +167,8 @@ mod tests {
 			("POST", "/played"),
 			("GET", "/history"),
 			("POST", "/suggest"),
+			("POST", "/playlist"),
+			("GET", "/playlists"),
 		] {
 			let res = app().oneshot(req(method, uri)).await.unwrap();
 			assert_eq!(res.status(), StatusCode::FORBIDDEN, "{method} {uri}");

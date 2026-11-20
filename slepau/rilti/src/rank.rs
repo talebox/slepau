@@ -16,11 +16,13 @@
 //! | recency, repeat-within-a-day | each play's `at` against the ask's day | *you played it twice today* |
 //! | an artist you've left alone | the artist's latest `at` | *nothing from her in a week* |
 //! | time of day | each play's `at` against the ask's hour of day | *you play it around this hour* |
+//! | playlist membership | the `playlist` facts, folded and handed in | *she's on your Sunday list* |
 //! | what is playing, what just ended | the asker's [`Seed`] | *it's on now* / *it just played* |
 //!
-//! The one signal §3 lists that v1 does not read is **playlist membership**: the pool is the shelf,
-//! and there are no playlists until slice 4. When there are, it is one more term here — the
-//! signature does not move.
+//! Playlist membership arrived with slice 4 (`docs/rilti.md` §1): a
+//! [`Candidate`] carries the names of the family's lists its tracks are on,
+//! folded from the `playlist` facts by the door, and one term says so. The
+//! signature never moved — the lists are the pool's, not a new argument.
 //!
 //! **The clock is read in buckets**, never in seconds: a UTC day and a UTC
 //! hour of day, both handed in by the device that asks. So "the same inputs"
@@ -76,6 +78,9 @@ struct Weights {
 	repeat_today: i64,
 	/// An artist whose latest play is a week old or more.
 	returning: i64,
+	/// A track on one of the family's playlists — the one term a list a hand
+	/// made can add.
+	listed: i64,
 	/// The track on the bar right now.
 	playing: i64,
 	/// The track that just ended.
@@ -96,6 +101,7 @@ const W: Weights = Weights {
 	habit_cap: 12,
 	repeat_today: -20,
 	returning: 20,
+	listed: 25,
 	playing: -1000,
 	ended: -300,
 };
@@ -136,6 +142,10 @@ pub struct Candidate {
 	pub duration: u64,
 	/// The ids its plays are keyed by.
 	pub tracks: Vec<String>,
+	/// The names of the family's playlists its tracks are on, newest first —
+	/// `slepau/rilti/src/suggest.rs` folds them in from the `playlist` facts.
+	/// Empty is "on no list", the ordinary case.
+	pub playlists: Vec<String>,
 }
 
 /// **What the device is doing right now** — the one part of the ask the
@@ -271,6 +281,12 @@ fn score_of(
 		terms.push((W.returning, "nothing from her in a week".into()));
 	}
 
+	// A track on a list a hand made: the one signal that is not arithmetic
+	// over plays. The first name is the newest list (the fold's order).
+	if let Some(list) = candidate.playlists.first() {
+		terms.push((W.listed, format!("she's on your {list} list")));
+	}
+
 	// What the device itself knows: the album on the bar is not a suggestion,
 	// and the one that just left gives way.
 	if seed
@@ -353,6 +369,7 @@ mod tests {
 			album: title.into(),
 			duration: 0,
 			tracks: tracks.iter().map(|t| (*t).to_string()).collect(),
+			playlists: Vec::new(),
 		}
 	}
 
@@ -375,6 +392,31 @@ mod tests {
 	}
 
 	fn history(plays: Vec<Play>) -> History { History { plays } }
+
+	/// **A list a hand made is a reason**: the album whose tracks are on one
+	/// is offered ahead of the other when the arithmetic is otherwise equal,
+	/// and the sentence names the list — the one signal in §3 that is not a
+	/// computation over plays.
+	#[test]
+	fn a_playlist_membership_is_a_reason() {
+		let mut listed = pool();
+		listed[0].playlists = vec!["Sunday".into()];
+		let ranked = rank(NOW, &History::default(), &listed, Seed::default(), 5);
+		assert_eq!(ranked[0].id, "a", "the listed album comes first");
+		assert_eq!(ranked[0].why, "she's on your Sunday list");
+		assert_eq!(
+			ranked[1].why, "you haven't played it yet",
+			"an unlisted album keeps the honest line"
+		);
+		assert!(
+			ranked[0].score > ranked[1].score,
+			"membership moves the score, not only the sentence"
+		);
+
+		// The list is the pool's, so a pool without it answers as before.
+		let plain = rank(NOW, &History::default(), &pool(), Seed::default(), 5);
+		assert_eq!(plain[0].why, "you haven't played it yet");
+	}
 
 	/// **The test §3 names.** Two albums identical but for one track skipped at
 	/// 20 s; the album heard whole ranks first — and the pool reversed answers

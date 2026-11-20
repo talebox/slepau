@@ -21,9 +21,9 @@ VREJI_SOCKET="0.0.0.0:4004"
 # itself. It finds kurji through the bare KURJI_SOCKET.
 PROGRA_SOCKET="0.0.0.0:4010"
 
-# The listening (`docs/rilti.md`): the shell's Albums tab posts the audio rows
-# it read from kurji to `/rilti/shelf`, and the app reports each play it starts
-# to `/rilti/played`.
+# The listening (`docs/rilti.md`): the shell's tabs post the audio rows they
+# read from kurji to `/rilti/shelf`, the app reports each play it starts to
+# `/rilti/played`, and a playlist change lands at `/rilti/playlist`.
 RILTI_SOCKET="0.0.0.0:4011"
 
 TAVLA_SOCKET="0.0.0.0:4008"

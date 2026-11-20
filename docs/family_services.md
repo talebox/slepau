@@ -464,35 +464,42 @@ registers. **Retires:** nothing with a pen; the savefile ladder.
 
 ## rilti — the listening is the fact
 
-**Vocabulary.** One op, `Played { id, at, heard_ms, ended }`: the record it
-is about (kurji's media id, the shelf's `id`), the second the listener
-started it, how far it got, and `ended` = `done` | `skip` | `stop`. A skip is
-not a second shape — it is `ended: "skip"` with `heard_ms` saying where the
-hand left the bar. `Stamped`'s `counter` is the author's ordinal and rides
-inside the hashed op, so two identical plays are still two facts. Author: the
-person the session names, never the body — ownership *is* the fact's author,
-and the fold keys every read by it (`docs/rilti.md` §1). Proof the session,
-committed by the box's node key.
+**Vocabulary.** Two ops in one `Stamped` vocabulary. `Played { id, at, heard_ms,
+ended }`: the record it is about (kurji's media id, the shelf's `id`), the
+second the listener started it, how far it got, and `ended` = `done` | `skip`
+| `stop`. A skip is not a second shape — it is `ended: "skip"` with
+`heard_ms` saying where the hand left the bar. `Playlist(Change { id, name,
+tracks, at, deleted })`: one change to one list — create, rename, reorder and
+delete are the same verb shape, and a delete is `deleted: true`, a tombstone
+fact rather than an absence (slice 4). `Stamped`'s `counter` is the author's
+ordinal and rides inside the hashed op, so two identical plays are still two
+facts. Author: the person the session names, never the body — ownership *is*
+the fact's author, and the play fold keys every read by it (`docs/rilti.md`
+§1). A playlist is the family's list: the fold keys by the playlist id and
+keeps the author of its winning change. Proof the session, committed by the
+box's node key.
 
 **The dataset.** `[datasets.rilti] blobs = 0`, `facts = "everywhere"`,
 `write = "member"`, `history = "90d,12m"` — the record's own line
 (`docs/doc_format.toml`), because a phone's copies are never pool placement
 and the play log's cut is the record's `history` word, never a job of ours.
 
-**Merge.** Append-only union by construction, ordered by `(counter, author,
-op_id)` — never arrival. Two boxes that wrote while parted keep both plays;
-a counter two parted devices both minted ties on `op_id`, so both survive in
-one order on every box. Nothing is deleted and nothing merges into a
-neighbour's play.
+**Merge.** Plays are append-only union by construction, ordered by
+`(counter, author, op_id)` — never arrival. Two boxes that wrote while parted
+keep both plays; a counter two parted devices both minted ties on `op_id`, so
+both survive in one order on every box. Nothing is deleted and nothing merges
+into a neighbour's play. **Playlists are LWW** by `(counter, author, op_id)`:
+exactly one reorder, rename or delete survives, whole, and the loser's change
+is gone — no conflict copies (Q1, answered with slice 4).
 
 **Materialize. Migrate. No lane.** rilti keeps **no state table**: the log is
-the whole state and every read is a fold over it, scoped to the asker —
-`GET /rilti/history` is `fold(facts) -> History`, never a stored view
-(`docs/rilti.md` §1, "A spine and no rows"). So there is nothing to
-materialize, nothing to import, and **no seal lane deliberately**: a
-checkpoint's other half is a rows snapshot, and this schema has none — the
-lane would spool an empty world in front of every play the box still holds.
-The log's durability is the family's own replication (`facts =
+the whole state and every read is a fold over it — `GET /rilti/history` is
+`fold(facts) -> History` and `GET /rilti/playlists` is the same log's playlist
+fold, never a stored view (`docs/rilti.md` §1, "A spine and no rows"). So
+there is nothing to materialize, nothing to import, and **no seal lane
+deliberately**: a checkpoint's other half is a rows snapshot, and this schema
+has none — the lane would spool an empty world in front of every play the box
+still holds. The log's durability is the family's own replication (`facts =
 "everywhere"`: every member box keeps it whole, so a dead box costs no
 listening) and its cut is the record's `history` word; rilti trims nothing
 (`docs/rilti.md` Q2).
@@ -500,18 +507,33 @@ listening) and its cut is the record's `history` word; rilti trims nothing
 **What's next is a read, not a shape.** `POST /rilti/suggest` ranks the asker's
 shelf over that same fold (`slepau/rilti/src/rank.rs`) and stores nothing; the
 history is folded by the door from the fact's author, so one member's plays
-never move another's picks, and the asker cannot hand a history in.
+never move another's picks, and the asker cannot hand a history in. The
+playlists are folded by the same door into the pool's membership term — *she's
+on your Sunday list* — and the ranker's signature does not move.
+
+**The two doors.** `POST /rilti/playlist` takes one change (create, rename,
+reorder, delete; 403 without a session, 400 for a change about nothing) and
+commits it durably before the ack. `GET /rilti/playlists` answers the fold:
+`{playlists: [{id, name, tracks, at, rev, author}]}`, one winner per id, newest
+first, no conflict copies.
 
 **Tests.** `slepau/rilti/tests/fold.rs`: two in-process spines, plays pushed
 in both orders (one re-delivered) fold to one `History`; a play committed on
 one box is offered, carried and landed on the other by the union verb's own
 three calls (`held`, `cargo`, `union_facts`), and reads there as the same
-listening. `tests/door.rs` drives the real router with a real session: a play
-posted, a history folded back, a skip keeping its position, another member's
-play out of the asker's read, and `/suggest` ranking the shelf over the asker's
-own plays with a reason on each pick. No matrix cell: the merge is append-only union,
-and a real two-box cell waits on the harness's join ceremony.
-**Retires:** nothing — slice 2 adds a dataset and two doors.
+listening. Its playlist cell does the same for two concurrent reorders: each
+box applies the other's fact last, both fold one list, and the loser's change
+is gone (`two_spines_and_two_reorders_fold_to_one_playlist`).
+`slepau/rilti/src/playlist.rs`'s own cell folds the same set in either order
+(`two_concurrent_reorders_fold_to_one_winner_on_both_replicas`). `tests/door.rs`
+drives the real router with a real session: a play posted, a history folded
+back, a skip keeping its position, another member's play out of the asker's
+read, `/suggest` ranking the shelf over the asker's own plays with a reason on
+each pick, and `/playlist`'s create/reorder/rename/delete folded back by
+`/playlists` with a tombstone that leaves no row. No matrix cell: the merges
+are append-only union and LWW, and a real two-box cell waits on the harness's
+join ceremony.
+**Retires:** nothing — slice 2 adds a dataset and two doors, slice 4 two more.
 
 ## the library — told is a register, meaning is derived columns
 

@@ -7,6 +7,7 @@
 
 pub mod ends;
 pub mod play;
+pub mod playlist;
 pub mod rank;
 pub mod relay;
 pub mod serve;

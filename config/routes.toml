@@ -120,13 +120,15 @@ max_body = "200M"
 
 [slepau.rilti]
 port = 4011
-# The listening (`docs/rilti.md`, slices 1–3: the shelf, the play, the history
-# and what's next). `/shelf` takes the audio rows a client read from kurji and
-# answers the albums — so the body is a library's rows in one ask and nginx's
-# 1M default would refuse it. `/played` and `/history` carry one play and one
-# fold; `/suggest` takes the shelf back and answers it ranked, with a reason
-# each, over the asker's own history. No `stream`: the app reads kurji's socket
-# for the rows (kurji carries the stream) and nothing here is pushed.
+# The listening (`docs/rilti.md`, slices 1–4: the shelf, the play, the history,
+# what's next and the playlists). `/shelf` takes the audio rows a client read from
+# kurji and answers the albums — so the body is a library's rows in one ask and
+# nginx's 1M default would refuse it. `/played` and `/history` carry one play and
+# one fold; `/suggest` takes the shelf back and answers it ranked, with a reason
+# each, over the asker's own history; `/playlist` is one playlist change (create,
+# rename, reorder, delete) and `/playlists` is the LWW fold. No `stream`: the app
+# reads kurji's socket for the rows (kurji carries the stream) and nothing here is
+# pushed.
 node = true
 app = true
 max_body = "20M"

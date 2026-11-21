@@ -86,6 +86,8 @@
 	import Gears from "@comps/Gears.svelte";
 	import Identity from "@comps/Identity.svelte";
 	import SoundPill from "@comps/SoundPill.svelte";
+	import { bar$ as bar } from "@stores/bar";
+	import { cast as cast_at } from "@stores/screens";
 	import UserImg from "@comps/UserImg.svelte";
 	import Safety from "./Safety.svelte";
 	import { sound, toggle as sound_toggle, seek as sound_seek, stop as sound_stop } from "@stores/sound";
@@ -174,7 +176,18 @@
 	 * launcher can be — and home is the same: there is no record room here to
 	 * grow into, so the pill is the transport and nothing else.
 	 */
-	$: held = !!$sound.src;
+	$: held = !!$bar.remote || !!$bar.src;
+	/** **A transport press goes where the bar's truth is** (§7.2): the screen's
+	 *  echo takes `play`/`pause` and `seek` as cues while attached; only a
+	 *  detached hand's pill moves its own element. */
+	const bar_toggle = () =>
+		$bar.remote
+			? cast_at($bar.device, $bar.playing ? "pause" : "play").catch(() => {})
+			: sound_toggle();
+	const bar_seek = (detail) =>
+		$bar.remote
+			? cast_at($bar.device, "seek", { position: detail }).catch(() => {})
+			: sound_seek(detail, true);
 	/**
 	 * **…and a finished item retires itself**, six seconds after the end — the
 	 * shell's own rule, copied here as a local (`Shell.svelte`'s block, and the
@@ -185,10 +198,11 @@
 	 * out of the chrome that says it, so the copy stands until it is asked for.
 	 */
 	$: finished =
+		!$bar.remote &&
 		held &&
-		!$sound.playing &&
-		$sound.duration > 0 &&
-		$sound.position >= $sound.duration - 0.25;
+		!$bar.playing &&
+		$bar.duration > 0 &&
+		$bar.position >= $bar.duration - 0.25;
 	let retiring;
 	$: if (finished) {
 		clearTimeout(retiring);
@@ -297,14 +311,15 @@
 			{#if held}
 				<div class="strip sound">
 					<SoundPill
-						src={$sound.src}
-						under={$sound.title}
-						playing={$sound.playing}
-						position={$sound.position}
-						length={$sound.duration}
-						refused={$sound.error}
-						on:toggle={() => sound_toggle()}
-						on:seek={(e) => sound_seek(e.detail, true)}
+						src={$bar.src}
+						id={$bar.id}
+						under={$bar.under}
+						playing={$bar.playing}
+						position={$bar.position}
+						length={$bar.duration}
+						refused={$bar.refused}
+						on:toggle={bar_toggle}
+						on:seek={(e) => bar_seek(e.detail)}
 					/>
 				</div>
 			{/if}

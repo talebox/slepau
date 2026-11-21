@@ -266,6 +266,8 @@ const CAST_STRIP = `(() => {
 		what: text("[data-cast-what]"),
 		place: text("[data-cast-place]"),
 		title: text("[data-cast-title]"),
+		pending: strip.getAttribute("data-cast-pending") ?? "",
+		pendingTitle: strip.getAttribute("data-cast-pending-title") ?? "",
 		index: strip.getAttribute("data-cast-index") ?? "",
 		session: strip.getAttribute("data-cast-session") ?? "",
 		// **what is up over the bed** (§7.3): the screen's echo's present.record.
@@ -309,6 +311,11 @@ const BAR = `(() => {
 		place: now.querySelector(".at .place")?.textContent.trim() ?? "",
 		clock: now.querySelector(".at .clock")?.textContent.trim() ?? "",
 		title: now.querySelector(".what strong")?.textContent.trim() ?? "",
+		line: now.querySelector(".what span")?.textContent.trim() ?? "",
+		// **the request in flight** (§7.2): what the hand asked for and the echo
+		// has not answered — drawn beside the echoed item, never instead of it
+		pending: now.dataset.pending ?? "",
+		pendingTitle: now.dataset.pendingTitle ?? "",
 		by: now.querySelector(".what span")?.textContent.trim() ?? "",
 		remote: now.classList.contains("remote"),
 	}
@@ -318,6 +325,22 @@ const BAR = `(() => {
  *  echo, and a beat landing between two reads would make an honest bar look
  *  one clock out of date. */
 const CAST_AND_BAR = `(() => ({ strip: ${CAST_STRIP}, bar: ${BAR} }))()`
+
+/** **Home's pill** — the one surface that is not rilti and used to read only
+ *  `@stores/sound` (the owner: *the older song is shown for anything that only
+ *  shows the store values*). It is `@comps/SoundPill` under home's sound strip;
+ *  `bar$` is the same derivation the launcher's pill and the serration's ear
+ *  read. */
+const PILL = `(() => {
+	const p = document.querySelector(".strip.sound [data-play=pill]")
+	if (!p) return null
+	return {
+		under: p.querySelector(".under")?.textContent.trim() ?? "",
+		clock: p.querySelector("[data-play=clock]")?.textContent.trim() ?? "",
+		label: p.getAttribute("aria-label") ?? "",
+		playing: !!p.querySelector(".go .pause"),
+	}
+})()`
 
 /** **The detached hand's quiet chip** (§7.2): the screen's name, what it is
  *  doing and its item — and the one word that attaches again. */
@@ -486,6 +509,31 @@ const QUEUE = (body) => `(async () => {
 	}
 	const queue = window.__vidni_queue
 	${body}
+	return true
+})()`
+
+/** **The page's own chunk socket**, reached through Parcel's runtime — the
+ *  object the app's focus edge wakes (`@stores/chunk::db`, `on_resume →
+ *  wake()`). `refresh()` is the carried socket's focus path: it asks every open
+ *  read again, which is exactly the redelivery a GTK window's focus causes. */
+const SOCKET = `(async () => {
+	if (!window.__pixels_db) {
+		const key = Object.keys(window).find((k) => /^parcelRequire/.test(k))
+		if (!key) throw new Error("no parcel runtime on the page")
+		const req = window[key]
+		search: for (const src of [...document.scripts].map((s) => s.src).filter(Boolean)) {
+			const text = await (await fetch(src)).text()
+			for (const [, id] of text.matchAll(/[A-Za-z_$][\\w$]*\\("([^"]+)",function\\(/g)) {
+				let mod
+				try { mod = req(id) } catch (e) { continue }
+				if (mod && mod.db && typeof mod.db.refresh === "function" && mod.db.subs) {
+					window.__pixels_db = mod.db
+					break search
+				}
+			}
+		}
+		if (!window.__pixels_db) throw new Error("the chunk db is not in a loaded bundle")
+	}
 	return true
 })()`
 
@@ -778,7 +826,7 @@ function media_files(dir) {
 
 /** Land the corpus and the note, once per run; answer the ids the walk casts. */
 let media = null
-async function corpus({ base, token, out }) {
+export async function corpus({ base, token, out }) {
 	if (media) return media
 	const files = media_files(join(out, ".vidni-media"))
 	const landed = {}
@@ -2925,6 +2973,308 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// to the front would leave the next size's page a background tab, whose
 	// `requestAnimationFrame` never runs
 	await foreground(page)
+
+	// ── background: a screen nobody is looking at still obeys ──────────
+	// The owner's report (2026-11-21): a hand starts a track and its bar keeps
+	// saying the old one "until it randomly syncs when the window is focused",
+	// and focusing a GTK screen replays the last cue. Three cells, because there
+	// are three different promises: the screen *obeys* while hidden, the bar
+	// draws the screen's **echo** (with the request visibly in flight) rather
+	// than the hand's own queue, and the focus edge **refreshes — it never
+	// replays** a command.
+	mark("background")
+	const bg_hand = await open_page(ctx.browser)
+	await bg_hand.set_viewport({ width: 1200, height: 800, touch: true })
+	// a name of the size's own: the box keeps a device's two rows for the run's
+	// life, and both sizes walk the same box
+	const BG_HAND = `hahad-${size.width > 1700 ? "bagop" : "bagok"}-${size.width}-bg`
+	await be(bg_hand, { device: BG_HAND })
+	await bg_hand.goto(`${base}/app/rilti`)
+	await foreground(page)
+	await wait_for(bg_hand, `!!document.querySelector(".tabs .lens")`, "rilti's tabs")
+	// **a three-track session**, so "the item moved" and "it moved again" are two
+	// different numbers (the seeded album is two tracks, and a skip at its end is
+	// a no-op — which would make a replayed skip look innocent)
+	const three_album = {
+		...album,
+		tracks: [...album.tracks, { n: 3, title: OTHER.tracks[0].title, id: records.harbour }],
+	}
+	const three_queue = album_queue(three_album)
+	const THREE = JSON.stringify(three_queue)
+	await bg_hand.eval(QUEUE(`queue.queue$.set(${THREE}); queue.begin_at(${THREE}, 0)`))
+	await wait_for(bg_hand, `!!document.querySelector(".now")`, "the hand's own bar")
+	await foreground(page)
+	// the screen was **named** earlier in this walk (`Kitchen <w>`), and the
+	// picker draws the name when a hand gave one — so this is the row to press
+	await pick_screen(bg_hand, `Kitchen ${size.width}`)
+	try {
+		await wait_for(
+			page,
+			`(() => { const v = document.querySelector("[data-sound]"); return !!v && !!v.currentSrc && v.currentSrc.includes(${JSON.stringify(three_album.tracks[0].id)}) })()`,
+			"the screen playing the session's first item",
+			60000,
+		)
+		await wait_for(bg_hand, `(${CAST_STRIP})?.place === "1 of 3"`, "the strip's 1 of 3", 30000)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, bg_hand)}`)
+	}
+	// **nobody is looking at either page**: a third target takes the foreground,
+	// so the screen and the casting hand are background tabs from here
+	await foreground(hand2)
+	await sleep(600)
+	const bg_t0 = Date.now()
+	await bg_hand.eval(`document.querySelector("[data-cast-skip]")?.click()`)
+	let bg_obeyed = null
+	try {
+		await wait_for(bg_hand, `(${CAST_STRIP})?.place === "2 of 3"`, "the echo of the skip", 15000)
+		bg_obeyed = Date.now() - bg_t0
+	} catch (e) {
+		throw new Error(`a backgrounded screen did not obey\n${await where(page, bg_hand)}`)
+	}
+	add(
+		"a_backgrounded_screen_obeys_within_the_bound",
+		bg_obeyed !== null && bg_obeyed <= 1500,
+		`the echo named item 2 in ${bg_obeyed} ms (the bound is 1500)`,
+	)
+	// the clock still advances while nothing is in front — read off the same
+	// strip, ~2.4 s apart, so "the row landed" is not "the beat stopped"
+	const bg_clock1 = (await bg_hand.eval(CAST_STRIP))?.clock
+	await sleep(2400)
+	const bg_clock2 = (await bg_hand.eval(CAST_STRIP))?.clock
+	add(
+		"the_background_clock_still_advances",
+		seconds_of(bg_clock2) > seconds_of(bg_clock1),
+		`the backgrounded screen's clock went "${bg_clock1}" → "${bg_clock2}"`,
+	)
+	await foreground(page)
+	await shoot("background", size)
+
+	// ── the bar is the echo; the request is in flight beside it ────────
+	mark("background-pending")
+	// **freeze the screen's page**: the app's webview gives JS nothing back while
+	// its window is asleep, which is the state a hand's bar must tell the truth
+	// about. A frozen page cannot answer, so the bound here is on the *bar* (the
+	// echoed item, with the request visibly on its way) — the settle is the cell
+	// after it.
+	await page.cmd("Page.setWebLifecycleState", { state: "frozen" })
+	const before_freeze = await bg_hand.eval(CAST_AND_BAR)
+	const ask_t0 = Date.now()
+	// the hand asks for **item 1 by name** — a different item from the echoed one
+	await bg_hand.eval(QUEUE(`queue.begin_at(${THREE}, 0)`))
+	await sleep(400)
+	const flight = await bg_hand.eval(CAST_AND_BAR)
+	add(
+		"the_bar_names_the_echoed_item",
+		flight?.bar?.place === "2 of 3" && flight?.bar?.title === three_album.tracks[1].title,
+		`the bar says "${flight?.bar?.place}" "${flight?.bar?.title}" while the screen is "2 of 3"`,
+	)
+	add(
+		"the_request_is_visible_in_flight",
+		flight?.bar?.pending === "load" && flight?.bar?.pendingTitle === three_album.tracks[0].title,
+		`the bar's pending is "${flight?.bar?.pending}" "${flight?.bar?.pendingTitle}" ` +
+			`(${Date.now() - ask_t0} ms after the tap); the strip's is "${flight?.strip?.pending}"`,
+	)
+	add(
+		"the_bar_does_not_show_the_request_as_done",
+		flight?.bar?.title !== three_album.tracks[0].title,
+		`the bar's title is "${flight?.bar?.title}" — the request is not drawn as the truth`,
+	)
+	// the picture of the promise: the bar, the echoed item and the request on it
+	await foreground(bg_hand)
+	await bg_hand.settle().catch(() => {})
+	await crop(bg_hand, ".now", "background-bar", size, ctx)
+	// ── the visible edge settles it, and never replays ────────────────
+	await page.cmd("Page.setWebLifecycleState", { state: "active" })
+	await foreground(page)
+	const settle_t0 = Date.now()
+	let settled = null
+	try {
+		await wait_for(bg_hand, `(${CAST_STRIP})?.place === "1 of 3"`, "the screen's answer after the edge", 15000)
+		settled = Date.now() - settle_t0
+	} catch (e) {
+		throw new Error(`the screen did not settle on the visible edge\n${await where(page, bg_hand)}`)
+	}
+	add(
+		"a_frozen_screen_settles_on_the_visible_edge",
+		settled !== null && settled <= 1500,
+		`the echo named item 1 ${settled} ms after the window came back (the bound is 1500)`,
+	)
+	const after_settle = await bg_hand.eval(CAST_AND_BAR)
+	add(
+		"the_request_is_cleared_by_the_echo",
+		(after_settle?.bar?.pending ?? "") === "",
+		`the bar's pending is "${after_settle?.bar?.pending}" once the echo reflects the load`,
+	)
+
+	// **the last cue executed is a `skip`** — from 1 of 3 to 2 of 3. `refresh()`
+	// is the app's own focus path (`on_resume → wake() → refresh()` on a carried
+	// socket): every open read is asked again, so the cue row comes back. That
+	// is state, never a second act (`cue.js::obeyed`), and without the guard a
+	// GTK window's focus skipped again — the owner's 2026-11-21 report.
+	mark("background-resume")
+	await bg_hand.eval(`document.querySelector("[data-cast-skip]")?.click()`)
+	await wait_for(bg_hand, `(${CAST_STRIP})?.place === "2 of 3"`, "the skip to 2 of 3", 15000)
+	const skip_index = (await bg_hand.eval(CAST_STRIP))?.index
+	await page.eval(SOCKET)
+	const refreshed_at = Date.now()
+	await page.eval(`window.__pixels_db.refresh()`)
+	await sleep(1200)
+	const replay_index = (await bg_hand.eval(CAST_STRIP))?.index
+	add(
+		"a_focus_reread_does_not_replay_the_last_skip",
+		replay_index === skip_index,
+		`the echo's index was ${skip_index} before the re-read and ${replay_index} after ` +
+			`(${Date.now() - refreshed_at} ms; a replay would have moved it to 3)`,
+	)
+	// **and the real edge too**: blur the screen, then focus it — the window's own
+	// `visibilitychange`/`focus`, the event a GTK window sends on the way back
+	await foreground(hand2)
+	await sleep(400)
+	await foreground(page)
+	await sleep(700)
+	const focused_index = (await bg_hand.eval(CAST_STRIP))?.index
+	add(
+		"focusing_the_screen_does_not_move_the_item",
+		focused_index === skip_index,
+		`the echo's index is ${focused_index} after a blur and focus (was ${skip_index})`,
+	)
+	// …and a **new** skip is still obeyed
+	await bg_hand.eval(`document.querySelector("[data-cast-skip]")?.click()`)
+	try {
+		await wait_for(bg_hand, `(${CAST_STRIP})?.place === "3 of 3"`, "a new skip to 3 of 3", 15000)
+	} catch (e) {
+		throw new Error(`a new skip was not obeyed after the focus\n${await where(page, bg_hand)}`)
+	}
+	const new_index = (await bg_hand.eval(CAST_STRIP))?.index
+	add(
+		"a_new_skip_still_moves_the_item",
+		new_index !== skip_index,
+		`a new skip moved the echo's index ${skip_index} → ${new_index}`,
+	)
+	// the bar has no request left on it once the echo has answered
+	const after_new = await bg_hand.eval(CAST_AND_BAR)
+	add(
+		"the_bar_follows_the_screen_after_the_focus",
+		after_new?.bar?.pending === "" && after_new?.bar?.place === "3 of 3",
+		`the bar says "${after_new?.bar?.place}", pending "${after_new?.bar?.pending}"`,
+	)
+	await foreground(page)
+	await shoot("background-settled", size)
+	evidence(`background-${size.name}`, {
+		obeys_ms: bg_obeyed,
+		clock: { first: bg_clock1, second: bg_clock2 },
+		before_freeze: { place: before_freeze?.bar?.place, title: before_freeze?.bar?.title },
+		in_flight: {
+			place: flight?.bar?.place,
+			title: flight?.bar?.title,
+			pending: flight?.bar?.pending,
+			pending_title: flight?.bar?.pendingTitle,
+			strip_pending: flight?.strip?.pending,
+			after_ms: Date.now() - ask_t0,
+		},
+		settle_ms: settled,
+		focus: { before: skip_index, after: replay_index, focused: focused_index, new_skip: new_index },
+	})
+	console.log(
+		`[pixels]   vidni background ${size.name}: a hidden screen obeyed in ${bg_obeyed} ms ` +
+			`(clock ${bg_clock1} → ${bg_clock2}); a frozen one held "${flight?.bar?.place}" ` +
+			`"${flight?.bar?.title}" with "${flight?.bar?.pending}" in flight and settled in ` +
+			`${settled} ms; a focus re-read left the index at ${replay_index} (was ${skip_index}), ` +
+			`a new skip moved it to ${new_index}`,
+	)
+
+	// ── one bar, three surfaces: home's pill is the same echo ────────
+	// The owner (2026-11-21): *the older song is shown for anything that only
+	// shows the store values*. While a hand is attached its own element holds the
+	// last song it played locally, so a surface reading `$sound` names the older
+	// song; `@stores/bar` is the one derivation all three read, and its
+	// transport writes cues at the screen while attached.
+	mark("pill")
+	const pill_hand = await open_page(ctx.browser)
+	await pill_hand.set_viewport({ width: 1200, height: 800, touch: true })
+	const PILL_HAND = `hahad-${size.width > 1700 ? "pigop" : "pigok"}-${size.width}-pill`
+	await be(pill_hand, { device: PILL_HAND })
+	await pill_hand.goto(`${base}/app`)
+	await foreground(page)
+	await wait_for(pill_hand, `!!document.querySelector("#island > *")`, "home")
+	// **the palm holds an older song than the queue it will cast** — the owner's
+	// exact shape: Breakwater in the element, Night Ferry in the queue
+	await pill_hand.eval(QUEUE(`queue.queue$.set(${THREE}); queue.begin_at(${THREE}, 0)`))
+	await wait_for(pill_hand, `(${PILL})?.under === ${JSON.stringify(three_album.tracks[0].title)}`, "the detached pill on the hand's own song")
+	await pill_hand.eval(PLAY({ id: records.harbour, src: `/kurji/kurji/${records.harbour}`, kind: "audio", title: OTHER.tracks[0].title }))
+	await wait_for(pill_hand, `(${PILL})?.under === ${JSON.stringify(OTHER.tracks[0].title)}`, "the palm on the older song")
+	await foreground(page)
+	await pick_screen(pill_hand, `Kitchen ${size.width}`)
+	try {
+		await wait_for(
+			page,
+			`(() => { const v = document.querySelector("[data-sound]"); return !!v && !!v.currentSrc && v.currentSrc.includes(${JSON.stringify(three_album.tracks[0].id)}) })()`,
+			"the screen playing the session's first item for the pill",
+			60000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n--- pill: ${JSON.stringify(await pill_hand.eval(PILL))}\n${await where(page, pill_hand)}`)
+	}
+	// one beat for the echo to reach the page's own bar (it is a ping + a
+	// re-read, not a tick — a green run sees it in ~200 ms)
+	await sleep(1200)
+	const pill_echo = await pill_hand.eval(CAST_AND_BAR)
+	const pill = await pill_hand.eval(PILL)
+	add(
+		"the_home_pill_is_the_screens_bar",
+		pill?.under === three_album.tracks[0].title && pill?.under !== OTHER.tracks[0].title,
+		`home's pill says "${pill?.under}" (the palm holds "${OTHER.tracks[0].title}", the screen is on ` +
+			`"${three_album.tracks[0].title}")`,
+	)
+	add(
+		"the_pill_clock_is_the_echo",
+		!!pill?.clock && (pill_echo?.strip?.clock ?? "").split(" / ").includes(pill.clock),
+		`the pill's clock reads "${pill?.clock}", the cast strip's "${pill_echo?.strip?.clock}"`,
+	)
+	// the pill's play/pause is a **cue at the screen**, never the palm's element:
+	// the screen pauses, and the hand's own older song stays paused
+	await pill_hand.eval(`document.querySelector(".strip.sound [data-play=pill] .go")?.click()`)
+	try {
+		await wait_for(page, `document.querySelector("[data-sound]")?.paused === true`, "the screen's pause from the pill", 20000)
+	} catch (e) {
+		throw new Error(`the pill did not pause the screen\n${await where(page, pill_hand)}`)
+	}
+	const palm_after_pill = await pill_hand.eval(ELEMENT)
+	add(
+		"the_pill_presses_the_screen_not_the_palm",
+		palm_after_pill?.paused === true,
+		`the screen is paused; the palm's element is ${palm_after_pill?.paused ? "paused" : "playing " + palm_after_pill?.src}`,
+	)
+	await wait_for(pill_hand, `(${CAST_STRIP})?.what === "paused"`, "the echo's pause", 20000)
+	await foreground(pill_hand)
+	await pill_hand.settle().catch(() => {})
+	await crop(pill_hand, ".strip.sound", "pill", size, ctx)
+	// ── detach hands the bar back to the palm ─────────────────────────
+	await pill_hand.eval(`document.querySelector("[data-cast-detach]")?.click()`)
+	try {
+		await wait_for(pill_hand, `(${PILL})?.under === ${JSON.stringify(OTHER.tracks[0].title)}`, "the pill back on the palm's sound", 20000)
+	} catch (e) {
+		throw new Error(`the pill did not return to the hand's own sound\n--- pill: ${JSON.stringify(await pill_hand.eval(PILL))}\n${await where(page, pill_hand)}`)
+	}
+	const pill_off = await pill_hand.eval(PILL)
+	add(
+		"the_pill_detaches_to_the_hands_sound",
+		pill_off?.under === OTHER.tracks[0].title,
+		`detached, home's pill says "${pill_off?.under}" (the palm's own "${OTHER.tracks[0].title}")`,
+	)
+	await foreground(page)
+	evidence(`pill-${size.name}`, {
+		attached: pill,
+		strip_clock: pill_echo?.strip?.clock,
+		screen_paused: true,
+		palm: { paused: palm_after_pill?.paused },
+		detached: pill_off,
+	})
+	console.log(
+		`[pixels]   vidni pill ${size.name}: attached home's pill says "${pill?.under}" ` +
+			`${pill?.clock} (the palm holds "${OTHER.tracks[0].title}"); a press paused the screen; ` +
+			`detached it says "${pill_off?.under}"`,
+	)
 
 	if (bad.length) throw new Error(`vidni, ${size.name}:\n  - ${bad.join("\n  - ")}`)
 }

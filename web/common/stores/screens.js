@@ -45,11 +45,14 @@ import {
 	NOTE,
 	STAGE_BEAT_MS,
 	cast as make_cue,
+	obeyed,
+	pending_of,
 	request_of,
 	row_of,
 	shown_of,
 	stage_of,
 	stage_row,
+	want_of,
 } from "../../apps/talebox/cue.js"
 import {
 	accept,
@@ -78,6 +81,7 @@ import {
 	sound,
 	stop as sound_stop,
 } from "./sound.js"
+import { remote$ } from "./bar.js"
 import { attached$, route_music, take } from "./queue.js"
 
 /** **The screens that are up** — the hand's picker, straight off the box
@@ -119,13 +123,19 @@ export const claimed$ = writable(null)
  *  (§7.4). */
 const ACTS = ["load", "play", "pause", "skip", "stop", "seek", "present", "dismiss"]
 
-/** **The hand is following a screen's session** (`docs/vidni.md` §7.2, §7.7 B)
+/**
+ * **The hand is following a screen's session** (`docs/vidni.md` §7.2, §7.7 B)
  *  — the screen's echo as the hand's bar draws it: the name, the item's title
  *  and artist, the session's place, and the screen's own clock. `null` when the
  *  watched screen echoes no session, **or when the hand is detached**: a
  *  detached bar is the hand's own sound, and the screen is read through the
- *  quiet chip instead (§7.2's three states). */
-export const remote$ = writable(null)
+ *  quiet chip instead (§7.2's three states).
+ *
+ *  It lives in `@stores/bar` (with the one bar derivation the pills and the ear
+ *  read) so a common component can draw the bar without importing chunk's
+ *  socket store; this file owns writing it.
+ */
+export { remote$ }
 
 /** The hand's expectation per screen, ms (`session.js::expect_of`), and when it
  *  last wrote a correction. */
@@ -137,6 +147,25 @@ const sessions = {}
 /** How many corrections this page has written per screen — the lane reads it
  *  so "exactly one `seek`" is a number, not a claim. */
 const corrected = {}
+
+/** **The request in flight per screen** — the last act this page wrote that its
+ *  echo has not answered yet (`cue.js::want_of`/`pending_of`). The bar draws the
+ *  *echo* and this beside it as "sending…", so a person who tapped track 7 sees
+ *  the screen's track 3, with the request visibly on its way — never the hand's
+ *  own queue pretending to be the room (§7.2). It is a request, not state: the
+ *  echo is the truth and clears it. */
+const requests = {}
+/** Each live `claim`'s repaint by device, so a tap shows its request on the
+ *  next frame rather than after the write's round trip. */
+const publishers = {}
+
+/** Set (or, with `null`, drop) the request in flight and repaint the bar now. */
+function in_flight(device, want) {
+	if (!device) return
+	if (want) requests[device] = want
+	else delete requests[device]
+	publishers[device]?.()
+}
 
 /** My own last word per screen, ms — what "another hand took it" is later
  *  *than*. */
@@ -232,6 +261,24 @@ export function cast(device, verb, { record = "", kind = "", session = null, pos
 		delete corrected[device]
 		delete sessions[device]
 	}
+	// **The request, so the bar can say it is in flight** (§7.2): a tap is a
+	// *request* until an echo reflects it. A `load` names the session and its
+	// item, a `skip` the next one the hand expects, `play`/`pause` the wish. It
+	// is recorded before the write and repainted at once, so a slow socket shows
+	// "sending…" while the write is out — not only after the round trip.
+	const want = want_of(verb, {
+		at: row.at,
+		from: my,
+		session: verb === "load" ? session?.id ?? "" : sessions[device]?.id ?? "",
+		index: verb === "load" ? Number(session?.index) || 0 : expect[device]?.index ?? 0,
+		position: Number(position) || 0,
+		name,
+		title:
+			verb === "load"
+				? String(session?.items?.[Number(session.index) || 0]?.title ?? "")
+				: String(sessions[device]?.items?.[expect[device]?.index ?? 0]?.title ?? ""),
+	})
+	if (want) in_flight(device, want)
 	// **Casting moves the sound, and an attached hand is a remote** (§7.2): its
 	// own element is paused and the bar becomes the screen's bar. There is no
 	// mirror — starting music in the palm while attached is a `load` instead.
@@ -242,7 +289,11 @@ export function cast(device, verb, { record = "", kind = "", session = null, pos
 		// the screen going home is this hand letting go of it
 		attached$.set(null)
 	}
-	return new Promise((resolve, reject) => put(device, row, resolve, reject))
+	return new Promise((resolve, reject) => put(device, row, resolve, reject)).catch((why) => {
+		// a write the box refused is not in flight — the panel says why
+		if (requests[device]?.at === row.at) in_flight(device, null)
+		throw why
+	})
 }
 
 /**
@@ -315,10 +366,15 @@ export function claim(device) {
 	let cue_row = null
 	let echo = null
 	const publish = () => {
-		if (!cue_row && !echo) return
-		// the session the hand knows for this screen: the row's own (a `load`)
-		// or the memory of the last one a row carried — a later `pause` keeps
-		// it on the row, but a name from an older build would not
+		// **The request in flight, or nothing** (§7.2): an echo that reflects it —
+		// or one *newer* than it that does not — has answered it, and the request
+		// is dropped here so the bar draws the echo alone. An echo older than the
+		// request is not evidence either way and leaves it standing.
+		const want = pending_of(requests[device], echo)
+		if (requests[device] && !want) delete requests[device]
+		// the session this hand knows for this screen: the row's own (a `load`)
+		// or the memory of the last one a row carried — and only when the echo
+		// still names it (another hand's load is not this hand's to label)
 		const known = sessions[device]
 		const shown_session = known && echo?.session && known.id === echo.session ? known : null
 		claimed$.set({
@@ -331,22 +387,32 @@ export function claim(device) {
 			expect: expect[device] ?? null,
 			session: shown_session,
 			corrections: corrected[device] ?? 0,
+			pending: want,
 		})
-		if (get(attached$) === device && echo && echo.session) {
-			const item = shown_session ? item_of(shown_session, echo.index) : null
+		// **Attached means the bar is the screen's, even before an echo names a
+		// session** (§7.2): a hand that cast to a screen still at its gear must
+		// show the screen's nothing — never fall back to its own queue, which is
+		// only the request it just sent.
+		if (get(attached$) === device) {
+			const item = shown_session && echo ? item_of(shown_session, echo.index) : null
 			remote$.set({
 				device,
-				name: echo.name || device,
-				session: echo.session,
-				index: echo.index,
+				name: echo?.name || device,
+				session: echo?.session ?? "",
+				index: echo?.index ?? 0,
 				title: String(item?.title ?? ""),
 				artist: String(item?.artist ?? ""),
 				place: shown_session ? place_of({ ...shown_session, index: echo.index }) : "",
 				of: shown_session?.items?.length ?? 0,
-				position: echo.position,
-				duration: echo.duration,
-				playing: echo.playing,
-				at: echo.at,
+				position: echo?.position ?? 0,
+				duration: echo?.duration ?? 0,
+				playing: !!echo?.playing,
+				at: echo?.at ?? 0,
+				pending: want,
+				// the item's own id (the pill's wave and the facts ask) and what is
+				// up over the bed (§7.3) — a presented record is what the bar names
+				id: String(item?.id ?? ""),
+				present: echo?.present ?? null,
 			})
 		} else remote$.set(null)
 	}
@@ -416,10 +482,28 @@ export function claim(device) {
 	// changes which bar the hand has without a row moving, so the echo is
 	// republished rather than waited for.
 	const stop_attached = attached$.subscribe(() => publish())
+	// **A tap paints its request now** (§7.2): the row's round trip must not be
+	// what puts "sending…" on the bar — a slow or sleeping screen is exactly
+	// when a person needs to see the request went out.
+	publishers[device] = publish
+	// **Coming back asks for the echo again** (`docs/vidni.md` §6): a hidden
+	// page can miss a ping; the row is state, so a re-read is the repair — and
+	// it executes nothing. The `cue` row is deliberately *not* re-read here: a
+	// redelivered intent is never a second act (`cue.js::obeyed`), and the
+	// screen's own socket heals its cue on a reconnect anyway.
+	const reread = () => {
+		if (globalThis.document?.hidden) return
+		db.maybe_request_update(CHUNK.stage(device))
+	}
+	globalThis.document?.addEventListener?.("visibilitychange", reread)
+	globalThis.addEventListener?.("focus", reread)
 	return () => {
 		stop_cue()
 		stop_stage()
 		stop_attached()
+		globalThis.document?.removeEventListener?.("visibilitychange", reread)
+		globalThis.removeEventListener?.("focus", reread)
+		if (publishers[device] === publish) delete publishers[device]
 		claimed$.set(null)
 		remote$.set(null)
 	}
@@ -429,6 +513,8 @@ export function claim(device) {
 /** The last echo written, so a slow beat writes once per window and a change
  *  is never held back by one. */
 let last_echo = { key: "", at: 0 }
+/** The last cue this screen **obeyed**, by `(at, from)` — see [`act`]. */
+let obeyed_at = { at: 0, from: "" }
 /** A row's `at` already refused, so one bad cue is answered once. */
 let refused_at = 0
 /** The play being resolved; a later row cancels an earlier fetch's answer. */
@@ -492,12 +578,30 @@ export function watch() {
 	// already offer it, not two seconds later
 	echo(stage, true)
 	// One tick, two cadences: a playing screen echoes every 2 s (its position
-	// moves, so the row is never the same twice), an idle one every 15 s.
+	// moves, so the row is never the same twice), an idle one every 15 s. **The
+	// tick is a clock, never the sync** (§6): every change writes its own row at
+	// once, so a throttled tick costs a hand a stale *second*, never a stale
+	// item — and the event below repairs even that.
 	const beat = setInterval(() => echo(stage), STAGE_BEAT_MS)
+	// **Coming back says where the screen really is** (`docs/vidni.md` §6): a
+	// hidden page's tick is throttled and its element may have been paused by
+	// the OS, so the row a hand last read can be minutes old. Writing the echo
+	// again on the visible edge is a *refresh* — it obeys nothing (`act` guards
+	// execution) and it cannot replay a command: it only tells hands the truth
+	// that already stands.
+	const refresh = () => {
+		if (globalThis.document?.hidden) return
+		if (get(pose$) !== "screen") return
+		echo(stage, true)
+	}
+	globalThis.document?.addEventListener?.("visibilitychange", refresh)
+	globalThis.addEventListener?.("focus", refresh)
 	release = () => {
 		stop()
 		stop_sound()
 		clearInterval(beat)
+		globalThis.document?.removeEventListener?.("visibilitychange", refresh)
+		globalThis.removeEventListener?.("focus", refresh)
 		clearTimeout(hold_timer)
 		hold_timer = 0
 		release = null
@@ -505,13 +609,23 @@ export function watch() {
 	return release
 }
 
-/** One cue row, obeyed. A screen plays it; a hand answers `refused`. */
+/** One cue row, obeyed. A screen plays it; a hand answers `refused`.
+ *
+ * **An intent is executed at most once** (`docs/vidni.md` §7.2): the screen
+ * remembers the `(at, from)` of the last row it *obeyed*, and a redelivered row
+ * — a resubscribed read, a focus/visibility re-read, a reconnecting socket, a
+ * duplicate ping — is state, never a second act. Without this, coming back to a
+ * window replayed the last `skip` (`cue.js::obeyed`). */
 async function act(raw) {
 	const row = row_of(raw)
 	if (!row) return
 	const request = request_of(row)
 	if (request.action === "none") return
+	if (obeyed(obeyed_at, row)) return
 	if (get(pose$) !== "screen") return refuse(row, true)
+	// marked *before* the await: a redelivery while a `load` is being fetched is
+	// the same act, not a second one
+	obeyed_at = { at: row.at, from: row.from }
 	switch (request.action) {
 		case "pause":
 			sound_pause()

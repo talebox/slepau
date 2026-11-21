@@ -66,7 +66,7 @@
 	 */
 	import { onDestroy } from "svelte";
 	import { get } from "svelte/store";
-	import { sound } from "@stores/sound";
+	import { bar$ as bar } from "@stores/bar";
 	import { id_of, peaks_of } from "@stores/peaks";
 	import {
 		SWELL,
@@ -175,7 +175,7 @@
 	 *  paused is an ear that is not there. The room's own sources (`envelope`,
 	 *  `peaks`) have no player, so there the stage is the record and `live` is the
 	 *  answer. */
-	$: ear = source === "sound" ? !!$sound.playing && !!$sound.src : live;
+	$: ear = source === "sound" ? !!$bar.playing && !!$bar.src : live;
 	/** the resting rack: the straight one, and the `d` every door has always had */
 	$: rest = span > 0 ? bent_rack(span, null) : "";
 
@@ -192,7 +192,7 @@
 	/** the playing body's peaks, asked for once per record */
 	let peaks = null;
 	let peaks_for = null;
-	$: rid = source === "sound" ? id_of($sound.src) : null;
+	$: rid = source === "sound" ? id_of($bar.src) : null;
 	$: if (rid && rid !== peaks_for) {
 		peaks_for = rid;
 		peaks = null;
@@ -232,7 +232,7 @@
 	 *  the way the element actually plays. */
 	let anchor = { pos: 0, at: 0 };
 	function position_at(ms) {
-		const s = get(sound);
+		const s = get(bar$);
 		if (s.position !== anchor.pos) anchor = { pos: s.position, at: ms };
 		const pos = anchor.pos + (s.playing ? (ms - anchor.at) / 1000 : 0);
 		const secs = s.duration || 0;
@@ -250,7 +250,7 @@
 			const read = reader(face?.peaks, secs);
 			return read ? { read, from: head - lead * w } : null;
 		}
-		const s = get(sound);
+		const s = get(bar$);
 		if (!s.playing || !s.src) return null;
 		const secs = peaks?.secs || s.duration;
 		const read = reader(peaks?.peaks, secs);
@@ -386,7 +386,7 @@
 			(source === "peaks" && !!face) ||
 			// a record's peaks that have not landed yet are a bend nobody can see:
 			// one ask in flight is not a reason to spin a loop that draws nothing
-			(source === "sound" && $sound.playing && !!$sound.src && !!peaks));
+			(source === "sound" && $bar.playing && !!$bar.src && !!peaks));
 	$: control(want_run, still);
 
 	/** One place decides whether a frame is owed. */

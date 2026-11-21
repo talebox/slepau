@@ -875,6 +875,42 @@ way back short of clearing the app's data.
 and go), and not a browser-only path: the hold works in a tab exactly as it does
 in the app, which is what closes the browser's own one-way door.
 
+### 7.10.1 The cast surface — the decisions (2026-11-21)
+
+The owner, holding up the built panel: ten buttons in a column, a name field that
+fights its own echo, and *"the crowding of buttons is because of our inability to
+properly make the whole thing just more intuitive and better integrated into
+Talebox's UX"*. He is right: five slices each **added** a verb and none removed
+one. These are the decisions, and each one is mostly a deletion.
+
+1. **The cast is the pill.** While a hand is attached, the shell's one sound pill
+   *is* the screen's: its clock in the clock slot, and `on Kitchen · Boys Boys
+   Boys` in the faint line under the wave. Play/pause and the wave act on the
+   screen, because the pill acts on what is playing. No second player, no second
+   strip. *(Deletes the panel's Pause and Skip rows.)*
+2. **The card is behind the name.** Tapping the screen's name in the pill opens
+   one card: the screen's **editable title**, the session's items (jump straight
+   to track 7), and **one `⋯`**. *(Deletes "Play this", "Another screen…" as rows,
+   and the name field + Name button.)*
+3. **The `⋯` holds exactly four things** — Rename screen, Detach, Take it with
+   me, Stop the screen. Nothing may be added to it without removing one.
+4. **`Present` and `Dismiss` move to the item.** Showing a note or a picture is
+   the *item's* own cast control — the same act a sound already has — and "take
+   it down" is that control pressed again. A panel may not offer to present
+   something the person never chose. *(Deletes both rows.)*
+5. **The picker is the entry point, not a row.** The item's cast act opens it when
+   nothing is attached; the card's `⋯` switches screens. *(Deletes the permanent
+   picker row and the standalone cast button's duel with it.)*
+6. **Naming is inline, and has one writer.** The card's title is an input while it
+   is being edited and the screen's name otherwise; it is seeded **once** from the
+   `stage` row and never re-seeded while it has focus. *(Fixes: the field that
+   wiped typing every two seconds because the echo re-seeded it.)*
+7. **The echo is the only authority.** A request shows as *pending* (the item
+   dimmed, "sending"), and every number on the pill and the card is the screen's
+   echo; an echo older than the request it does not reflect is dropped.
+8. **The freeze.** No verb, row or button may be added to this surface until one
+   is removed. The surface is designed, not accreted.
+
 ### 7.11 The old open questions, answered
 
 1. **What does "skip" mean on a screen?** A real queue now exists, so it is the

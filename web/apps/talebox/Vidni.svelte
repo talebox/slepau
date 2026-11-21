@@ -39,7 +39,8 @@
 	 * and it has to fade, because the cover coming back into the light is the
 	 * same 2 s as everything else (§7.3).
 	 */
-	import { onMount } from "svelte";
+	import { onMount, tick } from "svelte";
+	import { fade } from "svelte/transition";
 	import {
 		showing$,
 		present$,
@@ -49,8 +50,10 @@
 		present_step,
 	} from "@stores/screens";
 	import { sound, toggle, back, forward, adopt, release } from "@stores/sound";
+	import { turn as turn_pose } from "@stores/pose";
 	import { drawn } from "./stage.js";
 	import { FADE, next_layers, top_of } from "./vidni.js";
+	import { on_ground, press_hold } from "./hold.js";
 	import { gear, turn } from "@utils/gears/core";
 
 	/** The machine's own solver, at room size. `turn` is its speed convention —
@@ -74,6 +77,133 @@
 	let phase = 0;
 	let gearing;
 	let stale;
+
+	/**
+	 * **The way out** (`docs/vidni.md` §7.10): a hold on the ground opens one
+	 * small sheet, and *Switch to hand* writes this device's own pose word. The
+	 * rules are `hold.js`'s; this file owns the listeners, the clock and the
+	 * sheet.
+	 *
+	 * **A remote has only arrows and OK**, so the same gesture is read from the
+	 * keyboard: a held Enter/Space on the ground is a hold, and with the sheet up
+	 * a *fresh* Enter/Space (never a repeat — the key that opened it may still be
+	 * down) chooses the one action. Arrows have nothing to aim at and stay
+	 * unread: the sheet is one action and a close, not a menu.
+	 */
+	const SHEET_MS = 10_000;
+	/** the sheet's own fade — not the stage's 2 s; a sheet is chrome, and it
+	 *  arrives quickly. `prefers-reduced-motion` makes it zero (§7.10). */
+	const QUICK = 180;
+	const HOLD_KEYS = new Set(["Enter", " ", "Spacebar"]);
+	const gesture = press_hold();
+	let sheet = false;
+	let sheet_el;
+	let hold_timer = 0;
+	let sheet_timer = 0;
+
+	function arm() {
+		clearTimeout(hold_timer);
+		const wait = gesture.wait(performance.now());
+		if (wait == null) return;
+		hold_timer = setTimeout(() => {
+			if (gesture.tick(performance.now())) show_sheet();
+			else arm();
+		}, wait + 8);
+	}
+
+	/** A press began on the ground (or a key did): start the clock, if the sheet
+	 *  is not already up and the press is not a control's. */
+	function begin(target, at, point = {}) {
+		if (sheet) return;
+		if (!gesture.down(target, { ...point, at, open: sheet })) return;
+		arm();
+	}
+
+	function end() {
+		clearTimeout(hold_timer);
+		hold_timer = 0;
+		gesture.up();
+	}
+
+	function show_sheet() {
+		clearTimeout(hold_timer);
+		hold_timer = 0;
+		sheet = true;
+		clearTimeout(sheet_timer);
+		// **ten seconds of nothing** puts it away by itself: a screen left in a
+		// room must not keep a control on the glass after the person walked off.
+		sheet_timer = setTimeout(dismiss, SHEET_MS);
+		// focus the sheet itself, never its action: a reminder *of* the hold may
+		// still be under the finger/key, and that is not the second press.
+		tick().then(() => sheet_el?.focus?.());
+	}
+
+	function dismiss() {
+		if (!sheet) return;
+		sheet = false;
+		clearTimeout(sheet_timer);
+		sheet_timer = 0;
+		gesture.up();
+	}
+
+	/** **Switch to hand** — the device writes its own word (§7.1, §7.10). The
+	 *  pose is a device fact and this is the device saying so; a hand only ever
+	 *  asks (`pose`). A page applies a pose at its load (§1), so the sheet's last
+	 *  act is that load: the app's `turn` settles the answer in `device.json` and
+	 *  the browser's keeps the word in `localStorage` — either way the shell that
+	 *  boots next is the hand's. */
+	async function switch_to_hand() {
+		if (!sheet) return;
+		sheet = false;
+		clearTimeout(sheet_timer);
+		sheet_timer = 0;
+		await turn_pose("hand");
+		if (typeof location !== "undefined" && location.reload) location.reload();
+	}
+
+	function on_pointerdown(e) {
+		if (e.button !== undefined && e.button !== 0) return;
+		if (sheet) return;
+		begin(e.target, performance.now(), { x: e.clientX, y: e.clientY });
+	}
+
+	function on_pointermove(e) {
+		if (gesture.press) gesture.move(e.clientX, e.clientY);
+	}
+
+	function on_pointerend() {
+		end();
+	}
+
+	function on_keydown(e) {
+		if (sheet) {
+			if (e.key === "Escape") {
+				e.preventDefault();
+				dismiss();
+				return;
+			}
+			// a control in the sheet (its close) answers its own keys
+			if (e.target?.closest?.("button")) return;
+			if (e.repeat) return;
+			if (HOLD_KEYS.has(e.key)) {
+				e.preventDefault();
+				switch_to_hand();
+			}
+			return;
+		}
+		if (e.repeat) return;
+		if (!HOLD_KEYS.has(e.key)) return;
+		if (!on_ground(e.target)) return;
+		e.preventDefault();
+		begin(e.target, performance.now());
+	}
+
+	function on_keyup(e) {
+		if (!HOLD_KEYS.has(e.key)) return;
+		// the keyup that ends the press which opened the sheet is not a choice
+		if (!sheet) end();
+	}
+
 
 	/** A video's layer is the presentation channel's box: its own one element is
 	 *  adopted into it (`@stores/screens::adopt_picture`), so a crossing never
@@ -146,7 +276,19 @@
 	});
 </script>
 
-<section class="vidni">
+<svelte:window
+	on:keydown={on_keydown}
+	on:keyup={on_keyup}
+	on:pointerup={on_pointerend}
+	on:pointercancel={on_pointerend}
+/>
+
+<!-- svelte-ignore a11y-no-static-element-interactions -->
+<section
+	class="vidni"
+	on:pointerdown={on_pointerdown}
+	on:pointermove={on_pointermove}
+>
 	{#if !layers.length}
 		<!-- the machine's own gear: white, centred, on black -->
 		<svg
@@ -254,6 +396,37 @@
 			</button>
 		</div>
 	{/if}
+	{#if sheet}
+		<!-- **The way out** (§7.10): one small sheet on the ground a hold found.
+		     A tap elsewhere puts it away (on `pointerdown`, so the press that
+		     opened it — whose pointer is still down — cannot dismiss it on the
+		     way out), as do Escape and its own close; ten seconds of nothing does
+		     the same by itself. `prefers-reduced-motion` makes it a cut. -->
+		<!-- svelte-ignore a11y-no-static-element-interactions -->
+		<div
+			class="veil"
+			transition:fade={{ duration: still ? 0 : QUICK }}
+			on:pointerdown|stopPropagation={dismiss}
+		></div>
+		<div
+			class="sheet"
+			role="dialog"
+			aria-modal="true"
+			aria-label="This device is a screen"
+			tabindex="-1"
+			bind:this={sheet_el}
+			data-vidni-sheet
+			transition:fade={{ duration: still ? 0 : QUICK }}
+		>
+			<p class="said" data-vidni-said>This device is a screen</p>
+			<div class="row">
+				<button class="switch" data-vidni-switch on:click={switch_to_hand}>
+					Switch to hand
+				</button>
+				<button class="close" aria-label="Close" on:click={dismiss}>Close</button>
+			</div>
+		</div>
+	{/if}
 </section>
 
 <style>
@@ -271,6 +444,10 @@
 		background: #000;
 		color: #f7f7f7;
 		overflow: hidden;
+		/* **The room takes the pointer** (`#chrome` is transparent to it by
+		   decree): the ground is where §7.10's hold begins, and the transport
+		   inside it opts its own buttons back in from `.transport`'s `none`. */
+		pointer-events: auto;
 		/* the cover's scale(1.12) is deliberate (no blur edge); paint containment
 		   keeps that overflow out of the page's own scrollable width */
 		contain: paint;
@@ -523,6 +700,80 @@
 		stroke: currentColor;
 		stroke-width: 3;
 		stroke-linecap: round;
+	}
+
+	/* **The way out** (§7.10): a small sheet on the room's own black, wearing the
+	   same ink and hairline as the transport. Not a browser `dialog`: the app's
+	   font, the app's rounding, the app's one strong action. It is the only
+	   piece of chrome a screen ever draws, and only after a deliberate hold. */
+	.veil {
+		position: absolute;
+		inset: 0;
+		z-index: 2;
+		background: rgba(0, 0, 0, 0.58);
+	}
+
+	.sheet {
+		position: absolute;
+		z-index: 3;
+		left: 50%;
+		bottom: clamp(2rem, 9vmin, 7rem);
+		transform: translateX(-50%);
+		display: flex;
+		flex-direction: column;
+		gap: clamp(0.9rem, 2.4vmin, 1.4rem);
+		align-items: stretch;
+		width: min(26rem, 82vw);
+		padding: clamp(1.2rem, 3.2vmin, 2rem) clamp(1.4rem, 4vmin, 2.6rem);
+		border-radius: 1rem;
+		border: 1px solid rgba(247, 247, 247, 0.22);
+		background: #141414;
+		color: #f7f7f7;
+		box-shadow: 0 18px 60px rgba(0, 0, 0, 0.62);
+		outline: none;
+	}
+
+	.sheet .said {
+		margin: 0;
+		font-size: clamp(1.2rem, 2.6vmin, 1.9rem);
+		line-height: 1.3;
+		opacity: 0.86;
+	}
+
+	.sheet .row {
+		display: flex;
+		align-items: center;
+		gap: 0.8rem;
+	}
+
+	.sheet .switch,
+	.sheet .close {
+		font: inherit;
+		cursor: pointer;
+		border-radius: 999px;
+		padding: 0.65em 1.3em;
+		color: #fff;
+		white-space: nowrap;
+	}
+
+	.sheet .switch {
+		flex: 1;
+		border: 2px solid rgba(255, 255, 255, 0.72);
+		background: rgba(255, 255, 255, 0.14);
+		font-size: clamp(1rem, 2.1vmin, 1.35rem);
+		font-weight: 600;
+	}
+
+	.sheet .switch:hover,
+	.sheet .switch:focus-visible {
+		background: rgba(255, 255, 255, 0.26);
+	}
+
+	.sheet .close {
+		border: 1px solid rgba(255, 255, 255, 0.3);
+		background: transparent;
+		font-size: clamp(0.85rem, 1.7vmin, 1.05rem);
+		opacity: 0.8;
 	}
 
 	/* the cut: the fade is the only motion this cut removes */

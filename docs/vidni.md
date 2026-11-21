@@ -4,7 +4,8 @@
 > redesign the owner asked for on 2026-11-21, agreed the same day — slices A (the
 > backbone: two rows and the echo), B (the session follows the hand) and C (the
 > two-channel stage: a bed, and a note, an image or a video over it) are built,
-> D–E are not.** §5 is the owner's done-list and has not moved a word;
+> and §7.10's way out (a hold on the screen, and the `pose` cue from a hand) is
+> built; D–E are not.** §5 is the owner's done-list and has not moved a word;
 > §1–§4 are the decisions, each with the alternative it rejected; §6 says how a
 > screen is proved and carries the ledger.
 > The built wire is **two rows per screen** — `stage/{device}`, the screen's echo,
@@ -17,7 +18,8 @@
 > `one-off`, `detach`, `reattach` and `take`, and slice C's two
 > channels through `present-cast`, `present-note`, `note-skip`, `dismiss`,
 > `present-image`, `present-video` and `reel`; `--flow vidni-web` proves a browser
-> may choose to be a screen; `docs/readme.md` indexes this.
+> may choose to be a screen; and §7.10's way out through `pose-hold`, `pose-idle`
+> and `pose-cue`, with `docs/readme.md` indexing this.
 
 **`vidni`** is Lojban for *screen, display*. It is the name of the mode and the
 settings row — and in prose a phone is **a hand** and a TV is **a screen**, two
@@ -121,7 +123,7 @@ is built.
 | row | written by | shape | law |
 |---|---|---|---|
 | `stage/{device}` | **the screen**, and nothing else | `{at, name?, home, session?, index, position, duration, playing, present?, error?}` — `session` is the session **id** the screen is on, and `present` is C's `Present` (`{record, kind, at, until?}`) | newest `at` wins; the hand never writes it |
-| `cue/{device}` | **a hand**, and nothing else | `{at, from, verb, record?, kind?, session?, index?, position?, present?, name?, home?}` — `session` is the whole **session** (below) | LWW by `(at, from)`; the screen never writes it |
+| `cue/{device}` | **a hand**, and nothing else | `{at, from, verb, record?, kind?, session?, index?, position?, present?, name?, home?, pose?}` — `session` is the whole **session** (below), and `pose` is §7.10's word the device should become | LWW by `(at, from)`; the screen never writes it |
 
 Both ride chunk's resource table — the one service every hand and every screen
 already holds a socket to, and the one place in the tree where "a value, an
@@ -145,8 +147,11 @@ restarted owes nobody a replay (a screen re-echoes on boot and a hand re-casts).
   screen (§7.4's first half). So are **C's two** (§7.3): `present` names the
   record to put *over* the bed — its `kind` is the same hint — and `dismiss`
   takes it down; a `present` with no record is refused, `dismiss` carries none,
-  and both leave the bed's `session`, `index` and clock alone. Later wins by
-  `(at, from)`; no queue and no merge.
+  and both leave the bed's `session`, `index` and clock alone. **§7.10's
+  `pose`** carries the word a device should become (`pose` = `auto` · `screen` ·
+  `hand`) and nothing else: the hand only asks, and **the named device writes
+  its own word when it hears it** (§7.10). Later wins by `(at, from)`; no queue
+  and no merge.
 - **`load`: the hand's queue becomes the session** (§7.2, B). A hand with a
   queue (rilti playing an album or a playlist) casts it as
   `session = {id, kind: "album" | "playlist" | "reel", key, title, items, index}`,
@@ -168,12 +173,19 @@ restarted owes nobody a replay (a screen re-echoes on boot and a hand re-casts).
   `0`/absent is "only a hand takes it down". The bed's own `session`, `index`
   and clock are untouched by a note being up, which is what makes "the music kept
   playing under the words" a thing a hand can *read* and not only hear.
+- **§7.10's way out is the device's own write**: `pose` carries the word
+  (`auto` · `screen` · `hand`) a hand asks the named device to become, and the
+  device answers by writing its own pose word (`@stores/pose::turn`) — the hand
+  never writes a pose. A row that names any other word is refused where it is
+  parsed (`db/cue.rs::POSE_WORDS`), so the vocabulary is closed on both sides.
+  The sheet's hold and the picker's row are the two roads to it (§7.10);
+  *Forget this screen* is **G's** revocation (§7.9), not this verb.
 - **Declared, not obeyed yet** (D–E, §7.7): the cue's `home`, and the stage's
   `home` and `error`. The wire carries them when a writer sends them; nothing
   acts on one until its slice lands (the verbs `pin` and `release` are D's too —
   a cue naming one is refused, which is what the closed verb list is for: the
-  ten words are `load`, `play`, `pause`, `skip`, `stop`, `seek`, `present`,
-  `dismiss`, `name`, `refused`).
+  eleven words are `load`, `play`, `pause`, `skip`, `stop`, `seek`, `present`,
+  `dismiss`, `name`, `refused`, `pose`).
 
 **Who may send**: any member of the family — a cue is family state and the hand
 that wrote it is in `from`. **How a hand is refused.** The pose replicates to
@@ -520,6 +532,59 @@ checkpoint failing first, and each now a comment where it lives):
   `set_presentation`'s video branch): the walk fails by name —
   `the_bed_is_paused_under_the_video` — with both elements playing at once.
 
+**§7.10's way out: the checkpoints** (built 2026-11-22), each a number, a
+picture, or both:
+
+- **`pose-hold`** — **while a sound plays**, a real mouse press held on the
+  cover's own ground for 2.4 s opens the sheet: `[data-vidni-sheet]` is up, its
+  words are exactly *This device is a screen* and **Switch to hand** (a `dialog`
+  role, a close, `rgb(20,20,20)` on the app's own font), and the bed's element
+  **kept playing** — the clock ran **3.83 → 5.34 s** at `1600x1000` and
+  **3.78 → 5.29 s** at `390x844` in the 1.5 s the sheet stood (the point: the
+  sheet is not a pause). PNG `pose-hold-<w>x<h>.png`. Escape dismisses it, and
+  the walk goes on.
+- **`pose-idle`** — the main screen back at its gear (after `take`): the same
+  hold at the room's centre, the sheet up (PNG `pose-idle-sheet-<w>x<h>.png`),
+  then a real press on **Switch to hand** — the page applies the word at its
+  load (§1), so the lane asserts the **shell is back**: `#island` is drawn
+  (display `block`, a child mounted), `body[data-vidni]` is gone,
+  `.vidni svg.gear` is gone, and `localStorage`'s `talebox:pose` went
+  **`screen` → `hand`** at both sizes (a browser tab is the honest test: same
+  origin, no app bridge). PNG `pose-idle-back-<w>x<h>.png`.
+- **`pose-cue`** — **from a hand**: a second screen page boots as a screen of
+  its own (`nunup-dubut-1600`, `nunup-dubut-390`), the hand's picker lists its
+  row, and that row carries **Switch to hand** beside the pick. A PNG of the row
+  (`pose-cue-picker-…`), then a real press on it; the lane polls the screen page
+  until `#island` is drawn and the gear is gone, and `measurements.json`'s
+  evidence keeps the cue's own words — `{verb: "pose", pose: "hand", from:
+  "gafig-rolat"}` at `1600x1000`, `… "mokum-hukip"` at `390x844` — read off the
+  hand's socket; the same page's word went **`screen` → `hand`**. PNG
+  `pose-cue-<w>x<h>.png`.
+**§7.10's two red proofs**, run and restored:
+
+- (a) Raise the hold threshold so no timer can reach it (`hold.js`'s `HOLD_MS =
+  1e9` — eleven days, past the lane's 2.4 s press): `pose-hold` fails by name —
+  **"the sheet never came up"** — because the hold's timer never fires and the
+  cover stays a cover. (Removing the section's `on:pointerdown` fails the same
+  line; the threshold was the smaller edit and was what was run.)
+- (b) Make the screen ignore the `pose` cue (drop `request_of`'s `pose` arm so
+  the row asks `none`): `pose-cue` fails by name — **"the screen did not turn"**
+  — with the named device still drawing its gear and its `localStorage` word
+  still `screen`.
+
+**§7.10's witnesses in the box:** `db/cue.rs`'s
+`a_pose_cue_carries_a_pose_word_and_no_other` holds that the row carries `auto`
+· `screen` · `hand` and refuses every other word in a sentence that names the
+three; `socket.rs`'s `a_pose_cue_is_a_cue_and_leaves_the_echo_alone` holds that
+it is a cue (one stage and one cue, `stage` unchanged, no note, no `stage` ping)
+and that a foreign word stores nothing. `cue.test.js`'s
+`hearing a pose:hand cue calls the pose turn exactly once` is the device's
+side without a browser: one `pose:hand` row, one `turn("hand")`, and a row
+that is not a pose writes none. `hold.test.js` holds the gesture's four cells:
+a hold of ≥ 2000 ms fires once, a tap does not, a hold starting on a control
+does not (and a press that wanders past 12 px is a scrub), and a second hold
+while the sheet is up does not stack.
+
 **C's witnesses in the box:** `db/cue.rs`'s cells hold
 that the ten closed words still refuse the four that are not built
 (`the_closed_words_still_refuse`), that a `present` carries its target and a
@@ -625,7 +690,7 @@ journal or a backup, never replicated as facts. The picker reads the set of
 `stage` rows; the screen obeys `cue`; a hand draws `stage`.
 
 Verbs: `load` (a session), `play`, `pause`, `skip`, `seek`, `present`,
-`dismiss`, `name`, `pin`, `release`.
+`dismiss`, `name`, `pose` (§7.10), `pin`, `release`.
 
 ### 7.2 The session
 
@@ -847,6 +912,17 @@ type joins — a headless box, a wall tablet, a browser tab on a TV — and once
 lands the same exchange can happen entirely on the LAN, though it never needs to.
 
 ### 7.10 The way out — a screen can become a hand again
+
+> **Built, 2026-11-22** (the owner's finding, 2026-11-21). The two roads below
+> are in the tree: the hold and its sheet on the screen (`Vidni.svelte`,
+> `apps/talebox/hold.js`), and `pose` — the eleventh closed word — on the box
+> (`slepau/chunk/src/db/cue.rs::VERBS`) and in the picker (`Cast.svelte`).
+> The pixel lane's `pose-hold`, `pose-idle` and `pose-cue` checkpoints prove
+> them, and both red proofs were run (§6). *Forget this screen* stays G's and
+> is not built here — the seam is the picker's row, which offers only the pose.
+> The words below are unchanged; what was built is a 2000 ms hold with a 12 px
+> drift budget, Enter/Space as the remote's OK, a 10 s idle dismissal, and a
+> browser's sheet taking the load its kept word waits for.
 
 The owner, 2026-11-21: *"big flaw for devices that could optionally be made
 screens — how exactly is screen mode turned off?"* Found in the code: in the pose

@@ -36,7 +36,7 @@
 import { get, writable } from "svelte/store"
 import { db } from "../../apps/chunk/store.js"
 import { CHUNK } from "./resources/chunk.ts"
-import { device$, pose$ } from "./pose.js"
+import { device$, pose$, turn as turn_pose } from "./pose.js"
 import { kind_of, VIDEO_STAGE_Q } from "../utils/media.js"
 import { fetchE } from "../utils/network.ts"
 import { media_url } from "../utils/origin.js"
@@ -45,6 +45,7 @@ import {
 	NOTE,
 	STAGE_BEAT_MS,
 	cast as make_cue,
+	obey_pose,
 	request_of,
 	row_of,
 	shown_of,
@@ -180,7 +181,7 @@ function put_stage(device, row) {
  * and its own element goes quiet — there is no second player to mirror. A
  * `stop` is the screen going home, so the hand lets go with it.
  */
-export function cast(device, verb, { record = "", kind = "", session = null, position = null, name = "", present = "" } = {}) {
+export function cast(device, verb, { record = "", kind = "", session = null, position = null, name = "", present = "", pose = "" } = {}) {
 	const my = me()
 	const extra = {}
 	const known = sessions[device]
@@ -188,6 +189,8 @@ export function cast(device, verb, { record = "", kind = "", session = null, pos
 	if (position != null) extra.position = position
 	if (name) extra.name = name
 	if (present) extra.present = present
+	// §7.10's word the device should become (`pose`)
+	if (pose) extra.pose = pose
 	// **A later intent keeps the session on the row** (§7.2): one row is LWW,
 	// so a `pause` — or C's `present`/`dismiss` — that left the session off would
 	// erase what is playing from the box, and a hand that joins later would see
@@ -511,6 +514,22 @@ async function act(raw) {
 	if (!row) return
 	const request = request_of(row)
 	if (request.action === "none") return
+	// **§7.10's way out, heard from a hand**: a `pose` cue is the device's own
+	// word to write — the hand only asks and the pose never stops being this
+	// device's truth. Only a screen has a pose to leave, and a hand that hears
+	// the same remembered row on its next boot is already there: it says
+	// nothing (a refusal is for a row it could not obey, not for one already
+	// true).
+	if (request.action === "pose") {
+		if (get(pose$) !== "screen") return
+		const word = await obey_pose(row, turn_pose)
+		// **A pose is applied at a load** (§1): the app settles the answer in
+		// `device.json`, the browser keeps the word in `localStorage`, and both
+		// shells mount their half at boot — so the device's way back into the
+		// hand's shell is the load itself.
+		if (word && typeof location !== "undefined" && location.reload) location.reload()
+		return
+	}
 	if (get(pose$) !== "screen") return refuse(row, true)
 	switch (request.action) {
 		case "pause":

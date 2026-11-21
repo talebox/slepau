@@ -244,8 +244,10 @@ body[data-vidni] {
 	#island {
 		display: none;
 	}
-	// the stage's own layer takes the screen; the buttons inside it are the only
-	// things that answer the pointer (`#chrome`'s rule above)
+	// the stage's own layer takes the screen — and, since §7.10, the pointer
+	// too: a hold on the ground is the way back to being a hand, and the
+	// transport's buttons are the one part that opts out of it (`.transport`
+	// is `pointer-events: none` with its buttons back on)
 	#chrome {
 		position: fixed;
 		inset: 0;

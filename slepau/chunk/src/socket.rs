@@ -5002,6 +5002,65 @@ mod tests {
 		assert_eq!(db::read(&db).counts(), (0, 1), "one cue row and no stage");
 	}
 
+	/// **§7.10's `pose` is a cue, not a stage write, and it leaves the screen's
+	/// echo alone** (`docs/vidni.md` §7.10): a hand asks a device to become a
+	/// hand, the device's own row carries the word, and the two-row law holds —
+	/// one stage and one cue, the echo exactly as it stood, and a word that is
+	/// not a pose is refused rather than stored.
+	#[test]
+	fn a_pose_cue_is_a_cue_and_leaves_the_echo_alone() {
+		let (db, ctx, mut rx) = test_setup();
+		let now = common::utils::get_ms();
+
+		// the screen is up and playing, and its echo is the thing a hand reads
+		let mut echo = msg("stage/nunup_batum");
+		echo.value = Some(stage_value(now, 12.5, true));
+		dispatch(echo, &ctx, &db, &user("john"), test_ip()).unwrap();
+		while rx.try_recv().is_ok() {}
+
+		// a hand asks the device to become a hand again
+		let mut pose = msg("cue/nunup_batum");
+		pose.value = Some(
+			json!({"verb":"pose","pose":"hand","at":now + 1,"from":"hahad_bodok"}).to_string(),
+		);
+		let reply = dispatch(pose, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&reply)["verb"], "pose");
+		assert_eq!(value_json(&reply)["pose"], "hand", "the word rides the row back");
+
+		// one row each, and the screen's echo is untouched: a cue is no stage write
+		{
+			let read = db::read(&db);
+			assert_eq!(read.counts(), (1, 1), "one stage and one cue, and no more");
+			let stage = read.stage("nunup_batum").unwrap();
+			assert_eq!((stage.position, stage.playing), (12.5, true), "the echo is where it stood");
+			let cue = read.cue("nunup_batum").unwrap();
+			assert_eq!((cue.verb.as_str(), cue.pose.as_deref()), ("pose", Some("hand")));
+			assert_eq!(read.get_chunks("john").len(), 1, "a pose is no note either");
+		}
+		// a cue pings its own row, never the picker's list
+		let mut pings = Vec::new();
+		while let Ok(ping) = rx.try_recv() {
+			pings.push(ping.message.resource);
+		}
+		assert!(pings.iter().any(|r| r == "cue/nunup_batum"));
+		assert!(!pings.iter().any(|r| r == "stage"), "a pose does not move the directory");
+
+		// a word that is not a pose is refused, and the standing row is unchanged
+		for bad in ["square", "SCREEN", ""] {
+			let mut write = msg("cue/nunup_batum");
+			write.value = Some(
+				json!({"verb":"pose","pose":bad,"at":now + 2,"from":"tilit_fosop"}).to_string(),
+			);
+			assert!(
+				dispatch(write, &ctx, &db, &user("john"), test_ip()).is_err(),
+				"'{bad}' is not a pose word"
+			);
+		}
+		assert_eq!(db::read(&db).cue("nunup_batum").unwrap().from, "hahad_bodok", "a refused row stores nothing");
+	}
+
 	/// **The picker is the fresh `stage` rows, and a stale stage drops out while
 	/// its cue survives** (`docs/vidni.md` §7.1, §7.4) — a screen that went quiet
 	/// is not offered, and the hand's intent is still the row a woken screen

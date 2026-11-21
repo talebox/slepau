@@ -27,10 +27,11 @@
 //!
 //! **What is built**: `at`, `session`, `index`, `position`, `duration`,
 //! `playing` and — C's two channels (§7.3) — `present` on the stage; `at`,
-//! `from`, `verb`, `record`, `kind`, B's `session`/`index`/`position`/`name`
-//! and C's `present` target on the cue. Still **declared** and not obeyed: the
-//! stage's `name` and `error`, and the cue's `home` (D–E) — it rides the wire so
-//! the shape is stable and the run is a parse away (`docs/vidni.md` §7.7).
+//! `from`, `verb`, `record`, `kind`, B's `session`/`index`/`position`/`name`,
+//! C's `present` target and §7.10's `pose` word on the cue. Still **declared**
+//! and not obeyed: the stage's `name` and `error`, and the cue's `home` (D–E) —
+//! it rides the wire so the shape is stable and the run is a parse away
+//! (`docs/vidni.md` §7.7).
 
 use std::collections::BTreeMap;
 
@@ -39,16 +40,23 @@ use serde_json::Value;
 
 use super::DB;
 
-/// The closed verb list as slices A–C obey it: **B's** `load` (a session),
-/// `seek` (a position) and `name` (a hand naming the screen, §7.4), the built
-/// acts (`play`, `pause`, `skip`, `stop`), **C's** `present` and `dismiss` (a
-/// record up over the bed, and its end, §7.3), and the screen's one answer in a
-/// hand's row (`refused`). `here` is gone — it is the stage row now (§7.1) — and
-/// **D's** `pin` and `release` are still to come; a row that names one today is
-/// refused, which is the closedness the verb list is for.
-pub const VERBS: [&str; 10] = [
-	"load", "play", "pause", "skip", "stop", "seek", "present", "dismiss", "name", "refused",
+/// The closed verb list as slices A–C and §7.10 obey it: **B's** `load` (a
+/// session), `seek` (a position) and `name` (a hand naming the screen, §7.4),
+/// the built acts (`play`, `pause`, `skip`, `stop`), **C's** `present` and
+/// `dismiss` (a record up over the bed, and its end, §7.3), **§7.10's** `pose`
+/// (a hand asking a device to become a pose word — the device writes its own
+/// word when it hears it), and the screen's one answer in a hand's row
+/// (`refused`). `here` is gone — it is the stage row now (§7.1) — and **D's**
+/// `pin` and `release` are still to come; a row that names one today is refused,
+/// which is the closedness the verb list is for.
+pub const VERBS: [&str; 11] = [
+	"load", "play", "pause", "skip", "stop", "seek", "present", "dismiss", "name", "refused", "pose",
 ];
+
+/// **The three pose words** a `pose` cue may carry (`docs/vidni.md` §1, §7.10):
+/// the member's word for this device, and nothing else. The resolution table is
+/// Rust's own (`core::vidni`); this is only the wire's closed vocabulary.
+pub const POSE_WORDS: [&str; 3] = ["auto", "screen", "hand"];
 
 /// **The most items a session may carry** (`docs/vidni.md` §7.2): a session's
 /// items are display fields as well as ids, so the row has to stay small enough
@@ -310,6 +318,12 @@ pub struct Cue {
 	/// The home a `pin`/`release` sets (§7.5). **Declared**; D sends it.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub home: Option<Value>,
+	/// **§7.10's word the device should become** (`auto` | `screen` | `hand`): a
+	/// hand only asks, and the named device writes its own pose word when it
+	/// hears it. A row that names anything else is refused — the vocabulary is
+	/// [`POSE_WORDS`].
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub pose: Option<String>,
 }
 
 impl Cue {
@@ -351,6 +365,25 @@ impl Cue {
 					return Err("A name carries the name a hand gives the screen.".into());
 				}
 			}
+			// **§7.10's way out** — a `pose` carries the word the device should
+			// become, and the three pose words are the whole vocabulary. The
+			// device writes its own word when it hears it; a hand only asks.
+			"pose" => match cue.pose.as_deref() {
+				Some(word) if POSE_WORDS.contains(&word) => {},
+				Some(word) => {
+					return Err(format!(
+						"'{}' is not a pose; a pose is one of {}",
+						word,
+						POSE_WORDS.join(" | ")
+					));
+				},
+				None => {
+					return Err(format!(
+						"A pose carries the word it should become ({}).",
+						POSE_WORDS.join(" | ")
+					))
+				},
+			},
 			// **C's two channels** (§7.3): a `present` names *which* record goes up,
 			// so a blank target shows nothing; a `dismiss` needs no target at all —
 			// absent means "whatever is up" — and an id it does carry is only the id
@@ -494,6 +527,7 @@ mod tests {
 			present: None,
 			name: None,
 			home: None,
+			pose: None,
 		}
 	}
 
@@ -676,8 +710,46 @@ mod tests {
 			let raw = cue(bad, 1, "a").to_json().to_string();
 			assert!(Cue::parse(&raw).is_err(), "'{bad}' is no cue's verb");
 		}
+		// §7.10 opens `pose`; the row still needs a clock and an author
+		let mut asked = cue("pose", 1, "a");
+		asked.pose = Some("hand".into());
+		assert_eq!(Cue::parse(&asked.to_json().to_string()).unwrap().verb, "pose");
 		assert!(Cue::parse(r#"{"verb":"play","at":1}"#).is_err(), "no from, no author");
 		assert!(Cue::parse(r#"{"verb":"play","from":"a"}"#).is_err(), "no clock, no order");
+	}
+
+	/// **§7.10's `pose` carries the word the device should become** and nothing
+	/// else: the three pose words are the whole vocabulary, a missing or foreign
+	/// word is refused in a sentence that names the three, and the row is a cue
+	/// (the hand asks; the device writes its own word).
+	#[test]
+	fn a_pose_cue_carries_a_pose_word_and_no_other() {
+		for word in POSE_WORDS {
+			let mut row = cue("pose", 5, "hahad_bodok");
+			row.pose = Some(word.into());
+			let said = Cue::parse(&row.to_json().to_string()).unwrap();
+			assert_eq!(said.verb, "pose");
+			assert_eq!(said.pose.as_deref(), Some(word));
+		}
+		// a word this tree does not have, in any spelling, is not a pose
+		for bad in ["square", "SCREEN", "hand ", ""] {
+			let mut row = cue("pose", 5, "hahad_bodok");
+			row.pose = Some(bad.into());
+			let err = Cue::parse(&row.to_json().to_string())
+				.err()
+				.unwrap_or_else(|| panic!("'{bad}' is no pose word"));
+			assert!(err.contains("pose"), "the refusal says what it wanted: {err}");
+			assert!(err.contains("auto | screen | hand"), "and names the three: {err}");
+		}
+		// no word at all is a cue that asks for nothing
+		assert!(Cue::parse(&cue("pose", 5, "hahad_bodok").to_json().to_string()).is_err());
+		// a pose row is not a stage row and carries no clock of its own
+		let mut row = cue("pose", 5, "hahad_bodok");
+		row.pose = Some("hand".into());
+		let wire = row.to_json();
+		assert_eq!(wire["verb"], json!("pose"));
+		assert_eq!(wire["pose"], json!("hand"));
+		assert!(wire.get("playing").is_none(), "a cue is never an echo");
 	}
 
 	/// **C opens two words and nothing else** (`docs/vidni.md` §7.1, §7.3): the
@@ -691,6 +763,7 @@ mod tests {
 			let err = Cue::parse(&raw).err().unwrap_or_else(|| panic!("'{bad}' is no cue's verb"));
 			assert!(err.contains("the screen answers"), "'{bad}' is refused in a sentence: {err}");
 			assert!(err.contains("present | dismiss"), "the refusal names the open list: {err}");
+			assert!(err.contains("pose"), "…and §7.10's word is in it: {err}");
 		}
 		// and the two words C opened are words this box obeys
 		assert_eq!(Cue::parse(&showing(1, "a", "babab_dabab", "note").to_json().to_string()).unwrap().verb, "present");

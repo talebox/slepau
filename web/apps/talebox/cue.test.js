@@ -10,6 +10,7 @@ import assert from "node:assert/strict"
 import {
 	IDLE_BEAT_MS,
 	NOTE,
+	POSE_WORDS,
 	STAGE_BEAT_MS,
 	STAGE_FRESH_MS,
 	VERBS,
@@ -20,6 +21,8 @@ import {
 	fold,
 	fold_stage,
 	later,
+	obey_pose,
+	pose_word_of,
 	request_of,
 	row_of,
 	shown_of,
@@ -36,7 +39,7 @@ const echo = (when = at, position = 161, playing = true) =>
 	stage_row({ at: when, position, duration: 252, playing })
 
 test("a cue row is the built fields, and the verb is the only closed word", () => {
-	assert.deepEqual(VERBS, ["load", "play", "pause", "skip", "stop", "seek", "present", "dismiss", "name", "refused"])
+	assert.deepEqual(VERBS, ["load", "play", "pause", "skip", "stop", "seek", "present", "dismiss", "name", "refused", "pose"])
 	assert.deepEqual(row_of(JSON.stringify(play())), {
 		verb: "play",
 		record: "babab_dabab",
@@ -373,4 +376,41 @@ test("present and dismiss ask for a presentation, and nothing else", () => {
 		action: "dismiss",
 		record: "babab_daccc",
 	})
+})
+
+/** **§7.10's `pose` is a closed word of its own** (`docs/vidni.md` §7.10): the
+ *  row carries the word the device should become, the three pose words are the
+ *  whole vocabulary, and anything else asks nothing. The device writes its own
+ *  word when it hears it — the hand only asks — so the cell counts the turn. */
+test("a pose cue carries a pose word, and the device turns once when it hears it", () => {
+	assert.deepEqual(POSE_WORDS, ["auto", "screen", "hand"])
+	const said = cast("pose", { from: "phone", at, pose: "hand" })
+	assert.deepEqual(row_of(said), { verb: "pose", record: "", kind: "", at, from: "phone", pose: "hand" })
+	assert.deepEqual(request_of(said), { action: "pose", pose: "hand" })
+	assert.equal(pose_word_of(said), "hand")
+	// the closed vocabulary: no word, a word this tree does not have, a control's
+	// own name — none of them is a pose
+	for (const bad of ["", "square", "SCREEN", "hand ", undefined]) {
+		const row = cast("pose", { from: "phone", at, pose: bad })
+		assert.equal(pose_word_of(row), null, `'${bad}' is no pose word`)
+		assert.deepEqual(request_of(row), { action: "none" })
+	}
+	// the row does not need a record or a kind to mean what it means
+	assert.equal(pose_word_of({ verb: "pose", at, from: "phone", pose: "screen" }), "screen")
+})
+
+test("hearing a pose:hand cue calls the pose turn exactly once", async () => {
+	const words = []
+	const turn = async (word) => {
+		words.push(word)
+		return word
+	}
+	const row = cast("pose", { from: "phone", at, pose: "hand" })
+	assert.equal(await obey_pose(row, turn), "hand")
+	assert.deepEqual(words, ["hand"], "one cue, one write of the device's own word")
+	// a row that is not a pose asks for no turn at all
+	assert.equal(await obey_pose(cast("play", { from: "phone", at, record: "r" }), turn), "")
+	assert.deepEqual(words, ["hand"], "a play is not this device's pose")
+	assert.equal(await obey_pose(cast("pose", { from: "phone", at, pose: "square" }), turn), "")
+	assert.deepEqual(words, ["hand"], "a word this tree does not have is not a turn")
 })

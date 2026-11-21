@@ -1310,7 +1310,10 @@ and one in the pocket.
   `video-on`, `note-on`, `sound-on`, `page-on` and `sound-in-a-note` open the
   record in kurji's viewer or on chunk's page, press *Present on…* and pick the
   screen — while C's own `present-note`, `present-image` and `present-video`
-  keep the panel road (§6).
+  keep the panel road (§6). Each of their assertions was **red-proved by name**,
+  the lane's habit: `cast_of`'s image sentence, its bed verb, `strip_of`'s
+  phrase and the viewer's own control were broken one at a time, and every one
+  of them failed the checkpoint that names it before it was restored.
 
 ## 8. Unverified, and not built
 

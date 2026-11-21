@@ -36,6 +36,7 @@ use crate::session::Record;
 pub mod admin;
 pub mod desk;
 pub mod fed;
+pub mod pair;
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -69,15 +70,21 @@ pub struct Minted {
 impl Minted {
 	/// Ready-to-serve `Set-Cookie` value.
 	fn cookie(&self, host: &str) -> String {
-		format!(
-			"auth={}; Domain={host}; Path=/; SameSite=Lax; Max-Age={}; HttpOnly; {}",
-			self.token,
-			self.max_age,
-			// Allowing unsecure cookies, depending on URL for this is problematic :\
-			// if *SECURE { " Secure;" } else
-			{ "" }
-		)
+		session_cookie(&self.token, self.max_age, host)
 	}
+}
+
+/// **The one `Set-Cookie` a session is dressed in** — a login's and a paired
+/// screen's alike, so nothing downstream can tell the two apart.
+///
+/// `max_age` is seconds; the cookie's life is the token's own, which is what
+/// keeps a screen from holding a cookie for a token that died in the box's
+/// record.
+pub(crate) fn session_cookie(token: &str, max_age: usize, host: &str) -> String {
+	format!(
+		"auth={token}; Domain={host}; Path=/; SameSite=Lax; Max-Age={max_age}; \
+		 HttpOnly; "
+	)
 }
 
 /// Signs a login token and dresses it as the `auth` cookie.
@@ -104,8 +111,24 @@ pub(crate) fn mint(
 	role: Role,
 	max_age: usize,
 ) -> Result<Minted, DbError> {
+	mint_for(record, user, box_claims, role, max_age, None)
+}
+
+/// [`mint`] for a session that also **names the device it was minted for** —
+/// the pairing door's (`crate::ends::pair`). A token's `device` claim is what
+/// lets *Forget this screen* be one screen: `session::resolve` refuses it
+/// once that key is no longer enrolled, while the member's other sessions
+/// carry no key and are untouched.
+pub(crate) fn mint_for(
+	record: &Record,
+	user: &User,
+	box_claims: &BTreeMap<String, Value>,
+	role: Role,
+	max_age: usize,
+	device: Option<&str>,
+) -> Result<Minted, DbError> {
 	let signer = crate::session::Signer::open(record);
-	mint_with(user, box_claims, role, max_age, signer.as_ref())
+	mint_with_device(user, box_claims, role, max_age, signer.as_ref(), device)
 }
 
 /// [`mint`] with the signing box pinned — what the tests and the matrix
@@ -118,6 +141,19 @@ pub fn mint_with(
 	role: Role,
 	max_age: usize,
 	signer: Option<&crate::session::Signer>,
+) -> Result<Minted, DbError> {
+	mint_with_device(user, box_claims, role, max_age, signer, None)
+}
+
+/// [`mint_with`] with the session's device pinned: the token carries the
+/// screen's public key, which is the handle *Forget this screen* turns.
+pub fn mint_with_device(
+	user: &User,
+	box_claims: &BTreeMap<String, Value>,
+	role: Role,
+	max_age: usize,
+	signer: Option<&crate::session::Signer>,
+	device: Option<&str>,
 ) -> Result<Minted, DbError> {
 	// The record is the CA: without one there is no key to sign with, and a
 	// session no box can verify is not a session. First boot signs the
@@ -167,6 +203,9 @@ pub fn mint_with(
 	add(&user.claims);
 
 	claims.add_additional("user", user.user.to_owned()).unwrap();
+	if let Some(device) = device {
+		claims.add_additional("device", device.to_owned()).unwrap();
+	}
 
 	// A member's standing is the absence of a claim, the same way every
 	// other resting value is: the word only rides a token that means it.
@@ -609,7 +648,11 @@ mod tests {
 
 	/// The public doors plus the two gated reads, wired the way `main`
 	/// wires them: `authenticate` underneath, no role middleware.
-	fn app(db: LockedAtomic<DBAuth>) -> Router {
+	fn app(db: LockedAtomic<DBAuth>) -> Router { app_of(auth::serve::AppState::of(db)) }
+
+	/// The same router over a state a test shaped itself — the one door that
+	/// needs a box with no record in force.
+	fn app_of(state: auth::serve::AppState) -> Router {
 		Router::new()
 			.route("/login", axum::routing::post(login))
 			.route("/invite", get(invite_peek).post(invite_redeem))
@@ -618,7 +661,7 @@ mod tests {
 			.route("/refresh", axum::routing::post(refresh))
 			.route("/status", get(admin::get_status))
 			.layer(axum::middleware::from_fn(auth::validate::authenticate))
-			.with_state(auth::serve::AppState::of(db))
+			.with_state(state)
 	}
 
 	/// A household with one super, a member, and a service account holding
@@ -691,28 +734,34 @@ mod tests {
 	/// **A box with no readable record refuses at the door, not at the
 	/// unwinder.** A missing record is an environmental state, and every
 	/// login path — `/login` here, invite redemption and refresh through
-	/// the same `mint` — has a sentence for it. The record is removed under
-	/// this test's own process (`fed/doc.json`, which [`crate::session`]'s
-	/// `DocSource` re-reads per decision), then put back for anything that
-	/// shares the process.
+	/// the same `mint` — has a sentence for it.
+	///
+	/// The state is this router's own ([`Record::none`]), not the process's:
+	/// it used to delete `<pool>/fed/doc.json` for the length of a request,
+	/// and every other test's `resolve` in the same process watched the file
+	/// go and answered `public` at random. A record with no source is the
+	/// same fact, privately.
 	#[tokio::test]
 	async fn a_box_with_no_readable_record_refuses_at_the_login_door() {
 		let db = household();
-		let doc = common::home::pool().join("fed").join("doc.json");
-		let bytes = std::fs::read(&doc).expect("the record test_env::init signed");
-		std::fs::remove_file(&doc).expect("the record goes missing");
+		let state = auth::serve::AppState {
+			db: db.clone(),
+			ceremony: Arc::new(crate::fed::Ceremony::unfederated()),
+			record: Arc::new(Record::none()),
+			pair: Arc::new(crate::pair::Pairing::open()),
+		};
 
-		let res = call(
-			&db,
-			build("POST", "/login")
-				.body(Body::from(
-					json!({ "user": "grandma", "pass": "grandma's pass" }).to_string(),
-				))
-				.unwrap(),
-		)
-		.await;
+		let res = app_of(state)
+			.oneshot(
+				build("POST", "/login")
+					.body(Body::from(
+						json!({ "user": "grandma", "pass": "grandma's pass" }).to_string(),
+					))
+					.unwrap(),
+			)
+			.await
+			.unwrap();
 
-		std::fs::write(&doc, &bytes).expect("the record comes back");
 		assert_eq!(res.status(), StatusCode::FORBIDDEN, "no record, no session");
 		let body = axum::body::to_bytes(res.into_body(), usize::MAX)
 			.await

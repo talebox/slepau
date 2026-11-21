@@ -336,6 +336,49 @@ impl DBAuth {
 		Ok(fresh)
 	}
 
+	/// **Forget one screen** — remove its key from the member it is enrolled
+	/// to, and republish both projections (the registry every slepau reads,
+	/// and the wake list, which is a view of the same keys).
+	///
+	/// The caller may forget a device of their own; forgetting somebody
+	/// else's is an admin act, and taking an admin's or a super's is a
+	/// super's (the roster's ordinary rule). The key is looked up in the
+	/// same table the endpoint showed the picker, so "no such device" is one
+	/// sentence and not a second lookup.
+	///
+	/// **The token needs no rewrite.** A paired screen's session names this
+	/// key (`crate::ends::mint_for`), and `crate::session::resolve` refuses a
+	/// token whose device is no longer enrolled — so this row is an immediate
+	/// revocation for that one screen, and nothing else.
+	pub fn forget_device(&self, actor: &str, key: &str) -> Result<String, DbError> {
+		let owner = self.devices().get(key).cloned().ok_or_else(|| {
+			DbError::Refused(
+				"That device isn't enrolled here — it may already be forgotten.".into(),
+			)
+		})?;
+		let target = self.users.get(&owner).ok_or(DbError::NotFound)?;
+		if actor != owner {
+			self.assert_may_manage(actor, target.rlock().role)?;
+		}
+		{
+			let mut guard = target.wlock();
+			if !guard.device_forget(key) {
+				return Err(DbError::Refused(
+					"That device isn't enrolled here — it may already be forgotten.".into(),
+				));
+			}
+			let post = guard.clone();
+			self.commit(
+				Rows::user(post.clone()),
+				vec![Op::DeviceForget { user: post.into() }],
+				actor,
+			);
+		}
+		crate::device::publish(self.devices());
+		crate::push::publish(self.registrations());
+		Ok(owner)
+	}
+
 	/// Every enrolled device in the DB, keyed by its public half.
 	///
 	/// The projection [`crate::device`] serves to every other slepau. A key

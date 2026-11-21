@@ -267,6 +267,7 @@ pub mod ends;
 pub mod fed;
 pub mod keys;
 pub mod knobs;
+pub mod pair;
 pub mod push;
 pub mod refresh;
 pub mod relay;

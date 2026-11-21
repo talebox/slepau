@@ -174,6 +174,7 @@ fn app(db: LockedAtomic<DBAuth>, ceremony: Arc<Ceremony>) -> Router {
 			db,
 			ceremony,
 			record: Arc::new(auth::session::Record::open()),
+			pair: Arc::new(auth::pair::Pairing::open()),
 		})
 }
 
@@ -220,6 +221,7 @@ pub(crate) async fn login_as(
 			db: db.clone(),
 			ceremony: ceremony.clone(),
 			record: Arc::new(auth::session::Record::open()),
+			pair: Arc::new(auth::pair::Pairing::open()),
 		});
 	let res = router
 		.oneshot(

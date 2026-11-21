@@ -17,6 +17,7 @@ import { REGISTRY, match_route, owns } from "@stores/registry";
 import { mount_island } from "@stores/islands";
 import { raise, drop } from "@stores/cover";
 import { pose$, boot as boot_pose } from "@stores/pose";
+import { user_promise } from "@stores/user";
 import { run as expansion } from "@utils/expand";
 import { watch_history } from "./seam.js";
 
@@ -35,6 +36,15 @@ import { watch_history } from "./seam.js";
  */
 async function mount() {
 	await boot_pose();
+	// **A screen with no session must draw the pairing pose, not a blank.**
+	// `/auth/user` is already one ask for every page (`@stores/user`); waiting
+	// for it here is the difference between the screen's first frame being the
+	// code it wants approved and being a black rectangle that swaps under the
+	// room's eye.
+	await user_promise.then(
+		() => {},
+		() => {},
+	);
 
 	new Shell({
 		target: document.getElementById("chrome"),

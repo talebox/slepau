@@ -1000,6 +1000,58 @@ a hold of ≥ 2000 ms fires once, a tap does not, a hold starting on a control
 does not (and a press that wanders past 12 px is a scrub), and a second hold
 while the sheet is up does not stack.
 
+**§7.9's pairing: the checkpoints** (built 2026-11-25).
+`node web/e2e/pixels/shoot.mjs --flow vidni-pair --sizes 1600x1000,390x844`
+raises the stack, opens `/app` on a page with **no session at all** (the lane's
+cookie deleted), and pairs it from a second page holding the lane's login — the
+real box, the real 60 s clock, and an Ed25519 key the page mints with
+`crypto.subtle`. The hand has a **browser context of its own**, so its pose word
+and device id cannot overwrite the screen's kept ones. Per size:
+
+- **`pairing`** — `[data-pair]` is up while `/auth/user` reads `public`: six
+  characters on the box's alphabet at a computed **171 px** at `1600x1000` and
+  **62.4 px** at `390x844`, in a box that fits the viewport; the QR is a `<svg>`
+  of > 100 characters, **340×340** on the desk and **234×234** on the phone,
+  square within 2 px; the hint names *Screens → Pair a screen*; no island
+  (`display: none`), no gear (`.vidni` absent); the ground is `rgb(0, 0, 0)`.
+  PNG `pairing-<w>x<h>.png`.
+- **`reroll`** — the code is **left on the wall until the box's own 60 s ends**
+  (no mocked clock); the pose re-mints and draws different six characters with a
+  later expiry than the one `localStorage` held. PNG `reroll-…`.
+- **`expired`** — **the checkpoint the lane's refusal predicate is proved on**:
+  the hand types the dead code into its Pair a screen field and the box answers **`That code has expired. The
+  screen will show a new one.`**, and the same `POST /auth/pair/{old}/approve`
+  from the hand's own page is a `403` carrying that plain sentence — never
+  `"AuthError"`, never JSON. **The negative control runs in the same
+  checkpoint**: the same `refusal()` predicate is handed the *live* code's `200`
+  and must answer `null`, so a green line here cannot be a constant. PNG
+  `expired-…` (the hand).
+- **`wrong-code`** — `ZZZZZZ`, which never existed: the same shape of no, by UI
+  and by API, `403` and *That code isn't on this box.* PNG `wrong-code-…`.
+- **`paired`** — the hand types the live code: the box enrols the screen's own
+  key and holds a member session; the screen's next poll collects it (the
+  `Set-Cookie` is a login's), the page reloads into the gear, and `/auth/user`
+  says `alice` while `[data-pair]` is gone. PNG `paired-…`.
+- **`forgotten`** — the hand's picker row grows **Forget** (PNG
+  `forget-door-…`); the press answers `hasok_lumig forgotten. It will ask for a
+  code again.`, the screen's next load is nobody's — it draws the pairing pose
+  again, with a fresh code — and the hand that pressed it is still signed in.
+  PNG `forgotten-…`, and `measurements.json` keeps the device, the sentence and
+  the session the reload read.
+
+**§7.9's two red proofs**, run and restored at `1600x1000`:
+
+- (a) **a refusal predicate that fires on anything** — `refusal()` had its
+  `403` and JSON guards dropped, so the live code's `200` body counted as a
+  sentence: the walk failed by name —
+  **`the_refusal_predicate_does_not_fire_on_a_live_code`** — with the live GET's
+  `200` called a refusal.
+- (b) **a code no one could read across a room** — `Pair.svelte`'s `.code` set
+  to `font-size: 12px`: the walk failed by name —
+  **`the_code_is_legible_across_a_room`** — reading `font 12px` and a box
+  `45×12`, so the 171 px the checkpoint reads is the assertion, not a
+  stylesheet accident.
+
 **C's witnesses in the box:** `db/cue.rs`'s cells hold
 that the ten closed words still refuse the four that are not built
 (`the_closed_words_still_refuse`), that a `present` carries its target and a
@@ -1509,10 +1561,15 @@ crash, and not sit mute.
    store is `@stores/screens`'s obey guard and its error path. *Proof:*
    `stale-cue` (an old row is not obeyed — before and after a waking screen) and
    `error` (a record that will not play says why and the room fades home), §6.
-6. **G — onboarding a screen** (7.9): a screen with no session shows a code and
-   a hand approves it — the one road that needs no keyboard. *Proof:* a fresh
-   device pairs by code in the lane; a wrong or expired code is refused; the
-   screen lands in the pose with a session.
+6. **G — onboarding a screen. Built** (2026-11-25, §7.9): a screen with no
+   session shows a code and a hand approves it — the one road that needs no
+   keyboard. The doors are `slepau/auth/src/ends/pair.rs` (mint, facts,
+   approve, collect, and *Forget this screen*), the rules `src/pair.rs`, the
+   pose `apps/talebox/Pair.svelte`, the hand's field in `Cast.svelte`. *Proof:*
+   `pairing`, `reroll`, `expired`, `wrong-code`, `paired`, `forgotten` (§6) —
+   a fresh screen pairs by code end to end, a wrong and an expired code are
+   refused in sentences, the collected session is a login's, and Forget puts
+   the screen back at the pose.
 7. **F — local when we can** (7.8), **last and optional**: a LAN listener and
    mDNS on the app, `stage.lan` in the row, try-local-then-relay in the hand.
    *Proof:* two devices on one network exchange a cue with the family box
@@ -1586,6 +1643,69 @@ screen"** on a hand revokes it (auth's existing revocation).
 type joins — a headless box, a wall tablet, a browser tab on a TV — and once 7.8
 lands the same exchange can happen entirely on the LAN, though it never needs to.
 
+**Built, 2026-11-25.** Five doors, and each is the smallest shape that can carry
+its fact (`slepau/auth/src/ends/pair.rs`):
+
+| door | who may knock | what it carries |
+|---|---|---|
+| `POST /auth/pair` | **public**, limited with `/login` | `{device_pub, name?}` → `{code, handle, expires}` |
+| `GET /auth/pair/{code}` | a member | the row a hand is about to sign: `{code, device_pub, name, expires}` |
+| `POST /auth/pair/{code}/approve` | a member, from a key enrolled to them | `{at, by, sig}` → `{code, user, name}` |
+| `POST /auth/pair/{code}/collect` | **public**, a poll's limiter (1/s, burst 60) | `{handle}` → `202 {pending}`, or `200 {token, user, code}` and the `Set-Cookie` a login writes |
+| `POST /auth/user/device/forget` | the member whose device it is (or an admin) | `{device}` → the key leaves the roster |
+
+- **The pending map is the box's, not a table.** `src/pair.rs` holds
+thirty-two rows in memory, each 60 s and single-use, and a restart forgets
+every code it did not collect — nothing a reboot revived could still be
+approved, and the row needs no spine op to say so.
+- **The alphabet is the room's.** Six characters from twenty consonants
+(`BCDFGHJKLMNPQRSTVWXZ`): no vowels, no `I`/`O`/`0`/`1`, so a code read from a
+sofa is a code typed correctly.
+- **The approval signs the row, not the request.** The payload is
+`talebox-pair-v1\n{device_pub}\n{name}\n{at}` built from the pending row, and
+the signer's key must be enrolled to the same member that holds the session
+(`device::user_of`) — a stranger who reads the wall can approve only as
+themselves and only with their own device. The screen's key then enrols under
+that member (`db.enroll_device`, the path auth already had) and a **member-role
+session** is minted carrying the screen's key as a `device` claim. That claim is
+the one thing a screen has that a phone does not: `session::resolve` refuses a
+token whose device is no longer enrolled, so *Forget this screen* ends one
+screen on every slepau at once and leaves the hand that pressed it signed in.
+- **The screen collects exactly once.** The handle is 32 random bytes and is
+never drawn; the token waits on the row from the approval until the collect, and
+a second collect of the same code is `403`. A screen that loses its window asks
+for a new code, which is what `Pair.svelte` does when its 60 s runs out.
+- **Witnesses.** `src/pair.rs`'s eleven cells (the alphabet, normalise, the
+60 s edge, single use, handle-only collect, the 32-row bound, an expired code
+still answering expiry after the screen re-minted, the unknown code's sentence,
+the payload); `ends/pair/tests.rs`'s twelve (mint → collect → the session
+resolves, the pending `202`, members-only own-enrolled signature, a stolen code
+replayed onto another key, expiry and no collect after it, an unknown code as a
+plain `403`, a stale `at`, the mint's `429`, Forget killing the screen's session
+but not the hand's, who may forget a screen, the `device` claim on the paired
+token, single-use approval); `serve.rs`'s ladder lists the four doors at their
+rungs; `pair.test.js` (eight cells) and `keys.test.js` (three) hold the page's
+half without a browser (the alphabet, the TTL edges, the QR's string, the signed
+bytes byte for byte, the device name's cross-language vector, and real Ed25519
+sign/verify through `crypto.subtle`).
+- **What is not built.** LAN pairing (§7.8's last paragraph — slice F), so the
+box is the only road; the QR is `${origin}/app?pair=CODE`, a link a phone's
+camera opens into the hand's field, not a scanner the page runs; the name a
+screen suggests is signed and shown to the approving hand, but the stage's name
+stays §7.4's (a hand gives it); and a screen's key lives in `localStorage`
+beside the pose's word, so clearing the app's data is a new screen identity —
+it must be paired again, not a lost account.
+
+**One question this slice could not decide for the owner.** *Forget this
+screen* removes the screen's **key** from the member's record: the screen is
+nobody at its next request (the lane proves it lands back on the pairing pose),
+and a hand may pair it again with a new code. It is not a standing ban — the
+same physical device can be re-admitted by the family, which is the same power
+that admitted it. If "forget" is meant to mean *this television is never a
+screen of ours again until an admin clears it*, that is a second fact (a
+refused key) and a second door; it is not built, and the question is the
+owner's.
+
 ### 7.10 The way out — a screen can become a hand again
 
 > **Built, 2026-11-22** (the owner's finding, 2026-11-21). The two roads below
@@ -1593,8 +1713,9 @@ lands the same exchange can happen entirely on the LAN, though it never needs to
 > `apps/talebox/hold.js`), and `pose` — the eleventh closed word — on the box
 > (`slepau/chunk/src/db/cue.rs::VERBS`) and in the picker (`Cast.svelte`).
 > The pixel lane's `pose-hold`, `pose-idle` and `pose-cue` checkpoints prove
-> them, and both red proofs were run (§6). *Forget this screen* stays G's and
-> is not built here — the seam is the picker's row, which offers only the pose.
+> them, and both red proofs were run (§6). *Forget this screen* was G's and is
+> now built there (§7.9): the picker's row carries it beside the pose, and the
+> screen drops back to pairing at its next request.
 > The words below are unchanged; what was built is a 2000 ms hold with a 12 px
 > drift budget, Enter/Space as the remote's OK, a 10 s idle dismissal, and a
 > browser's sheet taking the load its kept word waits for.

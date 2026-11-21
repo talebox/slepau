@@ -158,6 +158,19 @@ impl Record {
 		}
 	}
 
+	/// A box with **no record in force at all**, for the one test that is about
+	/// exactly that state.
+	///
+	/// It used to delete `<pool>/fed/doc.json` for the length of a request and
+	/// put it back. That is the state, but it is the *process's* state: every
+	/// other test's `resolve` in the same process watched the file go and came
+	/// back with no record, so a login that had nothing to do with this door
+	/// answered `public` at random (`cargo test -p auth` was flaky by a file
+	/// operation). A record with no source is the same fact, private to this
+	/// test.
+	#[cfg(test)]
+	pub(crate) fn none() -> Self { Self { source: None } }
+
 	/// The record in force: the plane's when this process has one, else the
 	/// file read standalone.
 	pub fn in_force(&self) -> Option<Arc<Doc>> {
@@ -227,6 +240,16 @@ pub fn resolve(
 			.unwrap_or_default()
 	};
 	if !revoke::accepts(text("user"), text("iat")) {
+		return Ok(None);
+	}
+	// **A token that names a device lives only while that device is enrolled**
+	// (`crate::ends::pair`). Ordinary logins carry no `device` claim and are
+	// untouched; a paired screen's token does, and *Forget this screen* removes
+	// the key from the roster — so the screen is nobody at its next request,
+	// on every slepau at once, while the member's own phone keeps reading.
+	let device = text("device");
+	if !device.is_empty() && crate::device::user_of(device).as_deref() != Some(text("user"))
+	{
 		return Ok(None);
 	}
 

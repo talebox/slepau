@@ -483,13 +483,28 @@ const header_of = (headers, name) => {
 }
 
 /** One page on a fresh browser, with the domains a flow needs enabled. */
-export async function open_page(browser) {
-	const { targetId } = await browser.conn.send("Target.createTarget", { url: "about:blank" })
+/** `context: true` gives the page a **browser context of its own** — a second
+ *  page that must not share `localStorage` with the first. Cookies are set on
+ *  the page's own session either way, so a hand in its own context still logs
+ *  in; what it stops sharing is the pose word, the device id and the words a
+ *  flow keeps there (`vidni-pair`'s screen and hand). */
+export async function open_page(browser, { context = false } = {}) {
+	const where = context
+		? {
+				browserContextId: (await browser.conn.send("Target.createBrowserContext", {}))
+					.browserContextId,
+			}
+		: {}
+	const { targetId } = await browser.conn.send("Target.createTarget", {
+		url: "about:blank",
+		...where,
+	})
 	const { sessionId } = await browser.conn.send("Target.attachToTarget", {
 		targetId,
 		flatten: true,
 	})
 	const page = new Page(browser.conn, sessionId)
+	page.context = where.browserContextId ?? null
 	await page.cmd("Page.enable")
 	await page.cmd("Runtime.enable")
 	await page.cmd("Network.enable")

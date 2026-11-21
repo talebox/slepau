@@ -60,6 +60,8 @@
 	import { cast_of, word_of } from "./stage.js";
 	import { chip_of, home_said_of, strip_of } from "./cue.js";
 	import { session_of } from "./session.js";
+	import { clean_code, code_from_search, device_name, pair_payload } from "./pair.js";
+	import { hand_key, sign_with } from "./keys.js";
 
 	/** The screen this hand most recently cast to, and the release of its row. */
 	let device = "";
@@ -72,6 +74,12 @@
 	 *  casts at a screen that has no name yet, defaulted to its device id. */
 	let naming = false;
 	let name_in = "";
+	/** **Pair a screen** (§7.9): the code field, and one sentence the box's own
+	 *  answer fills — `Not on this box`, `expired`, or `paired`.
+	 */
+	let pairing = false;
+	let pair_code = "";
+	let pair_said = "";
 
 	$: hand = $pose$ === "hand";
 	$: held = !!$sound.src;
@@ -172,6 +180,9 @@
 		open = false;
 		said = "";
 		naming = false;
+		pairing = false;
+		pair_code = "";
+		pair_said = "";
 		// leaving the screen is letting go of its bar
 		detach();
 	}
@@ -365,6 +376,102 @@
 		}
 	}
 
+	/** One JSON answer, refusal and all — a door's sentence is the body, so it
+	 *  is read before anything is decided. */
+	async function post(path, body, method = "POST") {
+		const r = await fetch(path, {
+			method,
+			credentials: "same-origin",
+			headers: body === null ? {} : { "content-type": "application/json" },
+			body: body === null ? undefined : JSON.stringify(body),
+		});
+		const text = await r.text();
+		let parsed = text;
+		try {
+			parsed = text ? JSON.parse(text) : null;
+		} catch {
+			// a refusal is a plain sentence, and it stays one
+		}
+		return { status: r.status, ok: r.ok, body: parsed };
+	}
+
+	const sentence_of = (answer) => {
+		if (typeof answer.body === "string" && answer.body) return answer.body;
+		if (answer.body && typeof answer.body.why === "string") return answer.body.why;
+		return `The box answered ${answer.status}.`;
+	};
+
+	/**
+	 * **Pair a screen** (§7.9) — the hand's half, and the whole reason a
+	 * television never needs a keyboard.
+	 *
+	 * The code is read from the wall, the box says which key it is bound to,
+	 * and the hand signs `{device_pub, name, at}` with its own key. That key
+	 * enrols through the door a login already uses, so `only a family member's
+	 * signature approves` is a fact about the roster and not about a cookie.
+	 */
+	async function approve_screen() {
+		const code = clean_code(pair_code);
+		if (!code) {
+			pair_said = "Six characters, from the screen.";
+			return;
+		}
+		busy = true;
+		pair_said = "";
+		try {
+			const facts = await post(`/auth/pair/${code}`, null, "GET");
+			if (!facts.ok) throw new Error(sentence_of(facts));
+			const key = await hand_key();
+			const enrolled = await post("/auth/user/device", { key: key.public });
+			if (!enrolled.ok) throw new Error(sentence_of(enrolled));
+			const at = Date.now();
+			const payload = pair_payload(facts.body.device_pub, facts.body.name ?? "", at);
+			const sig = await sign_with(key, payload);
+			const approved = await post(`/auth/pair/${code}/approve`, {
+				at,
+				by: key.public,
+				sig,
+			});
+			if (!approved.ok) throw new Error(sentence_of(approved));
+			const name = facts.body.name || device_name(facts.body.device_pub);
+			pair_said = `Paired${name ? ` ${name}` : ""}. The screen will join your screens in a moment.`;
+			pairing = false;
+			pair_code = "";
+		} catch (e) {
+			pair_said = e?.message ?? "The box wouldn't take that.";
+		} finally {
+			busy = false;
+		}
+	}
+
+	/** **Forget this screen** (§7.9, §7.10 item 3): the roster forgets the
+	 *  key its session names, and the screen is nobody at its next request — on
+	 *  every slepau at once, while this hand stays signed in. */
+	async function forget_screen(target) {
+		if (!target) return;
+		busy = true;
+		try {
+			const answer = await post("/auth/user/device/forget", { device: target });
+			if (!answer.ok) throw new Error(sentence_of(answer));
+			pair_said = `${target} forgotten. It will ask for a code again.`;
+			refresh_screens();
+		} catch (e) {
+			said = e?.message ?? "The box wouldn't forget that screen.";
+		} finally {
+			busy = false;
+		}
+	}
+
+	function open_pairing() {
+		pairing = true;
+		pair_said = "";
+		pair_code = code_from_search();
+	}
+
+	function pair_key(e) {
+		if (e.key === "Enter") approve_screen();
+	}
+
 	function name_key(e) {
 		if (e.key === "Enter") save_name();
 	}
@@ -375,7 +482,7 @@
 	}
 </script>
 
-{#if hand && (held || device || nom)}
+{#if hand}
 	<div class="cast" class:open>
 		<button
 			class="act"
@@ -518,11 +625,39 @@
 						<p class="line">Play on the screen…</p>
 					{/if}
 					{#if said}<p class="said">{said}</p>{/if}
+					<!-- **Pair a screen** (§7.9): the one thing a television cannot do
+					     for itself. The field is an ordinary input because this is a
+					     hand — the whole point is that the six characters are typed
+					     where there is a keyboard. -->
+					{#if pairing}
+						<div class="name" data-cast-pairing>
+							<input
+								data-cast-pair-input
+								bind:value={pair_code}
+								on:keydown={pair_key}
+								maxlength="9"
+								autocapitalize="characters"
+								autocomplete="off"
+								spellcheck="false"
+								aria-label="The six characters on the screen"
+								placeholder="Six characters"
+							/>
+							<button data-cast-pair-approve on:click={approve_screen} disabled={busy}
+								>Approve</button
+							>
+						</div>
+					{:else}
+						<button class="pair-act" data-cast-pair on:click={open_pairing} disabled={busy}
+							>Pair a screen…</button
+						>
+					{/if}
+					{#if pair_said}
+						<p class="said" data-cast-pair-said>{pair_said}</p>
+					{/if}
 					{#each $screens$ as row (row.device)}
-						<!-- **The screen's row** (§7.10): pick it to play on it, or ask it
-						     to become a hand again — one `pose` cue the device writes
-						     itself. *Forget this screen* is G's (§7.9) and is not
-						     here: a hand may change the pose, only the family revokes. -->
+						<!-- **The screen's row** (§7.10): pick it to play on it, ask it to
+						     become a hand again, or forget it. *Forget this screen* is
+						     §7.9's revocation, at the seam slice D built. -->
 						<div class="screen-row" data-cast-screen={row.device}>
 							<button class="screen" on:click={() => pick(row.device)}>
 								<span class="name">{name_of(row)}</span>
@@ -555,7 +690,20 @@
 								title="Make this screen a hand again"
 								on:click={() => ask_pose(row.device)}
 								disabled={busy}
-							>Switch to hand</button>
+							>Switch to hand</button
+							>
+							<!-- **Forget this screen** (§7.9, §7.10 item 3): the roster
+							     forgets the key the screen's session names, so the screen
+							     drops back to the pairing pose at its next request — and
+							     this hand stays signed in. -->
+							<button
+								class="forget"
+								data-cast-forget
+								title="Forget this screen — it will ask for a code again"
+								on:click={() => forget_screen(row.device)}
+								disabled={busy}
+							>Forget</button
+							>
 						</div>
 					{:else}
 						<p class="said">No screen is up. Turn one on and it will say so here.</p>
@@ -774,7 +922,18 @@
 	.screen-row {
 		display: flex;
 		align-items: flex-start;
+		flex-wrap: wrap;
 		gap: 0.4rem;
+	}
+
+	/* **Pair a screen** (§7.9): a door, not a row — one press opens the field a
+	   hand types the wall's six characters into. */
+	.pair-act {
+		width: 100%;
+		justify-content: center;
+		text-align: center;
+		font-size: 0.85rem;
+		opacity: 0.9;
 	}
 
 	.screen-row .screen {
@@ -783,7 +942,8 @@
 	}
 
 	.pin,
-	.pose {
+	.pose,
+	.forget {
 		flex: none;
 		padding: 0.55rem 0.7rem;
 		border-radius: 0.5rem;
@@ -800,7 +960,9 @@
 	.pin:hover,
 	.pin:focus-visible,
 	.pose:hover,
-	.pose:focus-visible {
+	.pose:focus-visible,
+	.forget:hover,
+	.forget:focus-visible {
 		background: rgba(127, 127, 127, 0.16);
 	}
 

@@ -223,8 +223,13 @@ export async function json_at(base, token, path, { method = "GET", body } = {}) 
  * corpus (`tavla.mjs`) lands the same way this file's does — a gif and a wav
  * arrive exactly as a png does, and two upload doors in one lane would be one
  * too many.
+ *
+ * `taken` (unix seconds) is the door's own `X-Taken` header — how a maker says
+ * "I know the moment, nothing in these bytes or this name does"
+ * (`slepau/tavla/src/tools/kurji.rs::keep`, `slepau/kurji/src/ends.rs`).
+ * Absent is the plain door a person's drop takes, and what this corpus lands.
  */
-export async function upload(base, token, name, bytes) {
+export async function upload(base, token, name, bytes, { taken } = {}) {
 	const r = await fetch(`${base}/kurji/kurji`, {
 		method: "POST",
 		headers: {
@@ -233,6 +238,7 @@ export async function upload(base, token, name, bytes) {
 			// The record's own name — the door's `filename_from_disposition`
 			// reads it, and the librarian's recipe embeds it.
 			"content-disposition": `attachment; filename="${name}"`,
+			...(taken != null ? { "x-taken": String(taken) } : {}),
 		},
 		body: bytes,
 	})

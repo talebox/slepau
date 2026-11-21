@@ -115,6 +115,19 @@ let pull_timer
  * thing that lets a ping heal a failed or hung pull: an island that never
  * opened the room never pays for one. */
 let pull_wanted = false
+/**
+ * **A ping that asked while a pull was already out.** The pull on the wire may
+ * have read its facts pages before the record it is being told about landed,
+ * and `pull_open` refuses a second pull — so *this ask* has nowhere to go.
+ * Dropping it was the bug: a box with a library in it takes a while to walk
+ * its places, and a record that lands in that window stayed invisible until
+ * an unrelated ping or a reload (measured: the pixels lane's `kurji-arrival`
+ * holds the places walk open, uploads, and the open room stays 12 cells). The
+ * ask is therefore *owed*, never forgotten: it runs once the pull on the wire
+ * lands (`pull_snapshot`'s `finally`). One ping, one ask, deferred — not a
+ * poll, and never two pulls at once.
+ */
+let snap_owed = false
 
 /**
  * **The no-box clock** (`backoff.js`): a read that was told there is no box
@@ -212,6 +225,13 @@ export async function pull_snapshot({ by = "auto" } = {}) {
 		pull_since = null
 		pull_err = PULL_TIMEOUT_LINE
 		publish_pull()
+		// A pull that never settles must not swallow an owed ask either
+		// (`docs/room.md` §2: past the deadline the next ask may pull). The
+		// held pull's own answer, if it ever lands, is discarded by `pull_n`.
+		if (snap_owed) {
+			snap_owed = false
+			pull_snapshot()
+		}
 	}, PULL_DEADLINE_MS)
 	try {
 		const old = get(snap$)
@@ -261,6 +281,17 @@ export async function pull_snapshot({ by = "auto" } = {}) {
 			clearTimeout(pull_timer)
 			pull_since = null
 			publish_pull()
+			// **The record that landed while this pull was out is still owed
+			// its read.** Its ping was refused by `pull_open` above and nothing
+			// else will ask: this pull's facts pages may already have been read
+			// before the record was there, and a room that waits for the next
+			// unrelated ping is a room that missed the arrival. One deferred
+			// ask — never a loop: this new pull owes only if another ping lands
+			// while *it* is out.
+			if (snap_owed) {
+				snap_owed = false
+				pull_snapshot()
+			}
 		}
 	}
 }
@@ -315,7 +346,14 @@ const coalesce = (ms, fn) => {
  * opened the room pays for nothing, and one whose pull failed or hung is
  * healed by the next ping instead of latched silent for the session. */
 const snap_ask = coalesce(SNAP_COALESCE_MS, () => {
-	if (pull_wanted) pull_snapshot()
+	if (!pull_wanted) return
+	// A pull already out owns the door (`pull_open`); this ask is owed to the
+	// moment it lands, because its record may be newer than that pull's pages.
+	if (!pull_open(pull_since, Date.now())) {
+		snap_owed = true
+		return
+	}
+	pull_snapshot()
 })
 
 /** The naming leg's refresh (`snapshot.js`'s `refresh_facts`): `ingest/tree`

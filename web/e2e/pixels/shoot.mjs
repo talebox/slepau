@@ -244,6 +244,7 @@ import { TAVLA_FLOWS, TAVLA_NAMED, drive_tavla, tavla_seed, write_uploads } from
 import { drive_zoom } from "./zoom.mjs"
 import { AUDIO_FLOWS, AUDIO_NAMED, drive_audio } from "./audio.mjs"
 import { RILTI_FLOWS, RILTI_NAMED, drive_rilti, rilti_library, rilti_seed } from "./rilti.mjs"
+import { ARRIVAL_FLOWS, ARRIVAL_NAMED, drive_arrival } from "./arrival.mjs"
 import { VIDNI_FLOWS, VIDNI_NAMED, drive_vidni } from "./vidni.mjs"
 import { HOME_FLOWS, drive_home } from "./home.mjs"
 
@@ -370,6 +371,8 @@ const NAMED = [
 	...VIDNI_NAMED,
 	// …and the listening's (`rilti.mjs`): the shelf, the now bar and the lists.
 	...RILTI_NAMED,
+	// …and the open room awaiting a record (`arrival.mjs`): the grid and its cells.
+	...ARRIVAL_NAMED,
 	// …and home's machine (`home.mjs`): the box the gears are solved into, and
 	// the first gear — the walk measures the rest itself.
 	".gears-box",
@@ -1185,7 +1188,7 @@ function args(argv) {
 		else if (a === "--no-touch") out.touch = false
 		else if (a === "--help") {
 			console.log(
-				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused|kurji-zoom|kurji-audio|play-audio|rilti-albums|rilti-library|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media|tavla-audio|tavla-acts|tavla-days|home-gears|vidni|vidni-web]\n" +
+				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-arrival|kurji-refused|kurji-zoom|kurji-audio|play-audio|rilti-albums|rilti-library|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media|tavla-audio|tavla-acts|tavla-days|home-gears|vidni|vidni-web]\n" +
 					"       [--sizes 1600x1000,390x844] [--out <dir>] [--base <url>] [--user alice] [--pass …] [--token <file>]\n" +
 					"       [--keep-stack] [--no-touch]"
 			)
@@ -1522,6 +1525,15 @@ try {
 				evidence: (name, value) => {
 					measurements.evidence[name] = value
 				},
+			})
+		else if (ARRIVAL_FLOWS.includes(opts.flow))
+			await drive_arrival(page, size, shoot, {
+				base: BASE,
+				// The lane's own session: the picture lands as the member whose door
+				// the open room is drawn on, which is the user the arrival's ping
+				// is scoped to.
+				token,
+				evidence: (name, value) => (measurements.evidence[name] = value),
 			})
 		else if (opts.flow === "kurji-refused") await drive_refused(page, size, shoot)
 		else if (HOME_FLOWS.includes(opts.flow))

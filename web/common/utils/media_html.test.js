@@ -113,13 +113,28 @@ test("every candidate the twins' picture offers is off the ladder", () => {
 
 test("a body is dressed live, or dressed to be looked at", () => {
 	const Player = function player() {}
+	const Act = function act() {}
 	// the old spelling — a component, nothing else — still dresses it live
-	assert.deepEqual(dress_spec_of(Player), { Player, inert: false })
+	assert.deepEqual(dress_spec_of(Player), { Player, inert: false, Act: null })
 	// …and a well card says so, because its sound is a picture of the note's
 	// body until the note is opened
-	assert.deepEqual(dress_spec_of({ Player, inert: true }), { Player, inert: true })
+	assert.deepEqual(dress_spec_of({ Player, inert: true }), { Player, inert: true, Act: null })
+	// **a record's own cast act is a third component, handed in the same way**
+	// (`docs/vidni.md` §7.12): a note's page hands one in, a card and a served
+	// page hand in none — so the act is a body's strip only where a surface
+	// offers it, never a rule this file makes for every sound in the house
+	assert.deepEqual(dress_spec_of({ Player, Act }), { Player, inert: false, Act })
 	// nothing handed in is not an inert dress, it is no dress
-	assert.deepEqual(dress_spec_of(undefined), { Player: undefined, inert: false })
+	assert.deepEqual(dress_spec_of(undefined), { Player: undefined, inert: false, Act: null })
+})
+
+test("the act is mounted beside the strip, and never on a body that only offers the note", () => {
+	// the DOM half is the sweep, so the cell reads what it writes: an inert body
+	// takes no act (a card is the door), and an element with no record behind it
+	// has no id a cue could name
+	const source = readFileSync(new URL("./media_html.js", import.meta.url), "utf8")
+	assert.match(source, /const id = Act && !inert \? record_id\(src\) : ""/)
+	assert.match(source, /props: \{ record: id, kind, title: name, icon: true \}/)
 })
 
 test("the picture this action writes is an element's ask, so it wears the media origin", () => {

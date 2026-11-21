@@ -30,6 +30,8 @@
  *   2026-11-21.
  * - **the transport under a note is a hairline** ([`drawn`]): the bed's own
  *   controls, thin and quiet at the bottom of the room, still tappable.
+ * - **what a cast of one record will do** ([`cast_of`], §7.12): the picker's
+ *   sentence and the verb the press becomes, both out of the answers above.
  */
 
 /** **How long an image is held**, ms (§7.3) — then the presentation ends by
@@ -109,6 +111,58 @@ export function clears_presentation(verb, channel = "") {
 	if (v === "dismiss" || v === "stop") return true
 	if (v === "load") return true
 	return v === "play" && String(channel) === "bed"
+}
+
+/**
+ * **The word for what a kind is**, on a screen and in a hand's strip
+ * (`docs/vidni.md` §7.12): the drawer's own vocabulary, so a hand says "a
+ * picture" about the same thing the stage draws full-bleed. A kind this table
+ * has no word for is "something" — never a guess at a medium.
+ */
+export const KIND_WORDS = {
+	audio: "a sound",
+	note: "a note",
+	raster: "a picture",
+	raw: "a picture",
+	vector: "a picture",
+	video: "a video",
+	document: "a page",
+	unknown: "a sentence",
+}
+export const word_of = (kind) => KIND_WORDS[String(kind)] ?? "something"
+
+/**
+ * **What casting one record of this kind is** (`docs/vidni.md` §7.12) — the
+ * picker's one sentence, and the cue verb the press becomes, derived from the
+ * same three answers the stage itself obeys ([`channel_of`],
+ * [`exclusive_of`], [`hold_of`]) and never retyped:
+ *
+ * - a **bed** kind is a `play`, not a `present`: music is the bed, and §7.3 has
+ *   one channel for it — the new record replaces what the screen is playing;
+ * - a **video** takes the screen and pauses the music until it ends;
+ * - an **image** shows over the music and the cover comes back after the hold;
+ * - a **note** shows over the music until a hand takes it down;
+ * - anything else (a `document`, an `unknown`) is its name and one sentence,
+ *   and the music keeps playing ([`bed_under`]).
+ *
+ * `reel` is a session's item, where a note is held like an image (§7.3).
+ */
+export function cast_of(kind, { reel = false } = {}) {
+	const k = String(kind)
+	if (channel_of(k) === "bed") {
+		return { act: "play", said: "takes the music's place on the screen" }
+	}
+	if (exclusive_of(k)) {
+		return { act: "present", said: "takes the screen, and the music pauses until it ends" }
+	}
+	// the hold's own arithmetic, so the sentence cannot drift from the clock
+	const held = hold_of(k, 1, { reel })
+	if (held) {
+		const secs = (Number(held.until) - Number(held.at)) / 1000
+		return { act: "present", said: `shows over the music, and the cover comes back after ${secs} s` }
+	}
+	if (k === "note") return { act: "present", said: "shows over the music until you take it down" }
+	return { act: "present", said: "shows as its name and one sentence, and the music keeps playing" }
 }
 
 /**

@@ -26,7 +26,7 @@
  *   nothing: that is the kind gate, and it is [`shown_of`]'s whole job.
  */
 import { POSTER_Q, poster_at } from "../../common/utils/media.js"
-import { present_row } from "./stage.js"
+import { bed_under, present_row, word_of } from "./stage.js"
 
 /** The closed verb list as slices A–C and §7.10 obey it — the built acts, **B's**
  *  `load` (a session), `seek` (a position) and `name` (a hand naming a screen,
@@ -247,6 +247,11 @@ export const clock_of = (position, duration) => `${clock(position)} / ${clock(du
  * otherwise erase) — `{session}` is all this needs. A stage row whose `session`
  * disagrees with it is another session, and no title is drawn from a session
  * that is not the one on screen.
+ *
+ * **And what is up over the bed** (§7.3, §7.12): the echo's own `present`, as
+ * the record (`over`) and one phrase — `a picture over the music`, `a video on
+ * the screen` — so a hand reads what the room is showing off the row the
+ * *screen* wrote, never off the intent it sent.
  */
 export function strip_of(device, stage, cue = null) {
 	const row = stage_of(stage)
@@ -256,6 +261,7 @@ export function strip_of(device, stage, cue = null) {
 			? cue.session
 			: null
 	const item = session ? session.items[row.index] : null
+	const present = row.present
 	return {
 		name: row.name || String(device || ""),
 		clock: clock_of(row.position, row.duration),
@@ -268,6 +274,14 @@ export function strip_of(device, stage, cue = null) {
 		// `1 of N` when the hand holds the session on screen; `""` otherwise
 		place: session && session.items.length ? `${row.index + 1} of ${session.items.length}` : "",
 		of: session?.items?.length ?? 0,
+		// **what is presented** (§7.3): the echo's `present.record`, and the
+		// kind's own word placed by what it did to the bed — a video is on the
+		// screen (the bed paused), everything else is over the music
+		over: present?.record ?? "",
+		over_kind: present?.kind ?? "",
+		over_said: present
+			? `${word_of(present.kind)} ${bed_under(present.kind) === "paused" ? "on the screen" : "over the music"}`
+			: "",
 	}
 }
 

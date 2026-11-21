@@ -198,8 +198,12 @@ function dress_picture(el, root) {
 }
 
 /** A sound's chrome: the house's player in the element's place, the element
- *  itself kept as the twins' own fallback. */
-function mount_sound(el, src, kind, Player, inert = false) {
+ *  itself kept as the twins' own fallback.
+ *
+ *  Returns `{player, act}` — the pair of views mounted for one element, so a
+ *  teardown takes both (`Act` is the record's own cast act, §7.12: null unless
+ *  the caller handed one in). */
+function mount_sound(el, src, kind, Player, inert = false, Act = null) {
 	if (!el.parentNode) return null
 	const said = el.querySelector("a")
 	// **The name the markup carries, and the pill's own ask** — the twins'
@@ -226,7 +230,7 @@ function mount_sound(el, src, kind, Player, inert = false) {
 	// plays fetches nothing — the strip's own `measure` is what asks a length.
 	el.preload = "none"
 	el.style.display = "none"
-	return new Player({
+	const player = new Player({
 		target: box,
 		props: {
 			src,
@@ -250,6 +254,23 @@ function mount_sound(el, src, kind, Player, inert = false) {
 			// download link of its own).
 		},
 	})
+	// **The record's own cast act, beside the strip** (§7.12) — the one chrome a
+	// body's sound has. Never on an inert body (a card that only offers the
+	// note), and never for an element with no record behind it (a bare URL or a
+	// `blob:` has no id a cue could name).
+	const id = Act && !inert ? record_id(src) : ""
+	const act = id
+		? new Act({
+				target: box,
+				props: { record: id, kind, title: name, icon: true },
+			})
+		: null
+	if (act) {
+		// the glyph stands under the strip, in the body's own ink — the note is
+		// the stage and this is the strip's one hand out of it
+		box.style.position = "relative"
+	}
+	return { player, act }
 }
 
 /**
@@ -268,15 +289,21 @@ function mount_sound(el, src, kind, Player, inert = false) {
  * it, live"; `{ Player, inert: true }` dresses a body a person may only *see* —
  * a note's card in a well, where the card is the door and the strip is its
  * picture.
+ *
+ * **`Act` is a second component, handed in the same way** (`docs/vidni.md`
+ * §7.12): a sound or a video written into a note's body has no chrome of its
+ * own but the strip this action mounts, so the record's own cast act stands
+ * with that strip — and only the surfaces that hand one in get one (the well's
+ * card and the served guest page hand in none).
  */
 export function dress_spec_of(spec) {
 	// the old spelling: a bare component means "dress it, live"
-	if (typeof spec === "function") return { Player: spec, inert: false };
-	return { Player: spec?.Player, inert: !!spec?.inert };
+	if (typeof spec === "function") return { Player: spec, inert: false, Act: null };
+	return { Player: spec?.Player, inert: !!spec?.inert, Act: spec?.Act ?? null };
 }
 
 export function dress_media(node, spec) {
-	const { Player, inert } = dress_spec_of(spec)
+	const { Player, inert, Act } = dress_spec_of(spec)
 	/** the element a player was mounted for → the view that draws it */
 	const views = new Map()
 
@@ -301,7 +328,8 @@ export function dress_media(node, spec) {
 		// the roost (`@comps/Player.svelte`).
 		for (const [el, view] of views) {
 			if (el.isConnected) continue
-			view.$destroy()
+			view.player?.$destroy()
+			view.act?.$destroy()
 			views.delete(el)
 		}
 		for (const el of node.querySelectorAll("audio[controls], video[controls], img[src]")) dress(el)
@@ -313,7 +341,10 @@ export function dress_media(node, spec) {
 	return {
 		destroy() {
 			observer.disconnect()
-			for (const view of views.values()) view.$destroy()
+			for (const view of views.values()) {
+				view.player?.$destroy()
+				view.act?.$destroy()
+			}
 			views.clear()
 		},
 	}

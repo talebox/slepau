@@ -14,6 +14,7 @@ import {
 	HOLD_MS,
 	IMAGE_KINDS,
 	PRESENT_KINDS,
+	STRIP_MS,
 	bed_under,
 	channel_of,
 	clears_presentation,
@@ -22,6 +23,7 @@ import {
 	expired,
 	hold_of,
 	present_row,
+	transport_shown,
 } from "./stage.js"
 
 test("the record's own kind decides the channel", () => {
@@ -118,6 +120,28 @@ test("the transport under a note is the bed's hairline, and a video's is its own
 	assert.equal(drawn({ present: image }).transport, "none")
 	assert.equal(drawn({ present: image }).cover, false)
 	assert.equal(drawn({}).transport, "none")
+})
+
+test("a video's transport is away until a gesture, and a paused one keeps it", () => {
+	// **the bed's own transports are always on**: they are the room's controls,
+	// and what is under them is a cover or a note a hand asked to see (§7.3)
+	assert.equal(transport_shown("full"), true)
+	assert.equal(transport_shown("hairline", { playing: true }), true)
+	assert.equal(transport_shown("none"), false)
+	// **a video's is away by default** — a playing picture wearing three big
+	// discs is the owner's report — and a gesture brings it back for `STRIP_MS`
+	assert.equal(transport_shown("video", { playing: true }), false)
+	assert.equal(transport_shown("video", { playing: true, touched: 1_000, now: 3_999 }), true)
+	// and it leaves on its own: the timer is the component's, the rule is here
+	assert.equal(
+		transport_shown("video", { playing: true, touched: 1_000, now: 1_000 + STRIP_MS }),
+		false,
+	)
+	// **a paused video keeps its controls**, whatever the clock says: a picture
+	// with no controls is a room nobody can start again from a remote
+	assert.equal(transport_shown("video", { playing: false }), true)
+	assert.equal(transport_shown("video", { playing: false, touched: 1_000, now: 99_000 }), true)
+	assert.equal(STRIP_MS, 3_000)
 })
 
 test("the echo's presentation is {record, kind, at, until?}, and nothing for nothing", () => {

@@ -30,12 +30,23 @@
  *   2026-11-21.
  * - **the transport under a note is a hairline** ([`drawn`]): the bed's own
  *   controls, thin and quiet at the bottom of the room, still tappable.
+ * - **a video's transport is a guest** ([`transport_shown`]): away while it
+ *   plays, back on a gesture for [`STRIP_MS`], and always up while it is
+ *   paused — a picture with no controls is a room nobody can restart.
  */
 
 /** **How long an image is held**, ms (§7.3) — then the presentation ends by
  *  itself and the cover returns. The one clock a photo frame and a cast's
  *  picture share (a *pinned* reel may loop, §7.5 — D). */
 export const HOLD_MS = 8_000
+
+/** **How long a video's transport stays after a gesture**, ms (§7.3) — three
+ *  seconds of nothing and it is gone. A film is looked at, and the transport
+ *  answering a gesture is the exception, not the room's furniture: three is
+ *  one reach from a sofa and long enough for a D-pad to walk from the control
+ *  it landed on to the one it wants, and short enough that the picture gets
+ *  its middle back while the person is still watching. */
+export const STRIP_MS = 3_000
 
 /** The kinds that are a **bed** (`docs/vidni.md` §7.3's table): music, and only
  *  music. `media.js::kind_of`'s words on the right of the colon are the record's
@@ -109,6 +120,29 @@ export function clears_presentation(verb, channel = "") {
 	if (v === "dismiss" || v === "stop") return true
 	if (v === "load") return true
 	return v === "play" && String(channel) === "bed"
+}
+
+/**
+ * **Is the room's transport on the glass?** (§7.3) The bed's (`full`,
+ *  `hairline`) always is: those are the room's own controls, and the picture
+ *  under them is a cover or a note a hand asked to see. A **video's** is away
+ *  by default and comes back on a gesture (`touched` — a `performance.now()
+ *  the component writes; the timer is the component's too), because three big
+ *  discs in the middle of a film is the owner's bug of 2026-11-21.
+ *
+ *  **A paused video keeps its controls**, and that is the one asymmetry: a
+ *  picture with no controls is a room that cannot be started again from a
+ *  remote, so `playing` off is `shown` on, whatever the clock says. */
+export function transport_shown(
+	transport,
+	{ playing = false, touched = null, now = 0, hold = STRIP_MS } = {}
+) {
+	const t = String(transport)
+	if (t === "none") return false
+	if (t !== "video") return true
+	if (!playing) return true
+	if (touched == null) return false
+	return Number(now) - Number(touched) < hold
 }
 
 /**

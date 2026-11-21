@@ -35,7 +35,9 @@
 	 * - an **image** — full-bleed, held eight seconds by the store, then the
 	 *   cover returns by itself;
 	 * - a **video** — full-bleed with no cover behind it, wearing its poster
-	 *   until frame one, and the bed paused until it ends;
+	 *   until frame one, and the bed paused until it ends; its own transport is
+	 *   a strip at the bottom of the room, away while it plays and back on a
+	 *   gesture (`stage.js::transport_shown`, §7.3);
 	 * - an **`unknown`** — the record's id and one sentence, **no element at
 	 *   all** (§4: an element handed bytes it cannot draw is the crash of
 	 *   2026-11-16).
@@ -66,7 +68,7 @@
 	import { peaks_of } from "@stores/peaks";
 	import Waveform from "@comps/Waveform.svelte";
 	import { turn as turn_pose } from "@stores/pose";
-	import { drawn } from "./stage.js";
+	import { drawn, transport_shown, STRIP_MS } from "./stage.js";
 	import { FADE, next_layers, top_of } from "./vidni.js";
 	import { on_ground, press_hold } from "./hold.js";
 	import { gear, turn } from "@utils/gears/core";
@@ -90,6 +92,21 @@
 	let layers = [];
 	/** which transport the room wears: "full" | "hairline" | "video" | "none" */
 	let transport = "none";
+	/** **when a gesture last asked for a video's transport** (`performance.now()`),
+	 *  or 0 with none — the strip's whole clock (`stage.js::transport_shown`) */
+	let touched = 0;
+	/** is the room's transport on the glass? (§7.3 — the bed's always is) */
+	let shown = false;
+	/** the strip's own timer: `STRIP_MS` of nothing and it is away again */
+	let hide_timer = 0;
+	$: shown = transport_shown(transport, {
+		playing: $present$.playing,
+		touched: touched || null,
+		now: performance.now(),
+	});
+	// **nothing invisible keeps the focus** (§7.3): the moment the strip goes, a
+	// ring left on one of its buttons is a focus nobody can see or find again
+	$: if (!shown && strip && strip.contains(document.activeElement)) document.activeElement.blur();
 	/** is a note or an image over the cover? then the cover is dimmed under it */
 	let dim = false;
 	/** the key of the layer the room's centre shows (the presentation, else the
@@ -164,14 +181,26 @@
 		const buttons = [...strip.querySelectorAll("button")];
 		if (!buttons.length) return;
 		e.preventDefault();
-		const at = buttons.indexOf(document.activeElement);
-		// nothing in the row yet (a boot, or a hand back from a sheet): the room's
-		// own play is where a remote lands
-		if (at < 0) {
-			(buttons.find((b) => b.classList.contains("go")) ?? buttons[0]).focus();
+		const land = () => {
+			const at = buttons.indexOf(document.activeElement);
+			// nothing in the row yet (a boot, or a hand back from a sheet): the
+			// room's own play is where a remote lands
+			if (at < 0) {
+				(buttons.find((b) => b.classList.contains("go")) ?? buttons[0]).focus();
+				return;
+			}
+			buttons[(at + step + buttons.length) % buttons.length].focus();
+		};
+		// **a strip that is away is not a place focus can land** (§7.3): the same
+		// arrow brings it back and moves focus once it is drawn — a button under
+		// `visibility: hidden` refuses focus, and one that took it would be a ring
+		// nobody can see
+		if (transport === "video" && !shown) {
+			reveal();
+			tick().then(land);
 			return;
 		}
-		buttons[(at + step + buttons.length) % buttons.length].focus();
+		land();
 	}
 
 	/**
@@ -191,6 +220,16 @@
 	 *  arrives quickly. `prefers-reduced-motion` makes it zero (§7.10). */
 	const QUICK = 180;
 	const HOLD_KEYS = new Set(["Enter", " ", "Spacebar"]);
+	/** the keys a remote has, for the strip's own gesture (§7.3) */
+	const REMOTE_KEYS = new Set([
+		"ArrowLeft",
+		"ArrowRight",
+		"ArrowUp",
+		"ArrowDown",
+		"Enter",
+		" ",
+		"Spacebar",
+	]);
 	const gesture = press_hold();
 	let sheet = false;
 	let sheet_el;
@@ -242,6 +281,32 @@
 		gesture.up();
 	}
 
+	/**
+	 * **A video's transport is a guest** (`docs/vidni.md` §7.3): a gesture writes
+	 * the clock and `STRIP_MS` of nothing takes it away again. The rule is
+	 * `stage.js::transport_shown`; this is only the timer it leaves the
+	 * component. A **paused picture keeps its controls** — that asymmetry is the
+	 * rule's, so `touched` falling back to 0 cannot take them away.
+	 */
+	function reveal() {
+		if (transport !== "video") return;
+		touched = performance.now();
+		clearTimeout(hide_timer);
+		hide_timer = setTimeout(() => {
+			touched = 0;
+			hide_timer = 0;
+		}, STRIP_MS);
+	}
+
+	/** **A different thing on the stage puts the strip away at once** (§7.3) —
+	 *  not three seconds after it: the arriving thing has its own gesture to
+	 *  answer, and a strip left over from the last one is not its. */
+	function away() {
+		clearTimeout(hide_timer);
+		hide_timer = 0;
+		touched = 0;
+	}
+
 	/** **Switch to hand** — the device writes its own word (§7.1, §7.10). The
 	 *  pose is a device fact and this is the device saying so; a hand only ever
 	 *  asks (`pose`). A page applies a pose at its load (§1), so the sheet's last
@@ -260,10 +325,15 @@
 	function on_pointerdown(e) {
 		if (e.button !== undefined && e.button !== 0) return;
 		if (sheet) return;
+		reveal();
 		begin(e.target, performance.now(), { x: e.clientX, y: e.clientY });
 	}
 
+	/** A pointer that moves over the stage is a gesture too (§7.3): a film's
+	 *  transport comes back under it. The hold's own reading is untouched — its
+	 *  drift is measured from the press, not from this. */
 	function on_pointermove(e) {
+		reveal();
 		if (gesture.press) gesture.move(e.clientX, e.clientY);
 	}
 
@@ -307,6 +377,11 @@
 	 *  event — so the two never fight over a key, and neither needed its own
 	 *  listener. */
 	function on_keys(e) {
+		// **a key is a gesture too** (§7.3): the arrows and the OK are every key a
+		// screen has, and any of them brings a video's strip back. The reveal
+		// swallows nothing — the hold still sees its own key below, and
+		// `remote_key` only bows out on a `defaultPrevented` someone else wrote
+		if (!sheet && REMOTE_KEYS.has(e.key)) reveal();
 		on_keydown(e);
 		remote_key(e);
 	}
@@ -337,6 +412,9 @@
 		const next = next_layers(layers, state);
 		layers = next.layers;
 		const face = drawn(state);
+		// a different thing on the stage — a new layer, or another transport — puts
+		// a video's strip away at once, not three seconds later (§7.3)
+		if (next.added.length || face.transport !== transport) away();
 		transport = face.transport;
 		dim = face.note;
 		if (next.added.length) {
@@ -469,7 +547,12 @@
 	     its hollow, play/pause where the gear's centre was — and the *same* three
 	     buttons are the hairline's under a note and the video's own. One
 	     transport, never two: this strip is what a hand presses and what
-	     `remote_key` walks, whichever shape it wears. -->
+	     `remote_key` walks, whichever shape it wears.
+
+	     **A video's is away by default** (#154): a gesture brings it back for
+	     `STRIP_MS`, and a paused picture keeps it (`stage.js::transport_shown`).
+	     Hidden means hidden: `inert`/`aria-hidden`, `tabindex="-1"` and no
+	     pointer, so a tap, a D-pad and a focus ring all miss it. -->
 	{#if transport !== "none" || bed_here}
 		<div
 			class="transport"
@@ -477,7 +560,10 @@
 			class:video={transport === "video"}
 			class:ring={ring_shape}
 			class:up={ring_up}
+			class:away={!shown}
 			data-vidni-transport={transport}
+			aria-hidden={shown ? undefined : "true"}
+			inert={shown ? undefined : true}
 			bind:this={strip}
 		>
 			{#if ring_shape}
@@ -500,6 +586,7 @@
 			{/if}
 			<div class="row">
 				<button
+					tabindex={shown ? 0 : -1}
 					aria-label="Skip back 10 seconds"
 					on:click={() => (transport === "video" ? present_step(-10) : back())}
 				>
@@ -509,6 +596,7 @@
 				</button>
 				<button
 					class="go"
+					tabindex={shown ? 0 : -1}
 					aria-label={transport === "video"
 						? $present$.playing
 							? "Pause"
@@ -532,6 +620,7 @@
 					{/if}
 				</button>
 				<button
+					tabindex={shown ? 0 : -1}
 					aria-label="Skip forward 10 seconds"
 					on:click={() => (transport === "video" ? present_step(10) : forward())}
 				>
@@ -921,6 +1010,41 @@
 		height: clamp(2.2rem, 4.2vmin, 2.8rem);
 	}
 
+	/* **The video's own transport** (`docs/vidni.md` §7.3): the same three
+	   controls, on a strip along the bottom of the room — sofa-sized, not the
+	   hairline's thinned ten-foot row, because this is the film's only chrome.
+	   Its scrim is a gradient to black and it has **no 1px rule**: a rule is the
+	   hairline's word for "the bed is under a note or a picture", and a video has
+	   nothing under it. */
+	.transport.video {
+		inset: auto 0 0 0;
+		height: clamp(6.5rem, 16vmin, 9.5rem);
+		align-items: center;
+		gap: clamp(2rem, 6vw, 4.5rem);
+		background: linear-gradient(to top, rgba(0, 0, 0, 0.78), rgba(0, 0, 0, 0));
+		transition: opacity 200ms ease-in-out, visibility 0s;
+	}
+
+	/* **Away** (§7.3): not drawn, not pressed, not focused and not read. An
+	   `opacity: 0` alone is a button a tap still finds and a D-pad still walks
+	   — the owner's bug has a second half — so the strip goes
+	   `visibility: hidden` once its fade has run (`transition` holds it for the
+	   200ms), its buttons are `tabindex="-1"` and it carries
+	   `aria-hidden`/`inert` (`Vidni.svelte`). */
+	.transport.video.away {
+		opacity: 0;
+		visibility: hidden;
+		transition: opacity 200ms ease-in-out, visibility 0s 200ms;
+	}
+
+	/* **And not pressed.** `shell.scss` lets every control under #chrome opt back
+	   into the pointer with an ID (`#chrome :is(a[href], button)`), which no
+	   class-only rule can outrank — so this one names the chrome it is under, or
+	   an invisible strip would still take the tap. */
+	#chrome .transport.video.away button {
+		pointer-events: none;
+	}
+
 	.transport svg {
 		width: 46%;
 		height: 46%;
@@ -1030,7 +1154,9 @@
 		.layer,
 		.scrim,
 		.gear,
-		.transport.ring {
+		.transport.ring,
+		.transport.video,
+		.transport.video.away {
 			transition: none;
 		}
 	}

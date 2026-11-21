@@ -140,6 +140,13 @@ no session opens there. The pixel lane's `dpad` checkpoint asserts the
 *structure* — focusable, ringed, arrows move, Enter clicks, the ring is painted
 — which is the most a desk can say; §8 keeps what only a television can settle.
 
+**A video is the one thing whose strip is not always on** (2026-11-21): while it
+plays its transport is away (§7.3), and *away* means out of the tab order as
+well — `tabindex="-1"`, `inert`, `aria-hidden` — because a focus the D-pad can
+land on in a strip nobody can see is a ring with no control under it. An arrow
+brings the strip back and lands on one of its buttons; a paused picture keeps
+it. `stage.js::transport_shown` is the rule, `Vidni.svelte` the timer.
+
 ## 2. The transport: two rows on chunk
 
 **`common::push` stays exactly as it is: a wake carries nothing** — "there is no
@@ -421,7 +428,7 @@ picture or a sound inside the body is dressed by the same rule as everything els
 **A video: full-bleed, with the same three controls**, appearing on a gesture and
 leaving on their own: the shell's one `<video>` adopted by the screen's stage,
 wearing the record's own poster (`VIDEO_POSTER_Q`, `ss=1`) until its first frame
-lands.
+lands. Its transport is a strip along the bottom, away while it plays (§7.3).
 
 **The fade is 2 s, in and out, and it is two layers over one stage.** One "what
 is playing" is **one layer**: one element owning that thing's whole drawing
@@ -1005,7 +1012,7 @@ Rules the owner settled:
 - **The bed's own transport is the ring** (§1): one transport, not two — the
   centred strip is gone, the dial is the same three buttons' home, and the
   *hairline* it becomes under a note or a picture is the same three buttons,
-  thinner. A video's own transport is still the video's.
+  thinner. A video's own transport is still the video's, and it is a guest.
 - **The gear is the bed's "nothing"**: idle → playing and playing → idle are one
   **2 s** cross-fade in place, the gear's outline going out as the ring comes up
   (and back when the bed stops), so `opacity(gear) + opacity(ring) ≈ 1`
@@ -1014,6 +1021,25 @@ Rules the owner settled:
 - **The buttons never move.** The ring may carry progress (its played arc and
   head follow the clock), but the three controls sit still while it does: a
   control moving under a hand is a bug, and the lane reads their boxes 1 s apart.
+- **A video's transport is a guest** (the owner's report, 2026-11-21: *"when
+  playing a video the controls stay stuck in the middle of the screen
+  obstructing the video view"*). The same three controls, on a strip along the
+  **bottom** of the room: a gradient scrim to black, no 1px rule (a rule is the
+  hairline's word for the bed under a note) and the buttons left at sofa size.
+  It is **away by default** and comes back on a gesture — a pointer move or a
+  tap on the stage, or any of the keys `remote_key` and the hold already read —
+  then leaves after **three seconds of nothing** (`stage.js::STRIP_MS`): one
+  reach from a sofa, long enough for a D-pad to walk from the button it landed
+  on to the one it wants, short enough that the picture gets its middle back
+  while the person is still watching. **A different thing on the stage** puts it
+  away at once. **A paused video keeps its controls** — the one asymmetry with
+  playback: a picture with no controls is a room nobody can start again from a
+  remote, so `playing` off is `shown` on whatever the clock says.
+- **Away means unfocusable, not transparent.** `opacity: 0` is still a button a
+  tap finds and a D-pad's focus lands on, so an away strip is `visibility:
+  hidden`, `inert`, `aria-hidden`, its buttons `tabindex="-1"`, `pointer-events:
+  none`, and a tap at a control's own centre lands on the picture. An arrow that
+  reveals it moves focus once it is drawn (`transport_shown`, `Vidni.svelte`).
 - **A reel does not loop** unless it was cast from a source that loops; a *pinned*
   reel may loop (7.5).
 - **Every change is the 2 s fade** (§5), including a note arriving over a cover

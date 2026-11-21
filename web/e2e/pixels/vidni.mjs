@@ -836,6 +836,20 @@ function media_files(dir) {
 			"-pix_fmt",
 			"yuv420p",
 		]),
+		// **The transport's own clip** (§7.3): the clip above is the one that runs
+		// out under `present-video`'s waits, and a picture whose end lands in the
+		// middle of a strip being read is not a transport. Forty-five seconds is
+		// four checkpoint's worth of reach, pause, breathe and play again.
+		long: write("vidni-long.mp4", [
+			"-f",
+			"lavfi",
+			"-i",
+			"mandelbrot=size=640x360:rate=30",
+			"-t",
+			"45",
+			"-pix_fmt",
+			"yuv420p",
+		]),
 		// **Two pictures** for slice C (§7.3): an image cast over the music is
 		// held eight seconds and then gone, and a second one lets a *reel* move
 		// from picture to picture by itself. **A picture with detail, not a colour
@@ -941,6 +955,7 @@ export async function corpus({ base, token, out }) {
 		`/kurji/kurji/${landed.second}?type=image/webp&max=500_2`,
 		`/kurji/kurji/${landed.harbour}?type=image/webp&max=500_2`,
 		`/kurji/kurji/${landed.clip}?type=image/webp&max=1000_2&ss=1`,
+		`/kurji/kurji/${landed.long}?type=image/webp&max=1000_2&ss=1`,
 		// a full-bleed picture is drawn from the larger rung (`cue.js::PICTURE_Q`)
 		`/kurji/kurji/${landed.picture}?type=image/webp&max=2000_2`,
 		`/kurji/kurji/${landed.picture2}?type=image/webp&max=2000_2`,
@@ -956,7 +971,8 @@ export async function corpus({ base, token, out }) {
 	console.log(
 		`[pixels]   vidni corpus: sound ${landed.first}, sound ${landed.second}, ` +
 			`sound ${landed.harbour} (${OTHER.title}), voice ${landed.voice}, ` +
-			`video ${landed.clip}, picture ${landed.picture}, picture ${landed.picture2}, note ${note.id}`,
+			`video ${landed.clip}, video ${landed.long}, picture ${landed.picture}, ` +
+			`picture ${landed.picture2}, note ${note.id}`,
 	)
 	return media
 }
@@ -3515,6 +3531,229 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		`[pixels]   vidni present-video ${size.name}: ${exclusive.mode} over ${exclusive.live.length} ` +
 			`live layer(s), bed ${exclusive.bed?.paused ? "paused" : "playing"} → ` +
 			`${resumed.bed?.paused ? "paused" : "playing"} at ${resumed.bed?.time?.toFixed(1)} s`,
+	)
+
+	// ── a video's transport: away by default, back on a gesture ────────
+	mark("video-controls")
+	// **The owner's report**: *"when playing a video the controls stay stuck in
+	// the middle of the screen obstructing the video view"*. A video's transport
+	// is a strip at the bottom of the room, away unless a gesture just asked for
+	// it (`stage.js::transport_shown`, §7.3) — and **away means unfocusable, not
+	// merely transparent**: `opacity: 0` alone still takes a tap and a D-pad's
+	// focus, which is the second half of the same bug.
+	await hold(queue_hand, { id: records.long, kind: "video", title: "the walk's long clip" })
+	await queue_hand.eval(`document.querySelector("[data-cast-present]")?.click()`)
+	await foreground(page)
+	await wait_for(
+		page,
+		`(() => { const v = document.querySelector(".vidni .layer .picture video"); return !!v && !!v.currentSrc && v.paused === false })()`,
+		"the long video playing",
+		30000,
+	)
+	// **the band, in the assertion's own words**: the middle 50% of the room's
+	// width by the middle 50% of its height — the picture a person is looking at
+	const STRIP_STATE = `(() => {
+		const strip = document.querySelector(".vidni .transport")
+		const buttons = [...(strip ? strip.querySelectorAll("button") : [])]
+		const box = (el) => {
+			const r = el.getBoundingClientRect()
+			return { x: r.x, y: r.y, w: r.width, h: r.height }
+		}
+		const vp = { w: innerWidth, h: innerHeight }
+		// the middle 50% x 50%: x in [w/4, 3w/4], y in [h/4, 3h/4]
+		const band = { x: vp.w / 4, y: vp.h / 4, right: (vp.w * 3) / 4, bottom: (vp.h * 3) / 4 }
+		const inside = (b) =>
+			!!b && b.x < band.right && b.x + b.w > band.x && b.y < band.bottom && b.y + b.h > band.y
+		const cs = strip ? getComputedStyle(strip) : null
+		return {
+			transport: strip ? strip.getAttribute("data-vidni-transport") : null,
+			opacity: cs ? Number(cs.opacity) : null,
+			visibility: cs ? cs.visibility : null,
+			aria: strip ? strip.getAttribute("aria-hidden") : null,
+			inert: strip ? strip.hasAttribute("inert") : null,
+			box: strip ? box(strip) : null,
+			band,
+			over_band: buttons.filter((b) => inside(box(b))).length,
+			buttons: buttons.map((b) => {
+				const r = b.getBoundingClientRect()
+				const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
+				const s = getComputedStyle(b)
+				return {
+					box: box(b),
+					tabIndex: b.tabIndex,
+					pointer: s.pointerEvents,
+					label: b.getAttribute("aria-label") || "",
+					focused: document.activeElement === b,
+					ring: {
+						style: s.outlineStyle,
+						width: parseFloat(s.outlineWidth) || 0,
+						color: s.outlineColor,
+						focus_visible: b.matches(":focus-visible"),
+					},
+					hit: hit ? hit.tagName.toLowerCase() : "",
+				}
+			}),
+			playing: (() => {
+				const v = document.querySelector(".vidni .layer .picture video")
+				return v ? { paused: v.paused, time: v.currentTime, duration: v.duration } : null
+			})(),
+			viewport: vp,
+		}
+	})()`
+	// **the shot is the picture, not the crossing into it** (§5.6): the bed's own
+	// cover is still under a half-faded layer until the 2 s has landed
+	await wait_for(page, `${OPACITY_OF("video")} === 1`, "the long video's layer to land", 8000)
+	await sleep(400)
+	const resting = await page.eval(STRIP_STATE)
+	// **the picture is unobstructed**: nothing of the transport is in the middle
+	// 50% of the room's width by the middle 50% of its height — the band a person
+	// is actually watching — and the strip itself is not drawn at all
+	add(
+		"the_video_picture_is_unobstructed",
+		resting.transport === "video" && resting.opacity === 0 && resting.over_band === 0,
+		`at rest the transport is "${resting.transport}" at opacity ${resting.opacity}, and ` +
+			`${resting.over_band} of its ${resting.buttons.length} controls sit in the middle 50% x 50% band ` +
+			`(x ${resting.band.x.toFixed(0)}–${resting.band.right.toFixed(0)}, y ${resting.band.y.toFixed(0)}–${resting.band.bottom.toFixed(0)})`,
+	)
+	// **and gone is gone**: not focusable (`tabIndex -1`), not read
+	// (`aria-hidden`), not pressed (`pointer-events: none`, and a tap at each
+	// control's own centre lands on the picture instead)
+	add(
+		"an_away_transport_is_not_focusable",
+		resting.visibility === "hidden" &&
+			resting.aria === "true" &&
+			resting.inert === true &&
+			resting.buttons.length === 3 &&
+			resting.buttons.every((b) => b.tabIndex === -1 && b.pointer === "none" && b.hit !== "button"),
+		`away is ${resting.visibility} (opacity ${resting.opacity}), aria-hidden "${resting.aria}", inert ${resting.inert}; ` +
+			resting.buttons
+				.map(
+					(b) =>
+						`[tabIndex ${b.tabIndex}, pointer-events ${b.pointer}, a tap lands on "${b.hit}"]`,
+				)
+				.join(", "),
+	)
+	await shoot("video-away", size)
+	// **a gesture brings it back**: a pointer move across the picture
+	await page.cmd("Input.dispatchMouseEvent", {
+		type: "mouseMoved",
+		x: Math.round(resting.viewport.w / 2),
+		y: Math.round(resting.viewport.h / 2),
+	})
+	await sleep(600)
+	const came = await page.eval(STRIP_STATE)
+	add(
+		"a_gesture_brings_the_strip_back",
+		came.transport === "video" &&
+			came.opacity === 1 &&
+			came.visibility === "visible" &&
+			came.aria === null &&
+			came.buttons.length === 3 &&
+			came.over_band === 0 &&
+			came.buttons.every((b) => b.tabIndex === 0 && b.box.y > came.viewport.h / 2 && b.box.h >= 56),
+		`after a pointer move the strip is "${came.transport}" at opacity ${came.opacity} (${came.visibility}), ` +
+			`its controls at ` +
+			came.buttons
+				.map((b) => `${b.label} ${b.box.w.toFixed(0)}x${b.box.h.toFixed(0)} at y ${b.box.y.toFixed(0)}`)
+				.join(", ") +
+			` of a ${came.viewport.h}-tall room`,
+	)
+	// **a remote's arrow lands in it** (§1): the same keys `remote_key` walks the
+	// transport with, and the 3px ring the `dpad` checkpoint built — a television
+	// has no pointer, so this is the only way its controls are reached
+	await page.key("ArrowRight", { keyCode: 39 })
+	await sleep(200)
+	const focused = await page.eval(STRIP_STATE)
+	const on = focused.buttons.find((b) => b.focused)
+	add(
+		"the_strip_keeps_the_sofa_ring",
+		!!on && on.ring.style === "solid" && on.ring.width >= 3 && on.ring.focus_visible,
+		on
+			? `the focused control ("${on.label}") wears ${on.ring.style} ${on.ring.width}px ${on.ring.color} (focus-visible ${on.ring.focus_visible})`
+			: "no control in the strip took the focus",
+	)
+	await shoot("video-shown", size)
+	// **it does the job**: the middle control pauses the video's own element
+	// (`present_toggle`, §7.3) — and the strip **stays up while paused**, the one
+	// asymmetry with playback: a picture with no controls is a room nobody can
+	// start again from a remote
+	await page.click(".vidni .transport .go")
+	await wait_for(
+		page,
+		`(() => { const v = document.querySelector(".vidni .layer .picture video"); return !!v && v.paused === true })()`,
+		"the video to pause from the strip's own control",
+		8000,
+	)
+	const held = await page.eval(STRIP_STATE)
+	await sleep(3600)
+	const still_held = await page.eval(STRIP_STATE)
+	add(
+		"the_strip_pauses_the_video_and_stays",
+			held.playing?.paused === true &&
+			still_held.buttons.some((b) => b.label === "Play") &&
+			still_held.opacity === 1 &&
+			still_held.buttons.every((b) => b.tabIndex === 0),
+		`a click on the middle control left the picture ${held.playing?.paused ? "paused" : "playing"} ` +
+			`(${still_held.buttons.map((b) => b.label).join("/")}), and 3.6 s later the strip is ` +
+			`still at opacity ${still_held.opacity} with tabIndex ${still_held.buttons.map((b) => b.tabIndex).join("/")}`,
+	)
+	await shoot("video-paused", size)
+	// **they leave on their own**: play it again from the strip, and three
+	// seconds of nothing take it away (`stage.js::STRIP_MS`)
+	await page.click(".vidni .transport .go")
+	await wait_for(
+		page,
+		`(() => { const v = document.querySelector(".vidni .layer .picture video"); return !!v && v.paused === false })()`,
+		"the video to play again",
+		8000,
+	)
+	await sleep(3800)
+	const gone = await page.eval(STRIP_STATE)
+	add(
+		"the_strip_leaves_on_its_own",
+		gone.opacity === 0 &&
+			gone.visibility === "hidden" &&
+			gone.buttons.every((b) => b.tabIndex === -1),
+		`3.8 s after the last gesture the strip is opacity ${gone.opacity}, ${gone.visibility}, ` +
+			`tabIndex ${gone.buttons.map((b) => b.tabIndex).join("/")}`,
+	)
+	// **and a key brings it back to a control**, not just to the glass
+	await page.key("ArrowRight", { keyCode: 39 })
+	await sleep(500)
+	const keyed = await page.eval(STRIP_STATE)
+	const landed = keyed.buttons.find((b) => b.focused)
+	add(
+		"an_arrow_brings_it_back_and_lands_on_a_control",
+		keyed.opacity === 1 && !!landed && landed.ring.style === "solid" && landed.ring.width >= 3,
+		keyed.opacity === 1
+			? landed
+				? `an arrow brought the strip back and focused "${landed.label}" (${landed.ring.style} ${landed.ring.width}px)`
+				: "the strip came back but no control took the focus"
+			: `an arrow left the strip at opacity ${keyed.opacity} (${keyed.visibility})`,
+	)
+	evidence(`video-controls-${size.name}`, {
+		resting: {
+			transport: resting.transport,
+			opacity: resting.opacity,
+			visibility: resting.visibility,
+			aria: resting.aria,
+			inert: resting.inert,
+			over_band: resting.over_band,
+			band: resting.band,
+			viewport: resting.viewport,
+		},
+		came: { opacity: came.opacity, visibility: came.visibility, box: came.box },
+		focused: on && { label: on.label, ring: on.ring },
+		paused: { playing: held.playing, opacity: still_held.opacity },
+		gone: { opacity: gone.opacity, visibility: gone.visibility, tabIndex: gone.buttons.map((b) => b.tabIndex) },
+		keyed: landed && { label: landed.label, ring: landed.ring },
+	})
+	console.log(
+		`[pixels]   vidni video-controls ${size.name}: at rest ${resting.transport} opacity ${resting.opacity} ` +
+			`(${resting.visibility}, ${resting.over_band} controls in the middle band), a gesture took it to ` +
+			`opacity ${came.opacity}, the middle control paused it and the strip stayed ` +
+			`(opacity ${still_held.opacity} after 3.6 s), then left by itself (${gone.visibility}) and an arrow ` +
+			`brought it back to "${landed?.label ?? "nothing"}"`,
 	)
 
 	// ── a reel: rilti's queue of pictures and a track, by kind ────────

@@ -83,6 +83,55 @@ export const AUTHORITY_MS = 30 * 60_000
  *  (`db/cue.rs::STAGE_BEAT_MS`): the two-second clock a hand's strip reads. */
 export const STAGE_BEAT_MS = 2_000
 
+/** **How old a cue may be and still be obeyed**, ms (`docs/vidni.md` §7.6) — the
+ *  box's own number, spelled once here (`db/cue.rs::CUE_STALE_MS`). Two minutes:
+ *  a screen that wakes goes to its **home** rather than starting a ten-minute-old
+ *  video to an empty room, and a cast a rebooting screen (or a dropped socket)
+ *  missed this minute is still the room's. */
+export const CUE_STALE_MS = 2 * 60_000
+
+/** **The closed set of words a stage row's `error` may carry** (`docs/vidni.md`
+ *  §7.6) — the box refuses any other (`db/cue.rs::ERRORS`). Both are words the
+ *  tree already speaks: `media` is `@stores/sound`'s word for a body the element
+ *  refused (a `404`, a codec, a truncated file), and `unknown` is
+ *  `utils/media.js::kind_of`'s word for a record the box has not got. `autoplay`
+ *  is deliberately not one: the browser's play policy refuses a *gesture*, not a
+ *  body, and the screen draws that record honestly (a paused cover, the poster,
+ *  the Play a hand needs) — fading it home would take the control away. */
+export const ERRORS = ["media", "unknown"]
+
+/** **The words a hand reads for an `error`** — why nothing played, in as few
+ *  words as a strip has room for. */
+export const ERROR_WORDS = {
+	media: "the element refused it",
+	unknown: "the box has no such record",
+}
+
+/** **Is this cue too old to obey at `now`?** (`docs/vidni.md` §7.6) The one
+ *  rule, and its own boundary: two minutes old is stale, a millisecond short of
+ *  it is not. A row whose clock is *ahead* of this page's gives a negative
+ *  difference, which is never past the window — skew is not age (the same
+ *  reading `db/cue.rs::Cue::stale` takes with `saturating_sub`).
+ *
+ *  `row` is a cue row (or anything carrying `at`); a row with no clock is not a
+ *  cue at all (`row_of` refuses it first) and is *not* called stale here, so a
+ *  caller cannot turn a malformed row into an obeyed one by accident.
+ */
+export const stale = (row, now = Date.now()) => {
+	const at = Number(row?.at)
+	if (!Number.isFinite(at) || at <= 0) return false
+	return Number(now) - at >= CUE_STALE_MS
+}
+
+/** **What a hand's strip says about an `error`** (`docs/vidni.md` §7.6): one
+ *  sentence, a refusal's name and not a stack — and `""` for a screen with
+ *  nothing wrong, which is every screen most of the time. */
+export const error_said_of = (error) => {
+	const word = String(error ?? "")
+	if (!word) return ""
+	return `won't play: ${ERROR_WORDS[word] ?? "the screen could not play it"}`
+}
+
 /** How often an **idle** screen echoes, ms (`db/cue.rs::IDLE_BEAT_MS`) — the
  *  old `here`'s heartbeat, now the stage row's slow beat. Three fit the window
  *  above, so one lost beat is not a screen gone. */
@@ -416,6 +465,7 @@ export function stage_row({
 	duration = 0,
 	playing = false,
 	present = null,
+	error = "",
 } = {}) {
 	const row = { at, home: home_of(home), index, position, duration, playing }
 	if (name) row.name = name
@@ -424,6 +474,9 @@ export function stage_row({
 	// its absence is a screen with nothing over its bed
 	const up = present_row(present)
 	if (up) row.present = up
+	// **a record that will not play** (§7.6) — a word from `ERRORS`, and its
+	// absence is a screen with nothing wrong
+	if (error && ERRORS.includes(String(error))) row.error = String(error)
 	return row
 }
 
@@ -493,6 +546,10 @@ export function strip_of(device, stage, cue = null) {
 		over_said: present
 			? `${word_of(present.kind)} ${bed_under(present.kind) === "paused" ? "on the screen" : "over the music"}`
 			: "",
+		// **why nothing played** (§7.6): the echo's own `error`, as one sentence a
+		// strip draws beside `over_said` — a refusal's name, never a stack
+		error: row.error,
+		error_said: error_said_of(row.error),
 	}
 }
 

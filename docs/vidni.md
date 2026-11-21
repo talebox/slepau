@@ -844,6 +844,71 @@ home` and `authority is the last hand, and it expires after thirty minutes`;
 and a pinned reel keeps going` — beside the half that must not move (a **cast's**
 reel still stops at its last item).
 
+**Slice E's checkpoints** (built 2026-11-25) — the two promises that keep a
+screen from doing something nobody asked for, and that tell the hand why nothing
+happened:
+
+- **`stale-cue`** — a screen of its own (`nunup-dulok-1600`,
+  `nunup-dulok-390`) boots at its gear; a hand's press writes a `play` whose
+  `at` is **ten minutes** in the past (the hand's clock is moved for that one
+  press — the same proof D's authority cell and `cue.test.js` use for their
+  thirty minutes, and the honest shape of a hand whose clock is behind), and the
+  room does not move: nothing is drawn (`live: []`), there is no bed element at
+  all (the screen never played anything, so `@stores/sound` never minted one),
+  and the hand's strip says `paused`, `0:00 / 0:00`, nothing over the
+  bed, and is not left `sending…` — an old request is answered by the echo it
+  never got. Then **the wake**: the same page reloads and its boot subscription
+  hands it the same ten-minute-old row; the room is still its home and the cue
+  row is untouched (still that `play`, same `at` — the screen wrote no
+  `refused`). PNGs `stale-cue-<w>x<h>.png` (the room) and
+  `stale-cue-picker-<w>x<h>.png` (the strip).
+- **`error`** — the hand's queue is a session of one record the box has never
+  had (`babab_zonok`), cast with the panel's own press: the stage draws §4's
+  sentence (the id, and no element), the echo carries `error: "unknown"`, and
+  the strip says `won't play: the box has no such record`. After the **4 s**
+  beat the room is its **pin** again (the picture the D steps pinned it to) and
+  the word is still on the echo — it is *why* the room is home — with the
+  sentence still on the strip. PNG `error-<w>x<h>.png` (the room),
+  `error-picker-<w>x<h>.png` (the hand).
+
+**Slice E's two red proofs**, run and restored:
+
+- (a) **a stale cue obeyed** — the `if (stale(row)) { … }` guard in
+  `screens.js::act` disabled and nothing else changed: `stale-cue` fails by name
+  at both its cells — **`an_old_cue_is_not_obeyed`** and
+  **`and_the_hand_s_strip_says_nothing_new`** — and at the wake's
+  **`a_waking_screen_renders_its_home_and_writes_nothing`**, with the bed's
+  element playing the ten-minute-old record:
+  `its element {"src": "…/bubuv_nadob_sihom_luhok", "paused": false, "time": 0}`,
+  the room's layers `[]` on the first read and `["sound"]` after the reload, and
+  the strip saying `playing`. That is the owner's bug in one line: an old row is
+  a video starting to an empty room.
+- (b) **a refusal with no name** — `stage_error = ""` instead of `word` in
+  `screens.js::failed`, and nothing else: `error` fails by name — **"the hand's
+  strip to say why"** — 15 s after the sentence went up, because the echo
+  carries no `error` and the strip (which draws the *echo*, never the hand's own
+  request) has nothing to say. The cell it protects is
+  `a_record_that_will_not_play_writes_its_name`; the sentence, the fade home and
+  the echo's home were all still right, which is what makes the missing word the
+  one difference.
+
+**E's witnesses in the box:** `db/cue.rs`'s
+`a_cue_older_than_two_minutes_is_not_a_cue` (`CUE_STALE_MS` is 120 000; one
+millisecond short of two minutes is a cue, exactly two minutes is stale, ten
+minutes is stale, and a row from the future is skew and not age),
+`a_later_fresh_cue_replaces_an_old_one` (an old row is not a cue to obey while
+it still stands as a hand's authority, a later fresh row replaces it and is
+a cue again, and a device nobody spoke to has none) and
+`the_echoes_error_is_a_closed_word` (`media` and `unknown` round-trip through the
+stage row, a JavaScript stack is refused in a sentence, and an ordinary echo
+carries no word at all). `cue.test.js` holds the hand's side:
+`a cue older than two minutes is not a cue, and the edge is exact` and
+`an error is a closed word, and a hand reads it as a sentence`;
+`expiry.test.js` holds the store's wiring — the two numbers, the staleness guard
+**before** the execute-once mark and its `to_home()`, the echo's `error` field,
+the closed set at both ends, the 4 s beat, what clears the word and what must
+not, and the strip's own line.
+
 **What C's checkpoints had to be told** (harness facts, each found by a
 checkpoint failing first, and each now a comment where it lives):
 
@@ -1301,14 +1366,97 @@ words:
 
 ### 7.6 Expiry and failure
 
+> **Built, 2026-11-25.** The numbers and the rules are below; the proofs are
+> §6's `stale-cue` and `error`, and the box's own cells are `db/cue.rs`'s
+> `a_cue_older_than_two_minutes_is_not_a_cue`,
+> `a_later_fresh_cue_replaces_an_old_one` and `the_echoes_error_is_a_closed_word`.
+
+**The two promises, in one table.** A screen must not do something nobody asked
+for *now*, and when it cannot do what it was asked it must say **why** — not
+crash, and not sit mute.
+
+| what | judged where, against what clock | the boundary | what the person sees |
+|---|---|---|---|
+| **a cue is too old to obey** | **the screen**, at obey-time, on its own clock: `now − cue.at` (`cue.js::stale`). The box holds the same law and the same edge (`db/cue.rs::CUE_STALE_MS`, `Cue::stale`, `Cues::fresh`) | exactly **2 minutes** old is stale; 2 min − 1 ms is not | the room is its **home** — the gear, or the pin — and nothing starts. No cue row is written |
+| **a record that will not play** | **the screen**, at the two places a record can fail: the facts door (`screens.js::truth_of`) and the element itself (`@stores/sound`'s `error`, the presentation video's `error` event) | a closed set of **two words**: `media` (the element refused the body — a `404`, a codec, a truncated file) and `unknown` (the box has no such record) | the strip says `won't play: …`, the stage draws the record's id and one sentence (never an element, §4), and after **4 s** the room fades home. The word **stays** on the echo until the next thing plays |
+
 - **A cue older than 2 minutes is not obeyed.** A screen that wakes goes to its
-  home rather than starting a ten-minute-old video to an empty room. (Unbuilt —
-  E. What D does at a wake is narrower and is not this rule: a screen re-reads
-  its own `stage` row for the **name and the home**, never a cue, and obeys
-  nothing by doing it.)
-- **A record that will not play writes `error`** to the `stage` row (a refusal
-  name, not a stack): the hand sees why, and the screen fades home after a beat.
-  (Unbuilt — E.)
+  **home** rather than starting a ten-minute-old video to an empty room. The
+  window is **`CUE_STALE_MS` = 2 minutes**: long enough that a cast a
+  rebooting screen (or a socket that dropped on blur, §2) missed *this minute*
+  is still the room's, short enough that nobody comes home to a film they did
+  not start this hour.
+
+  **Why the screen judges, and not the box at delivery.** The screen is the only
+  end at the only moment an act can happen, and the only end that can tell a
+  **redelivered** row from a fresh one — §7.2.1's problem, which a delivery-time
+  filter cannot see (the same row comes back on a resubscribe, a focus re-read,
+  a reconnect). The box *does* carry the law (`Cue::stale`, `Cues::fresh`) and
+  its cell holds the same edge, because the box is where a row's age can be read
+  without asking a page's clock; but the box **does not drop or hide a stale
+  row** — the row it holds is also a hand's **authority** (§7.4), and a hand that
+  paused a screen five minutes ago still holds it, so a picker reads `held by`
+  off exactly this row. Dropping it there would make a second hand take the
+  screen without being told.
+
+  **Skew, said plainly.** Both ends compare the row's `at` (the *hand's* clock)
+  with the *reader's* clock, which is the same assumption `AUTHORITY_MS` (§7.4)
+  and `STAGE_FRESH_MS` (§7.1) already make: one house, one clock within seconds.
+  The comparison is clamped at zero (`saturating_sub` / `now − at >= 0`), so a
+  row whose clock is **ahead** of the reader's is skew and never age. A hand or
+  a screen more than two minutes out is a device whose clock is wrong, and what
+  that costs is *speed*: its casts are ignored, visibly (the room stays home,
+  the strip says the screen is at its gear), and the repair is the clock — not a
+  second law that would let an old video start.
+
+- **What a waking screen does with a stale cue: nothing, and then its home.**
+  The row is **ignored** — it is not a cue at all, so it is not obeyed, not
+  echoed, and **nothing is written to the cue row** (a `refused` would be this
+  screen answering a hand that is not asking). A page that has obeyed nothing
+  yet (a boot) then draws its **home** — D's `draw_home`/`to_home`, so the gear,
+  or the pin the fridge lives on — and says so at `debug`. A page that *has*
+  obeyed something does **nothing at all** to a stale row, which is what keeps an
+  old row from taking down a cast that is running now. §7.2.1 is the other half:
+  a stale cue is not a cue, so a focus re-read of one is nothing; and a cue
+  obeyed *once* is never obeyed again because it aged — execution is keyed by
+  `(at, from)` (§7.2.1's `obeyed`), and the staleness rule sits **beside** that
+  guard, never in place of it.
+
+- **A record that will not play writes `error`** to the `stage` row — a refusal's
+  **name**, not a stack: the hand sees why, and the screen fades home after a
+  beat. The set is closed at both ends (`db/cue.rs::ERRORS`, `cue.js::ERRORS`)
+  and the box refuses a stage row carrying any other word, so a strip can never
+  print a JavaScript stack:
+
+  | word | what it means | where the tree already says it |
+  |---|---|---|
+  | `media` | the element refused the body — a `404`, a codec this browser lacks, a truncated file | `@stores/sound`'s `refuse_element` |
+  | `unknown` | the box has no such record: the facts door refused, or the note is not here (an unreachable box's facts door lands here too — "the box would not say" is the same word, and a room whose box is away has bigger news than its strip) | `truth_of`'s own word; `utils/media.js::kind_of`'s for a record nothing can read |
+
+  **`autoplay` is deliberately not one**, though `sound.js` speaks it: the
+  browser's play policy refuses a *gesture*, not a body. The screen draws that
+  record honestly — the cover or the poster, paused, with the Play the hand
+  needs — and fading it home after a beat would take away exactly the control
+  that makes it playable.
+
+  **Who writes it.** The screen's one writer, the echo (`screens.js::echo`
+  reads `stage_error`), exactly as it writes the name and the home. **The beat
+  is 4 s** (`stage.js::ERROR_MS`): two echo beats, so even a throttled hidden
+  screen's first write is on the row and read by the hand's strip *before* the
+  room changes; and half an image's 8 s hold because a refusal is **news**, not
+  content — the room must not be held hostage by a card that says nothing plays.
+  **Cleared when the next thing plays** — a `play`, a `present` or a `load` — and
+  by nothing else: a `stop`, a `release` or a `pin` leaves the word on the row,
+  because it is *why* the room went home and the hand is owed the sentence until
+  it asks for something else. **The hand's sentence stays readable** after the
+  fade: `Cast.svelte`'s strip draws it beside `over_said` (`won't play: the box
+  has no such record`), which is the same two rows a hand already reads.
+
+  **One thing deliberately outside it**: a **pin** whose own record will not play
+  writes no `error` and fades nowhere — the pin is the home, and "fade home"
+  would be a loop. Its sentence *is* the room (§4's id and one sentence), which
+  is what a broken pin deserves; a hand changes it by pinning something else.
+
 - `stop` releases the screen (7.5), so nothing is ever left on a screen nobody
   asked for — and since D that means it lands on the **home** rather than on the
   gear: a hand that stops a song on the fridge's tablet finds the shopping list
@@ -1352,8 +1500,15 @@ words:
    (§6) — a screen pinned to a picture and coming back to it, a name that outlives
    the screen's own reload, a cast's end that lands on the home, and a second
    hand told *held by <who>* before it takes the screen with one press.
-5. **E — expiry and errors.** The 2-minute rule, `error`, the fade home.
-   *Proof:* a stale row is not obeyed; an undecodable record says so.
+5. **E — expiry and errors. Built** (2026-11-25). The **2-minute** rule (a cue
+   that old is not a cue, judged on the screen at obey-time), the stage row's
+   **`error`** as a closed two-word vocabulary (`media`, `unknown`), the hand's
+   sentence on the strip, and the **4 s** fade home. The rules are
+   `apps/talebox/cue.js::stale`/`error_said_of`/`ERRORS`, `apps/talebox/stage.js`'s
+   `ERROR_MS`, and `db/cue.rs::Cue::stale`/`Cues::fresh` on the box's side; the
+   store is `@stores/screens`'s obey guard and its error path. *Proof:*
+   `stale-cue` (an old row is not obeyed — before and after a waking screen) and
+   `error` (a record that will not play says why and the room fades home), §6.
 6. **G — onboarding a screen** (7.9): a screen with no session shows a code and
    a hand approves it — the one road that needs no keyboard. *Proof:* a fresh
    device pairs by code in the lane; a wrong or expired code is refused; the
@@ -1368,7 +1523,8 @@ slice is the next one's floor: the echo needs two rows; following the hand needs
 the echo; the two-channel stage needs a session to keep playing under; names,
 pins and takeover need a stage to describe; **a screen has to be in the family
 before any of it is asked of it, and a television cannot type** (G); expiry needs
-a session to expire; local needs the wire shape all of the others settled.
+a session to expire, and an error needs a stage to refuse on; local needs the
+wire shape all of the others settled.
 
 ### 7.8 The transport: local when we can, the box as the backstop
 
@@ -1741,16 +1897,28 @@ and one in the pocket.
 - **What `blur(48px)` on a 500 px cover costs on a television's GPU.** The desk's
   chromium is not that box: the rule — a still filtered layer, the fade on another
   element — is what this design can promise, and the number is a start.
+- **§7.6's `media` word is not in a pixel checkpoint.** The lane's `error` step
+  proves the `unknown` half end to end — a record the box has not got, the
+  sentence, the strip's word, the 4 s fade home — while a body the element
+  itself refuses (`media`) is held by `sound.test.js`'s element refusal,
+  `cue.js::error_said_of` and `expiry.test.js`'s source cell. A lane run of that
+  half wants a corrupt upload, and the corpus does not make one; the words are
+  the same kind of fact to the hand, but only one of them is photographed here.
+- **§8's own out-of-scope note, since E**: a **pin** whose record will not play
+  is a sentence and not an error (fading home would be a loop, §7.6), so a
+  broken pin is repaired by a hand pinning something else — there is no
+  "this pin is broken" row for a picker to show.
 - **Whether a screen's socket survives a television's doze** as a phone's does:
   the cue rides the socket (§2), so a frozen screen misses a cast, and a wake
   that names one device is deliberately not this mode.
-- **§7 E is unbuilt; D is built.** Slices A — the two rows and the echo —, B —
-  the session follows the hand —, C — the two-channel stage, the 8 s hold and
-  the reel — and D — names, the home, `pin`/`release`, authority and its expiry
-  — are built (§2, §6, §7.1, §7.2, §7.3, §7.4, §7.5, §7.7): a screen echoes
-  `stage/{device}`, a hand reads it, a hand's cast session is followed by the
-  screen with one drift-correcting `seek`, a note, an image or a video drawn over
-  the bed is a field of that same echo, and a screen's home is a pin it returns
-  to and a name that survives its own reload. The 2-minute rule, `error`, the
-  fade home and the pairing code are the agreed design and exist only on this
-  page.
+- **Slices A — E are built.** A — the two rows and the echo —, B — the session
+  follows the hand —, C — the two-channel stage, the 8 s hold and the reel —, D —
+  names, the home, `pin`/`release`, authority and its expiry — and E — the
+  2-minute staleness rule, the stage row's `error` and the 4 s fade home (§2,
+  §6, §7.1–§7.6, §7.7): a screen echoes `stage/{device}`, a hand reads it, a
+  hand's cast session is followed by the screen with one drift-correcting `seek`,
+  a note, an image or a video drawn over the bed is a field of that same echo, a
+  screen's home is a pin it returns to and a name that survives its own reload,
+  and a screen woken by an old cue or asked for a record it cannot play goes to
+  its home and says why. **Not built**: G — the pairing code (§7.9), which is
+  the next slice — and F, local-when-we-can (§7.8), last and optional.

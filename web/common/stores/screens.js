@@ -54,6 +54,7 @@ import {
 	request_of,
 	row_of,
 	shown_of,
+	stale,
 	stage_of,
 	stage_row,
 	want_of,
@@ -74,6 +75,7 @@ import {
 	after_of,
 	channel_of,
 	clears_presentation,
+	ERROR_MS,
 	hold_of,
 	present_row,
 } from "../../apps/talebox/stage.js"
@@ -637,6 +639,19 @@ let last_echo = { key: "", at: 0 }
 let obeyed_at = { at: 0, from: "" }
 /** A row's `at` already refused, so one bad cue is answered once. */
 let refused_at = 0
+/** **Why nothing plays** (§7.6): one word of `cue.js::ERRORS` (`media` — the
+ *  element refused the bytes; `unknown` — the box has no such record), written
+ *  onto the echo by its one writer and cleared by the next thing that plays. A
+ *  refusal's name, never a stack: it is what a hand's strip draws. */
+let stage_error = ""
+/** The beat before a refusal's room fades home (§7.6, [`ERROR_MS`]). */
+let error_timer = 0
+/** The `sound` store's last refusal, by identity — one element's error object is
+ *  news once, and a store that churns a position cannot re-report it. */
+let last_sound_error = null
+/** §7.6's quiet word: a stale cue and a refusal are said where a person with a
+ *  console open can read them, and nowhere the wire has to carry them. */
+const debug = (...said) => console.debug?.("[vidni]", ...said)
 /** The play being resolved; a later row cancels an earlier fetch's answer. */
 let generation = 0
 let release = null
@@ -702,6 +717,14 @@ export function watch() {
 	let was_playing = null
 	const stop_sound = sound.subscribe((s) => {
 		if (get(pose$) !== "screen") return
+		// **the bytes will not play** (§7.6): the one element's own refusal, in the
+		// word `@stores/sound` already speaks for it (`media` — a `404` body, a
+		// codec, a truncated file). One error object is news once, so the store's
+		// own churn cannot re-report a room that is already going home.
+		if (s.error !== last_sound_error) {
+			last_sound_error = s.error
+			if (s.error?.code === "media" && stage_error !== "media") failed_element(s.error)
+		}
 		if (was_playing === null) {
 			was_playing = s.playing
 			return
@@ -758,6 +781,8 @@ export function watch() {
 		globalThis.removeEventListener?.("focus", refresh)
 		clearTimeout(hold_timer)
 		hold_timer = 0
+		clearTimeout(error_timer)
+		error_timer = 0
 		release = null
 	}
 	return release
@@ -823,6 +848,20 @@ async function act(raw) {
 	const request = request_of(row)
 	if (request.action === "none") return
 	if (obeyed(obeyed_at, row)) return
+	// **A cue older than two minutes is not a cue** (§7.6) — and the judge is
+	// here, at obey-time, because this is the only moment an act happens and the
+	// only end that can tell a redelivered row from a fresh one (§7.2.1). A
+	// screen that wakes goes to its **home** rather than starting a ten-minute-old
+	// video to an empty room: the row is ignored (nothing is written to it — the
+	// cue row is a hand's, and this screen's answer to "too old" is silence, not a
+	// `refused`), and a page that has obeyed nothing yet draws the home it is
+	// supposed to be on. A page that *has* obeyed something does nothing at all,
+	// so an old row can never take down a cast that is running now.
+	if (stale(row)) {
+		debug(`a cue from ${row.from} is ${Date.now() - row.at} ms old — not obeyed (§7.6)`)
+		if (!obeyed_at.at) await to_home()
+		return
+	}
 	// **§7.10's way out, heard from a hand**: a `pose` cue is the device's own
 	// word to write — the hand only asks and the pose never stops being this
 	// device's truth. Only a screen has a pose to leave, and a hand that hears
@@ -841,6 +880,11 @@ async function act(raw) {
 		return
 	}
 	if (get(pose$) !== "screen") return refuse(row, true)
+	// **the next thing that plays clears the word** (§7.6): an `error` is about the
+	// last record a hand asked for, and a fresh ask that plays is a new answer — a
+	// `stop`, a `release` or a `pin` leaves it, because the sentence is *why* the
+	// room went home and the hand is owed it until it asks again
+	if (["play", "present", "load"].includes(request.action)) stage_error = ""
 	// marked *before* the await: a redelivery while a `load` is being fetched is
 	// the same act, not a second one
 	obeyed_at = { at: row.at, from: row.from }
@@ -938,6 +982,15 @@ function picture_element() {
 			duration: Number.isFinite(el.duration) ? el.duration : 0,
 		}),
 	)
+	// **the video's bytes will not play** (§7.6): the element's own refusal is the
+	// echo's `media`, and the room fades home after the beat. Only while a video is
+	// what is up: `end_presentation` empties the element with `removeAttribute` and
+	// a `load()` nobody asked for must not read as a refusal
+	el.addEventListener("error", () => {
+		if (!stage.present || stage.present.mode !== "video") return
+		if (stage_error === "media") return
+		failed_element(el.error)
+	})
 	// The element outlives one presentation, so it must not be paused by being
 	// out of the document between two of them (`@stores/sound`'s roost, for the
 	// same reason: a detached element is a paused one).
@@ -1148,6 +1201,43 @@ async function present_truth(truth, record, said_kind, { reel = false, pin = fal
 	return true
 }
 
+/** **The room fades home after a beat** (§7.6, [`ERROR_MS`]): the refusal's own
+ *  sentence is on the stage for exactly that long — long enough for the hand's
+ *  strip to have said why (two echo beats, so even a throttled screen's first
+ *  write is read before the room changes) — and then the screen lands on its
+ *  home. The `error` word **stays** on the echo: it is why the room is home, and
+ *  the next thing that plays is what clears it. */
+function beat_home() {
+	clearTimeout(error_timer)
+	error_timer = setTimeout(() => {
+		error_timer = 0
+		to_home()
+	}, ERROR_MS)
+}
+
+/** **A record that will not play** (§7.6), known before anything was drawn: one
+ *  word on the echo, §4's drawer (the record's id and one sentence, and **no
+ *  element**), and the room fades home after the beat. This is the shape a hand
+ *  gets for a cast at a record the box has not got — the sentence draws the
+ *  *why*, and the strip draws the word. */
+async function failed(word, truth, record, said_kind) {
+	stage_error = word
+	debug(`nothing plays ${record}: ${word}`)
+	await present_truth(truth, record, said_kind, {})
+	beat_home()
+	return true
+}
+
+/** **The element refused the bytes** (§7.6): the bed's own one element or the
+ *  presentation video's said it cannot play what it was handed, so the room is
+ *  nobody's in a beat — the word is the echo's, and the hand's strip says why. */
+function failed_element(error) {
+	stage_error = "media"
+	debug(`the element would not play it: ${error?.message ?? error?.code ?? "no reason given"}`)
+	echo(stage, true)
+	beat_home()
+}
+
 /**
  * **A song is the bed** (§7.3): it replaces what the bed held. A **new bed**
  * replaces a note or an image with it — asking for a song is asking for the
@@ -1224,6 +1314,10 @@ async function play_item(session, index, { clears = false, pin = false } = {}) {
 		playing_session = prev
 		return false
 	}
+	// **a session's item that will not play** (§7.6): `pin` is the screen's own
+	// home — its broken pin is a sentence and not a fade home, because home is
+	// where the fade would go
+	if (truth.error && !pin) return failed(truth.error, truth, item.id, item.kind ?? "")
 	const ok = await draw_truth(truth, item.id, item.kind ?? "", {
 		session: true,
 		reel: session.kind === "reel",
@@ -1248,6 +1342,9 @@ async function play_record(record, said_kind) {
 	if (mine !== generation) return false
 	// a cast: what is on the screen from here is the hand's, not the home's
 	on_home = false
+	// **a record that will not play** (§7.6): the refusal's name on the echo, the
+	// sentence on the stage, and the room home after the beat
+	if (truth.error) return failed(truth.error, truth, record, said_kind)
 	return draw_truth(truth, record, said_kind, {
 		session: false,
 		clears: clears_presentation("play", channel_of(truth.kind)),
@@ -1261,6 +1358,14 @@ async function present_record(record, said_kind) {
 	const mine = ++generation
 	const truth = await truth_of(record, said_kind)
 	if (mine !== generation) return "stale"
+	// **a record that will not play** (§7.6) — the same landing as a bed's, and
+	// `"present"` because the hand asked for one: the sentence is up and the room
+	// fades home a beat later
+	if (truth.error) {
+		on_home = false
+		await failed(truth.error, truth, record, said_kind)
+		return "present"
+	}
 	if (channel_of(truth.kind) === "bed") return "bed"
 	// a cast over the home: the pin's bed keeps playing under it and comes back
 	// when the presentation is released (§7.5)
@@ -1408,8 +1513,11 @@ function echo(state, force = false) {
 		duration: clock.duration,
 		playing: clock.playing,
 		present: state?.present ? present_row(state.present) : null,
+		// **why nothing plays** (§7.6): a word from the echo's closed set, and it
+		// stays on the row after the room fades home — it is *why* the room is home
+		error: stage_error,
 	})
-	const key = `${state?.bed?.mode ?? "idle"}|${state?.bed?.item?.id ?? ""}|${row.session}:${row.index}|${Math.round(row.position)}|${row.playing}|${row.name}|${row.present?.record ?? ""}|${row.present?.kind ?? ""}|${row.home === "gear" ? "gear" : row.home.record ?? row.home.session?.id ?? ""}`
+	const key = `${state?.bed?.mode ?? "idle"}|${state?.bed?.item?.id ?? ""}|${row.session}:${row.index}|${Math.round(row.position)}|${row.playing}|${row.name}|${row.present?.record ?? ""}|${row.present?.kind ?? ""}|${row.home === "gear" ? "gear" : row.home.record ?? row.home.session?.id ?? ""}|${stage_error}`
 	const gap = clock.playing ? STAGE_BEAT_MS : IDLE_BEAT_MS
 	if (!force && key === last_echo.key && row.at - last_echo.at < gap) return
 	// the first echo this page writes: a row **older** than it, found on our own
@@ -1450,10 +1558,16 @@ function refuse(row, hand = false) {
  * `shown_of` draws it as words.
  */
 async function truth_of(record, kind) {
-	if (!record) return { kind: "unknown", said: "The cue names no record, so nothing is drawn." }
+	if (!record)
+		return {
+			kind: "unknown",
+			error: "unknown",
+			said: "The cue names no record, so nothing is drawn.",
+		}
 	if (kind === NOTE) {
 		const view = await note_of(record)
-		if (!view) return { kind: "unknown", said: "That note isn't here — nothing is drawn." }
+		if (!view)
+			return { kind: "unknown", error: "unknown", said: "That note isn't here — nothing is drawn." }
 		return { kind: NOTE, title: view.props?.title ?? "", body: view.body ?? "" }
 	}
 	try {
@@ -1468,7 +1582,15 @@ async function truth_of(record, kind) {
 			poster: truth === "video" ? VIDEO_STAGE_Q : facts.poster,
 		}
 	} catch {
-		return { kind: "unknown", said: "The box doesn't know that record — nothing is drawn." }
+		// **the box has no such record** (§7.6): an HTTP refusal is a record that
+		// will not play — `unknown`, the word `kind_of` already has for it — and
+		// not the same fact as a record the box knows and this screen cannot draw
+		// (a `document`: a sentence, and the music plays on, §4)
+		return {
+			kind: "unknown",
+			error: "unknown",
+			said: "The box doesn't know that record — nothing is drawn.",
+		}
 	}
 }
 

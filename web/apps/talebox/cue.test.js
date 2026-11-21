@@ -9,6 +9,8 @@ import assert from "node:assert/strict"
 
 import {
 	AUTHORITY_MS,
+	CUE_STALE_MS,
+	ERRORS,
 	IDLE_BEAT_MS,
 	NOTE,
 	POSE_WORDS,
@@ -20,6 +22,7 @@ import {
 	clock,
 	clock_of,
 	contested,
+	error_said_of,
 	fold,
 	fold_stage,
 	holder_of,
@@ -35,6 +38,7 @@ import {
 	request_of,
 	row_of,
 	shown_of,
+	stale,
 	stage_of,
 	stage_row,
 	strip_of,
@@ -667,4 +671,47 @@ test("authority is the last hand, and it expires after thirty minutes", () => {
 	assert.equal(holder_of(cast("refused", { from: "tv", at }), at), null)
 	assert.equal(holder_of(null, at), null)
 	assert.equal(holder_of({ verb: "nonsense", at, from: "phone" }, at), null)
+})
+
+test("a cue older than two minutes is not a cue, and the edge is exact", () => {
+	assert.equal(CUE_STALE_MS, 2 * 60_000, "two minutes, in ms — the box's own number")
+	const row = play("phone", at)
+	assert.equal(stale(row, at), false, "the instant it was said, a cue is a cue")
+	assert.equal(stale(row, at + CUE_STALE_MS - 1), false, "one millisecond short of two minutes it is still one")
+	assert.equal(stale(row, at + CUE_STALE_MS), true, "at exactly two minutes it is stale")
+	assert.equal(stale(row, at + 10 * CUE_STALE_MS), true, "a ten-minute-old cast is no cast")
+	// a row whose clock is ahead of the page's is skew, never age
+	assert.equal(stale(row, at - 60_000), false)
+	// a row with no clock is no cue at all (`row_of` refuses it first), and this
+	// rule will not turn it into one
+	assert.equal(stale({}, at), false)
+	assert.equal(stale(null, at), false)
+
+	// the default clock is now: a hand's row from ten minutes ago is stale tonight
+	assert.equal(stale(play("phone", Date.now() - 10 * 60_000)), true)
+	// …and a screen's session/position fields change nothing about the judgement
+	const loaded = cast("load", { from: "phone", at: at - CUE_STALE_MS, session: { id: "s", kind: "album", key: "", title: "", items: [], index: 0 } })
+	assert.equal(stale(loaded, at), true)
+})
+
+test("an error is a closed word, and a hand reads it as a sentence", () => {
+	assert.deepEqual(ERRORS, ["media", "unknown"], "two words, and they are `sound.js`'s and `media.js`'s")
+	assert.equal(error_said_of(""), "", "a screen with nothing wrong says nothing")
+	assert.equal(error_said_of(null), "")
+	assert.match(error_said_of("unknown"), /^won't play: the box has no such record$/)
+	assert.match(error_said_of("media"), /^won't play: the element refused it$/)
+	// a word outside the set is not a stack in a strip: it is still one sentence
+	assert.match(error_said_of("TypeError: x is not a function"), /^won't play: the screen could not play it$/)
+
+	// the echo carries the word, and only a word from the set
+	assert.equal(stage_row({ error: "unknown" }).error, "unknown")
+	assert.equal(stage_row({ error: "TypeError: x" }).error, undefined, "the writer refuses what the box would")
+	assert.equal(stage_row().error, undefined, "the ordinary screen has none")
+	assert.equal(stage_of(JSON.stringify({ ...echo(), error: "media" })).error, "media")
+
+	// the strip draws it beside what is over the bed, and it survives the fade
+	const said = strip_of("tv", { ...echo(at, 0, false), home: "gear", error: "unknown" })
+	assert.equal(said.error, "unknown")
+	assert.equal(said.error_said, "won't play: the box has no such record")
+	assert.equal(strip_of("tv", echo()).error_said, "", "a screen that plays says nothing about it")
 })

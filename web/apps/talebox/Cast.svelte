@@ -435,6 +435,12 @@
 									     screen's own `present` row, never the hand's request -->
 									<span class="over" data-cast-over-said>{strip.over_said}</span>
 								{/if}
+								{#if strip.error_said}
+									<!-- **why nothing played** (§7.6): the echo's `error`, one word from
+									     the closed set, as a sentence — and it stays readable after the
+									     room fades home, because it is why the room is home -->
+									<span class="error" data-cast-error-said>{strip.error_said}</span>
+								{/if}
 								<!-- **where a released screen lands** (§7.5): the echo's own `home` -->
 								<span class="home" data-cast-home-said>{strip.home_said}</span>
 								{#if strip.title}<span class="title" data-cast-title>{strip.title}</span>{/if}
@@ -674,6 +680,15 @@
 	.strip .over {
 		font-size: 0.82rem;
 		opacity: 0.85;
+	}
+
+	/* **why nothing played** (§7.6) — the echo's `error`, beside `over_said` and
+	   a little louder, because it is the one line that answers "why did the room
+	   go home": a refusal's name, never a stack. */
+	.strip .error {
+		font-size: 0.82rem;
+		opacity: 0.95;
+		font-style: italic;
 	}
 
 	.line .title {

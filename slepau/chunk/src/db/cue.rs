@@ -26,13 +26,14 @@
 //! [`DB::stage_set`] touch one map and nothing else.
 //!
 //! **What is built**: `at`, `session`, `index`, `position`, `duration`,
-//! `playing` and — C's two channels (§7.3) — `present` on the stage; `at`,
-//! `from`, `verb`, `record`, `kind`, B's `session`/`index`/`position`/`name`,
-//! C's `present` target, §7.10's `pose` word on the cue, and **D's** `pin`/
-//! `release` with the `home` both rows now carry (§7.5). Still **declared** and
-//! not obeyed: the stage's `error` — and what a screen *draws* from a home — the
-//! row says it, the box parses it ([`Home`]), and the drawing is the screen's
-//! (`docs/vidni.md` §7.7).
+//! `playing` and — C's two channels (§7.3) — `present` on the stage, and **E's**
+//! `error` (a closed word, [`ERRORS`]); `at`, `from`, `verb`, `record`, `kind`,
+//! B's `session`/`index`/`position`/`name`, C's `present` target, §7.10's `pose`
+//! word on the cue, and **D's** `pin`/`release` with the `home` both rows now
+//! carry (§7.5). **E's expiry** is the law both ends share ([`CUE_STALE_MS`],
+//! [`Cue::stale`], [`Cues::fresh`]) — judged on the screen at obey-time, because
+//! that is where an act happens; the box carries the number and the edge and
+//! does not hide the row, which is also a hand's authority (§7.4).
 
 use std::collections::BTreeMap;
 
@@ -81,6 +82,40 @@ pub const STAGE_BEAT_MS: u64 = 2_000;
 /// How often an **idle** screen echoes, ms — the old `here`'s heartbeat, now
 /// the stage row's slow beat.
 pub const IDLE_BEAT_MS: u64 = 15_000;
+
+/// **How old a cue may be and still be obeyed**, ms (`docs/vidni.md` §7.6): a
+/// screen that wakes goes to its **home** rather than starting a ten-minute-old
+/// video to an empty room. Two minutes — long enough that a hand's cast that a
+/// rebooting screen (or a dropped socket, §2) missed is still the room's, short
+/// enough that nobody comes home to a film they did not start this hour.
+///
+/// It is one law with two ends, and they are not two judges: the **screen**
+/// judges at obey-time ([`Cue::stale`], `web/apps/talebox/cue.js::stale`),
+/// because that is the only moment an act could happen and the only end that can
+/// tell a redelivered row from a fresh one (§7.2.1); the box carries the same
+/// number and the same edge ([`Cues::fresh`]), so a window is never spelled
+/// twice. The box does **not** drop a stale row from what it holds: the same row
+/// is *authority* (§7.4), and a hand that paused a screen five minutes ago still
+/// holds it — a picker reads `held by` off exactly this row.
+pub const CUE_STALE_MS: u64 = 2 * 60 * 1000;
+
+/// **The closed set of words a stage row's `error` may carry** (`docs/vidni.md`
+/// §7.6) — a refused thing's *name*, never a stack. Both are words the tree
+/// already speaks:
+///
+/// - `media` — the element refused the bytes (`web/common/stores/sound.js`'s
+///   `refuse_element`: a `404` body, a codec this browser lacks, a truncated
+///   file).
+/// - `unknown` — the box has no such record: the facts door refused, or the note
+///   is not here (`web/common/stores/screens.js::truth_of`'s own word for it,
+///   and `media.js::kind_of`'s).
+///
+/// **`autoplay` is deliberately not one**, though `sound.js` speaks it: the
+/// browser's play policy is a refusal of a *gesture*, not of a body — the screen
+/// draws that record honestly (a paused cover, the poster, the Play the person
+/// needs) and fading it home would take away exactly the control the hand is
+/// owed.
+pub const ERRORS: [&str; 2] = ["media", "unknown"];
 
 /// **How long a hand's authority lasts**, ms (`docs/vidni.md` §7.4): 30 minutes
 /// after a hand's last intent, any hand may take the screen without a fight. It
@@ -140,7 +175,8 @@ pub struct Stage {
 	/// that absence on the wire.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub present: Option<Present>,
-	/// A refusal name, never a stack (§7.6). **Declared**; errors are E.
+	/// A refusal name, never a stack (§7.6). One of [`ERRORS`]; the screen writes
+	/// it when a record will not play, and clears it when the next thing plays.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub error: Option<String>,
 }
@@ -188,6 +224,17 @@ impl Stage {
 		// — one parser for the cue's home and the echo's.
 		if let Some(home) = &stage.home {
 			Home::parse(home)?;
+		}
+		// **and its `error` is one of the words the tree speaks** (§7.6): a strip
+		// that printed a JavaScript stack would be a hand reading a crash, not a
+		// reason — so the vocabulary is closed here, where the row is read.
+		if let Some(error) = &stage.error {
+			if !ERRORS.contains(&error.as_str()) {
+				return Err(format!(
+					"A stage's error is one of {} — a refused thing's name, never a stack; this one is '{error}'.",
+					ERRORS.join(" | ")
+				));
+			}
 		}
 		Ok(stage)
 	}
@@ -547,6 +594,14 @@ impl Cue {
 	/// skew is not a takeover.
 	pub fn held_at(&self, now: u64) -> bool { now.saturating_sub(self.at) < AUTHORITY_MS }
 
+	/// **Is this row too old to be a cue at `now`?** (`docs/vidni.md` §7.6) — the
+	/// screen's own question at the moment it would obey, and the box's when it is
+	/// asked ([`Cues::fresh`]). The boundary is exact and is a cell: at
+	/// [`CUE_STALE_MS`] old it is stale, one millisecond short of it is not.
+	/// `saturating_sub` because a row whose clock is *ahead* of the reader's is
+	/// skew, and skew is not age — the same clamp [`Cue::held_at`] uses.
+	pub fn stale(&self, now: u64) -> bool { now.saturating_sub(self.at) >= CUE_STALE_MS }
+
 	/// The row as a JSON value, for the reply a write gets back.
 	pub fn to_json(&self) -> Value { serde_json::to_value(self).unwrap_or(Value::Null) }
 }
@@ -612,6 +667,16 @@ impl Cues {
 
 	/// The cue this device last wrote.
 	pub fn get(&self, device: &str) -> Option<&Cue> { self.cues.get(device) }
+
+	/// **The cue a screen may obey at `now`** (`docs/vidni.md` §7.6): the row that
+	/// stands, unless it is too old to be a cue at all ([`Cue::stale`]). A later
+	/// fresh row replaces an older one by [`Cues::apply`]'s own law, so this is the
+	/// standing row and nothing else — an old row that a fresh one replaced is not
+	/// a second answer waiting to be obeyed. `None` for a device nobody has spoken
+	/// to, and for one whose last word is two minutes old or more.
+	pub fn fresh(&self, device: &str, now: u64) -> Option<&Cue> {
+		self.cues.get(device).filter(|cue| !cue.stale(now))
+	}
 
 	/// **Fold a hand's write in**: keep it when it is later than what stood, and
 	/// answer whether it was kept. A losing write is not an error — the sender
@@ -1315,5 +1380,63 @@ mod tests {
 		assert!(!held.held_at(1_000 + AUTHORITY_MS * 2), "and after it, nobody's by right");
 		// a row whose clock is ahead of the box's is skew, and skew is not a takeover
 		assert!(held.held_at(995), "a box clock behind the row hands nobody the screen");
+	}
+
+	/// **A cue older than two minutes is not a cue** (`docs/vidni.md` §7.6), and the
+	/// boundary is exact: two minutes old is stale, two minutes less a millisecond
+	/// is not. It is judged where the act would happen — the screen's own clock
+	/// against the row's own `at` — and a row whose clock is ahead of the reader's
+	/// is skew, never age.
+	#[test]
+	fn a_cue_older_than_two_minutes_is_not_a_cue() {
+		assert_eq!(CUE_STALE_MS, 120_000, "two minutes, in the file's own ms");
+		let row = cue("play", 1_000_000, "hahad_bodok");
+		assert!(!row.stale(1_000_000), "the instant it was said, a cue is a cue");
+		assert!(!row.stale(1_000_000 + CUE_STALE_MS - 1), "one millisecond short of two minutes it is still one");
+		assert!(row.stale(1_000_000 + CUE_STALE_MS), "at exactly two minutes it is stale");
+		assert!(row.stale(1_000_000 + 10 * CUE_STALE_MS), "a ten-minute-old cast is no cast");
+		assert!(!row.stale(1_000_000 - 60_000), "a clock ahead of the row's is skew, not age");
+	}
+
+	/// **The row that stands is the row judged** (`docs/vidni.md` §7.6): an old cue
+	/// is not obeyed, and a later fresh one replaces it — so a screen waking to the
+	/// second is handed the second, and the stale row it replaced is never a second
+	/// answer waiting behind it.
+	#[test]
+	fn a_later_fresh_cue_replaces_an_old_one() {
+		let mut cues = Cues::default();
+		assert!(cues.apply("tv", cue("play", 1_000_000, "phone")));
+		let old = 1_000_000 + CUE_STALE_MS;
+		assert!(cues.fresh("tv", old).is_none(), "two minutes later there is no cue to obey");
+		assert_eq!(cues.get("tv").unwrap().verb, "play", "…though the hand's row still stands, and is authority (§7.4)");
+
+		assert!(cues.apply("tv", cue("pause", old, "tablet")));
+		let fresh = cues.fresh("tv", old).expect("a later fresh row is a cue again");
+		assert_eq!((fresh.verb.as_str(), fresh.from.as_str()), ("pause", "tablet"));
+		assert!(cues.fresh("tv", old + CUE_STALE_MS).is_none(), "and it ages like any other");
+		assert!(cues.fresh("nobody", old).is_none(), "a device nobody spoke to has no cue");
+	}
+
+	/// **The echo's `error` is a closed word** (`docs/vidni.md` §7.6): a refused
+	/// thing's name, never a stack — the two the tree already speaks, and a sentence
+	/// for anything else.
+	#[test]
+	fn the_echoes_error_is_a_closed_word() {
+		let row = |error: &str| {
+			Stage::parse(
+				&json!({"at": 5, "position": 0.0, "duration": 0.0, "playing": false, "error": error})
+					.to_string(),
+			)
+		};
+		for word in ERRORS {
+			let said = row(word).unwrap_or_else(|err| panic!("{word}: {err}"));
+			assert_eq!(said.error.as_deref(), Some(word), "the echo keeps the word it reported");
+			assert_eq!(said.to_json()["error"], json!(word));
+		}
+		let why = row("TypeError: cannot read properties of undefined").unwrap_err();
+		assert!(why.contains("one of") && why.contains("media"), "a stack is not a reason: {why}");
+		// absent is the ordinary screen: an echoing screen with nothing wrong
+		let quiet = Stage::parse(&json!({"at": 5, "position": 0.0, "duration": 0.0, "playing": false}).to_string()).unwrap();
+		assert!(quiet.error.is_none());
 	}
 }

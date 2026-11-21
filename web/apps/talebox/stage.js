@@ -55,6 +55,16 @@ export const HOLD_MS = 8_000
  *  its middle back while the person is still watching. */
 export const STRIP_MS = 3_000
 
+/** **How long a record that will not play holds the room before it fades home**,
+ *  ms (§7.6) — four seconds. Not a number off a hat: it is **two echo beats**
+ *  (`cue.js::STAGE_BEAT_MS`), so the refusal is written once, read by the hand's
+ *  strip, and written again by the next beat while the sentence is still up — a
+ *  window one beat wide could be missed by a throttled screen, and a hand would
+ *  then see the room go home for a reason it never got to read. Four is half of
+ *  an image's 8 s hold ([`HOLD_MS`]) because a refusal is *news*, not content:
+ *  the room should not be held hostage by a card that says nothing plays. */
+export const ERROR_MS = 4_000
+
 /** The kinds that are a **bed** (`docs/vidni.md` §7.3's table): music, and only
  *  music. `media.js::kind_of`'s words on the right of the colon are the record's
  *  own probe's answer, never the cue's hint (§4). */

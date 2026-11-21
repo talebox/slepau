@@ -5573,6 +5573,250 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`is its pin again (home ${JSON.stringify(released_echo?.home?.record)})`,
 	)
 
+	// ── §7.6: a cue older than two minutes is not a cue ────────────────
+	// **The promise**: a screen that wakes goes to its **home** rather than
+	// starting a ten-minute-old video to an empty room. One screen of its own, a
+	// hand's row written ten minutes in the past, and the room watched twice —
+	// before and after the screen's own reload (the wake).
+	//
+	// **How an old row is made without waiting ten minutes**: the hand's clock is
+	// moved, not the code — the same proof `cue.test.js` and D's authority cell
+	// use for their thirty minutes. `Date.now` is stubbed on the hand's page for
+	// the one press, so the `load` it writes says ten minutes ago; the box stores
+	// it (a device's first cue always applies, later-wins has nothing to lose to)
+	// and the screen judges the row it is handed, exactly as it would a row that
+	// aged while its socket was down. It is also the honest shape of a hand whose
+	// clock is behind: its casts are ignored, visibly, and the repair is the clock.
+	mark("stale-cue")
+	const AGED = `nunup-${size.width > 1700 ? "dulob" : "dulok"}-${size.width}`
+	const stale_screen = await open_page(ctx.browser)
+	await stale_screen.set_viewport(size)
+	await be(stale_screen, { device: AGED, screen: true })
+	await stale_screen.goto(`${base}/app`)
+	try {
+		await wait_for(stale_screen, `!!document.querySelector(".vidni svg.gear")`, `the stale screen ${AGED}'s gear`, 30000)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(stale_screen, pill_hand)}`)
+	}
+	await foreground(pill_hand)
+	// **The hand holds a record again** — the panel's chrome is only drawn while a
+	// hand holds something, has a screen, or has a nomination (`Cast.svelte`'s
+	// `{#if hand && (held || device || nom)}`), and the viewer's reloads emptied
+	// the shell's one element. Holding one also decides what the press below
+	// casts: a `play` of this record, ten minutes in the past.
+	await hold(pill_hand, { id: album.tracks[0].id, kind: "audio", title: album.tracks[0].title })
+	// **The press is one synchronous block with the clock moved** (above): the
+	// page never runs through an `await` with a clock ten minutes behind, so
+	// nothing but the row's own `at` is affected by the trick.
+	await open_cast(pill_hand)
+	await pill_hand.eval(`document.querySelector(".cast .another")?.click() ?? true`)
+	await sleep(400)
+	const row_sel = `[data-cast-screen=${JSON.stringify(AGED)}] .screen`
+	try {
+		await wait_for(pill_hand, `!!document.querySelector(${JSON.stringify(row_sel)})`, `the picker's row for ${AGED}`, 30000)
+	} catch (e) {
+		const rows = await pill_hand.eval(
+			`[...document.querySelectorAll("[data-cast-screen]")].map((r) => r.getAttribute("data-cast-screen"))`,
+		)
+		const picker = await pill_hand.eval(`(document.querySelector(".cast .picker")?.innerText ?? "(no picker)").slice(0, 300)`)
+		throw new Error(`${e.message}\n--- the picker offered: ${JSON.stringify(rows)}\n--- it said: ${picker}`)
+	}
+	const stale_at = Date.now() - 10 * 60_000
+	const stale_pressed = await pill_hand.eval(`(() => {
+		const b = document.querySelector(${JSON.stringify(row_sel)})
+		if (!b) return "the row went away"
+		const real = Date.now
+		Date.now = () => ${stale_at}
+		try { b.click() } finally { Date.now = real }
+		return true
+	})()`)
+	if (stale_pressed !== true) throw new Error(`the stale press: ${stale_pressed}`)
+	// the box's row is the hand's, ten minutes old, and it is the row a screen
+	// reads on waking: nothing later replaced it
+	const stale_cue = cue_row(pill_hand, AGED)
+	// the row the screen was handed: a `play` of the record the hand held, ten
+	// minutes old
+	add(
+		"an_old_play_is_written_and_stays_the_hand_s",
+		stale_cue?.verb === "play" && stale_cue?.at === stale_at && stale_cue?.record === album.tracks[0].id,
+		`the cue is ${JSON.stringify({ verb: stale_cue?.verb, record: stale_cue?.record, at: stale_cue?.at })}`,
+	)
+	// **the room does not move**: not a second of it plays, and the gear stays up
+	await sleep(2500)
+	const stale_room = await stale_screen.eval(STAGE)
+	const stale_strip = await pill_hand.eval(CAST_STRIP)
+	add(
+		"an_old_cue_is_not_obeyed",
+		stale_cue?.at === stale_at && stale_room.live.length === 0 && !(stale_room.bed?.src ?? ""),
+		`the cue says ${JSON.stringify({ verb: stale_cue?.verb, at: stale_cue?.at, from: stale_cue?.from })} ` +
+			`(${Math.round((Date.now() - stale_at) / 1000)} s old); the room is drawing ` +
+			`${JSON.stringify(stale_room.live)} and its element is ${JSON.stringify(stale_room.bed)}`,
+	)
+	add(
+		"and_the_hand_s_strip_says_nothing_new",
+		stale_strip?.what === "paused" &&
+			stale_strip?.clock === "0:00 / 0:00" &&
+			!stale_strip?.over &&
+			!stale_strip?.over_said &&
+			stale_strip?.pending === "",
+		`the strip says "${stale_strip?.what}" ${stale_strip?.clock}, over "${stale_strip?.over_said}", ` +
+			`pending "${stale_strip?.pending}" (a request answered by a later echo is dropped, never stranded)`,
+	)
+	await crop(stale_screen, ".vidni", "stale-cue", size, ctx)
+	// **the wake itself**: the page reloads, and its boot subscription hands it the
+	// same ten-minute-old row. A screen that boots and finds an old `play` must not
+	// start it — the room is its home, and the cue row is untouched (no `refused`:
+	// a stale row is not a cue to answer).
+	await foreground(stale_screen)
+	await stale_screen.goto(`${base}/app`)
+	try {
+		await wait_for(
+			stale_screen,
+			`!!document.querySelector(".vidni svg.gear") && !document.querySelector(".vidni .layer")`,
+			`${AGED}'s gear after the wake`,
+			30000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(stale_screen, pill_hand)}`)
+	}
+	await sleep(2500)
+	const woken_room = await stale_screen.eval(STAGE)
+	const woken_cue = cue_row(pill_hand, AGED)
+	const woken_strip = await pill_hand.eval(CAST_STRIP)
+	add(
+		"a_waking_screen_renders_its_home_and_writes_nothing",
+		woken_room.live.length === 0 &&
+			!(woken_room.bed?.src ?? "") &&
+			woken_cue?.at === stale_at &&
+			woken_cue?.verb === "play" &&
+			woken_strip?.what === "paused" &&
+			!woken_strip?.over_said,
+		`after the reload the room is drawing ${JSON.stringify(woken_room.live)} (its element ` +
+			`${JSON.stringify(woken_room.bed)}); the cue row is still ` +
+			`${JSON.stringify({ verb: woken_cue?.verb, at: woken_cue?.at })} — the screen wrote nothing — ` +
+			`and the strip says "${woken_strip?.what}" over "${woken_strip?.over_said}"`,
+	)
+	await crop(pill_hand, ".cast .picker", "stale-cue-picker", size, ctx)
+	const stale_before = { mode: stale_room.mode, live: stale_room.live, bed: stale_room.bed }
+	evidence(`stale-cue-${size.name}`, {
+		device: AGED,
+		cue: { verb: stale_cue?.verb, at: stale_cue?.at, age_ms: Date.now() - stale_at },
+		before: { ...stale_before, strip: stale_strip },
+		after: { mode: woken_room.mode, live: woken_room.live, bed: woken_room.bed, strip: woken_strip, cue: woken_cue },
+	})
+	console.log(
+		`[pixels]   vidni stale-cue ${size.name}: ${AGED}'s cue is a ${stale_cue?.verb} ` +
+			`${Math.round((Date.now() - stale_at) / 1000)} s old; the room drew nothing ` +
+			`(live ${JSON.stringify(woken_room.live)}) and the hand's strip said "${woken_strip?.what}" "${woken_strip?.clock}"`,
+	)
+
+	// ── §7.6: a record that will not play says so and fades home ───────
+	// **The second promise**: the box's stage row carries an `error` — a refusal's
+	// name, never a stack — the hand's strip says why, and the room fades home
+	// after the beat. The record is the cheapest honest one: an id the box has
+	// never had, in the hand's own queue (a `load`, the panel's own Play this).
+	mark("error")
+	const GHOST_RECORD = "babab_zonok"
+	const GHOST = JSON.stringify({
+		key: "ghost:zonok",
+		title: "nothing plays",
+		artist: "",
+		cover: null,
+		tracks: [{ id: GHOST_RECORD, title: "a record that will not play" }],
+	})
+	// detached first: a hand that starts a sound while attached is casting it
+	// (§7.2), and this queue is for the *press* the step is about
+	await pill_hand.eval(`document.querySelector("[data-cast-detach]")?.click()`)
+	await pill_hand.eval(QUEUE(`queue.queue$.set(${GHOST}); queue.begin_at(${GHOST}, 0)`))
+	await foreground(pill_hand)
+	await pick_screen(pill_hand, SCREEN)
+	await foreground(page)
+	try {
+		await wait_for(
+			page,
+			`(() => { const l = document.querySelector('.vidni .layer[data-vidni-layer="top"]'); return !!l && l.dataset.vidniMode === "unknown" })()`,
+			"the refusal's sentence on the stage",
+			45000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, pill_hand)}`)
+	}
+	const error_stage = await page.eval(STAGE)
+	const error_text = await page.eval(
+		`(() => { const l = document.querySelector('.vidni .layer[data-vidni-layer="top"]'); return l ? l.innerText : "" })()`,
+	)
+	// **the strip reads the echo, and the echo is a round trip behind the layer the
+	// room draws from its own store**: a sampled read here is a race the checkpoint
+	// lost once — the layer was up and the hand's sentence had not arrived yet
+	try {
+		await wait_for(
+			pill_hand,
+			`!!(document.querySelector("[data-cast-error-said]")?.textContent ?? "").trim()`,
+			"the hand's strip to say why",
+			15000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, pill_hand)}`)
+	}
+	const error_echo = stage_of_row(pill_hand, SCREEN)
+	const error_said = await pill_hand.eval(
+		`(document.querySelector("[data-cast-error-said]")?.textContent ?? "").trim()`,
+	)
+	add(
+		"a_record_that_will_not_play_writes_its_name",
+		error_echo?.error === "unknown" && /^won't play: the box has no such record$/.test(error_said),
+		`the echo's error is ${JSON.stringify(error_echo?.error)}; the strip says "${error_said}"`,
+	)
+	add(
+		"and_the_room_says_which_record_it_could_not_read",
+		error_stage.mode === "unknown" && error_text.includes(GHOST_RECORD),
+		`the top layer is ${error_stage.mode} and says "${error_text.replace(/\s+/g, " ").slice(0, 120)}"`,
+	)
+	await crop(pill_hand, ".cast .picker", "error-picker", size, ctx)
+	// **the room fades home after the beat** (§7.6, `stage.js::ERROR_MS`): the
+	// pin is back, and the word is still on the echo — it is *why* the room is home
+	// and the next thing that plays is what clears it. The screen is brought
+	// forward first: a background tab's `requestAnimationFrame` never runs, and a
+	// layer that cannot flip to `arrived` never leaves `opacity: 0`.
+	await foreground(page)
+	try {
+		await wait_for(
+			page,
+			`(() => { const i = document.querySelector('.vidni .layer[data-vidni-layer="top"] .image'); ` +
+				`return !!i && i.currentSrc.includes(${JSON.stringify(records.picture)}) })()`,
+			"the room to fade home to its pin after the beat",
+			20000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, pill_hand)}`)
+	}
+	await wait_for(page, `${OPACITY_OF("image")} === 1`, "the pin's picture to land again", 20000)
+	const home_after_error = stage_of_row(pill_hand, SCREEN)
+	const said_after = await pill_hand.eval(
+		`(document.querySelector("[data-cast-error-said]")?.textContent ?? "").trim()`,
+	)
+	add(
+		"the_error_fades_home_after_the_beat_and_stays_readable",
+		home_after_error?.error === "unknown" &&
+			!(home_after_error?.session ?? "") &&
+			said_after === error_said,
+		`the echo's home is ${JSON.stringify(home_after_error?.home?.record)}, its session ` +
+			`${JSON.stringify(home_after_error?.session ?? "")}, its error ${JSON.stringify(home_after_error?.error)}; ` +
+			`the strip still says "${said_after}"`,
+	)
+	await shoot("error", size)
+	evidence(`error-${size.name}`, {
+		record: GHOST_RECORD,
+		echo: { error: error_echo?.error, session: error_echo?.session ?? "", present: error_echo?.present },
+		strip: error_said,
+		sentence: error_text.slice(0, 300),
+		home: { mode: "image", record: home_after_error?.home?.record, error: home_after_error?.error, strip: said_after },
+	})
+	console.log(
+		`[pixels]   vidni error ${size.name}: ${GHOST_RECORD} wrote error "${error_echo?.error}", the strip said ` +
+			`"${error_said}", and the room is its pin again with the word still on the echo ("${said_after}")`,
+	)
+
 	if (bad.length) throw new Error(`vidni, ${size.name}:\n  - ${bad.join("\n  - ")}`)
 }
 

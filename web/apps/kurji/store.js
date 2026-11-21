@@ -296,10 +296,32 @@ export async function pull_snapshot({ by = "auto" } = {}) {
 	}
 }
 
-/** The mounting room's move: pull once, never twice. */
+/** The mounting room's move: ask once, never twice.
+ *
+ * **…and a room that mounts with a snapshot in hand still asks the box.** The
+ * cache is one page session's (`snapshot.js`'s `cached`), and the room is an
+ * island in a shell that swaps islands without reloading the page: coming back
+ * to kurji mounts the room over the snapshot the *last* visit left, which is
+ * whatever the box said then. Everything filed since — a picture `gen_image`
+ * drew while its asker was in the chat (`docs/tavla.md`), a drop from another
+ * device — arrived as a `media` ping an unmounted island cannot hear (a
+ * snapshot is nobody's subscription, and a hidden tab's socket hears nothing),
+ * so nothing re-reads for it: the wall draws the old library until an
+ * unrelated ping or a reload. The owner's report, 2026-11-21: *generated
+ * images with Lyra … they never showed up in Kurji*, with the room's tab
+ * holding a snapshot eleven pings older.
+ *
+ * So the ask is made once per mount, through the same coalesced door the pings
+ * use (`snap_ask`: one pull at a time, a ping that lands while it is out is
+ * owed, a failed or hung pull can never latch it shut). The snapshot in hand
+ * stays on screen while it lands — a pull is pages, and `prime` puts each one
+ * up — so a mount costs the room a refresh, never a spinner, and never a second
+ * pull.
+ */
 export const ensure_snapshot = () => {
 	pull_wanted = true
 	if (!get(snap$)) pull_snapshot()
+	else snap_ask()
 }
 
 /** How long a burst of `media` pings folds into one view request. Must stay

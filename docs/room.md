@@ -175,7 +175,10 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
 The client pulls one snapshot per session (module-scope cache; re-pulled,
 debounced, on `media` and `tree` pings and told writes — an **ingest's** pings
 ask the runs door and refresh the facts alone on the naming leg,
-`docs/ingest_status.md` §6):
+`docs/ingest_status.md` §6 — and **once on every mount of the room**, because
+the cache outlives the island: a room that comes back to a snapshot the last
+visit left asks instead of trusting it, through the same coalesced door the
+pings use; `store.js`'s `ensure_snapshot`, `snap_mount.test.js`):
 
 | door | serves | shape |
 |---|---|---|

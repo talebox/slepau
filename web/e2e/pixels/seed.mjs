@@ -228,8 +228,13 @@ export async function json_at(base, token, path, { method = "GET", body } = {}) 
  * "I know the moment, nothing in these bytes or this name does"
  * (`slepau/tavla/src/tools/kurji.rs::keep`, `slepau/kurji/src/ends.rs`).
  * Absent is the plain door a person's drop takes, and what this corpus lands.
+ *
+ * `ip` is the one header a person's browser never sends and the box always
+ * does: `x-real-ip`, because the chain is local and tavla speaks for itself.
+ * The arrival walk passes it so the call it lands is `keep`'s own, header for
+ * header (`--flow kurji-arrival`).
  */
-export async function upload(base, token, name, bytes, { taken } = {}) {
+export async function upload(base, token, name, bytes, { taken, ip } = {}) {
 	const r = await fetch(`${base}/kurji/kurji`, {
 		method: "POST",
 		headers: {
@@ -239,6 +244,7 @@ export async function upload(base, token, name, bytes, { taken } = {}) {
 			// reads it, and the librarian's recipe embeds it.
 			"content-disposition": `attachment; filename="${name}"`,
 			...(taken != null ? { "x-taken": String(taken) } : {}),
+			...(ip != null ? { "x-real-ip": ip } : {}),
 		},
 		body: bytes,
 	})

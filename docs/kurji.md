@@ -217,6 +217,19 @@ not waiting on a leg either. One predicate, one home
 (`Media::still_arriving`, `slepau/kurji/src/db/mod.rs`), read by the resolve's
 last word, so the count and the page can never disagree about it.
 
+**…and a made thing is never that shape.** The box files a picture it drew for
+a member through the same door a hand uses (`POST /kurji`, with that member's
+own token; `slepau/tavla/src/tools/kurji.rs::keep`), carrying its name in the
+`Content-Disposition` and its moment in `X-Taken` — so the record is a **drop**:
+theirs, named, on the counter, dated at the told rung, `facts/mine`'s to list
+and the room's to draw. That is the invariant, not a coincidence of two callers,
+and it has a cell at the door (`ends.rs`,
+`a_picture_filed_for_a_member_is_on_that_members_wall`) plus the pixels lane's
+`--flow kurji-arrival`, which lands one in exactly `keep`'s shape and asks the
+open room for its tile. What is *not* promised here is freshness: the room pulls
+one snapshot a session and re-pulls on the box's pings (`docs/room.md` §2), so a
+record whose ping a room never heard is on the wall at that room's next pull.
+
 **The reading is pinned by one corpus both languages answer to.**
 `config/view_membership_vectors.json` is the membership's
 `config/note_vectors.json`: cases of records, a question, the stub librarian's

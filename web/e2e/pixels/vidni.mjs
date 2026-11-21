@@ -3644,6 +3644,16 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		throw new Error(`${e.message}\n${await where(page, surface_hand)}`)
 	}
 	await wait_for(page, top_landed("sound"), "the new bed's layer to land", 10000)
+	// **The echo is a row, and a row is a beat behind the element** (§7.1): the row
+	// that says "this record is the bed, and no session" arrives after the sound
+	// does, so the assertions below read a settled strip — a strip one beat old is
+	// the row's age, not the cast's mistake
+	await wait_for(
+		surface_hand,
+		`(${CAST_STRIP})?.session === ""`,
+		"the strip's session to clear after the sound",
+		20000,
+	).catch(() => {})
 	const sound_on_stage = await page.eval(STAGE)
 	const sound_on_strip = await surface_hand.eval(CAST_STRIP)
 	add(

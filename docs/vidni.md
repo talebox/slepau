@@ -671,6 +671,31 @@ bed alone: a different medium, not a change of what the room is watching.
 not this: it is a rooms/all-screens feature and would need D's fan-out, so it is
 parked rather than faked with a mirror.
 
+### 7.2.1 An intent is executed at most once
+
+The owner, 2026-11-21, on the desktop app: *"when focus it seems to replay the last
+action that was sent to it — it skips forward to next song if that's the last
+action"*. A redelivered row is not a new command, and a screen that re-executes one
+is a remote that fires by itself. Three rules, and they are the law for both ends:
+
+1. **Execution is keyed, not arrival.** A screen records the `(at, from)` of the
+   last cue it *executed* and refuses to execute that pair again, however it
+   arrives — a resubscribe, a re-read, a reconnect, a duplicate ping. LWW
+   (`later_than`) guards *merging*; this guards *acting*, and they are two
+   different questions.
+2. **A focus or visibility re-read refreshes state, never history.** Coming back
+   to a screen reads the **`stage`** row (what is playing, where, playing/paused)
+   and leaves the `cue` row alone until a genuinely newer one arrives. Catching up
+   is never done by re-applying the last command.
+3. **A reconnect resumes state, not history.** A webview that drops its socket on
+   blur (WebKitGTK does) must come back to the truth of the stage row, with no
+   `skip`/`play`/`stop`/`load` replayed. The same rule covers `play`, `pause` and
+   `stop`, not only `skip`.
+
+The proof is a lane checkpoint, not a promise: after a skip, blur and refocus the
+screen (and force a resubscribe) — **the index must not move** — and then a new
+skip from the hand must still move it.
+
 ### 7.3 The stage has two channels
 
 The owner: a screen following a hand *"should probably keep playing music while

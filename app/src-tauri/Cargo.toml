@@ -65,8 +65,17 @@ tauri-plugin-deep-link.workspace = true
 tauri = { workspace = true, features = ["tray-icon"] }
 
 # Our own StatusNotifierItem, menu included (`src/tray/sni.rs`).
+#
+# `async-io`, not ksni's default flavour. The default is `tokio`, which turns
+# zbus — the D-Bus crate all three of these already ride — into a *second*
+# multi-thread tokio runtime, and any zbus blocking call made from a tokio task
+# then panics "Cannot start a runtime from within a runtime"; notify-rust's
+# `show()` is exactly such a call, and the doorbell composes its sentence
+# inside one of Tauri's tokio tasks. `async-io` is zbus's own bridge and stays
+# out of tokio's way; ksni's `async-io` flavour spawns its own executor thread,
+# so `tauri::async_runtime::block_on(tray.spawn())` in `sni.rs` is unchanged.
 [target.'cfg(target_os = "linux")'.dependencies]
-ksni.workspace = true
+ksni = { workspace = true, default-features = false, features = ["async-io"] }
 # The wheel (`src/wheel.rs`): GTK is the only place the event exists at all
 # once the engine has declined it, and WebKit is the page that has to be told.
 # Both ride in through Tauri already; they are named here because the module

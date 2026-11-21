@@ -244,6 +244,24 @@
 		return send("name", { name: value });
 	}
 
+	/** **§7.10's second way out** — a hand asks a screen to become a hand again.
+	 *  It is one `pose` cue addressed to that device, and **the device writes
+	 *  its own word when it hears it**: the hand only asks (a pose replicates to
+	 *  nobody, so the box could not promise anything else). Revocation —
+	 *  *Forget this screen* — is G's (§7.9) and is deliberately not here. */
+	async function ask_pose(target) {
+		if (!target) return;
+		busy = true;
+		try {
+			await cast(target, "pose", { pose: "hand" });
+			said = "";
+		} catch (e) {
+			said = e?.message ?? "The box wouldn't take that.";
+		} finally {
+			busy = false;
+		}
+	}
+
 	function name_key(e) {
 		if (e.key === "Enter") save_name();
 	}
@@ -355,11 +373,25 @@
 					</div>
 				{:else}
 					<p class="line">Play on the screen…</p>
+					{#if said}<p class="said">{said}</p>{/if}
 					{#each $screens$ as row (row.device)}
-						<button class="screen" on:click={() => pick(row.device)}>
-							<span class="name">{name_of(row)}</span>
-							<span class="what">{shown(row)}</span>
-						</button>
+						<!-- **The screen's row** (§7.10): pick it to play on it, or ask it
+						     to become a hand again — one `pose` cue the device writes
+						     itself. *Forget this screen* is G's (§7.9) and is not
+						     here: a hand may change the pose, only the family revokes. -->
+						<div class="screen-row" data-cast-screen={row.device}>
+							<button class="screen" on:click={() => pick(row.device)}>
+								<span class="name">{name_of(row)}</span>
+								<span class="what">{shown(row)}</span>
+							</button>
+							<button
+								class="pose"
+								data-cast-pose
+								title="Make this screen a hand again"
+								on:click={() => ask_pose(row.device)}
+								disabled={busy}
+							>Switch to hand</button>
+						</div>
 					{:else}
 						<p class="said">No screen is up. Turn one on and it will say so here.</p>
 					{/each}
@@ -546,6 +578,39 @@
 	.chip .do {
 		font-weight: 600;
 		text-decoration: underline;
+	}
+
+	/* **A screen's row**: the pick is the row's own width, and §7.10's way out
+	   is a quiet second press beside it — not a second half of the pick, because
+	   casting and un-screening a device are different acts. */
+	.screen-row {
+		display: flex;
+		align-items: stretch;
+		gap: 0.4rem;
+	}
+
+	.screen-row .screen {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.pose {
+		flex: none;
+		padding: 0.55rem 0.7rem;
+		border-radius: 0.5rem;
+		border: 1px solid var(--border, rgba(127, 127, 127, 0.4));
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		font-size: 0.78rem;
+		opacity: 0.85;
+		cursor: pointer;
+		white-space: nowrap;
+	}
+
+	.pose:hover,
+	.pose:focus-visible {
+		background: rgba(127, 127, 127, 0.16);
 	}
 
 	.screen,

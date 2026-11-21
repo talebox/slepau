@@ -28,13 +28,18 @@
 import { POSTER_Q, poster_at } from "../../common/utils/media.js"
 import { present_row } from "./stage.js"
 
-/** The closed verb list as slices A–C obey it (§7.1, §7.2, §7.3) — the built
- *  acts, **B's** `load` (a session), `seek` (a position) and `name` (a hand
- *  naming a screen, §7.4), **C's** `present` and `dismiss` (a note, an image or
- *  a video over the bed), and a screen's answer. `here` is the stage row now;
- *  `pin`/`release` arrive with D, and the same words are what
- *  `db/cue.rs::VERBS` refuses. */
-export const VERBS = ["load", "play", "pause", "skip", "stop", "seek", "present", "dismiss", "name", "refused"]
+/** The closed verb list as slices A–C and §7.10 obey it — the built acts, **B's**
+ *  `load` (a session), `seek` (a position) and `name` (a hand naming a screen,
+ *  §7.4), **C's** `present` and `dismiss` (a note, an image or a video over the
+ *  bed), **§7.10's** `pose` (a hand asking the device to become a hand again),
+ *  and a screen's answer. `here` is the stage row now; `pin`/`release` arrive
+ *  with D, and the same words are what `db/cue.rs::VERBS` refuses. */
+export const VERBS = ["load", "play", "pause", "skip", "stop", "seek", "present", "dismiss", "name", "refused", "pose"]
+
+/** **The three pose words** (§1, §7.10) — a `pose` cue carries one of these and
+ *  nothing else. The table itself is Rust's (`core::vidni`), never spelled a
+ *  second time here; this is only the wire's closed vocabulary. */
+export const POSE_WORDS = ["auto", "screen", "hand"]
 
 /**
  * A chunk note's family word. A note is the one record that is not kurji's, so
@@ -94,8 +99,9 @@ export function row_of(value) {
 	}
 	// The redesign's own fields are carried when present and obeyed when their
 	// slice lands (§7.7): `session`/`index` are B, `present` is C's — the id a
-	// `present`/`dismiss` names — and `name`/`home` are D's.
-	for (const key of ["session", "name", "home", "present"])
+	// `present`/`dismiss` names — `name`/`home` are D's, and `pose` is §7.10's
+	// word the device should become.
+	for (const key of ["session", "name", "home", "present", "pose"])
 		if (row[key] != null && row[key] !== "") cue[key] = row[key]
 	for (const key of ["index", "position"])
 		if (Number.isFinite(Number(row[key]))) cue[key] = Number(row[key])
@@ -328,9 +334,42 @@ export function request_of(row) {
 			return { action: "dismiss", record: cue.present || "" }
 		case "name":
 			return cue.name ? { action: "name", name: cue.name } : { action: "none" }
+		// **§7.10's way out**: a hand asks the device to become a pose word, and
+		// **the device writes its own word when it hears it** — the hand only
+		// asks. A row that names no pose word asks nothing (the closed
+		// vocabulary is `POSE_WORDS`, never a sender's new pose).
+		case "pose":
+			return POSE_WORDS.includes(cue.pose) ? { action: "pose", pose: cue.pose } : { action: "none" }
 		default:
 			return { action: "none" }
 	}
+}
+
+/**
+ * **The word a `pose` cue asks this device to become**, or `null` — the verb,
+ * the closed vocabulary, and nothing the row only implies. `request_of` already
+ * answers it; this is the one sentence both the store and its cell read.
+ */
+export function pose_word_of(row) {
+	const request = request_of(row)
+	return request.action === "pose" ? request.pose : null
+}
+
+/**
+ * **The device writes its own word when it hears a `pose` cue** (`docs/vidni.md`
+ * §7.10): the row is a request from a hand, and the pose is a device fact — so
+ * the only act here is this device's own turn. Answers the word written, or
+ * `""` when the row asks nothing this build may obey.
+ *
+ * `turn` is `@stores/pose::turn`, passed in rather than imported: the rule has
+ * no browser in it, so `cue.test.js` proves "a `pose:hand` cue calls it exactly
+ * once" with a counting stand-in, and the store supplies the real one.
+ */
+export async function obey_pose(row, turn) {
+	const word = pose_word_of(row)
+	if (!word) return ""
+	await turn(word)
+	return word
 }
 
 /**

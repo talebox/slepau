@@ -923,6 +923,68 @@ async function be_virtual(page, { device, screen = false }) {
  *  and the shots stay real. */
 const foreground = (screen) => screen.cmd("Page.bringToFront")
 
+/**
+ * **A real press held on the stage** (`docs/vidni.md` §7.10): `mousePressed`,
+ * wait past the 2 s threshold, `mouseReleased`. A synthetic pointer event would
+ * prove the listener and not the gesture; this is the pointer a person has.
+ */
+async function hold_at(page, x, y, ms = 2400) {
+	await page.cmd("Input.dispatchMouseEvent", {
+		type: "mousePressed",
+		x,
+		y,
+		button: "left",
+		clickCount: 1,
+	})
+	await sleep(ms)
+	await page.cmd("Input.dispatchMouseEvent", {
+		type: "mouseReleased",
+		x,
+		y,
+		button: "left",
+		clickCount: 1,
+	})
+}
+
+/** §7.10's sheet, as a checkpoint reads it. */
+const SHEET = `(() => {
+	const el = document.querySelector("[data-vidni-sheet]")
+	if (!el) return { up: false }
+	const b = el.querySelector("[data-vidni-switch]")
+	const cs = getComputedStyle(el)
+	const r = el.getBoundingClientRect()
+	return {
+		up: true,
+		role: el.getAttribute("role"),
+		said: el.querySelector("[data-vidni-said]")?.textContent.trim() ?? "",
+		act: b?.textContent.trim() ?? "",
+		close: !!el.querySelector(".close"),
+		veil: !!document.querySelector(".vidni .veil"),
+		focused: document.activeElement === el,
+		box: { x: r.x, y: r.y, w: r.width, h: r.height },
+		style: { background: cs.backgroundColor, radius: cs.borderRadius, font: cs.fontFamily },
+	}
+})()`
+
+/** The last cue row this page said or heard for `cue/{device}` — the words a
+ *  checkpoint keeps in `measurements.json`, off the socket itself. */
+function cue_row(page, device) {
+	for (let i = page.frames.length - 1; i >= 0; i--) {
+		const f = page.frames[i]
+		if (f.json?.resource !== `cue/${device}`) continue
+		let v = f.json.value
+		if (typeof v === "string") {
+			try {
+				v = JSON.parse(v)
+			} catch {
+				continue
+			}
+		}
+		if (v && v.verb) return v
+	}
+	return null
+}
+
 /** Wait for the screen's bed to be drawing `record`'s cover. */
 const draws = (record) => `(() => {
 	const cs = [...document.querySelectorAll('.vidni .layer .cover')]
@@ -987,8 +1049,11 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	await page.set_viewport(size)
 	// **The word and the name, before the bundle boots** (§1's browser
 	// spelling): a browser is never a screen unless it is told to be one, and a
-	// cue is addressed to a device it must know it is.
-	await be(page, { device: SCREEN, screen: true })
+	// cue is addressed to a device it must know it is. **Kept** (§7.10): the
+	// idle sheet's Switch to hand must be the thing that writes this page's
+	// word, so the lane's boot script is removed before that press — otherwise
+	// it would write `screen` again over the reload the way back takes.
+	const boot = await be(page, { device: SCREEN, screen: true })
 	// **What came back, not what a warm cache remembered** — the sound
 	// checkpoint's `image/webp` is the crash's own assertion, so the bytes are
 	// fetched this run.
@@ -1327,6 +1392,51 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`'${cover_mime}', filter ${sound.cover?.filter}, ` +
 			`${sound.buttons.length} controls at ${sound.buttons.map((b) => b.cx.toFixed(0)).join("/")} ` +
 			`(middle ${sound.go?.cx.toFixed(1)}) of ${sound.viewport.w}`,
+	)
+
+	// ── §7.10's way out, while a sound plays ─────────────────────────
+	// **A hold on the cover, not on a control** (`docs/vidni.md` §7.10): the
+	// press lands in the bottom-left of the room, away from the transport, and
+	// is held past the threshold. The sheet must come up **and the music must
+	// keep playing**: a screen's only interruption of a room is not a pause.
+	mark("pose-hold")
+	const held_before = await page.eval(ELEMENT)
+	await hold_at(page, Math.round(size.width * 0.1), Math.round(size.height * 0.82))
+	try {
+		await wait_for(page, `!!document.querySelector("[data-vidni-sheet]")`, "the sheet never came up", 6000)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, hand)}`)
+	}
+	const hold_sheet = await page.eval(SHEET)
+	const held_at = await page.eval(ELEMENT)
+	await sleep(1500)
+	const held_later = await page.eval(ELEMENT)
+	add(
+		"a_hold_on_the_cover_opens_one_sheet",
+		hold_sheet.up && hold_sheet.role === "dialog" && hold_sheet.said === "This device is a screen" && hold_sheet.act === "Switch to hand",
+		`the sheet says "${hold_sheet.said}" / "${hold_sheet.act}" (role ${hold_sheet.role})`,
+	)
+	add(
+		"the_bed_kept_playing_under_the_sheet",
+		!!held_at && !!held_later && held_at.paused === false && held_later.paused === false && held_later.time > held_at.time + 0.8,
+		`the bed was at ${Number(held_at?.time).toFixed(2)} s when the sheet came up and ` +
+			`${Number(held_later?.time).toFixed(2)} s 1.5 s later (paused ${held_at?.paused}/${held_later?.paused})`,
+	)
+	await shoot("pose-hold", size)
+	await page.key("Escape")
+	try {
+		await wait_for(page, `!document.querySelector("[data-vidni-sheet]")`, "the sheet to close on Escape", 5000)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, hand)}`)
+	}
+	evidence(`pose-hold-${size.name}`, {
+		sheet: { said: hold_sheet.said, act: hold_sheet.act, role: hold_sheet.role, close: hold_sheet.close, style: hold_sheet.style },
+		screen: { viewport: { w: size.width, h: size.height }, press: { x: Math.round(size.width * 0.1), y: Math.round(size.height * 0.82) } },
+		bed: { before: held_before?.time, sheet_up: held_at?.time, later: held_later?.time, paused: held_later?.paused },
+	})
+	console.log(
+		`[pixels]   vidni pose-hold ${size.name}: the sheet says "${hold_sheet.said}" / "${hold_sheet.act}"; ` +
+			`the bed ran ${Number(held_at?.time).toFixed(2)} → ${Number(held_later?.time).toFixed(2)} s under it`,
 	)
 
 	// ── the echo: the hand reads the screen's own clock ───────────────
@@ -2919,6 +3029,182 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		`[pixels]   vidni take ${size.name}: the hand plays at ${Number(taken_hand?.time).toFixed(2)} s ` +
 			`(the echo said ${take_echo?.clock}, the screen ${Number(screen_before?.time).toFixed(2)} s); ` +
 			`the screen is ${after_take.gear ? "at its gear" : "not at its gear"}`,
+	)
+
+	// ── §7.10: the idle screen's own way back ───────────────────────
+	// **The owner's one-way door, closed on the device itself** (§7.10): the
+	// screen is at its gear (`take` left it there), a hold on that gear opens
+	// the sheet, and *Switch to hand* writes this tab's own word and takes the
+	// load that applies it — the shell comes back with its island and the gear
+	// is gone. **A browser tab is the honest test**: same origin, no app bridge,
+	// so the word is `localStorage`'s and nothing else's.
+	mark("pose-idle")
+	// The lane's other pages share this origin's `localStorage`, and a hand's
+	// boot left `hand` there. This page is a screen, so its word is `screen`:
+	// written here so the checkpoint watches the *sheet* change it, not a
+	// sibling page's boot script.
+	await page.eval(`localStorage.setItem("talebox:pose", "screen")`)
+	const idle_word_before = await page.eval(`localStorage.getItem("talebox:pose")`)
+	// remove the lane's boot word: the reload must take what the sheet wrote (§1)
+	if (boot?.identifier)
+		await page.cmd("Page.removeScriptToEvaluateOnNewDocument", { identifier: boot.identifier })
+	await foreground(page)
+	const idle_vp = await page.eval(`({ w: innerWidth, h: innerHeight })`)
+	await hold_at(page, Math.round(idle_vp.w / 2), Math.round(idle_vp.h / 2))
+	try {
+		await wait_for(page, `!!document.querySelector("[data-vidni-sheet]")`, "the sheet never came up", 6000)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, hand)}`)
+	}
+	const idle_sheet = await page.eval(SHEET)
+	add(
+		"the_idle_gear_opens_the_sheet",
+		idle_sheet.up && idle_sheet.said === "This device is a screen" && idle_sheet.act === "Switch to hand",
+		`the sheet says "${idle_sheet.said}" / "${idle_sheet.act}" over the gear`,
+	)
+	await shoot("pose-idle-sheet", size)
+	const idle_reload = page.conn.once("Page.loadEventFired", page.sessionId, 30000)
+	await page.click("[data-vidni-switch]")
+	// a load that never comes is the checkpoint's own named failure below, not
+	// an unnamed 30 s page-event timeout
+	await idle_reload.catch(() => {})
+	try {
+		await wait_for(
+			page,
+			`(() => {
+				const island = document.getElementById("island")
+				return !document.body.hasAttribute("data-vidni") &&
+					!!island && getComputedStyle(island).display !== "none" &&
+					!!document.querySelector("#island > *") &&
+					!document.querySelector(".vidni svg.gear")
+			})()`,
+			"the shell did not come back",
+			20000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, hand)}`)
+	}
+	const idle_back = await page.eval(`(() => ({
+		word: localStorage.getItem("talebox:pose"),
+		vidni: document.body.hasAttribute("data-vidni"),
+		gear: !!document.querySelector(".vidni svg.gear"),
+		island: getComputedStyle(document.getElementById("island")).display,
+		mounted: !!document.querySelector("#island > *"),
+	}))()`)
+	add(
+		"the_idle_screen_comes_back_as_a_hand",
+		idle_word_before === "screen" && idle_back.word === "hand" && !idle_back.vidni && !idle_back.gear && idle_back.island !== "none" && idle_back.mounted,
+		`the word was ${idle_word_before} and is ${idle_back.word}; data-vidni ${idle_back.vidni}, ` +
+			`gear ${idle_back.gear}, #island ${idle_back.island} (mounted ${idle_back.mounted})`,
+	)
+	await shoot("pose-idle-back", size)
+	evidence(`pose-idle-${size.name}`, {
+		sheet: { said: idle_sheet.said, act: idle_sheet.act, role: idle_sheet.role, close: idle_sheet.close, style: idle_sheet.style },
+		word: { before: idle_word_before, after: idle_back.word },
+		shell: idle_back,
+	})
+	console.log(
+		`[pixels]   vidni pose-idle ${size.name}: the sheet said "${idle_sheet.said}" / "${idle_sheet.act}"; ` +
+			`the word went ${idle_word_before} → ${idle_back.word}; #island ${idle_back.island}, gear ${idle_back.gear}`,
+	)
+
+	// ── §7.10: from a hand, a `pose` cue turns a screen ──────────────
+	// **The road to a television you cannot reach** (§7.10): a *second* screen
+	// page echoes its own `stage`, the hand's picker lists its row with
+	// **Switch to hand** beside the pick, and a real press on that action sends
+	// one `pose` cue — the device answers by writing its own word. The spare's
+	// boot script is removed first, so the reload takes that word (§1).
+	mark("pose-cue")
+	const POSE = `nunup-${size.width > 1700 ? "dubup" : "dubut"}-${size.width}`
+	const spare = await open_page(ctx.browser)
+	await spare.set_viewport(size)
+	const spare_boot = await be(spare, { device: POSE, screen: true })
+	await spare.goto(`${base}/app`)
+	await wait_for(spare, `!!document.querySelector(".vidni svg.gear")`, "the spare screen's gear")
+	if (spare_boot?.identifier)
+		await spare.cmd("Page.removeScriptToEvaluateOnNewDocument", { identifier: spare_boot.identifier })
+	await foreground(hand2)
+	await open_cast(hand2)
+	if (await hand2.eval(`!!document.querySelector(".cast .acts")`))
+		await hand2.eval(`document.querySelector(".cast .another").click()`)
+	await wait_for(
+		hand2,
+		`!!document.querySelector('[data-cast-screen="${POSE}"]')`,
+		`the picker's row for ${POSE}`,
+		20000,
+	)
+	const pose_row = await hand2.eval(`(() => {
+		const r = document.querySelector('[data-cast-screen="${POSE}"]')
+		const b = r?.querySelector("[data-cast-pose]")
+		return { row: !!r, name: r?.querySelector(".name")?.textContent.trim() ?? "", act: b?.textContent.trim() ?? "", title: b?.getAttribute("title") ?? "" }
+	})()`)
+	add(
+		"the_picker_row_offers_the_way_back",
+		pose_row.row && pose_row.act === "Switch to hand",
+		`the row for ${pose_row.name || POSE} offers "${pose_row.act}" (${pose_row.title})`,
+	)
+	await crop(hand2, ".cast .picker", "pose-cue-picker", size, ctx)
+	const spare_word_before = await spare.eval(`localStorage.getItem("talebox:pose")`)
+	const spare_reload = spare.conn.once("Page.loadEventFired", spare.sessionId, 30000)
+	const pressed = await hand2.eval(`(() => {
+		const r = document.querySelector('[data-cast-screen="${POSE}"]')
+		const b = r?.querySelector("[data-cast-pose]")
+		if (!b) return "the row has no Switch to hand"
+		b.click()
+		return true
+	})()`)
+	if (pressed !== true) throw new Error(`the picker's row: ${pressed}`)
+	// as above: the named failure is "the screen did not turn" (`wait_for`), not
+	// a page-event timeout that says where the walk was waiting rather than
+	// what the screen refused
+	await spare_reload.catch(() => {})
+	try {
+		await wait_for(
+			spare,
+			`(() => {
+				const island = document.getElementById("island")
+				return !document.body.hasAttribute("data-vidni") &&
+					!!island && getComputedStyle(island).display !== "none" &&
+					!!document.querySelector("#island > *") &&
+					!document.querySelector(".vidni svg.gear")
+			})()`,
+			"the screen did not turn",
+			20000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(spare, hand2)}`)
+	}
+	const spare_back = await spare.eval(`(() => ({
+		word: localStorage.getItem("talebox:pose"),
+		vidni: document.body.hasAttribute("data-vidni"),
+		gear: !!document.querySelector(".vidni svg.gear"),
+		island: getComputedStyle(document.getElementById("island")).display,
+		mounted: !!document.querySelector("#island > *"),
+	}))()`)
+	const pose_cue = cue_row(hand2, POSE)
+	add(
+		"a_pose_cue_turns_the_screen",
+		spare_word_before === "screen" && spare_back.word === "hand" && !spare_back.vidni && !spare_back.gear && spare_back.mounted,
+		`${POSE}: the word was ${spare_word_before} and is ${spare_back.word}; ` +
+			`data-vidni ${spare_back.vidni}, gear ${spare_back.gear}, #island mounted ${spare_back.mounted}`,
+	)
+	add(
+		"the_pose_cue_is_the_hand_asking",
+		pose_cue?.verb === "pose" && pose_cue?.pose === "hand" && !!pose_cue?.from,
+		`the cue on the socket is ${JSON.stringify(pose_cue)}`,
+	)
+	await crop(spare, "#island", "pose-cue", size, ctx)
+	evidence(`pose-cue-${size.name}`, {
+		device: POSE,
+		row: pose_row,
+		cue: pose_cue,
+		word: { before: spare_word_before, after: spare_back.word },
+		shell: spare_back,
+	})
+	console.log(
+		`[pixels]   vidni pose-cue ${size.name}: the row offered "${pose_row.act}", the cue was ` +
+			`${pose_cue?.verb}:${pose_cue?.pose} from ${pose_cue?.from}; ${POSE}'s word ` +
+			`went ${spare_word_before} → ${spare_back.word}`,
 	)
 
 	// leave the screen forward for the next size's boot: a hand its walk brought

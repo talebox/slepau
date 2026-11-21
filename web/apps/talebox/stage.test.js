@@ -16,6 +16,7 @@ import {
 	PRESENT_KINDS,
 	STRIP_MS,
 	bed_under,
+	cast_of,
 	channel_of,
 	clears_presentation,
 	drawn,
@@ -24,6 +25,7 @@ import {
 	hold_of,
 	present_row,
 	transport_shown,
+	word_of,
 } from "./stage.js"
 
 test("the record's own kind decides the channel", () => {
@@ -160,4 +162,48 @@ test("the echo's presentation is {record, kind, at, until?}, and nothing for not
 	assert.equal(present_row(null), null)
 	assert.equal(present_row({ record: "" }), null)
 	assert.ok(IMAGE_KINDS.includes("raster"))
+})
+
+test("what a cast of one kind is: its verb, and the one sentence the picker says", () => {
+	// **§7.12's rule**: the record's own kind decides both — the channel says
+	// `play` or `present` (`present` is the only verb a *presentation* has), and
+	// the same three answers the stage obeys say what will happen to the room
+	assert.deepEqual(cast_of("audio"), {
+		act: "play",
+		said: "takes the music's place on the screen",
+	})
+	for (const kind of ["note", "raster", "raw", "vector", "video", "document", "unknown", ""]) {
+		assert.equal(cast_of(kind).act, "present", kind)
+	}
+	// a video takes the screen and the music waits; a note shows and waits for a
+	// hand; a picture is the hold's own number, worded from `HOLD_MS` itself
+	assert.equal(cast_of("video").said, "takes the screen, and the music pauses until it ends")
+	assert.equal(cast_of("note").said, "shows over the music until you take it down")
+	assert.match(cast_of("raster").said, /shows over the music, and the cover comes back after 8 s/)
+	assert.equal(cast_of("raster").said, `shows over the music, and the cover comes back after ${HOLD_MS / 1000} s`)
+	// a reel's note is held like an image (§7.3), and says so
+	assert.match(cast_of("note", { reel: true }).said, /comes back after 8 s/)
+	// a record the stage has no drawer for is a sentence, and the music plays on
+	assert.equal(cast_of("unknown").said, "shows as its name and one sentence, and the music keeps playing")
+	assert.equal(cast_of("document").said, cast_of("unknown").said)
+	// **the sentence never disagrees with the stage**: a bed-verb record is drawn
+	// on the bed's channel, everything else over it, and only a video pauses it
+	for (const kind of [...BED_KINDS, ...PRESENT_KINDS]) {
+		const deed = cast_of(kind)
+		assert.equal(deed.act, channel_of(kind) === "bed" ? "play" : "present", kind)
+	}
+})
+
+test("a hand says what a kind is with the drawer's own words", () => {
+	assert.equal(word_of("note"), "a note")
+	assert.equal(word_of("raster"), "a picture")
+	assert.equal(word_of("raw"), "a picture")
+	assert.equal(word_of("vector"), "a picture")
+	assert.equal(word_of("video"), "a video")
+	assert.equal(word_of("audio"), "a sound")
+	assert.equal(word_of("document"), "a page")
+	assert.equal(word_of("unknown"), "a sentence")
+	// never a guess at a medium
+	assert.equal(word_of("station"), "something")
+	assert.equal(word_of(""), "something")
 })

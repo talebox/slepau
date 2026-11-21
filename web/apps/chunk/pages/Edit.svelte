@@ -25,6 +25,8 @@
 	import { media_html } from "@utils/media_html";
 	import Resolve from "@comps/Resolve.svelte";
 	import Player from "@comps/Player.svelte";
+	import Present from "../../talebox/Present.svelte";
+	import { NOTE } from "../../talebox/cue.js";
 	import {
 		applyDiff,
 		fnv1a,
@@ -1072,6 +1074,12 @@
 						</svg>
 					</button>
 				{/if}
+				<!-- **The note puts itself on a screen** (`docs/vidni.md` §7.12): a
+				     chunk record is the house's note, and this page is its own surface —
+				     so the act is here, beside the other doors this column keeps. A
+				     note's kind is chunk's own word (`cue.js::NOTE`), never a media
+				     probe's: the screen draws line 1 and the body, not a file. -->
+				<Present record={_id} kind={NOTE} title={preview_title ?? ""} icon />
 				<!-- **Not the raw door's, and not a route.** The note's steps back,
 				     opened as a panel over this column (`open_history`): a button
 				     here may never take the writer out of the note. -->
@@ -1091,7 +1099,17 @@
 
 		<div class="preview-c" class:showing_preview>
 			<div class="preview">
-				<div class="page" use:diagrams use:resolve_links={Resolve} use:media_html={Player}>
+				<!-- **A picture or a sound in this body is the record's own surface**
+				     (`docs/vidni.md` §7.12): the house's strip is the only chrome a body's
+				     media has, so the action mounts the record's cast act beside it.
+				     Handed in, never imported (`@utils/media_html`'s own rule) — the
+				     served guest page dresses the same body with no act at all. -->
+				<div
+					class="page"
+					use:diagrams
+					use:resolve_links={Resolve}
+					use:media_html={{ Player, Act: Present }}
+				>
 					<!-- The heading is the title *field* in both doors — line 1's
 					     words, set as prose rather than read out of the text. -->
 					{#if preview_title}<h1>{preview_title}</h1>{/if}

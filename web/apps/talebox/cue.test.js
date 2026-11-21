@@ -189,6 +189,31 @@ test("the echo's clock is m:ss / m:ss, and never a dash", () => {
 	assert.equal(strip_of("kitchen", play()), null, "a cue row is no strip")
 })
 
+test("a hand reads what is up over the bed off the echo, not off its own request", () => {
+	// **§7.12**: the strip's `over` is the screen's `stage.present.record` — the
+	// row the screen writes — and its phrase is the kind's own word placed by
+	// what the kind did to the bed (`stage.js::word_of`, `bed_under`). A hand
+	// that presented something and was refused reads nothing here, because
+	// nothing is up.
+	const quiet = strip_of("kitchen", stage_of(echo(at, 161)))
+	assert.equal(quiet.over, "")
+	assert.equal(quiet.over_said, "")
+	assert.equal(quiet.over_kind, "")
+
+	const up = (kind) =>
+		strip_of("kitchen", stage_of({ ...echo(at, 161), present: { record: "rec", kind, at } }))
+	assert.equal(up("note").over, "rec")
+	assert.equal(up("note").over_kind, "note")
+	assert.equal(up("note").over_said, "a note over the music")
+	assert.equal(up("raster").over_said, "a picture over the music")
+	// a video is not *over* the music: it took the screen and the bed waits
+	assert.equal(up("video").over_said, "a video on the screen")
+	// a record the screen cannot read is a sentence, and the music keeps playing
+	assert.equal(up("unknown").over_said, "a sentence over the music")
+	// the bed's own clock is untouched by it (§7.3)
+	assert.equal(up("note").clock, quiet.clock)
+})
+
 test("a verb asks for one act, and a screen answers nothing to a refusal", () => {
 	assert.deepEqual(request_of(play()), { action: "play", record: "babab_dabab", kind: "audio" })
 	assert.deepEqual(request_of(cast("pause", { from: "phone", at })), { action: "pause" })

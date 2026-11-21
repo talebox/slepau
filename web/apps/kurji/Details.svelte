@@ -26,6 +26,7 @@
 	import Takeover from "@comps/Takeover.svelte"
 	import Media from "./Media.svelte"
 	import Inspector from "./Inspector.svelte"
+	import Present from "../talebox/Present.svelte"
 	import { zoomable } from "./lens"
 	import { editing_id$, db, actions, view_list$ } from "./store"
 	import { Walker, off_picture, place_name } from "./viewer"
@@ -735,6 +736,15 @@
 				<span class="applying">Applying…</span>
 			{/if}
 
+			<!-- **The record's own cast act** (`docs/vidni.md` §7.12): a picture, a
+			     video, a document or a sound *this* viewer is showing goes on a screen
+			     — the same gesture whatever the kind, and the picker is the shell's
+			     one. It sits where the ✕ does, because a person who wants the thing on
+			     the wall is looking at the thing, not at the machine's machine. -->
+			<div class="cast-here">
+				<Present record={media.id} kind={kind} title={media.name ?? ""} />
+			</div>
+
 			<!-- Last, so it paints over the picture — and it outlives the phone's
 			     sheet, which rides up over the stage after it -->
 			<button class="close" title="Close (Esc)" on:click={close}>✕</button>
@@ -911,11 +921,21 @@
 		font-size: 1.2em;
 		line-height: 1;
 	}
+	/* **The record's own act** — in the stage's own corner, inset like the walk
+	   arrows so it costs no band and moves nothing: the ✕ is 44px at 12px, so
+	   this stands clear of it and a letterboxed picture leaves it on the black.
+	   The lift is the ✕'s (`--z-lift`): over the phone's sheet, under nothing. */
+	.cast-here {
+		position: absolute;
+		top: 16px;
+		right: 66px;
+		z-index: var(--z-lift);
+	}
+
 	.walk {
 		top: 50%;
 		transform: translateY(-50%);
-	}
-	.walk svg {
+	}	.walk svg {
 		width: 24px;
 		height: 24px;
 		fill: none;

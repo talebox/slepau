@@ -200,8 +200,11 @@ test("the bead is the theme's own ink, and it is not part of the bend", () => {
 	assert.match(src, /\.hear \{\s*fill: var\(--text-bright\)/, "the bead wears the theme's ink");
 	assert.match(src, /class="hear" class:on=\{ear\}/, "and only while the record is playing");
 	// **the gate is the player's, not the bend's** (`live`): the bend flattens over
-	// `settle` (2s), the ear leaves at once (owner, 2026-11-02)
-	assert.match(src, /\$: ear = source === "sound" \? !!\$sound\.playing && !!\$sound\.src : live/);
+	// `settle` (2s), the ear leaves at once (owner, 2026-11-02) — and since #150 the
+	// gate reads the bar (`@stores/bar`), which is the screen's echo while the hand
+	// is attached and its own sound otherwise, so the ear can never say a song the
+	// bar does not
+	assert.match(src, /\$: ear = source === "sound" \? !!\$bar\.playing && !!\$bar\.src : live/);
 	// …and it slides up out of the edge rather than fading in mid-air, with no delay —
 	// **and is gone**: the drawing's overflow is the host svg's, and the room's stage
 	// is not the window's edge (owner: *not enough… i still see it when hidden*)

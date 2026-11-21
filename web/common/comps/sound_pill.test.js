@@ -88,10 +88,12 @@ test("home's pill is the store's held item, with the shell's props and its finis
 	const home = strip_comments(read("../../apps/talebox/Home.svelte"));
 	const shell = strip_comments(read("../../apps/talebox/Shell.svelte"));
 
-	// **Held, not playing** — the same word as the shell's: `$sound.src`, so a
-	// pause keeps the strip (and the position a control can resume from) and a
-	// `stop()` takes it away. A second rule here would be a second answer.
-	assert.match(home, /\$: held = !!\$sound\.src;/);
+	// **Held, not playing** — the same word as the shell's: the bar (`@stores/bar`),
+	// which is the screen's echo while the hand is attached and `$sound` otherwise
+	// (#150) — so a pause keeps the strip (and the position a control can resume
+	// from), a `stop()` takes it away, and an attached hand never draws the palm's
+	// last local song. A second rule here would be a second answer.
+	assert.match(home, /\$: held = !!\$bar\.remote \|\| !!\$bar\.src;/);
 	assert.match(home, /\{#if held\}[\s\S]*?<SoundPill\b/);
 
 	// **The exact mount the shell makes** — one component, so the caller only

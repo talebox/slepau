@@ -118,6 +118,47 @@ export const present$ = writable({ playing: false, position: 0, duration: 0 })
  *  (§7.4) — the sentence the first hand is owed, in the place it asked. */
 export const claimed$ = writable(null)
 
+/**
+ * **The record a hand nominated on that record's own surface** (`docs/vidni.md`
+ * §7.12) — `{record, kind, title, at}` or `null`, and the whole of what a
+ * *Present on…* means.
+ *
+ * **Why a store of its own, beside the queue and `attached$`.** A picture, a
+ * note or a document is not the shell's one element (§3: that element is the
+ * music, and a picture in it would stop the bed). So the act cannot be "hold
+ * it, then send the held record": it is a *nomination* — this record, this
+ * kind — that the picker reads, and the cue is written from it when a screen
+ * is pressed. `queue$`/`attached$` are the two other half-facts a hand holds
+ * about what it might cast; this is the third, and it is the same kind of
+ * fact.
+ *
+ * **Page-session, like both of those** (§7.2): nothing about it replicates, it
+ * is not a wire field, and a reload loses it — a reloaded hand opens the
+ * record's surface and presses again. **Cleared** by the press that uses it (a
+ * nomination is an act, not a mode), by a different nomination (there is one),
+ * and by the record's surface leaving (`Present.svelte`'s teardown drops only
+ * its own). A screen dismissing the presentation does not clear it: it is
+ * already spent by then.
+ */
+export const nomination$ = writable(null)
+
+/** Nominate one record for the picker. A record with no id nominates nothing. */
+export function nominate({ record = "", kind = "", title = "" } = {}) {
+	if (!record) return null
+	const nom = { record: String(record), kind: String(kind ?? ""), title: String(title ?? ""), at: Date.now() }
+	nomination$.set(nom)
+	return nom
+}
+
+/** Drop the nomination — all of it, or only `record`'s (a surface leaving must
+ *  not take a newer surface's nomination with it). */
+export function drop_nomination(record = "") {
+	const nom = get(nomination$)
+	if (!nom) return
+	if (record && nom.record !== String(record)) return
+	nomination$.set(null)
+}
+
 /** The hand's acts, as opposed to a screen's own `refused` (a screen answering
  *  is not a hand taking the screen). C's two presentation verbs are acts too: a
  *  second hand presenting or dismissing takes the screen just as a `skip` does

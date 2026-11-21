@@ -312,6 +312,10 @@ const CAST_STRIP = `(() => {
 		// Not data-cast-present: that is the panel's *button*, and a lane that
 		// clicked the strip's own paragraph would be pressing nothing.
 		over: strip.getAttribute("data-cast-over") ?? "",
+		// …and the phrase the strip makes of it (§7.12): "a picture over the
+		// music", "a video on the screen" — the kind's own word, placed by what
+		// it did to the bed.
+		over_said: text("[data-cast-over-said]"),
 		drift: strip.getAttribute("data-cast-drift") ?? "",
 		corrections: Number(strip.getAttribute("data-cast-corrections") ?? 0),
 		box: { x: box.x, y: box.y, w: box.width, h: box.height },
@@ -873,6 +877,16 @@ function media_files(dir) {
 			"-frames:v",
 			"1",
 		]),
+		// **A record the box cannot read** (`docs/vidni.md` §4, §7.12's `page-on`):
+		// `text/markdown` is `unknown` to the probe (`SourceKind::from_mime`), so the
+		// screen draws its id and one sentence and no element at all — the one kind
+		// that proves the cast table has no hole in it. Written, not generated: the
+		// bytes are not the point, the kind is.
+		notebook: (() => {
+			const path = join(dir, "vidni-notebook.md")
+			writeFileSync(path, "# amp settings\n\nclean channel: bass 5, mid 6, treble 6.\n")
+			return path
+		})(),
 	}
 }
 
@@ -924,9 +938,29 @@ export async function corpus({ base, token, out }) {
 	})
 	const said = await r.text()
 	if (!r.ok) throw new Error(`landing the note: ${r.status} ${said.slice(0, 300)}`)
+	// **A note with a sound written into its body** (§7.12): the twins' markup for
+	// an embedded record is the bare `(audio/<id>)` (`utils/regex.js`), which
+	// `formatting.js` renders into `<audio controls>` and `@utils/media_html`
+	// dresses with the house's strip — the one place a record has no chrome of its
+	// own but that strip, and so the one place the action mounts the cast act.
+	const sound_note = {
+		id: mint_id(),
+		title: "The room, with the tape",
+		body: `The line that mattered:\n\n(audio/${landed.voice})\n`,
+	}
+	const rs = await fetch(`${base}/chunk/chunks`, {
+		method: "PUT",
+		headers: { cookie: `auth=${token}`, "content-type": "application/json" },
+		body: JSON.stringify({
+			value: `# ${sound_note.title}\n\n${sound_note.body}\n\nid: ${sound_note.id}\n`,
+		}),
+	})
+	const sound_said = await rs.text()
+	if (!rs.ok) throw new Error(`landing the note with a tape: ${rs.status} ${sound_said.slice(0, 300)}`)
 	media = {
 		...landed,
 		note,
+		sound_note,
 		// the album as the shelf will draw it: the filename order, with the ids
 		// the upload door minted (the lane's waits are by record, not by title)
 		album: {
@@ -972,7 +1006,8 @@ export async function corpus({ base, token, out }) {
 		`[pixels]   vidni corpus: sound ${landed.first}, sound ${landed.second}, ` +
 			`sound ${landed.harbour} (${OTHER.title}), voice ${landed.voice}, ` +
 			`video ${landed.clip}, video ${landed.long}, picture ${landed.picture}, ` +
-			`picture ${landed.picture2}, note ${note.id}`,
+			`picture ${landed.picture2}, notebook ${landed.notebook}, note ${note.id}, ` +
+			`tape note ${sound_note.id}`,
 	)
 	return media
 }
@@ -3965,6 +4000,619 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`(the echo said ${take_echo?.clock}, the screen ${Number(screen_before?.time).toFixed(2)} s); ` +
 			`the screen is ${after_take.gear ? "at its gear" : "not at its gear"}`,
 	)
+
+
+	// ── §7.12: every kind, cast from the record's own surface ───────
+	// **The owner's ask** — *"let's get what should happen for any media type and
+	// how the user in the hand gets to select what to cast"*. Every checkpoint
+	// below opens a record **where it lives** — kurji's viewer for a picture, a
+	// video, a sound and a file the box cannot read; chunk's note page for a note
+	// — presses that surface's own **Present on…**, and answers the shell's one
+	// picker with the screen. **Nothing here holds the record in the shell's one
+	// element first**: that element is the music, and a picture in it would stop
+	// the bed (§7.3). C's own checkpoints above keep the panel's road, and these
+	// prove the road a person actually takes.
+	//
+	// The bed is re-cast first, because `take` carried the music out of the room:
+	// these shots are about a picture, a note and a video **over** playing music.
+	const surface_hand = await open_page(ctx.browser)
+	await surface_hand.set_viewport({ width: 1200, height: 800, touch: true })
+	await be(surface_hand, { device: `hahad-${size.width > 1700 ? "dibup" : "dibok"}-${size.width}` })
+
+	/** **The picker's row for a screen, by device** — the row carries
+	 *  `data-cast-screen` (its device id) whatever name a hand has given it, so
+	 *  this press is not hostage to the `named` checkpoint's title. */
+	const pick_device = async (hand, device) => {
+		await open_cast(hand)
+		await wait_for(
+			hand,
+			`!!document.querySelector('[data-cast-screen="${device}"]')`,
+			`the picker's row for ${device}`,
+			20000,
+		)
+		await hand.eval(`document.querySelector('[data-cast-screen="${device}"] .screen').click()`)
+	}
+
+	/** **A record, presented from its own surface** — navigate to the record's
+	 *  own address (the landing a search hit, a notice or a chat's picture opens,
+	 *  `apps/kurji/Record.svelte`; and chunk's own note page), press its
+	 *  `Present on…`, read what the surface and the picker say, then pick the
+	 *  screen. Answers both sentences, so a checkpoint can hold them. */
+	const present_from = async (hand, path, what, shot = "") => {
+		await hand.goto(`${base}${path}`)
+		try {
+			await wait_for(
+				hand,
+				`!!document.querySelector("[data-present-on]")`,
+				`the ${what}'s own Present on…`,
+				60000,
+			)
+		} catch (e) {
+			const said = await hand.eval(`document.body.innerText.slice(0, 400)`).catch(() => "(no page)")
+			throw new Error(`${e.message}\n--- the ${what}'s page says: ${said}`)
+		}
+		const surface = await hand.eval(`(() => {
+			const b = document.querySelector("[data-present-on]")
+			return {
+				record: b.getAttribute("data-present-record") ?? "",
+				kind: b.getAttribute("data-present-kind") ?? "",
+				title: b.getAttribute("title") ?? "",
+				text: b.textContent.trim(),
+			}
+		})()`)
+		// **The surface's own button, and the picker's sentence**, as pictures: the
+		// two things this slice is about, taken where a person sees them.
+		if (shot) await crop(hand, "[data-present-on]", `${shot}-button`, size, ctx)
+		await hand.eval(`document.querySelector("[data-present-on]").click()`)
+		try {
+			await wait_for(
+				hand,
+				`!!document.querySelector("[data-cast-nomination]")`,
+				`the picker opening on the ${what}`,
+				20000,
+			)
+		} catch (e) {
+			const panel = await hand.eval(`document.querySelector(".cast")?.innerText ?? "(no cast panel)"`)
+			throw new Error(`${e.message}\n--- the panel: ${panel}`)
+		}
+		const nom = await hand.eval(`(() => {
+			const p = document.querySelector("[data-cast-nomination]")
+			return {
+				said: (p?.textContent ?? "").replace(/\\s+/g, " ").trim(),
+				title: p?.querySelector("[data-cast-nomination-title]")?.textContent.trim() ?? "",
+				kind: p?.querySelector("[data-cast-nomination-kind]")?.textContent.trim() ?? "",
+			}
+		})()`)
+		if (shot) await crop(hand, ".cast .picker", `${shot}-picker`, size, ctx)
+		await pick_device(hand, SCREEN)
+		// **The panel is the screen's once the press lands** (§7.12): the record is
+		// spent, the strip is the echo's. A panel that never got there says so here,
+		// with its own words, instead of as three failed assertions later.
+		try {
+			await wait_for(
+				hand,
+				`!!document.querySelector("[data-cast-strip]") || !!document.querySelector("[data-cast-name-input]")`,
+				`the panel to become the screen's after presenting the ${what}`,
+				25000,
+			)
+		} catch (e) {
+			const panel = await hand.eval(
+				`(() => ({ text: document.querySelector(".cast")?.innerText ?? "(no cast panel)", status: document.querySelector("[data-cast-status]")?.textContent ?? "", said: document.querySelector(".cast .said")?.textContent ?? "" }))()`,
+			)
+			throw new Error(`${e.message}\n--- the panel: ${JSON.stringify(panel)}`)
+		}
+		return { surface, nom }
+	}
+
+	/** **The layer has landed** — a presentation arrives on the 2 s fade (§7.3),
+	 *  so a shot read the instant the module appears is a blend of two things.
+	 *  Every §7.12 checkpoint waits for its own mode's layer to reach opacity 1
+	 *  before it reads a number or takes a picture. */
+	const top_landed = (mode) => `(() => {
+		const l = document.querySelector('.vidni .layer[data-vidni-layer="top"]')
+		return !!l && l.dataset.vidniMode === ${JSON.stringify(mode)} && Number(getComputedStyle(l).opacity) === 1
+	})()`
+
+	/** The nomination is **spent** by the press that used it (§7.12): the panel is
+	 *  the screen's now, and no record is waiting in it. */
+	const spent = (hand) =>
+		hand.eval(
+			`!document.querySelector("[data-cast-nomination]") && !!document.querySelector("[data-cast-strip]")`,
+		)
+
+	// ── a picture, from kurji's viewer ──────────────────────────────
+	mark("picture-on")
+	await queue_hand.eval(QUEUE(`queue.begin_at(${JSON.stringify(album_queue(album))}, 0)`))
+	await pick_device(queue_hand, SCREEN)
+	await foreground(page)
+	await wait_for(page, draws(album.tracks[0].id), "the bed on the album's first item again", 60000)
+	const picture_on = await present_from(surface_hand, `/app/kurji/k/${records.picture}`, "picture", "picture-on-viewer")
+	await foreground(page)
+	try {
+		await wait_for(
+			page,
+			`!!document.querySelector('.vidni .layer[data-vidni-layer="top"] .image')`,
+			"the picture, presented from its own surface",
+			45000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, surface_hand)}`)
+	}
+	await wait_for(page, top_landed("image"), "the picture's layer to land", 10000)
+	const picture_on_stage = await page.eval(STAGE)
+	const picture_on_strip = await surface_hand.eval(CAST_STRIP)
+	const picture_on_spent = await spent(surface_hand)
+	add(
+		"the_viewer_offers_the_present_act",
+		picture_on.surface.record === records.picture && picture_on.surface.kind === "raster",
+		`the viewer's button is "${picture_on.surface.text}" for ${picture_on.surface.record} ` +
+			`(${picture_on.surface.kind}, "${picture_on.surface.title}")`,
+	)
+	add(
+		"the_surfaces_sentence_is_the_kinds_own",
+		/shows over the music, and the cover comes back after 8 s/.test(picture_on.surface.title),
+		`the button promises "${picture_on.surface.title}"`,
+	)
+	add(
+		"the_picker_names_the_record_and_what_it_will_do",
+		picture_on.nom.title === "vidni-picture.png" &&
+			picture_on.nom.kind === "a picture" &&
+			/shows over the music, and the cover comes back after 8 s/.test(picture_on.nom.said),
+		`the picker says "${picture_on.nom.said}"`,
+	)
+	add(
+		"a_picture_from_its_own_surface_lands_on_the_screen",
+		picture_on_stage.mode === "image" && (picture_on_stage.image?.src ?? "").includes(records.picture),
+		`the top layer is ${picture_on_stage.mode} (${picture_on_stage.image?.src})`,
+	)
+	add(
+		"and_the_music_keeps_playing_under_it",
+		picture_on_stage.bed?.paused === false && picture_on_stage.transport === "hairline",
+		`the bed is ${picture_on_stage.bed?.paused ? "paused" : "playing"} on ${picture_on_stage.bed?.src}, ` +
+			`transport "${picture_on_stage.transport}"`,
+	)
+	add(
+		"the_strip_says_the_picture_is_over_the_music",
+		picture_on_strip?.over === records.picture && picture_on_strip?.over_said === "a picture over the music",
+		`the strip says "${picture_on_strip?.over_said}" (present "${picture_on_strip?.over}")`,
+	)
+	add(
+		"the_nomination_is_spent_by_the_press",
+		picture_on_spent,
+		"the panel is the screen's, with no record waiting in it",
+	)
+	await shoot("picture-on", size)
+	await foreground(page)
+	evidence(`picture-on-${size.name}`, {
+		surface: picture_on.surface,
+		picker: picture_on.nom,
+		mode: picture_on_stage.mode,
+		src: picture_on_stage.image?.src,
+		box: { w: picture_on_stage.image?.w, h: picture_on_stage.image?.h },
+		viewport: picture_on_stage.viewport,
+		bed: picture_on_stage.bed,
+		transport: picture_on_stage.transport,
+		echo: { over: picture_on_strip?.over, said: picture_on_strip?.over_said },
+	})
+	console.log(
+		`[pixels]   vidni picture-on ${size.name}: the viewer's "${picture_on.surface.text}" nominated ` +
+			`${picture_on.nom.title} (${picture_on.nom.kind}); the screen draws ${picture_on_stage.mode} ` +
+			`over a ${picture_on_stage.bed?.paused ? "PAUSED" : "playing"} bed, strip "${picture_on_strip?.over_said}"`,
+	)
+
+	// ── a video, from the same viewer: it takes the screen ──────────
+	mark("video-on")
+	const video_on = await present_from(surface_hand, `/app/kurji/k/${records.clip}`, "video", "video-on-viewer")
+	await foreground(page)
+	try {
+		await wait_for(
+			page,
+			`(() => { const v = document.querySelector('.vidni .layer .picture video'); return !!v && !!v.currentSrc })()`,
+			"the video, presented from its own surface",
+			45000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, surface_hand)}`)
+	}
+	await wait_for(page, top_landed("video"), "the video's layer to land", 10000)
+	const video_on_stage = await page.eval(STAGE)
+	const video_on_strip = await surface_hand.eval(CAST_STRIP)
+	add(
+		"the_viewer_offers_the_act_for_a_video",
+		video_on.surface.kind === "video" && video_on.surface.record === records.clip,
+		`the viewer's button is for ${video_on.surface.record} (${video_on.surface.kind})`,
+	)
+	add(
+		"the_picker_says_a_video_takes_the_screen",
+		/takes the screen, and the music pauses until it ends/.test(video_on.nom.said),
+		`the picker says "${video_on.nom.said}"`,
+	)
+	add(
+		"a_video_from_its_own_surface_owns_the_screen",
+		video_on_stage.mode === "video" &&
+			video_on_stage.live.join(",") === "video" &&
+			video_on_stage.transport === "video",
+		`the live layers are [${video_on_stage.live.join(" | ")}], transport "${video_on_stage.transport}"`,
+	)
+	add(
+		"and_it_pauses_the_music",
+		video_on_stage.bed?.paused === true,
+		`the bed's element is ${video_on_stage.bed?.paused ? "paused" : "playing"} on ${video_on_stage.bed?.src}`,
+	)
+	add(
+		"the_strip_says_the_video_is_on_the_screen",
+		video_on_strip?.over_said === "a video on the screen",
+		`the strip says "${video_on_strip?.over_said}"`,
+	)
+	await shoot("video-on", size)
+	// …and the bed comes back when the clip runs out (§7.3), so the note below
+	// lands over music rather than over a pause nobody asked for
+	const video_paused_at = video_on_stage.bed?.time ?? 0
+	await foreground(page)
+	try {
+		await wait_for(
+			page,
+			`(() => { const v = document.querySelector("[data-sound]"); return !!v && v.paused === false })()`,
+			"the bed to resume when the video from the surface ends",
+			25000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, surface_hand)}`)
+	}
+	const video_on_resumed = await page.eval(STAGE)
+	add(
+		"the_music_resumes_when_that_video_ends",
+		video_on_resumed.bed?.paused === false &&
+			Math.abs((video_on_resumed.bed?.time ?? 0) - video_paused_at) <= 6,
+		`the bed paused at ${video_paused_at?.toFixed(1)} s and resumed at ${video_on_resumed.bed?.time?.toFixed(1)} s`,
+	)
+	evidence(`video-on-${size.name}`, {
+		surface: video_on.surface,
+		picker: video_on.nom,
+		mode: video_on_stage.mode,
+		src: video_on_stage.picture?.src,
+		live: video_on_stage.live,
+		transport: video_on_stage.transport,
+		bed: video_on_stage.bed,
+		echo: { over: video_on_strip?.over, said: video_on_strip?.over_said },
+		resumed: video_on_resumed.bed,
+	})
+	console.log(
+		`[pixels]   vidni video-on ${size.name}: ${video_on_stage.mode} over ${video_on_stage.live.length} ` +
+			`live layer(s), bed ${video_on_stage.bed?.paused ? "paused" : "playing"} → ` +
+			`${video_on_resumed.bed?.paused ? "paused" : "playing"} at ${video_on_resumed.bed?.time?.toFixed(1)} s`,
+	)
+
+	// ── a note, from chunk's own page ───────────────────────────────
+	mark("note-on")
+	const note_on = await present_from(surface_hand, `/app/chunk/edit/${records.note.id}`, "note", "note-on-page")
+	await foreground(page)
+	try {
+		await wait_for(
+			page,
+			`!!document.querySelector('.vidni .layer[data-vidni-layer="top"] .note')`,
+			"the note, presented from its own page",
+			45000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, surface_hand)}`)
+	}
+	await wait_for(page, top_landed("note"), "the note's layer to land", 10000)
+	const note_on_stage = await page.eval(STAGE)
+	const note_on_strip = await surface_hand.eval(CAST_STRIP)
+	const note_on_text = await page.eval(
+		`(() => { const l = document.querySelector('.vidni .layer[data-vidni-layer="top"]'); return l ? l.innerText : "" })()`,
+	)
+	add(
+		"the_note_page_offers_the_act_and_its_own_word",
+		note_on.surface.record === records.note.id && note_on.surface.kind === "note",
+		`the note page's button is for ${note_on.surface.record} (${note_on.surface.kind})`,
+	)
+	add(
+		"the_picker_says_a_note_shows_until_a_hand_takes_it_down",
+		/shows over the music until you take it down/.test(note_on.nom.said) && note_on.nom.kind === "a note",
+		`the picker says "${note_on.nom.said}"`,
+	)
+	add(
+		"a_note_from_its_own_page_is_drawn_as_a_note",
+		note_on_stage.mode === "note" && note_on_stage.note?.title === records.note.title,
+		`the top layer is ${note_on_stage.mode} "${note_on_stage.note?.title ?? ""}"`,
+	)
+	add(
+		"a_note_is_line_one_and_its_body_and_no_props",
+		note_on_text.includes(records.note.title) &&
+			note_on_text.includes(records.note.body.split("\n")[0]) &&
+			!/\bid:/.test(note_on_text),
+		`the note's layer says "${note_on_text.replace(/\s+/g, " ").slice(0, 120)}"`,
+	)
+	add(
+		"and_the_music_plays_under_the_note",
+		note_on_stage.bed?.paused === false && note_on_stage.transport === "hairline",
+		`the bed is ${note_on_stage.bed?.paused ? "paused" : "playing"}, transport "${note_on_stage.transport}"`,
+	)
+	add(
+		"the_strip_says_the_note_is_over_the_music",
+		note_on_strip?.over === records.note.id && note_on_strip?.over_said === "a note over the music",
+		`the strip says "${note_on_strip?.over_said}"`,
+	)
+	await shoot("note-on", size)
+	await foreground(page)
+	evidence(`note-on-${size.name}`, {
+		surface: note_on.surface,
+		picker: note_on.nom,
+		mode: note_on_stage.mode,
+		note: note_on_stage.note,
+		text: note_on_text.slice(0, 400),
+		bed: note_on_stage.bed,
+		transport: note_on_stage.transport,
+		echo: { over: note_on_strip?.over, said: note_on_strip?.over_said },
+	})
+	console.log(
+		`[pixels]   vidni note-on ${size.name}: chunk's page nominated "${note_on.nom.title}" ` +
+			`(${note_on.nom.kind}); the screen draws ${note_on_stage.mode} "${note_on_stage.note?.title}" ` +
+			`over a ${note_on_stage.bed?.paused ? "PAUSED" : "playing"} bed`,
+	)
+
+	// ── a record the box cannot read: its id and one sentence ───────
+	mark("page-on")
+	const page_on = await present_from(surface_hand, `/app/kurji/k/${records.notebook}`, "notebook", "page-on-viewer")
+	await foreground(page)
+	try {
+		await wait_for(
+			page,
+			`!!document.querySelector('.vidni .layer[data-vidni-layer="top"] .unknown')`,
+			"the sentence, presented from its own surface",
+			45000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, surface_hand)}`)
+	}
+	await wait_for(page, top_landed("unknown"), "the sentence's layer to land", 10000)
+	const page_on_stage = await page.eval(STAGE)
+	const page_on_strip = await surface_hand.eval(CAST_STRIP)
+	const page_on_text = await page.eval(
+		`(() => { const l = document.querySelector('.vidni .layer[data-vidni-layer="top"]'); return l ? l.innerText : "" })()`,
+	)
+	add(
+		"the_viewer_offers_the_act_for_a_record_it_cannot_read",
+		page_on.surface.record === records.notebook && page_on.surface.kind === "unknown",
+		`the viewer's button is for ${page_on.surface.record} (${page_on.surface.kind})`,
+	)
+	add(
+		"the_picker_says_a_sentence_and_the_music_plays_on",
+		/shows as its name and one sentence, and the music keeps playing/.test(page_on.nom.said),
+		`the picker says "${page_on.nom.said}"`,
+	)
+	add(
+		"an_unreadable_record_draws_no_element_at_all",
+		page_on_stage.mode === "unknown" &&
+			page_on_stage.live.includes("unknown") &&
+			page_on_stage.image === null &&
+			page_on_stage.picture === null,
+		`the top layer is ${page_on_stage.mode}, image ${page_on_stage.image?.src ?? "none"}, ` +
+			`video ${page_on_stage.picture?.src ?? "none"}`,
+	)
+	// §4's drawer: the record's id **and one sentence**
+	add(
+		"and_says_which_record_it_cannot_read",
+		page_on_text.includes(records.notebook) && /nothing is drawn|can't tell|not a/.test(page_on_text),
+		`the layer says "${page_on_text.replace(/\s+/g, " ").slice(0, 160)}"`,
+	)
+	add(
+		"the_music_keeps_playing_under_a_sentence",
+		page_on_stage.bed?.paused === false,
+		`the bed's element is ${page_on_stage.bed?.paused ? "paused" : "playing"}`,
+	)
+	add(
+		"the_strip_says_a_sentence_over_the_music",
+		page_on_strip?.over_said === "a sentence over the music",
+		`the strip says "${page_on_strip?.over_said}"`,
+	)
+	await shoot("page-on", size)
+	await foreground(page)
+	evidence(`page-on-${size.name}`, {
+		surface: page_on.surface,
+		picker: page_on.nom,
+		mode: page_on_stage.mode,
+		text: page_on_text.slice(0, 400),
+		image: page_on_stage.image,
+		picture: page_on_stage.picture,
+		bed: page_on_stage.bed,
+		echo: { over: page_on_strip?.over, said: page_on_strip?.over_said },
+	})
+	console.log(
+		`[pixels]   vidni page-on ${size.name}: "${page_on_text.replace(/\s+/g, " ").slice(0, 90)}" ` +
+			`with the bed ${page_on_stage.bed?.paused ? "paused" : "playing"}`,
+	)
+
+	// ── a sound, from the same viewer: it takes the music's place ───
+	mark("sound-on")
+	const sound_on = await present_from(surface_hand, `/app/kurji/k/${records.voice}`, "sound", "sound-on-viewer")
+	await foreground(page)
+	try {
+		await wait_for(
+			page,
+			`(() => { const v = document.querySelector("[data-sound]"); return !!v && !!v.currentSrc && v.currentSrc.includes(${JSON.stringify(records.voice)}) })()`,
+			"the screen's bed, replaced by the sound from its own surface",
+			45000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, surface_hand)}`)
+	}
+	await wait_for(page, top_landed("sound"), "the new bed's layer to land", 10000)
+	// **The echo is a row, and a row is a beat behind the element** (§7.1): the row
+	// that says "this record is the bed, and no session" arrives after the sound
+	// does, so the assertions below read a settled strip — a strip one beat old is
+	// the row's age, not the cast's mistake
+	await wait_for(
+		surface_hand,
+		`(${CAST_STRIP})?.session === ""`,
+		"the strip's session to clear after the sound",
+		20000,
+	).catch(() => {})
+	const sound_on_stage = await page.eval(STAGE)
+	const sound_on_strip = await surface_hand.eval(CAST_STRIP)
+	add(
+		"the_viewer_offers_the_act_for_a_sound",
+		sound_on.surface.record === records.voice && sound_on.surface.kind === "audio",
+		`the viewer's button is for ${sound_on.surface.record} (${sound_on.surface.kind})`,
+	)
+	// **a sound is the bed** (§7.3): `cast_of` says `play`, and the picker's
+	// sentence says what a sound does — it is not presented over anything
+	add(
+		"the_picker_says_a_sound_takes_the_musics_place",
+		/takes the music's place on the screen/.test(sound_on.nom.said) && sound_on.nom.kind === "a sound",
+		`the picker says "${sound_on.nom.said}"`,
+	)
+	add(
+		"a_sound_from_its_own_surface_becomes_the_bed",
+		sound_on_stage.mode === "sound" &&
+			(sound_on_stage.bed?.src ?? "").includes(records.voice) &&
+			sound_on_stage.bed?.paused === false,
+		`the top layer is ${sound_on_stage.mode}, the bed ${sound_on_stage.bed?.paused ? "paused" : "playing"} ` +
+			`on ${sound_on_stage.bed?.src}`,
+	)
+	add(
+		"and_it_is_not_a_session",
+		sound_on_strip?.over === "" && sound_on_strip?.session === "",
+		`the strip's present is "${sound_on_strip?.over}", its session "${sound_on_strip?.session}"`,
+	)
+	await shoot("sound-on", size)
+	await foreground(page)
+	evidence(`sound-on-${size.name}`, {
+		surface: sound_on.surface,
+		picker: sound_on.nom,
+		mode: sound_on_stage.mode,
+		bed: sound_on_stage.bed,
+		echo: { over: sound_on_strip?.over, session: sound_on_strip?.session, said: sound_on_strip?.over_said },
+	})
+	console.log(
+		`[pixels]   vidni sound-on ${size.name}: the viewer's "${sound_on.surface.text}" made ` +
+			`${records.voice} the bed (${sound_on_stage.bed?.paused ? "paused" : "playing"}), ` +
+			`strip present "${sound_on_strip?.over}"`,
+	)
+
+	// ── a sound written into a note's body ─────────────────────────
+	// **A record inside someone else's words** (§7.12): the note's own page dresses
+	// its body with the house's strip (`@utils/media_html`, handed `Player`), and
+	// the *action* mounts the record's cast act with it — the one place in the
+	// house where a sound has no chrome of its own but that strip. The preview
+	// pane is a device setting (`explicit_preview`, off by default), so the press
+	// that opens it is the pane's own door.
+	mark("sound-in-a-note")
+	await surface_hand.goto(`${base}/app/chunk/edit/${records.sound_note.id}`)
+	try {
+		await wait_for(surface_hand, `!!document.querySelector(".preview-btn")`, "the note's preview door", 60000)
+		await surface_hand.eval(`document.querySelector(".preview-btn").click()`)
+		await wait_for(
+			surface_hand,
+			`document.querySelectorAll("[data-present-on]").length >= 2`,
+			"the note's own act and the act beside the body's strip",
+			30000,
+		)
+	} catch (e) {
+		const said = await surface_hand
+			.eval(
+				`(() => ({
+					text: document.body.innerText.slice(0, 300),
+					acts: [...document.querySelectorAll("[data-present-on]")].map((b) => b.outerHTML.slice(0, 160)),
+					strips: document.querySelectorAll("[data-media-view]").length,
+					errors: (window.__errors || []).slice(0, 6),
+				}))()`,
+			)
+			.catch(() => "(no page)")
+		throw new Error(`${e.message}\n--- the note's page: ${JSON.stringify(said)}`)
+	}
+	const body_acts = await surface_hand.eval(`(() =>
+		[...document.querySelectorAll("[data-present-on]")].map((b) => ({
+			record: b.getAttribute("data-present-record"),
+			kind: b.getAttribute("data-present-kind"),
+			icon: b.classList.contains("icon"),
+		}))
+	)()`)
+	add(
+		"a_sound_in_a_notes_body_offers_the_act_beside_its_strip",
+		body_acts.some((b) => b.record === records.voice && b.kind === "audio"),
+		`the note's acts are ${JSON.stringify(body_acts)}`,
+	)
+	const body_act = await surface_hand.eval(`(() => {
+		const b = [...document.querySelectorAll("[data-present-on]")].find((b) => b.getAttribute("data-present-record") === ${JSON.stringify(records.voice)})
+		if (!b) return false
+		b.click()
+		return true
+	})()`)
+	if (body_act !== true) throw new Error("the body's strip offered no act to press")
+	try {
+		await wait_for(
+			surface_hand,
+			`!!document.querySelector("[data-cast-nomination]")`,
+			"the picker opening on the body's sound",
+			20000,
+		)
+	} catch (e) {
+		const panel = await surface_hand.eval(`document.querySelector(".cast")?.innerText ?? "(no cast panel)"`)
+		throw new Error(`${e.message}\n--- the panel: ${panel}`)
+	}
+	const body_nom = await surface_hand.eval(`(() => {
+		const p = document.querySelector("[data-cast-nomination]")
+		return { said: (p?.textContent ?? "").replace(/\\s+/g, " ").trim(), kind: p?.querySelector("[data-cast-nomination-kind]")?.textContent.trim() ?? "" }
+	})()`)
+	await crop(surface_hand, ".cast .picker", "sound-in-a-note-picker", size, ctx)
+	add(
+		"and_the_picker_names_the_body_s_record_as_a_sound",
+		body_nom.kind === "a sound" && /takes the music's place on the screen/.test(body_nom.said),
+		`the picker says "${body_nom.said}" (${body_nom.kind})`,
+	)
+	await pick_device(surface_hand, SCREEN)
+	await foreground(page)
+	try {
+		await wait_for(
+			page,
+			`(() => { const v = document.querySelector("[data-sound]"); return !!v && !!v.currentSrc && v.currentSrc.includes(${JSON.stringify(records.voice)}) && v.paused === false })()`,
+			"the body's sound on the screen's bed",
+			30000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, surface_hand)}`)
+	}
+	evidence(`sound-in-a-note-${size.name}`, { acts: body_acts, picker: body_nom, bed: records.voice })
+	console.log(
+		`[pixels]   vidni sound-in-a-note ${size.name}: the body's strip offered "${body_nom.said}"; ` +
+			`the screen's bed is that record`,
+	)
+
+	// **Back to the gear, so `pose-idle` below holds an *idle* screen** (its own
+	// words are "the screen is at its gear — `take` left it there", and this
+	// block is what comes between). One `stop` from the hand whose record is up,
+	// and the room is nobody's again (§7.6).
+	// one press on the panel's **Stop** — and, if the panel's own `busy` latch is
+	// still up from the cast (a write whose ack is slow under a loaded machine),
+	// the press is made again once it clears. This is the walk's cleanup, not a
+	// claim: the claim above was that the body's sound reached the bed.
+	const press_stop = () =>
+		surface_hand.eval(`(() => {
+			const b = [...document.querySelectorAll(".cast .acts button")].find((b) => b.textContent.trim() === "Stop")
+			if (!b) return "no Stop on the panel"
+			if (b.disabled) return "disabled"
+			b.click()
+			return true
+		})()`)
+	let stop_said = await press_stop()
+	for (let i = 0; i < 6 && stop_said !== true; i++) {
+		await sleep(2000)
+		stop_said = await press_stop()
+	}
+	await foreground(page)
+	try {
+		await wait_for(
+			page,
+			`!!document.querySelector(".vidni svg.gear")`,
+			"the screen back at its gear after §7.12",
+			20000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n--- the Stop press said: ${stop_said}\n${await where(page, surface_hand)}`)
+	}
 
 	// ── §7.10: the idle screen's own way back ───────────────────────
 	// **The owner's one-way door, closed on the device itself** (§7.10): the

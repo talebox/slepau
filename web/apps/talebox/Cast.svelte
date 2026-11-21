@@ -48,10 +48,13 @@
 		claim,
 		claimed$,
 		detach,
+		drop_nomination,
+		nomination$,
 		refresh_screens,
 		screens$,
 		take_with_me,
 	} from "@stores/screens";
+	import { cast_of, word_of } from "./stage.js";
 	import { chip_of, strip_of } from "./cue.js";
 	import { session_of } from "./session.js";
 
@@ -70,6 +73,19 @@
 	$: hand = $pose$ === "hand";
 	$: held = !!$sound.src;
 	$: attached = !!device && $attached$ === device;
+	// **A record nominated on its own surface** (`docs/vidni.md` §7.12): the
+	// picker is the entry point, so this panel opens on the nomination and a
+	// press on a screen casts *that* record — the person chose it where it lives,
+	// and a panel may not offer to present something nobody chose (§7.10.1).
+	$: nom = $nomination$;
+	$: deed = nom ? cast_of(nom.kind) : null;
+	// …and the record the shell's one element is holding, whose Present acts on
+	// it: its own sentence, out of the same function the record's surface used.
+	$: held_deed = cast_of($sound.kind || "audio");
+	// the sentence names **the button it belongs to** (§7.12): a sound is the bed,
+	// and its cast is `Play this` (a `present` of a sound is the one thing the
+	// stage refuses, below)
+	$: held_line = `${held_deed.act === "play" ? "Play this" : "Present"}: it ${held_deed.said}.`;
 	// **The live strip** (`docs/vidni.md` §7.7): the screen's own echo, read as
 	// the name (or the device id), the clock, whether it is playing — and, with
 	// the cue's session, the item's title and the session's place.
@@ -82,6 +98,25 @@
 	// with it. A hand with nothing held may still be *watching* a screen, so the
 	// held record is the panel's joy, not its reason to exist.
 	$: if (!hand) close();
+
+	/** **A nomination opens this panel** (§7.12): the record's surface pressed
+	 *  *Present on…*, and this is the one picker. Attached to a screen already,
+	 *  the act goes there without a question — §7.10.1's rule is the card's `⋯`
+	 *  for *which* screen, not a second question asked of every picture. */
+	let seen_nom = null;
+	$: if (nom && nom !== seen_nom) {
+		seen_nom = nom;
+		want_nominated(nom);
+	}
+
+	function want_nominated(want) {
+		if (device) {
+			send_named(want).then((ok) => ok && drop_nomination());
+			return;
+		}
+		refresh_screens();
+		open = true;
+	}
 
 	/** The line under the picker: the screen's own answer first, then who has it.
 	 *  **A refusal is the screen's or this device's**, and they are two sentences
@@ -118,16 +153,29 @@
 
 	/** One write to the chosen screen. A failed write is said, never swallowed. */
 	async function send(verb, extra = {}) {
-		if (!device) return;
+		if (!device) return false;
 		busy = true;
 		try {
 			await cast(device, verb, extra);
 			said = "";
+			return true;
 		} catch (e) {
 			said = e?.message ?? "The box wouldn't take that.";
+			return false;
 		} finally {
 			busy = false;
 		}
+	}
+
+	/** **Cast one nominated record** — the verb `stage.js::cast_of` says its kind
+	 *  is: a `play` for the bed (music takes the music's place, §7.3), a `present`
+	 *  for everything the stage draws over it. The wire is unchanged: these are
+	 *  C's own two verbs, and the record is the field each already carries. */
+	function send_named(want) {
+		const act = cast_of(want.kind).act;
+		return act === "play"
+			? send("play", { record: want.record, kind: want.kind })
+			: send("present", { present: want.record, kind: want.kind });
 	}
 
 	/** **Send what the hand is holding**: the queue as a session when there is
@@ -144,9 +192,12 @@
 	}
 
 	/** Cast to a screen, start watching its row, and ask for a name if nobody
-	 *  has named it yet (§7.4). */
+	 *  has named it yet (§7.4). **A nomination changes what the cast is, not
+	 *  where it goes** (§7.12): the same press that would play the hand's queue
+	 *  presents the picture the person chose, and the nomination is spent. */
 	function pick(next) {
 		const row = $screens$.find((r) => r.device === next);
+		const want = nom;
 		close();
 		device = next;
 		releasing = claim(next);
@@ -156,7 +207,8 @@
 		// **A cast starts attached** (§7.2): the hand's bar is the screen's from
 		// here, and its own element goes quiet.
 		attach(next);
-		send_current();
+		if (want) send_named(want).then((ok) => ok && drop_nomination());
+		else send_current();
 	}
 
 	/** Back to the list of screens that are up, keeping nothing. */
@@ -178,7 +230,6 @@
 	function present_here() {
 		return send("present", { present: $sound.id || "", kind: $sound.kind || "" });
 	}
-
 	function dismiss() {
 		return send("dismiss", { present: $claimed$?.stage?.present?.record || "" });
 	}
@@ -188,6 +239,9 @@
 		// the bar and the chip keep drawing it
 		if (open) {
 			open = false;
+			// a nomination is spent by a press or not at all — closing the picker
+			// over it is the person not casting (§7.12)
+			drop_nomination();
 			return;
 		}
 		said = "";
@@ -272,7 +326,7 @@
 	}
 </script>
 
-{#if hand && (held || device)}
+{#if hand && (held || device || nom)}
 	<div class="cast" class:open>
 		<button
 			class="act"
@@ -326,6 +380,11 @@
 								{#if strip.place}<span class="place" data-cast-place>{strip.place}</span>{/if}
 								<span class="clock" data-cast-clock>{strip.clock}</span>
 								<span class="what" data-cast-what>{strip.said}</span>
+								{#if strip.over_said}
+									<!-- **what is up over the bed, off the echo** (§7.3, §7.12): the
+									     screen's own `present` row, never the hand's request -->
+									<span class="over" data-cast-over-said>{strip.over_said}</span>
+								{/if}
 								{#if strip.title}<span class="title" data-cast-title>{strip.title}</span>{/if}
 								{#if $claimed$?.pending}
 									<span class="sending" data-cast-sending
@@ -349,6 +408,7 @@
 							</div>
 						{/if}
 						{#if said}<p class="said">{said}</p>{/if}
+						<p class="said" data-cast-promise>{held_line}</p>
 						<div class="acts">
 							<button on:click={send_current} disabled={busy}>Play this</button>
 							<button data-cast-present on:click={present_here} disabled={busy}>Present</button>
@@ -381,7 +441,19 @@
 						<button class="another" on:click={another}>Another screen…</button>
 					</div>
 				{:else}
-					<p class="line">Play on the screen…</p>
+					{#if nom}
+						<!-- **The nominated record, named where the choice is made**
+						     (§7.12): what it is, and the one sentence its kind promises —
+						     `cast_of`'s, the same words the record's own button wore. -->
+						<p class="line" data-cast-nomination>
+							Present <span class="title" data-cast-nomination-title
+								>{nom.title || nom.record}</span
+							> (<span data-cast-nomination-kind>{word_of(nom.kind)}</span>) on the
+							screen… it {deed.said}.
+						</p>
+					{:else}
+						<p class="line">Play on the screen…</p>
+					{/if}
 					{#if said}<p class="said">{said}</p>{/if}
 					{#each $screens$ as row (row.device)}
 						<!-- **The screen's row** (§7.10): pick it to play on it, or ask it
@@ -516,6 +588,18 @@
 		font-size: 0.82rem;
 		opacity: 0.7;
 		text-transform: lowercase;
+	}
+
+	/* **what is up over the bed** (§7.3, §7.12) — the echo's `present`, as one
+	   phrase: `a picture over the music`. Quieter than the clock and louder than
+	   the state, because it is news the room has that the hand did not send. */
+	.strip .over {
+		font-size: 0.82rem;
+		opacity: 0.85;
+	}
+
+	.line .title {
+		font-weight: 600;
 	}
 
 	.said {

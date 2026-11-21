@@ -22,7 +22,11 @@
 > obeys within the bound, a request is drawn in flight beside the echo, and a
 > focus re-read refreshes without replaying a command); `--flow vidni-web` proves
 > a browser may choose to be a screen; and §7.10's way out through `pose-hold`,
-> `pose-idle` and `pose-cue`, with `docs/readme.md` indexing this.
+> `pose-idle` and `pose-cue`, with `docs/readme.md` indexing this. **§7.12 —
+> every media type's road to the screen, and the control a hand presses — is
+> decided and built**, and proved through the surfaces a person uses
+> (`picture-on`, `video-on`, `note-on`, `sound-on`, `page-on` and
+> `sound-in-a-note`).
 
 **`vidni`** is Lojban for *screen, display*. It is the name of the mode and the
 settings row — and in prose a phone is **a hand** and a TV is **a screen**, two
@@ -722,6 +726,46 @@ elements) and *off the hand's strip* (the echo's `present`):
   src changes, no hand pressed anything), and the hand's Skip then draws item 3
   as **sound** on the bed (`3 of 3`). PNGs `reel-item`, `reel-next`, `reel-track`.
 
+**§7.12's checkpoints — the record's own surface, not a fabricated hold.** C's
+`present-image` and `present-video` above hand-feed the shell's element with the
+record (`hold(queue_hand, {id, kind, title})`) and then press the panel's
+`Present`; that proves the stage and proves nothing about how a person gets
+there. These five prove the *road*, for one record of each kind, and keep C's
+assertions about what the screen then draws:
+
+- **`picture-on`** — the hand **opens the picture in kurji's own viewer**
+  (`/app/kurji/k/{id}`: the landing a search hit, a notice or a chat's picture
+  opens — `apps/kurji/Record.svelte`), presses **`Present on…`** in the stage's
+  corner, and picks the screen in the shell's one picker. The screen draws it
+  full-bleed (`image/webp`, the viewport's box) over a **playing** bed with the
+  hairline, the echo names it, the strip says `a picture over the music` — and
+the nomination is gone (`data-cast-nomination` absent, the panel on the
+screen).
+- **`video-on`** — the same road for a video: **exclusive** (one live layer, the
+  bed paused) and the bed **resumed** where it was when the clip ends.
+- **`note-on`** — the note's **own page** (`/app/chunk/edit/{id}`): `Present
+  on…` in the page's column of doors, the picker, the screen. The note is drawn
+  as line 1 and the body over a playing bed, with no props block, and the
+  strip says `a note over the music`.
+- **`sound-on`** — a sound opened in the viewer is a **bed** record: the picker
+  says *it takes the music's place on the screen* (`cast_of("audio").act` is
+  `play`, not `present`), and the screen's bed becomes that record — the bed's
+  element's src is the sound's own, which is the assertion.
+- **`page-on`** — a record the box cannot read (`text/markdown`: `kind_of` is
+  `unknown`) is presented too, and the screen draws **no element at all** — its
+  id and one sentence — while the bed keeps playing (§4's drawer). This is the
+  kind that proves the table has no hole in it.
+- **`sound-in-a-note`** — **a sound written into someone else's words**: a note
+  whose body embeds a record (`(audio/{id})`, the twins' own markup) is opened on
+  chunk's page, its preview pane is asked for (a device setting, off by default),
+  and the act the action mounted **beside the house's strip** is pressed — the
+  note's own *Present on…* is the other one in the DOM. The picker names it as a
+  sound, and the screen's bed becomes that record.
+
+Each of the five is reached by a real navigation (`page.goto`) and a real press,
+so a picture that no surface offered would fail here rather than pass on a store
+seeded behind the panel.
+
 **What C's checkpoints had to be told** (harness facts, each found by a
 checkpoint failing first, and each now a comment where it lives):
 
@@ -1270,7 +1314,6 @@ one. These are the decisions, and each one is mostly a deletion.
    is removed. The surface is designed, not accreted.
 
 ### 7.11 The old open questions, answered
-
 1. **What does "skip" mean on a screen?** A real queue now exists, so it is the
    bed's next item; the phone card's ±10 s remains for a screen with no session.
 2. **May the box keep a row per screen?** Yes — two now (7.1), memory-only.
@@ -1278,6 +1321,212 @@ one. These are the decisions, and each one is mostly a deletion.
    up?** Only what is up (stale is dropped for now, the owner's call).
 4. **May a screen be named?** Yes — and by a **hand**, not by itself: a screen is
    touch and go (the owner, 2026-11-21, reversing the earlier silence).
+
+### 7.12 The hand's cast selection, for every kind (2026-11-23)
+
+The owner, holding up what slice C built: *"yes build that … let's get what
+should happen for any media type and how the user in the hand gets to select
+what to cast."* Built, and this is the decision behind it — every media type,
+and the exact control a person presses to put it on a screen.
+
+**The gap, in one sentence.** The picker's one `Present` sends *the record the
+shell's one element is holding*, and that element is the **music** (§3) — so a
+picture, a note, a document or a chunk had no road to the screen at all, and the
+road that offers itself (put the picture in the element and then Present it) is
+the one road that must not be taken: a picture in the bed's element **stops the
+bed**, and §7.3's table says a picture presents *over* a playing bed. Nothing
+else was missing. `present` and `dismiss` are C's own verbs (§2), the stage row's
+`present` field is the echo, and `Vidni.svelte` already draws every kind — a
+note over the music, a picture full-bleed for 8 s, a video exclusive, a record
+it cannot read as its id and one sentence. What was missing was **who may
+nominate what**, and **where in the hand a person presses it**.
+
+#### The nomination, and why it is a store of its own
+
+A cast used to begin with the element: hold the record, open the panel, press
+*Present*. That is a bed-shaped act, so everything that is not a bed needs a
+one-record fact that is **not** the element. It is
+`@stores/screens::nomination$` —
+
+```
+nomination = {record, kind, title, at}   // or null
+```
+
+— written by `nominate()` from the record's own surface, read by the picker, and
+spent by the press that writes the cue. Beside `queue$` and `attached$` for the
+reason both of those are where they are: those are the two other half-facts a
+hand holds about what it *might* cast (an album, a screen), this is the third,
+and none of the three is a wire field.
+
+| question | the answer, and why |
+|---|---|
+| **what is nominated** | `{record, kind, title, at}` — the id a cue names, the kind the surface believes (the same hint §4 gates against the record's probe), and the words the picker says back (`Present *the wall* on the screen…`). `at` is when, and it is the only reason the store holds a clock: the sentence and the picker are about *this* press |
+| **who clears it** | the press that uses it (a nomination is an act, not a mode); **a different nomination** (there is one — a second picture replaces the first); and **the record's surface leaving** (`Present.svelte`'s teardown, and only its own: a newer surface's nomination is newer news). A picker closed over it clears it too — the person had the choice and did not press |
+| **who does *not* clear it** | **the screen dismissing the presentation.** By then it is spent: the cue was written, the screen answered, and what a screen does next is the screen's (§7.3's `until`, a hand's `dismiss`, or a new bed). A hand whose record was taken down reads that off the echo, not off its own local hope |
+| **page-session?** | yes, exactly as `attached$` and `queue$` are (§7.2): it replicates to nobody, it is not in a cue row, and a reload loses it. A reloaded hand opens the record's surface and presses again — and it still sees the screen, because the screen is still echoing `stage` |
+
+The alternative — putting the picture into `@stores/sound` so the existing
+`Present` could send it — was rejected for the reason §3 gives the element its
+name: the shell has **one** player, that player is the bed, and a picture in it
+would pause the music to show a photo. The second alternative — a popover on the
+record, listing screens — was rejected because there would then be **two**
+pickers: §7.10.1's fifth decision already settled that the picker is the entry
+point and the item's cast act *opens* it.
+
+#### One act, one verb per kind
+
+`stage.js::cast_of(kind)` is the whole decision, and it is derived from the
+three answers the stage itself obeys (`channel_of`, `exclusive_of`, `hold_of`) —
+never retyped, so the sentence a person reads and the thing the room does cannot
+drift apart:
+
+| the record's kind | the cue | what the screen does |
+|---|---|---|
+| music / audio | **`play`** | takes the music's place — the bed *is* this channel (§7.3), and asking for a song is asking for the song |
+| note / text | `present` | shows over the music until a hand takes it down |
+| image (`raster`, `raw`, `vector`) | `present` | full-bleed over the music, held 8 s, then the cover returns |
+| video | `present` | takes the screen, pauses the music, resumes it when the clip ends |
+| `document`, `unknown` | `present` | its name and one sentence, no element; the music keeps playing |
+
+**No verb joined the wire** for this (§7.10.1's freeze applies to the wire as
+much as to the panel): `present` and `dismiss` are C's, a `play` of one record is
+A's, and which of the two a press becomes is `cast_of(...).act` — the channel's
+answer, not a second closed list. `db/cue.rs::VERBS` is untouched, and so are
+the two lists that have to move together.
+
+#### Where the button lives, per surface
+
+One control, **`Present on…`** (`apps/talebox/Present.svelte`), on the surface
+that *is* the record — and it nominates rather than casts, because a record's
+surface does not know which screens are up and must not grow a second picker.
+
+| surface | the control a person presses | what it nominates | the cue | the screen |
+|---|---|---|---|---|
+| **kurji's viewer** (`Details.svelte`) — a picture, a video, a document, a file it cannot read, a sound's ring | *Present on…*, in the stage's own corner beside the ✕ | `{media.id, kind_of(media), media.name}` | `present` (`play` for a sound) | §7.3's table |
+| **a picture or a video inside a chat** (tavla) | the same: a tap on the picture opens that same viewer (`lib/open_pictures.js`), and the viewer's control is there | as above | as above | as above |
+| **a note** (a chunk record), on its own page (`pages/Edit.svelte`, `/app/chunk/edit/:id`) | *Present on…*, an icon in the page's column of doors, beside History and Share | `{id, NOTE, title}` — chunk's own word for a note, never a media probe's | `present` | the note over the music, line 1 as the title |
+| **a sound or a video written into a note's body** | the same control, mounted by `@utils/media_html` beside the house's strip — the one chrome a body's media has | `{record_id(src), audio\|video, its name}` | `play` for a sound, `present` for a video | the bed replaced, or the video's screen |
+| **music from rilti** | its own cast path, **unchanged**: the panel's *Play this* carries the queue as a `load`, and a start while attached is a `load` too (§7.2) | the queue — a **session** | `load` | the session, item by item |
+| **a chunk's *page*** — the served preview door, a pasted URL, the guest read | **none.** A page is not a record: there is no id a cue could name, the guest door has no core and no session, and a stranger reading a shared note is not the hand that owns the room | — | — | — |
+| **the machine, the home, the gear** | **none**, and nothing may be added (§7.10.1's freeze): a cast surface that grows a button on the machine has stopped being the picker | — | — | — |
+
+**rilti's road and this one are two acts, not two spellings of one.** A queue is
+a *session* — an album that plays through, with an index the screen follows
+(§7.2) — and casting one is `load`. One record — this picture, this note, this
+voice clip — is not a session and must never be cast as one: it has no next
+item, and a screen that showed a picture as "item 1 of 1" would offer a skip that
+means nothing. They meet where it matters: the same picker, the same screens
+list, the same echo, and one strip that says which of the two is on.
+
+#### What the picker says, for every kind
+
+Four things, and the fourth is the new one.
+
+1. **which screens are up** — the fresh `stage` rows (`screens$`, §7.1's 45 s),
+   each with its name (or its id) and what it is showing;
+2. **which record a press will cast**, when a surface nominated one: its title,
+   the kind's own word (`stage.js::word_of`, so a hand says *a picture* about
+   the thing the stage draws full-bleed), and what will happen;
+3. **what a press will do — one sentence**, `cast_of(kind).said`, the same
+   words the record's own button carried in its tooltip: *it takes the screen,
+   and the music pauses until it ends* (a video), *it shows over the music, and
+   the cover comes back after 8 s* (a picture), *it shows over the music until
+   you take it down* (a note), *it shows as its name and one sentence, and the
+   music keeps playing* (a document, an unknown);
+4. **and when the thing is a sound, the road that was already there is the
+   road**: the picker's *Play this* casts the queue as a `load` when the hand
+   holds one, and the single record as a `play` otherwise — unchanged, and the
+   line above the buttons names which of *Play this* / *Present* the sentence
+   belongs to, so a sound's *Present* cannot promise to show what the stage
+   would refuse.
+
+**And it is one question, not two.** A hand already driving a screen presents to
+*that* screen and nothing is asked; a hand driving nothing gets the screens list
+and one press. That is §7.10.1's fifth decision read strictly — the picker is
+the entry point when there is a choice to make — and it is why *Present on…* on
+a record never opens a second list of screens.
+
+#### What each kind does, and how it comes down
+
+§7.3's table is the law and this slice adds nothing to it: exclusive for a
+video (the bed paused, resumed where it was when the clip ends),
+present-and-return for a picture (8 s, then the cover), the bed keeps playing
+under a note, a sentence for an `unknown`. What is new is only that **all of
+them can now be sent** — and taken back:
+
+- **`Dismiss` works for all of them** — C's verb, the record off the stage row,
+  the same 2 s fade out for a note, a picture and a video, and the bed's place
+  untouched (a presentation is not a session change, §7.3);
+- **a second hand's `present` supersedes** the first's, exactly as its `play`
+  does: LWW by `(at, from)` on the cue row, the loser told "Another hand took the
+  screen" (§7.4), which is the same sentence a taken session gets;
+- **while its record is on the screen the hand's strip says so, off the echo**:
+  the screen's name, its bed's clock and place, and `a picture over the music` /
+  `a video on the screen` — `strip_of`'s `over` and `over_said`, built from the
+  stage row's own `present` (`{record, kind, at, until?}`) and `word_of` +
+  `bed_under`, so **the echo is the only authority** (§7.10.1's seventh
+  decision, A's rule). A hand that presented something and was refused reads
+  nothing there, because nothing is up;
+- **and the screen's own row says the same thing** (`stage.present`): the record,
+  the kind, when, and — for an image — the `until` its hold ends on. A hand that
+  presents a picture it cannot see the end of is not guessing: the row carries
+  the second.
+
+**One consequence worth saying plainly: presenting attaches the hand** (§7.2's
+one relationship, not a second). A cast is a cast — the hand's bar becomes the
+screen's while its record is up, which is the only way the strip above can say
+what the room is showing — and the palm's own element goes quiet for the same
+reason a cast of music does. A person who wants their own music back while the
+picture stays up presses **Detach**: the screen keeps showing it, and the hand
+is itself again. The alternative — a third state, "driving the screen but still
+my own player" — is exactly the mirror §7.2 removed, with one clock in the room
+and one in the pocket.
+
+#### At most once, and never replayed
+
+§7.2.1 holds unchanged, and there is nothing here for it to notice:
+
+- **the intent is still one cue row**, keyed `(at, from)` and executed at most
+  once by the screen, exactly as `play` is — a `present` is a verb, not a
+  message with a lifetime;
+- **the nomination is not a command.** It never leaves the hand's page, no
+  socket sees it, and `at` is not compared with any cue's: it is the clock on a
+  sentence;
+- **a focus or visibility re-read reads `stage` and never replays a command**
+  (§7.2.1's second rule). Coming back to a hand whose picture is still up draws
+  it from the echo's `present` — which is also why the strip's phrase comes from
+  the row and not from the nomination: the nomination is gone by then (it was
+  spent by the press), and the row is what is true.
+
+#### What it costs, and what is deliberately not here
+
+- **Nothing joined the cast surface.** No verb, no row, no button on the panel
+  (§7.10.1's freeze): the picker gained two **sentences** and one **way in**,
+  and the second road into it — the record's own *Present on…* — is the one
+  §7.10.1's fourth decision said should exist (*the item's cast act*). The
+  panel's `Present` and `Dismiss` stay because both act on a record the person
+  chose: `Present` on the record the shell's element holds, `Dismiss` on the
+  record the echo says is up.
+- **No popover, no per-record screen picker, no second cast surface.** One
+  component, one store write, the shell's one picker.
+- **Not built: a sound's *own* strip as a cast surface** in the well, in a chat
+  band, in rilti's own list. `@comps/Player.svelte` is five apps' and the served
+  page's strip, so a button inside it would be a cast control on every sound in
+  the house — including a page with no core. The note's body is the one place a
+  record has no chrome but that strip, so the *action* mounts the act there and
+  hands it in (`@utils/media_html`'s own doctrine); everywhere else the record's
+  own surface is one tap away.
+- **Not built: pinning the nomination to a screen** ("this picture always on the
+  fridge"). That is §7.5's `pin`, slice D, and it is a screen's *home* rather
+  than a hand's act.
+- **Proved by the pixel lane through the surfaces a person uses**: `picture-on`,
+  `video-on`, `note-on`, `sound-on`, `page-on` and `sound-in-a-note` open the
+  record in kurji's viewer or on chunk's page, press *Present on…* and pick the
+  screen — while C's own `present-note`, `present-image` and `present-video`
+  keep the panel road (§6). Each of their assertions was **red-proved by name**,
+  the lane's habit: `cast_of`'s image sentence, its bed verb, `strip_of`'s
+  phrase and the viewer's own control were broken one at a time, and every one
+  of them failed the checkpoint that names it before it was restored.
 
 ## 8. Unverified, and not built
 

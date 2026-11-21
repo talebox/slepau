@@ -28,13 +28,28 @@
 import { POSTER_Q, poster_at } from "../../common/utils/media.js"
 import { bed_under, present_row, word_of } from "./stage.js"
 
-/** The closed verb list as slices A–C and §7.10 obey it — the built acts, **B's**
+/** The closed verb list as slices A–D and §7.10 obey it — the built acts, **B's**
  *  `load` (a session), `seek` (a position) and `name` (a hand naming a screen,
  *  §7.4), **C's** `present` and `dismiss` (a note, an image or a video over the
  *  bed), **§7.10's** `pose` (a hand asking the device to become a hand again),
- *  and a screen's answer. `here` is the stage row now; `pin`/`release` arrive
- *  with D, and the same words are what `db/cue.rs::VERBS` refuses. */
-export const VERBS = ["load", "play", "pause", "skip", "stop", "seek", "present", "dismiss", "name", "refused", "pose"]
+ *  **D's** `pin` (a hand says what the screen's home is, §7.5) and `release` (it
+ *  puts the screen back on that home), and a screen's answer. `here` is the stage
+ *  row now; the same words are what `db/cue.rs::VERBS` refuses. */
+export const VERBS = [
+	"load",
+	"play",
+	"pause",
+	"skip",
+	"stop",
+	"seek",
+	"present",
+	"dismiss",
+	"name",
+	"refused",
+	"pose",
+	"pin",
+	"release",
+]
 
 /** **The three pose words** (§1, §7.10) — a `pose` cue carries one of these and
  *  nothing else. The table itself is Rust's (`core::vidni`), never spelled a
@@ -56,6 +71,13 @@ export const PICTURE_Q = "type=image/webp&max=2000_2"
 /** How long a screen's echo makes it a screen that is up, ms — the box's own
  *  window (`db/cue.rs::STAGE_FRESH_MS`); a picker never judges freshness. */
 export const STAGE_FRESH_MS = 45_000
+
+/** **How long a hand holds a screen it spoke to**, ms (`docs/vidni.md` §7.4):
+ *  thirty minutes with no intent and any hand may take the screen *without a
+ *  fight* — the difference is not who wins (a later `at` always does) but whether
+ *  the hand that lost is told. The box's own number, spelled once here
+ *  (`db/cue.rs::AUTHORITY_MS`). */
+export const AUTHORITY_MS = 30 * 60_000
 
 /** How often a **playing** screen echoes its stage, ms
  *  (`db/cue.rs::STAGE_BEAT_MS`): the two-second clock a hand's strip reads. */
@@ -131,7 +153,9 @@ export function stage_of(value) {
 	return {
 		at,
 		name: row.name ? String(row.name) : "",
-		home: row.home ?? "gear",
+		// **the home** (§7.5): `"gear"`, or a pin — a hand reads it the same way
+		// the screen writes it ([`home_of`])
+		home: home_of(row.home),
 		session: row.session ? String(row.session) : "",
 		index: num(row.index),
 		position: num(row.position),
@@ -144,6 +168,76 @@ export function stage_of(value) {
 		present: present_of(row.present),
 		error: row.error ? String(row.error) : "",
 	}
+}
+
+/**
+ * **A screen's home** (`docs/vidni.md` §7.5) — `"gear"`, or a pin: one record
+ * `{record, kind, title}`, or a session `{session}`. Those are the three shapes
+ * the wire carries, and a value that is none of them is **the gear**: a home this
+ * build cannot read is no pin, and a hand that drew it as one would offer a
+ * release to nowhere.
+ */
+export function home_of(value) {
+	if (value == null || typeof value === "string") return "gear"
+	if (typeof value !== "object") return "gear"
+	// a pin to a session: §7.2's own session, whose display fields a hand reads
+	if (value.session && typeof value.session === "object") {
+		const session = value.session
+		if (!Array.isArray(session.items) || !session.items.length) return "gear"
+		return { session }
+	}
+	const record = String(value.record ?? "")
+	if (!record) return "gear"
+	return { record, kind: String(value.kind ?? ""), title: String(value.title ?? "") }
+}
+
+/**
+ * **The words a hand reads for a home** (§7.5): `home: the gear`, or
+ * `home: Shopping list`. The title a hand gave the pin when it made it, and the
+ * record's id when it gave none — never a second catalogue read (the reason
+ * §7.2 gives a session its display fields: a hand may not re-resolve a record to
+ * say what a screen's home is).
+ */
+export function home_said_of(home) {
+	const value = home_of(home)
+	if (value === "gear") return "home: the gear"
+	const words = value.title || value.record || value.session?.title || ""
+	return `home: ${words || "a pin"}`
+}
+
+/** A home's **identity**, without its display words: `gear`, `record:<id>`,
+ *  `session:<id>` — what "the same home" means when a request is compared with
+ *  the echo that answers it ([`reflects`]). */
+export function home_key_of(home) {
+	const value = home_of(home)
+	if (value === "gear") return "gear"
+	if (value.session) return `session:${String(value.session.id ?? "")}`
+	return `record:${value.record}`
+}
+
+/**
+ * **Is `mine` still a hold at `now`?** (§7.4) — the one rule authority's expiry
+ * is made of: a hand that wrote an intent less than [`AUTHORITY_MS`] ago still
+ * holds the screen; one that has said nothing since does not, and any hand may
+ * take the screen without a fight. `mine` is `{at}` (or a whole cue row), or
+ * `null`/absent when this hand never wrote one.
+ */
+export const contested = (mine, now = Date.now()) =>
+	!!mine && Number(mine.at) > 0 && Number(now) - Number(mine.at) < AUTHORITY_MS
+
+/**
+ * **Who holds a screen, and whether the hold is live** (§7.4) — the hand that
+ * wrote the last intent, told apart by `from`, judged at `now`. A stale row is
+ * nobody's: it still says who spoke last, and `live: false` says the hold has
+ * expired, which is the whole difference between taking a screen and taking one
+ * from somebody.
+ */
+export function holder_of(row, now = Date.now()) {
+	const cue = row_of(row)
+	// a screen's own answer (`refused`) is not a hand holding the screen: it is
+	// the device saying it could not obey, and the sentence for it is another one
+	if (!cue || cue.verb === "refused") return null
+	return { from: cue.from, at: cue.at, live: contested(cue, now), until: cue.at + AUTHORITY_MS }
 }
 
 /** A stage row's `present`, as a hand reads it — `null` when nothing is up, and
@@ -204,11 +298,16 @@ export const obeyed = (seen, row) => !later(row, seen)
  *   seek   `{position}`         — within a beat of that second
  *   stop   `{session: ""}`      — no session, not playing
  *   name   `{name}`
+ *   pin    `{home}`             — the echo's own `home` is that home
  *
- * Anything else (`present`, `dismiss`, a screen's `refused`) asks the *stage*
- * channel, not the bar, and has no pending state here.
+ * Anything else (`present`, `dismiss`, `release`, a screen's `refused`) asks the
+ * *stage* channel, not the bar, and has no pending state here: what a `release`
+ * asks for is the home, and the echo's `home` line is its answer, not a bar.
  */
-export function want_of(verb, { at = 0, from = "", session = "", index = 0, position = 0, name = "", title = "" } = {}) {
+export function want_of(
+	verb,
+	{ at = 0, from = "", session = "", index = 0, position = 0, name = "", home = null, title = "" } = {}
+) {
 	switch (verb) {
 		case "load":
 		case "skip":
@@ -230,6 +329,10 @@ export function want_of(verb, { at = 0, from = "", session = "", index = 0, posi
 			return { verb, at, from, session: "" }
 		case "name":
 			return { verb, at, from, name: String(name ?? "") }
+		// **D's `pin`** (§7.5) — the bar can say it is in flight like any other
+		// act, and the echo that confirms it is the one whose `home` is this home
+		case "pin":
+			return { verb, at, from, home: home_of(home) }
 		default:
 			return null
 	}
@@ -259,6 +362,8 @@ export function reflects(want, echo) {
 			return !row.session && !row.playing
 		case "name":
 			return !want.name || row.name === want.name
+		case "pin":
+			return home_key_of(row.home) === home_key_of(want.home)
 		default:
 			return true
 	}
@@ -312,7 +417,7 @@ export function stage_row({
 	playing = false,
 	present = null,
 } = {}) {
-	const row = { at, home, index, position, duration, playing }
+	const row = { at, home: home_of(home), index, position, duration, playing }
 	if (name) row.name = name
 	if (session) row.session = session
 	// **what is up over the bed** (§7.3) — `{record, kind, at, until?}`, and
@@ -373,6 +478,10 @@ export function strip_of(device, stage, cue = null) {
 		index: row.index,
 		title: String(item?.title ?? ""),
 		artist: String(item?.artist ?? ""),
+		// **what the screen's home is** (§7.5): the echo's own `home` — the gear, or
+		// the pin a hand set — so a hand reads where a released screen lands
+		home: row.home,
+		home_said: home_said_of(row.home),
 		// `1 of N` when the hand holds the session on screen; `""` otherwise
 		place: session && session.items.length ? `${row.index + 1} of ${session.items.length}` : "",
 		of: session?.items?.length ?? 0,
@@ -450,6 +559,13 @@ export function request_of(row) {
 			return { action: "dismiss", record: cue.present || "" }
 		case "name":
 			return cue.name ? { action: "name", name: cue.name } : { action: "none" }
+		// **D's two verbs** (§7.5): a `pin` carries the home it sets — the gear, a
+		// record or a reel — and a `release` carries nothing, because it asks for the
+		// home the screen already has. A row that names no home pins nothing.
+		case "pin":
+			return cue.home == null ? { action: "none" } : { action: "pin", home: home_of(cue.home) }
+		case "release":
+			return { action: "release" }
 		// **§7.10's way out**: a hand asks the device to become a pose word, and
 		// **the device writes its own word when it hears it** — the hand only
 		// asks. A row that names no pose word asks nothing (the closed

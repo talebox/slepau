@@ -4989,16 +4989,39 @@ mod tests {
 			.unwrap();
 		assert_eq!(value_json(&reply)["verb"], json!("dismiss"));
 
-		// D's verbs are still not this build's words
-		for bad in ["pin", "release", "takeover"] {
+		// **D's `pin` and `release` are this build's words** (§7.5): a pin carries the
+		// home it sets (a record here; the gear and a reel are the other two shapes)
+		// and a release carries nothing but itself. Both reach the box and both leave
+		// **one** cue row — the row is the last intent, whichever verb said it.
+		let mut pin = msg("cue/nunup_batum");
+		pin.value = Some(
+			json!({"verb":"pin","at":now + 6,"from":"hahad_bodok",
+				"home":{"record":"babab_danot","kind":"note","title":"Shopping list"}})
+			.to_string(),
+		);
+		let reply = dispatch(pin, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&reply)["verb"], json!("pin"));
+		assert_eq!(value_json(&reply)["home"]["record"], json!("babab_danot"));
+		let mut release = msg("cue/nunup_batum");
+		release.value = Some(json!({"verb":"release","at":now + 7,"from":"hahad_bodok"}).to_string());
+		let reply = dispatch(release, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&reply)["verb"], json!("release"));
+
+		// the list is still closed: a word this build does not know is refused and
+		// stores nothing
+		for bad in ["takeover", "pinned", "here"] {
 			let mut write = msg("cue/nunup_batum");
-			write.value = Some(json!({"verb":bad,"at":now + 6,"from":"hahad_bodok"}).to_string());
+			write.value = Some(json!({"verb":bad,"at":now + 8,"from":"hahad_bodok"}).to_string());
 			assert!(
 				dispatch(write, &ctx, &db, &user("john"), test_ip()).is_err(),
-				"'{bad}' is not this slice's verb"
+				"'{bad}' is not a cue's verb"
 			);
 		}
-		assert_eq!(db::read(&db).cue("nunup_batum").unwrap().verb, "dismiss", "a refused row stores nothing");
+		assert_eq!(db::read(&db).cue("nunup_batum").unwrap().verb, "release", "a refused row stores nothing");
 		assert_eq!(db::read(&db).counts(), (0, 1), "one cue row and no stage");
 	}
 

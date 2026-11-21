@@ -241,13 +241,12 @@ async function pick_screen(hand, device) {
 	await open_cast(hand)
 	const panel = await hand.eval(`!!document.querySelector(".cast .acts")`)
 	if (panel) await hand.eval(`document.querySelector(".cast .another").click()`)
-	await wait_for(
-		hand,
-		`[...document.querySelectorAll(".cast .screen")].some((b) => b.textContent.includes(${JSON.stringify(device)}))`,
-		`the picker's row for ${device}`,
-	)
-	await hand.eval(`[...document.querySelectorAll(".cast .screen")]
-		.find((b) => b.textContent.includes(${JSON.stringify(device)})).click()`)
+	// **By the device the row addresses, not by the words it draws** (§7.4): a
+	// screen a hand has named says its *name*, and the id is the wire's address —
+	// which since D is what the picker keeps across the screen's own reload
+	const row = `[data-cast-screen=${JSON.stringify(device)}] .screen`
+	await wait_for(hand, `!!document.querySelector(${JSON.stringify(row)})`, `the picker's row for ${device}`)
+	await hand.eval(`document.querySelector(${JSON.stringify(row)}).click()`)
 }
 
 /** The sound store, reached the way slice 2 reached it (a marker, then the
@@ -5036,8 +5035,9 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	await pill_hand.eval(PLAY({ id: records.harbour, src: `/kurji/kurji/${records.harbour}`, kind: "audio", title: OTHER.tracks[0].title }))
 	await wait_for(pill_hand, `(${PILL})?.under === ${JSON.stringify(OTHER.tracks[0].title)}`, "the palm on the older song")
 	await foreground(page)
-	// the device id, not the name: this tab's name was lost to its own reload above
-	// (§7.4's gap, D's)
+	// **by the device, not by the words the row draws**: since D the name a hand
+	// gave this tab survives its own reload (§7.4), so its row says `Kitchen …`
+	// and the picker is addressed by the id underneath it
 	await pick_screen(pill_hand, SCREEN)
 	try {
 		await wait_for(
@@ -5108,6 +5108,360 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		`[pixels]   vidni pill ${size.name}: attached home's pill says "${pill?.under}" ` +
 			`${pill?.clock} (the palm holds "${OTHER.tracks[0].title}"); a press paused the screen; ` +
 			`detached it says "${pill_off?.under}"`,
+	)
+
+	// ── D: the home, the pin, and a name that outlives the page ─────────
+	// **A screen's home is the gear, or a pin** (§7.5): a fridge tablet pinned to
+	// a note, a frame on one picture, a photo frame on a reel. A pin is a hand's
+	// act for the reason a name is — the screen has no input — and it is drawn by
+	// the same kind table as a cast, with **one** difference: it does not end. A
+	// cast takes the screen, and when it is released or ends the screen fades back
+	// to its home; `release` does the same on demand.
+	//
+	// The `stage` row as the box holds it — the screen's own echo, which is where a
+	// hand reads a screen's `home` and `present.until`, and where the name a hand
+	// gave it lives between one page and the next (§7.4).
+	const stage_of_row = (page, device) => {
+		for (let i = page.frames.length - 1; i >= 0; i--) {
+			const f = page.frames[i]
+			if (f.json?.resource !== `stage/${device}`) continue
+			let v = f.json.value
+			if (typeof v === "string") {
+				try {
+					v = JSON.parse(v)
+				} catch {
+					continue
+				}
+			}
+			if (v && v.at) return v
+		}
+		return null
+	}
+
+	/** The strip's `home:` line — the echo's own words for where a release lands. */
+	const HOME_SAID = `(document.querySelector("[data-cast-home-said]")?.textContent ?? "").trim()`
+
+	mark("pin")
+	// The picture is nominated where §7.12 nominates anything — in kurji's viewer,
+	// on the record's own surface — and the picker's **Pin** press spends the
+	// nomination instead of casting it: a pin is what the screen does when nobody
+	// is casting.
+	await surface_hand.goto(`${base}/app/kurji/k/${records.picture}`)
+	try {
+		await wait_for(surface_hand, `!!document.querySelector("[data-present-on]")`, "the picture's own surface", 60000)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(surface_hand)}`)
+	}	await surface_hand.eval(`document.querySelector("[data-present-on]").click()`)
+	try {
+		await wait_for(surface_hand, `!!document.querySelector("[data-cast-nomination]")`, "the picker on the nomination", 20000)
+	} catch (e) {
+		const panel = await surface_hand.eval(`document.querySelector(".cast")?.innerText ?? "(no cast panel)"`)
+		throw new Error(`${e.message}\n--- the panel: ${panel}`)
+	}
+	const pin_row_before = await surface_hand.eval(`(() => {
+		const row = document.querySelector('[data-cast-screen="${SCREEN}"]')
+		const b = row?.querySelector("[data-cast-pin]")
+		return {
+			row: !!row,
+			home: row?.querySelector("[data-cast-row-home]")?.textContent.trim() ?? "",
+			act: b?.textContent.trim() ?? "",
+			title: b?.getAttribute("title") ?? "",
+		}
+	})()`)
+	await crop(surface_hand, ".cast .picker", "pin-picker", size, ctx)
+	// the press a hand makes, and **no cast**: the nomination becomes the home
+	const pinned = await surface_hand.eval(`(() => {
+		const b = document.querySelector('[data-cast-screen="${SCREEN}"] [data-cast-pin]')
+		if (!b) return "the screen's row has no Pin"
+		b.click()
+		return true
+	})()`)
+	if (pinned !== true) throw new Error(`the picker's row: ${pinned}`)
+	await foreground(page)
+	try {
+		await wait_for(
+			page,
+			`(() => { const i = document.querySelector('.vidni .layer[data-vidni-layer="top"] .image'); ` +
+				`return !!i && i.currentSrc.includes(${JSON.stringify(records.picture)}) && i.naturalWidth > 0 })()`,
+			"the screen to draw its pin",
+			45000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, surface_hand)}`)
+	}
+	await wait_for(page, `${OPACITY_OF("image")} === 1`, "the pin's picture to land", 10000)
+	const pin_stage = await page.eval(STAGE)
+	const pin_cue = cue_row(surface_hand, SCREEN)
+	const pin_echo = stage_of_row(surface_hand, SCREEN)
+	await wait_for(surface_hand, `${HOME_SAID}.includes("vidni-picture.png")`, "the strip's home line", 20000)
+	const pin_home_said = await surface_hand.eval(HOME_SAID)
+	// the strip's own word for it, off its `data-cast-home` — the same phrase the
+	// span draws, read as a value so a red proof can name it
+	const pin_strip_home = await surface_hand.eval(
+		`document.querySelector("[data-cast-strip]")?.getAttribute("data-cast-home") ?? ""`,
+	)
+	add(
+		"the_row_offers_a_pin_and_says_where_the_screen_lives",
+		pin_row_before.row && pin_row_before.act === "Pin" && /Pin this screen to vidni-picture\.png/.test(pin_row_before.title),
+		`the row for ${SCREEN} offers "${pin_row_before.act}" (${pin_row_before.title}) beside its ` +
+			`"${pin_row_before.home}"`,
+	)
+	add(
+		"a_pin_is_one_cue_from_the_hand",
+		pin_cue?.verb === "pin" && pin_cue?.home?.record === records.picture && pin_cue?.home?.kind === "raster",
+		`the cue is ${pin_cue?.verb} home ${JSON.stringify(pin_cue?.home)}`,
+	)
+	add(
+		"a_pinned_picture_takes_the_screen",
+		pin_stage.mode === "image" && (pin_stage.image?.src ?? "").includes(records.picture) && pin_stage.transport === "none",
+		`the room is ${pin_stage.mode} (${pin_stage.image?.src}), transport "${pin_stage.transport}", ` +
+			`live [${pin_stage.live.join(" | ")}]`,
+	)
+	add(
+		"a_pin_does_not_end_and_the_echo_says_so",
+		pin_echo?.home?.record === records.picture &&
+			pin_echo?.present?.record === records.picture &&
+			!Number(pin_echo?.present?.until),
+		`the echo's home is ${JSON.stringify(pin_echo?.home?.record)}, its present ${JSON.stringify(pin_echo?.present)}`,
+	)
+	add(
+		"the_strip_says_where_a_release_lands",
+		pin_home_said === "home: vidni-picture.png" &&
+			pin_strip_home === pin_home_said &&
+			pin_echo?.home?.title === "vidni-picture.png",
+		`the strip says "${pin_home_said}" (data-cast-home "${pin_strip_home}"), the echo's home title ` +
+			`"${pin_echo?.home?.title ?? "(none)"}"`,
+	)
+	await shoot("pin", size)
+	evidence(`pin-${size.name}`, {
+		row: pin_row_before,
+		cue: pin_cue,
+		mode: pin_stage.mode,
+		src: pin_stage.image?.src,
+		transport: pin_stage.transport,
+		echo: { home: pin_echo?.home, present: pin_echo?.present },
+		strip: { home: pin_strip_home, home_said: pin_home_said },
+	})
+	console.log(
+		`[pixels]   vidni pin ${size.name}: the row offered "${pin_row_before.act}" ` +
+			`(${pin_row_before.title}), the cue is ${pin_cue?.verb} → ${JSON.stringify(pin_cue?.home?.record)}; ` +
+			`the room draws ${pin_stage.mode} with transport "${pin_stage.transport}", strip "${pin_home_said}"`,
+	)
+
+	// ── a screen's name must outlive its own reload ───────────────────
+	// The owner's tablet reboots and comes back **nameless** today: the name is a
+	// hand's `name` intent carried on the `stage` row, that row's only writer is
+	// the screen, and a fresh page re-echoes blank (§7.4). The repair is the one
+	// this checkpoint proves: the screen re-reads its own last row at boot and
+	// keeps the name it finds — and the home with it, so a fridge comes back on its
+	// list rather than on a blank gear.
+	mark("name-survives-reload")
+	const named_before = (await surface_hand.eval(CAST_STRIP))?.name ?? ""
+	await page.goto(`${base}/app`)
+	await foreground(page)
+	try {
+		await wait_for(page, `!!document.querySelector(".vidni")`, "the screen to boot again", 45000)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page)}`)
+	}
+	await wait_for(
+		page,
+		`(() => { const i = document.querySelector('.vidni .layer[data-vidni-layer="top"] .image'); ` +
+			`return !!i && i.currentSrc.includes(${JSON.stringify(records.picture)}) })()`,
+		"the reloaded screen to come back on its pin",
+		45000,
+	)
+	// a hand's picker is the surface the name is read on (§7.4)
+	await foreground(pill_hand)
+	await open_cast(pill_hand)
+	if (await pill_hand.eval(`!!document.querySelector(".cast .acts")`))
+		await pill_hand.eval(`document.querySelector(".cast .another").click()`)
+	try {
+		await wait_for(
+			pill_hand,
+			`document.querySelector('[data-cast-screen="${SCREEN}"] .name')?.textContent.trim() === ${JSON.stringify(NAME)}`,
+			"the reloaded screen's name in a hand's picker",
+			30000,
+		)
+	} catch (e) {
+		const rows = await pill_hand.eval(
+			`[...document.querySelectorAll("[data-cast-screen]")].map((r) => r.innerText.replace(/\\s+/g, " ").trim())`,
+		)
+		throw new Error(`${e.message}\n--- the picker lists ${JSON.stringify(rows)}`)
+	}
+	const reloaded_row = await pill_hand.eval(`(() => {
+		const row = document.querySelector('[data-cast-screen="${SCREEN}"]')
+		return {
+			name: row?.querySelector(".name")?.textContent.trim() ?? "",
+			home: row?.querySelector("[data-cast-row-home]")?.textContent.trim() ?? "",
+			held: row?.querySelector("[data-cast-held]")?.textContent.trim() ?? "",
+		}
+	})()`)
+	const reloaded_echo = stage_of_row(pill_hand, SCREEN)
+	add(
+		"a_screens_name_survives_its_own_reload",
+		reloaded_row.name === NAME && reloaded_row.name !== SCREEN && reloaded_echo?.name === NAME,
+		`the picker's row says "${reloaded_row.name}" (the device is ${SCREEN}), the echo's name ` +
+			`"${reloaded_echo?.name ?? "(none)"}"`,
+	)
+	add(
+		"and_the_pin_survives_with_it",
+		reloaded_row.home === "home: vidni-picture.png" && reloaded_echo?.home?.record === records.picture,
+		`the row says "${reloaded_row.home}", the echo's home ${JSON.stringify(reloaded_echo?.home?.record)}`,
+	)
+	// **authority**: the hand that wrote the last intent holds the screen, and a
+	// second hand is told so — `held by <who>` (§7.4)
+	add(
+		"a_second_hand_sees_who_holds_the_screen",
+		reloaded_row.held === `held by ${pin_cue?.from}`,
+		`the row says "${reloaded_row.held}" (the pin was written by ${pin_cue?.from})`,
+	)
+	await crop(pill_hand, ".cast .picker", "name-survives-reload", size, ctx)
+	evidence(`name-survives-reload-${size.name}`, {
+		name: { before: named_before, after: reloaded_row.name, device: SCREEN },
+		home: reloaded_row.home,
+		held: reloaded_row.held,
+		echo: { name: reloaded_echo?.name, home: reloaded_echo?.home, at: reloaded_echo?.at },
+	})
+	console.log(
+		`[pixels]   vidni name-survives-reload ${size.name}: the page reloaded and its picker row ` +
+			`still says "${reloaded_row.name}" (not ${SCREEN}), "${reloaded_row.home}", "${reloaded_row.held}"`,
+	)
+
+	// ── a cast's own end lands on the home, not on nothing ─────────────
+	// §7.5's second half: a cast **takes** the screen, and when it ends the screen
+	// fades back to its home. The second picture is presented from its own surface
+	// the way §7.12 presents anything, is held its 8 s (§7.3), and the fridge's
+	// list — the pin — is what the room is left with.
+	mark("home-after-cast")
+	await pill_hand.goto(`${base}/app/kurji/k/${records.picture2}`)
+	try {
+		await wait_for(pill_hand, `!!document.querySelector("[data-present-on]")`, "the second picture's surface", 60000)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(pill_hand)}`)
+	}
+	await pill_hand.eval(`document.querySelector("[data-present-on]").click()`)
+	await wait_for(pill_hand, `!!document.querySelector("[data-cast-nomination]")`, "the picker on the second picture", 20000)
+	await pick_screen(pill_hand, SCREEN)
+	await foreground(page)
+	try {
+		await wait_for(
+			page,
+			`(() => { const i = document.querySelector('.vidni .layer[data-vidni-layer="top"] .image'); ` +
+				`return !!i && i.currentSrc.includes(${JSON.stringify(records.picture2)}) && i.naturalWidth > 0 })()`,
+			"the cast's picture to take the screen",
+			45000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, pill_hand)}`)
+	}
+	const cast_over_pin = await page.eval(STAGE)
+	// its own 8 s hold ends it (§7.3), and what is left is the **home** (§7.5)
+	try {
+		await wait_for(
+			page,
+			`(() => { const i = document.querySelector('.vidni .layer[data-vidni-layer="top"] .image'); ` +
+				`return !!i && i.currentSrc.includes(${JSON.stringify(records.picture)}) && !i.currentSrc.includes(${JSON.stringify(records.picture2)}) })()`,
+			"the screen to come back to its pin",
+			25000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, pill_hand)}`)
+	}
+	const back_home = await page.eval(STAGE)
+	add(
+		"a_cast_takes_the_screen",
+		cast_over_pin.mode === "image" && (cast_over_pin.image?.src ?? "").includes(records.picture2),
+		`the cast's picture is ${cast_over_pin.image?.src} (${cast_over_pin.mode})`,
+	)
+	add(
+		"a_casts_end_lands_on_the_home",
+		back_home.mode === "image" && (back_home.image?.src ?? "").includes(records.picture),
+		`when the cast ended the room drew ${back_home.image?.src} (${back_home.mode}) — the pin, not a gear`,
+	)
+	await wait_for(page, `${OPACITY_OF("image")} === 1`, "the pin's picture to land again", 10000)
+	await shoot("home-after-cast", size)
+	evidence(`home-after-cast-${size.name}`, {
+		cast: { mode: cast_over_pin.mode, src: cast_over_pin.image?.src },
+		home: { mode: back_home.mode, src: back_home.image?.src },
+	})
+	console.log(
+		`[pixels]   vidni home-after-cast ${size.name}: a cast of ${records.picture2} took the screen; ` +
+			`its end left the room on its pin (${back_home.image?.src}) — not a gear`,
+	)
+
+	// ── release: a hand puts the screen back on its home on demand ────
+	// The same landing, asked for instead of waited for (§7.5): a cast is up (the
+	// hand's own queue, cast from the picker as slice B's `load`) and one press
+	// takes it off and fades the screen back to the pin.
+	mark("release")
+	// a cast of a picture from the same surface again, and the press that takes it
+	// off: the home on demand rather than at its hold's end
+	await foreground(pill_hand)
+	await pill_hand.goto(`${base}/app/kurji/k/${records.picture2}`)
+	await wait_for(pill_hand, `!!document.querySelector("[data-present-on]")`, "the second picture's surface again", 60000)
+	await pill_hand.eval(`document.querySelector("[data-present-on]").click()`)
+	await wait_for(pill_hand, `!!document.querySelector("[data-cast-nomination]")`, "the picker on the second picture again", 20000)
+	await pick_screen(pill_hand, SCREEN)
+	await foreground(page)
+	try {
+		await wait_for(
+			page,
+			`(() => { const i = document.querySelector('.vidni .layer[data-vidni-layer="top"] .image'); ` +
+				`return !!i && i.currentSrc.includes(${JSON.stringify(records.picture2)}) })()`,
+			"the second cast to take the screen from the pin",
+			45000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, pill_hand)}`)
+	}
+	const cast_over_pin2 = await page.eval(STAGE)
+	await foreground(pill_hand)
+	const released = await pill_hand.eval(`(() => {
+		const b = document.querySelector("[data-cast-release]")
+		if (!b) return "the strip has no Release to its home"
+		b.click()
+		return b.textContent.trim()
+	})()`)
+	if (released === "the strip has no Release to its home") throw new Error(released)
+	await foreground(page)
+	// **Before the cast's own 8 s hold could end it**: a press that landed and a
+	// hold that ran out look the same 8 s later, and only one of them is the
+	// verb this checkpoint is about — so the window is under the hold's own
+	// clock (`HOLD_MS`), and a release the screen ignored fails here by name.
+	try {
+		await wait_for(
+			page,
+			`(() => { const i = document.querySelector('.vidni .layer[data-vidni-layer="top"] .image'); ` +
+				`return !!i && i.currentSrc.includes(${JSON.stringify(records.picture)}) })()`,
+			"the screen to go back to its home on a release (before its cast's hold could end it)",
+			6000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, pill_hand)}`)
+	}
+	const released_echo = stage_of_row(pill_hand, SCREEN)
+	const released_cue = cue_row(pill_hand, SCREEN)
+	add(
+		"a_release_is_one_cue_and_lands_on_the_home",
+		released_cue?.verb === "release" &&
+			released_echo?.home?.record === records.picture &&
+			!(released_echo?.session ?? ""),
+		`the cue is ${released_cue?.verb}; the echo's home is ${JSON.stringify(released_echo?.home?.record)}, ` +
+			`its session ${JSON.stringify(released_echo?.session ?? "")}`,
+	)
+	await wait_for(page, `${OPACITY_OF("image")} === 1`, "the pin to land after the release", 10000)
+	await shoot("release", size)
+	evidence(`release-${size.name}`, {
+		cast: { mode: cast_over_pin2.mode, bed: cast_over_pin2.bed, transport: cast_over_pin2.transport },
+		press: released,
+		cue: released_cue,
+		echo: { home: released_echo?.home, session: released_echo?.session ?? "" },
+	})
+	console.log(
+		`[pixels]   vidni release ${size.name}: a cast was up (${cast_over_pin2.mode}, ` +
+			`transport "${cast_over_pin2.transport}"); "${released}" sent ${released_cue?.verb} and the room ` +
+			`is its pin again (home ${JSON.stringify(released_echo?.home?.record)})`,
 	)
 
 	if (bad.length) throw new Error(`vidni, ${size.name}:\n  - ${bad.join("\n  - ")}`)

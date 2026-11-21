@@ -49,13 +49,16 @@
 		claimed$,
 		detach,
 		drop_nomination,
+		holders$,
+		me,
 		nomination$,
 		refresh_screens,
 		screens$,
 		take_with_me,
+		watch_holders,
 	} from "@stores/screens";
 	import { cast_of, word_of } from "./stage.js";
-	import { chip_of, strip_of } from "./cue.js";
+	import { chip_of, home_said_of, strip_of } from "./cue.js";
 	import { session_of } from "./session.js";
 
 	/** The screen this hand most recently cast to, and the release of its row. */
@@ -86,6 +89,24 @@
 	// and its cast is `Play this` (a `present` of a sound is the one thing the
 	// stage refuses, below)
 	$: held_line = `${held_deed.act === "play" ? "Play this" : "Present"}: it ${held_deed.said}.`;
+	// **what a pin would pin this screen to** (§7.5): the record a surface
+	// nominated, else the reel the hand's queue is holding (a photo frame's
+	// slideshow), else the record the shell's one element holds — and *the gear*
+	// when nothing is held, which is the one-press way back to "no pin"
+	$: pin_home = (() => {
+		if (nom) return { record: nom.record, kind: nom.kind, title: nom.title || nom.record };
+		const reel = $queue$?.kind === "reel" ? session_of($queue$) : null;
+		if (reel) return { session: reel };
+		if ($sound.id)
+			return { record: $sound.id, kind: $sound.kind || "", title: $sound.title || $sound.id };
+		return "gear";
+	})();
+	$: pin_words =
+		typeof pin_home === "string"
+			? "the gear"
+			: pin_home.session
+				? pin_home.session.title || "the reel"
+				: pin_home.title || pin_home.record;
 	// **The live strip** (`docs/vidni.md` §7.7): the screen's own echo, read as
 	// the name (or the device id), the clock, whether it is playing — and, with
 	// the cue's session, the item's title and the session's place.
@@ -94,6 +115,10 @@
 	// name, its item and one word that re-attaches are kept in the corner.
 	$: chip = chip_of(device, $claimed$?.stage, $claimed$?.session ? { session: $claimed$.session } : null);
 	$: drift = $claimed$?.drift;
+	// **who holds each screen the picker lists** (§7.4) — one cue row per screen,
+	// read only while the list is open, so a second hand sees `held by <who>` and
+	// takes over with one press (a later `at`, which is the picker's own row)
+	$: watch_holders(open && !device ? $screens$.map((row) => row.device) : []);
 	// A hand is the only pose with this act; everything else the panel holds goes
 	// with it. A hand with nothing held may still be *watching* a screen, so the
 	// held record is the panel's joy, not its reason to exist.
@@ -127,7 +152,9 @@
 	$: status = $claimed$
 		? $claimed$.taken
 			? "Another hand took the screen."
-			: $claimed$.row?.verb === "refused"
+			: $claimed$.held_by
+				? `Held by ${$claimed$.held_by} — a press takes it over.`
+				: $claimed$.row?.verb === "refused"
 				? $claimed$.row.present
 					? "The screen won't show that one over the music — cast it with Play."
 					: "This device is a hand — nothing was sent."
@@ -195,7 +222,7 @@
 	 *  has named it yet (§7.4). **A nomination changes what the cast is, not
 	 *  where it goes** (§7.12): the same press that would play the hand's queue
 	 *  presents the picture the person chose, and the nomination is spent. */
-	function pick(next) {
+	function pick(next, { play = true, ask_name = true } = {}) {
 		const row = $screens$.find((r) => r.device === next);
 		const want = nom;
 		close();
@@ -203,12 +230,34 @@
 		releasing = claim(next);
 		open = true;
 		name_in = row?.name || next;
-		naming = !row?.name || row.name === next;
+		naming = ask_name && (!row?.name || row.name === next);
 		// **A cast starts attached** (§7.2): the hand's bar is the screen's from
 		// here, and its own element goes quiet.
 		attach(next);
+		if (!play) return;
 		if (want) send_named(want).then((ok) => ok && drop_nomination());
 		else send_current();
+	}
+
+	/**
+	 * **Pin this screen to what the hand is holding** (§7.5) — a pin is a hand's
+	 * act for the reason a name is: a screen has no input. The press picks the
+	 * screen (so the strip and its `home:` line are where the person lands),
+	 * writes the `pin` cue, and casts nothing: a pin is what a screen does when
+	 * nobody is casting, not a cast. Pinning *the gear* is the way back to no pin,
+	 * which is why the button says what it will pin.
+	 */
+	async function pin_screen(next) {
+		const home = pin_home;
+		pick(next, { play: false, ask_name: false });
+		await send("pin", { home });
+		drop_nomination();
+	}
+
+	/** **Release to its home** (§7.5, §7.6) — whatever is cast comes off and the
+	 *  screen lands on its home: the pin, or the gear. */
+	function release_home() {
+		return send("release");
 	}
 
 	/** Back to the list of screens that are up, keeping nothing. */
@@ -373,6 +422,7 @@
 								data-cast-index={$claimed$?.stage ? $claimed$.stage.index + 1 : ""}
 								data-cast-session={$claimed$?.stage?.session ?? ""}
 								data-cast-over={$claimed$?.stage?.present?.record ?? ""}
+								data-cast-home={strip.home_said}
 								data-cast-pending={$claimed$?.pending?.verb ?? ""}
 								data-cast-pending-title={$claimed$?.pending?.title ?? ""}
 							>
@@ -385,6 +435,8 @@
 									     screen's own `present` row, never the hand's request -->
 									<span class="over" data-cast-over-said>{strip.over_said}</span>
 								{/if}
+								<!-- **where a released screen lands** (§7.5): the echo's own `home` -->
+								<span class="home" data-cast-home-said>{strip.home_said}</span>
 								{#if strip.title}<span class="title" data-cast-title>{strip.title}</span>{/if}
 								{#if $claimed$?.pending}
 									<span class="sending" data-cast-sending
@@ -426,6 +478,11 @@
 							<button data-cast-take on:click={take_here} disabled={busy || !chip}>
 								Take it with me
 							</button>
+							<!-- **Release to its home** (§7.5): the cast comes off and the screen
+							     lands on the pin a hand set, or on the gear -->
+							<button data-cast-release on:click={release_home} disabled={busy}>
+								Release to its home
+							</button>
 						</div>
 					{:else}
 						<!-- detached: the chip above is the state, and the panel keeps only
@@ -464,7 +521,28 @@
 							<button class="screen" on:click={() => pick(row.device)}>
 								<span class="name">{name_of(row)}</span>
 								<span class="what">{shown(row)}</span>
+								<!-- **the screen's home** (§7.5) and **who holds it** (§7.4):
+								     `home: the gear` / `home: Shopping list`, and the hand that
+								     wrote the last intent while its hold is live -->
+								<span class="home" data-cast-row-home>{home_said_of(row.home)}</span>
+								{#if $holders$[row.device] && $holders$[row.device] !== me()}
+									<span class="held" data-cast-held
+										>held by {$holders$[row.device]}</span
+									>
+								{/if}
 							</button>
+							<!-- **Pin this screen to what the hand holds** (§7.5): one press,
+							     no cast — a pin is what the screen does when nobody is casting.
+							     With nothing held the press pins *the gear*, which is the way
+							     back to no pin. -->
+							<button
+								class="pin"
+								data-cast-pin
+								title={`Pin this screen to ${pin_words}`}
+								on:click={() => pin_screen(row.device)}
+								disabled={busy}
+							>Pin</button
+							>
 							<button
 								class="pose"
 								data-cast-pose
@@ -674,11 +752,13 @@
 	}
 
 	/* **A screen's row**: the pick is the row's own width, and §7.10's way out
-	   is a quiet second press beside it — not a second half of the pick, because
-	   casting and un-screening a device are different acts. */
+	   (and D's **Pin**) are quiet presses beside it — not a second half of the
+	   pick, because casting, pinning and un-screening a device are different acts.
+	   The presses sit at the top of the row: a screen with a home and a holder has
+	   four lines of words, and three buttons stretched down them read as columns. */
 	.screen-row {
 		display: flex;
-		align-items: stretch;
+		align-items: flex-start;
 		gap: 0.4rem;
 	}
 
@@ -687,6 +767,7 @@
 		min-width: 0;
 	}
 
+	.pin,
 	.pose {
 		flex: none;
 		padding: 0.55rem 0.7rem;
@@ -701,9 +782,31 @@
 		white-space: nowrap;
 	}
 
+	.pin:hover,
+	.pin:focus-visible,
 	.pose:hover,
 	.pose:focus-visible {
 		background: rgba(127, 127, 127, 0.16);
+	}
+
+	/* **A screen's home, and who holds it** (§7.4, §7.5) — quieter than the state
+	   beside them: where a released screen lands is a fact about the room, and the
+	   hand that wrote last is a fact about the hands. The row wraps rather than
+	   squeezing four words onto one line. */
+	.screen {
+		flex-wrap: wrap;
+	}
+
+	.screen .home,
+	.screen .held {
+		font-size: 0.75rem;
+		font-variant-numeric: tabular-nums;
+		opacity: 0.6;
+	}
+
+	.strip .home {
+		font-size: 0.82rem;
+		opacity: 0.7;
 	}
 
 	.screen,

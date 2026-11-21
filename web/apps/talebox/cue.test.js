@@ -8,6 +8,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import {
+	AUTHORITY_MS,
 	IDLE_BEAT_MS,
 	NOTE,
 	POSE_WORDS,
@@ -18,8 +19,13 @@ import {
 	chip_of,
 	clock,
 	clock_of,
+	contested,
 	fold,
 	fold_stage,
+	holder_of,
+	home_key_of,
+	home_of,
+	home_said_of,
 	later,
 	obey_pose,
 	obeyed,
@@ -43,7 +49,21 @@ const echo = (when = at, position = 161, playing = true) =>
 	stage_row({ at: when, position, duration: 252, playing })
 
 test("a cue row is the built fields, and the verb is the only closed word", () => {
-	assert.deepEqual(VERBS, ["load", "play", "pause", "skip", "stop", "seek", "present", "dismiss", "name", "refused", "pose"])
+	assert.deepEqual(VERBS, [
+		"load",
+		"play",
+		"pause",
+		"skip",
+		"stop",
+		"seek",
+		"present",
+		"dismiss",
+		"name",
+		"refused",
+		"pose",
+		"pin",
+		"release",
+	])
 	assert.deepEqual(row_of(JSON.stringify(play())), {
 		verb: "play",
 		record: "babab_dabab",
@@ -55,7 +75,7 @@ test("a cue row is the built fields, and the verb is the only closed word", () =
 	assert.equal(row_of(play()).verb, "play")
 	// a verb this build does not know is no cue at all — a screen that obeyed
 	// it would be taking orders in a stranger's vocabulary
-	for (const bad of ["cast", "PLAY", "here", "pin", "release", "takeover", "", undefined])
+	for (const bad of ["cast", "PLAY", "here", "pinned", "takeover", "", undefined])
 		assert.equal(row_of({ verb: bad, at, from: "phone" }), null, `'${bad}' is no verb`)
 	assert.equal(row_of("not json"), null)
 	assert.equal(row_of(null), null)
@@ -522,8 +542,7 @@ test("an out-of-order echo neither confirms a request nor strands it", () => {
 /** **A request is drawn beside the echo, never instead of it** (`docs/vidni.md`
  *  §7.2's bar): the strip keeps the screen's item until the echo reflects the
  *  hand's request — the person sees *the screen's truth* with the request
- *  visibly on its way. */
-test("the bar keeps the echoed item while a request is in flight", () => {
+ *  visibly on its way. */test("the bar keeps the echoed item while a request is in flight", () => {
 	const session = { id: "s1", kind: "album", key: "k", title: "The Fame", items: [{ id: "a", title: "Alejandro" }, { id: "b", title: "Boys Boys Boys" }] }
 	const echoed = stage_row({ at: at - 10, session: "s1", index: 0, position: 30, duration: 200, playing: true })
 	const before = strip_of("tv", echoed, { session })
@@ -537,4 +556,115 @@ test("the bar keeps the echoed item while a request is in flight", () => {
 	assert.equal(after.title, "Boys Boys Boys")
 	assert.equal(after.place, "2 of 2")
 	assert.equal(pending_of(want, stage_row({ at: at + 20, session: "s1", index: 1, position: 0, duration: 200, playing: true })), null)
+})
+
+/** **A screen's home is the gear, or a pin** (`docs/vidni.md` §7.5): one record
+ *  (a fridge tablet on a shopping list, a frame on one picture) or a session (a
+ *  photo frame on a reel). Three shapes on the wire, one phrase a hand reads, and
+ *  one identity for "the same home". */
+test("a home is the gear, a record or a reel — and a hand reads it in one phrase", () => {
+	const note = { record: "babab_danot", kind: NOTE, title: "Shopping list" }
+	const reel = { id: "reel:the-wall", kind: "reel", key: "reel:the-wall", title: "The wall", items: [{ id: "a" }, { id: "b" }], index: 0 }
+
+	assert.equal(home_of(undefined), "gear", "a row with no home is a screen on its gear")
+	assert.equal(home_of("gear"), "gear")
+	assert.deepEqual(home_of(note), note, "a pin to one record is the record, its kind and its words")
+	assert.deepEqual(home_of({ session: reel }), { session: reel }, "a pin to a reel is §7.2's own session")
+	// a home this build cannot read is **the gear**: a hand must not offer a
+	// release to a pin that is not there
+	assert.equal(home_of({ record: "" }), "gear")
+	assert.equal(home_of({ kind: "note" }), "gear")
+	assert.equal(home_of({ session: { id: "s", items: [] } }), "gear", "a session with no items is no reel")
+	assert.equal(home_of(7), "gear")
+
+	assert.equal(home_said_of("gear"), "home: the gear")
+	assert.equal(home_said_of(note), "home: Shopping list")
+	assert.equal(home_said_of({ session: reel }), "home: The wall")
+	assert.equal(home_said_of({ record: "babab_danot" }), "home: babab_danot", "no words is the record's id")
+
+	assert.equal(home_key_of("gear"), "gear")
+	assert.equal(home_key_of(note), "record:babab_danot")
+	assert.equal(home_key_of({ session: reel }), "session:reel:the-wall")
+	assert.equal(
+		home_key_of({ ...note, title: "Groceries" }),
+		home_key_of(note),
+		"the same home under another title is the same home",
+	)
+})
+
+/** **The echo carries the home, and the strip says it** — where a released screen
+ *  lands is read off the row the *screen* wrote, never off the hand's hope. */
+test("the stage echoes the home, and the strip says where a release lands", () => {
+	const pin = { record: "babab_danot", kind: NOTE, title: "Shopping list" }
+	const row = stage_of(
+		JSON.parse(
+			JSON.stringify(
+				stage_row({ at, home: pin, session: "s1", index: 1, position: 10, duration: 200, playing: true }),
+			),
+		),
+	)
+	assert.deepEqual(row.home, pin, "the row round-trips through JSON with the pin on it")
+	assert.equal(strip_of("fridge", row).home_said, "home: Shopping list")
+	assert.equal(strip_of("fridge", row).home.record, "babab_danot")
+	// a screen on its gear says so, and an old row with no home is one
+	assert.equal(strip_of("fridge", stage_of(stage_row({ at, playing: false }))).home_said, "home: the gear")
+	assert.equal(stage_of({ at, playing: true, home: { record: "" } }).home, "gear")
+})
+
+/** **`pin` and `release` are the wire's own verbs** (`docs/vidni.md` §7.5, §7.7
+ *  D) — a pin carries the home it sets and is an act a screen obeys; a release
+ *  carries nothing and asks for the home the screen has. Both are in the closed
+ *  list `db/cue.rs::VERBS` refuses, and neither is a `refused`. */
+test("pin and release are closed verbs, and a pin carries its home", () => {
+	assert.ok(VERBS.includes("pin") && VERBS.includes("release"), `the verbs are [${VERBS.join(" | ")}]`)
+
+	const pin = cast("pin", {
+		from: "phone",
+		at,
+		home: { record: "babab_danot", kind: NOTE, title: "Shopping list" },
+	})
+	const asked = request_of(pin)
+	assert.equal(asked.action, "pin")
+	assert.equal(asked.home.record, "babab_danot")
+	// a row that names no home pins nothing
+	assert.equal(request_of(cast("pin", { from: "phone", at })).action, "none")
+
+	const release = cast("release", { from: "phone", at: at + 1 })
+	assert.equal(request_of(release).action, "release", "a release asks for the home it has")
+	// **a release asks the bar nothing** (§7.5): what it changes is the stage, and
+	// the echo's own `home` line is the answer
+	assert.equal(want_of("release", { at, from: "phone" }), null)
+
+	// a pin's wish is the home, and the echo that carries it is the answer
+	const wish = want_of("pin", { at, from: "phone", home: { record: "babab_danot", kind: NOTE } })
+	assert.equal(wish.verb, "pin")
+	assert.equal(wish.home.record, "babab_danot")
+	assert.equal(reflects(wish, stage_row({ at: at + 40, home: { record: "babab_danot", title: "Groceries" }, playing: false })), true)
+	assert.equal(reflects(wish, stage_row({ at: at + 40, home: "gear", playing: false })), false)
+	assert.equal(pending_of(wish, stage_row({ at: at + 40, home: { record: "babab_danot" }, playing: false })), null)
+})
+
+/** **Authority is the hand that wrote the last intent — and it expires**
+ *  (`docs/vidni.md` §7.4): 30 minutes with no intent and any hand may take the
+ *  screen *without a fight*, which is the loser's sentence not being said. No
+ *  sleeping: the edge is an `at` far enough back. */
+test("authority is the last hand, and it expires after thirty minutes", () => {
+	assert.equal(AUTHORITY_MS, 30 * 60_000, "thirty minutes, in ms")
+
+	const row = cast("skip", { from: "phone", at })
+	const fresh = holder_of(row, at + AUTHORITY_MS - 1)
+	assert.deepEqual(fresh, { from: "phone", at, live: true, until: at + AUTHORITY_MS })
+	// the edge itself: at exactly thirty minutes the hold is over
+	assert.equal(holder_of(row, at + AUTHORITY_MS).live, false)
+	assert.equal(holder_of(row, at + 3 * AUTHORITY_MS).live, false)
+
+	assert.equal(contested({ at }, at + 1_000), true)
+	assert.equal(contested({ at }, at + AUTHORITY_MS), false)
+	assert.equal(contested(null, at), false, "a hand that never wrote holds nothing")
+	assert.equal(contested({ at: 0 }, at), false)
+
+	// a screen's own answer is not a hand holding the screen (§2, §7.4)
+	assert.equal(holder_of(cast("refused", { from: "tv", at }), at), null)
+	assert.equal(holder_of(null, at), null)
+	assert.equal(holder_of({ verb: "nonsense", at, from: "phone" }, at), null)
 })

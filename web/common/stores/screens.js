@@ -45,6 +45,9 @@ import {
 	NOTE,
 	STAGE_BEAT_MS,
 	cast as make_cue,
+	contested,
+	holder_of,
+	home_of,
 	obey_pose,
 	obeyed,
 	pending_of,
@@ -68,6 +71,7 @@ import {
 	session_of,
 } from "../../apps/talebox/session.js"
 import {
+	after_of,
 	channel_of,
 	clears_presentation,
 	hold_of,
@@ -162,8 +166,9 @@ export function drop_nomination(record = "") {
 /** The hand's acts, as opposed to a screen's own `refused` (a screen answering
  *  is not a hand taking the screen). C's two presentation verbs are acts too: a
  *  second hand presenting or dismissing takes the screen just as a `skip` does
- *  (§7.4). */
-const ACTS = ["load", "play", "pause", "skip", "stop", "seek", "present", "dismiss"]
+ *  (§7.4) — and so are **D's** `pin` and `release`, which are a hand saying what
+ *  the screen does when nobody is casting. */
+const ACTS = ["load", "play", "pause", "skip", "stop", "seek", "present", "dismiss", "pin", "release"]
 
 /**
  * **The hand is following a screen's session** (`docs/vidni.md` §7.2, §7.7 B)
@@ -214,6 +219,53 @@ function in_flight(device, want) {
 const mine_at = {}
 /** Screens another hand has taken from this one, sticky. */
 const taken = {}
+/** **The home each screen is on** (§7.5), as this page last read it — off the
+ *  cue row's `home` or off the screen's own echo. It rides every later act the
+ *  same way the session does: one row is LWW, and a `pause` that left the home
+ *  off would erase the pin from the box's row. */
+const homes = {}
+
+/**
+ * **Who holds each screen a picker lists** (`docs/vidni.md` §7.4) — the `cue`
+ * row's author per device, `""` when the hold has expired ([`AUTHORITY_MS`]) or
+ * nobody has written one. A hand choosing a screen needs to know whether it is
+ * taking a free screen or taking one from somebody, and the box's `stage` list
+ * carries no author (§7.1: the screen writes it), so this reads one cue row per
+ * screen while the picker is open — a handful, on demand.
+ */
+export const holders$ = writable({})
+const holder_subs = new Map()
+
+/**
+ * **Watch the cue rows of the screens a picker is showing** — the list's own
+ * subscription, kept in step with the rows on screen: a device that drops out is
+ * released (and its entry dropped), a new one is asked, and the same device twice
+ * costs nothing. An empty list — a closed picker — releases everything.
+ */
+export function watch_holders(devices = []) {
+	const want = new Set((devices ?? []).filter(Boolean).map(String))
+	for (const [device, stop] of holder_subs)
+		if (!want.has(device)) {
+			stop()
+			holder_subs.delete(device)
+			holders$.update((all) => {
+				const next = { ...all }
+				delete next[device]
+				return next
+			})
+		}
+	for (const device of want) {
+		if (holder_subs.has(device)) continue
+		const sub = db.subscribeTo(CHUNK.cue(device), { init_with: undefined })
+		const stop = sub.subscribe((raw) => {
+			const holder = holder_of(raw)
+			const from = holder?.live ? holder.from : ""
+			holders$.update((all) => (all[device] === from ? all : { ...all, [device]: from }))
+		})
+		holder_subs.set(device, stop)
+	}
+	if (!want.size) holders$.set({})
+}
 
 /** This device's name, or `""` before the boot settled it. */
 export const me = () => get(device$)
@@ -251,7 +303,7 @@ function put_stage(device, row) {
  * and its own element goes quiet — there is no second player to mirror. A
  * `stop` is the screen going home, so the hand lets go with it.
  */
-export function cast(device, verb, { record = "", kind = "", session = null, position = null, name = "", present = "", pose = "" } = {}) {
+export function cast(device, verb, { record = "", kind = "", session = null, position = null, name = "", present = "", pose = "", home = null } = {}) {
 	const my = me()
 	const extra = {}
 	const known = sessions[device]
@@ -261,6 +313,11 @@ export function cast(device, verb, { record = "", kind = "", session = null, pos
 	if (present) extra.present = present
 	// §7.10's word the device should become (`pose`)
 	if (pose) extra.pose = pose
+	// **D's home** (§7.5): a `pin` says what the screen's home is; every later act
+	// restates it, for the reason the session is restated below — one row is LWW,
+	// and a row that left the home off would un-pin the screen on the box
+	if (home != null) extra.home = home
+	else if (verb !== "pin" && homes[device] != null) extra.home = homes[device]
 	// **A later intent keeps the session on the row** (§7.2): one row is LWW,
 	// so a `pause` — or C's `present`/`dismiss` — that left the session off would
 	// erase what is playing from the box, and a hand that joins later would see
@@ -270,6 +327,9 @@ export function cast(device, verb, { record = "", kind = "", session = null, pos
 	if (known && (keeps.includes(verb) || (verb === "play" && !record))) extra.session = known
 	const row = make_cue(verb, { record, kind, from: my, ...extra })
 	mine_at[device] = row.at
+	// the home in force, from the moment it is asked for — a row the hand writes
+	// next restates it before any echo has had time to answer
+	if (extra.home != null) homes[device] = extra.home
 	// the hand's expectation, anchored by the intent it just wrote
 	if (verb === "load" && session) {
 		sessions[device] = session
@@ -300,7 +360,10 @@ export function cast(device, verb, { record = "", kind = "", session = null, pos
 		const prev = expect[device]
 		const next = next_of(prev ? { ...sessions[device], index: prev.index } : sessions[device])
 		if (prev && next) expect[device] = { ...prev, index: next.index, position: 0, at: row.at }
-	} else if (verb === "stop") {
+	} else if (verb === "stop" || verb === "release" || verb === "pin") {
+		// the screen is going to a home rather than following an item (§7.5):
+		// this hand has no place to correct it to, and the next `load` starts
+		// the expectation afresh
 		delete expect[device]
 		delete corrected[device]
 		delete sessions[device]
@@ -317,6 +380,7 @@ export function cast(device, verb, { record = "", kind = "", session = null, pos
 		index: verb === "load" ? Number(session?.index) || 0 : expect[device]?.index ?? 0,
 		position: Number(position) || 0,
 		name,
+		home: home ?? homes[device] ?? null,
 		title:
 			verb === "load"
 				? String(session?.items?.[Number(session.index) || 0]?.title ?? "")
@@ -427,6 +491,10 @@ export function claim(device) {
 			stage: echo,
 			mine: cue_row?.from === me(),
 			taken: !!taken[device],
+			// **who holds the screen** (§7.4): the cue row's author, while its hold
+			// is live. A stale hold is nobody's, so a second hand sees nothing to
+			// fight — it is offered the screen like any other
+			held_by: cue_row && cue_row.from !== me() && holder_of(cue_row)?.live ? cue_row.from : "",
 			drift: drift_of(expect[device], echo),
 			expect: expect[device] ?? null,
 			session: shown_session,
@@ -500,13 +568,18 @@ export function claim(device) {
 		if (!row) return
 		cue_row = row
 		if (row.session?.items) sessions[device] = row.session
+		if (row.home != null) homes[device] = row.home
 		const my = me()
 		const mine = !!my && row.from === my
 		if (mine) {
 			mine_at[device] = Math.max(mine_at[device] ?? 0, row.at)
 			taken[device] = false
 		} else if (ACTS.includes(row.verb) && row.at > (mine_at[device] ?? 0)) {
-			taken[device] = true
+			// **a lost screen is only news while the hold is live** (§7.4): authority
+			// expires `AUTHORITY_MS` after a hand's last intent, and a hand that has
+			// said nothing since is not owed a fight — it is simply not driving the
+			// room, and the screen is taken without a word
+			taken[device] = contested({ at: mine_at[device] }, Date.now())
 			// the screen is another hand's now: this hand stops pretending it is
 			// here, and its own bar is its own again — the subscription below
 			// republishes, so `remote$` goes null with it
@@ -519,6 +592,9 @@ export function claim(device) {
 		const row = stage_of(raw)
 		if (!row) return
 		echo = row
+		// the screen's own echo is where its home is written down (§7.5), so a hand
+		// that joins a pinned screen restates the pin on its next act
+		if (row.home != null) homes[device] = row.home
 		follow()
 		publish()
 	})
@@ -573,8 +649,26 @@ let playing_session = null
  *  `showing$` is this object, so `Vidni.svelte` and the echo read one thing. */
 let stage = { bed: null, present: null }
 /** The name a hand gave this screen (§7.4) — copied onto the stage row by its
- *  one writer. Empty until a hand names it; the strip then says the device id. */
+ *  one writer. Empty until a hand names it, and re-read from this screen's own
+ *  last echo at boot ([`boot_read`]): a name a hand gave outlives the page it was
+ *  given on. The strip then says the device id. */
 let screen_name = ""
+/** **The screen's home** (§7.5): the gear, or a pin — `{record, kind, title}` or
+ *  `{session}`, as `cue.js::home_of` reads it. A hand's `pin` sets it, it rides
+ *  the cue row the way the session does, and this screen's own echo carries it,
+ *  which is how it survives a reload. */
+let home = "gear"
+/** Has a cue (or a pin) told this page what the home is? The boot read of our own
+ *  last echo must not undo what a hand has just said. */
+let home_known = false
+/** **Is the home what the screen is drawing?** — the flag §7.5's one difference
+ *  hangs on: a pinned picture has no hold and a pinned reel loops, while a cast's
+ *  picture is held 8 s and its reel stops at its end. A cast sets it false;
+ *  [`draw_home`] sets it true. */
+let on_home = false
+/** The clock of this page's **first** echo: a row older than it, found on our own
+ *  `stage` resource, is a page before this one (§7.4's boot read). */
+let booted_at = 0
 /** One advance at a time, so a track's end is one skip. */
 let advancing = false
 /** Was the bed playing when a video took the screen? It is resumed at the
@@ -620,6 +714,22 @@ export function watch() {
 	})
 	// the screen says it is up at once — a picker opened a second later must
 	// already offer it, not two seconds later
+	//
+	// **and it reads what it was first** (§7.4, §7.5): the name a hand gave it and
+	// the home it was pinned to live on its own last `stage` row, and this page has
+	// just forgotten both. The read is subscribed *before* the first echo and the
+	// two ride one socket in order, so the box answers with the row it held and
+	// this page's own row — newer — cannot be mistaken for the page before it
+	// ([`booted_at`]). The echo cannot wait for the answer: a screen that has not
+	// said it is up yet is a screen a picker does not offer, so the read **re-says**
+	// the row the moment it settles.
+	boot_read(device, () => {
+		// **a pinned screen comes back on its pin** (§7.5): with nothing cast and no
+		// cue obeyed yet, the home is what this page has — a fridge that rebooted
+		// shows its list, not a gear
+		if (!obeyed_at.at && home_of(home) !== "gear") draw_home()
+		else echo(stage, true)
+	})
 	echo(stage, true)
 	// One tick, two cadences: a playing screen echoes every 2 s (its position
 	// moves, so the row is never the same twice), an idle one every 15 s. **The
@@ -652,6 +762,53 @@ export function watch() {
 	}
 	return release
 }
+
+/**
+ * **A screen's name survives its own reload** (`docs/vidni.md` §7.4). The name is
+ * a hand's `name` intent, and the `stage` row is written by the screen alone — so
+ * a page that reloads has forgotten it and re-echoes nameless, and the picker
+ * falls back to the device id: a fridge tablet that reboots is nameless until
+ * somebody renames it.
+ *
+ * The honest answer is that the screen **re-reads its own last `stage` row once,
+ * at boot**, and keeps what it finds: the box already holds that row
+ * (`db/cue.rs::Cues`), the name on it was a **hand's** (this screen is not naming
+ * itself), and its freshness window is `STAGE_FRESH_MS` — far longer than a
+ * reboot, which is the case this is for. The same read brings the **home** back
+ * (§7.5), for the same reason and one more: a rebooting screen must come back
+ * *pinned to its list*, not to a blank gear.
+ *
+ * Two guards, and they are the whole difficulty. Only a row **older than this
+ * page's first echo** counts ([`booted_at`]): anything newer is this page talking
+ * to itself, and a page may not adopt its own blank echo as the truth about the
+ * page before it — which is also why the first echo waits for this read (`ready`)
+ * instead of racing it. And a home a cue has already named this session wins
+ * ([`home_known`]): a hand's word is newer than a boot's memory.
+ */
+function boot_read(device, ready = () => {}) {
+	let done = false
+	let timer = 0
+	let stop = null
+	const finish = () => {
+		if (done) return
+		done = true
+		clearTimeout(timer)
+		stop?.()
+		ready()
+	}
+	const sub = db.subscribeTo(CHUNK.stage(device), { init_with: undefined })
+	stop = sub.subscribe((raw) => {
+		if (done) return
+		const row = stage_of(raw)
+		if (!row) return
+		if (booted_at && row.at >= booted_at) return finish()
+		if (!screen_name && row.name) screen_name = row.name
+		if (!home_known) home = row.home
+		finish()
+	})
+	// a screen with no box at boot waits for nothing: it is a screen nobody has
+	// named yet, which is the truth it can tell — and the beat echoes anyway
+	timer = setTimeout(finish, 2_000)}
 
 /** One cue row, obeyed. A screen plays it; a hand answers `refused`.
  *
@@ -687,6 +844,13 @@ async function act(raw) {
 	// marked *before* the await: a redelivery while a `load` is being fetched is
 	// the same act, not a second one
 	obeyed_at = { at: row.at, from: row.from }
+	// **the home rides the row** (§7.5): a `pin` says what it is, and every later
+	// act restates it — so the screen adopts what the row says *before* it obeys
+	// what the row asks, and a `release` already knows where it is going
+	if (row.home != null) {
+		home = home_of(row.home)
+		home_known = true
+	}
 	switch (request.action) {
 		case "pause":
 			sound_pause()
@@ -700,13 +864,14 @@ async function act(raw) {
 			// own step (±10 s)
 			return skip()
 		case "stop":
-			// **nothing is left on a screen nobody asked for** (§7.6): the bed and
-			// the presentation both go
-			end_presentation("dismissed")
-			sound_stop()
-			playing_session = null
-			show({ bed: null, present: null })
-			return
+		// **`stop`, `pin` and `release` are one landing** (§7.5, §7.6): whatever was
+		// cast comes off the screen and the **home** is drawn — the pin a hand set,
+		// or the gear. `stop` is "nothing is left on a screen nobody asked for"; a
+		// `pin` is a hand saying what the home is (and taking the screen with it); a
+		// `release` is a hand putting the screen back on the home it has
+		case "pin":
+		case "release":
+			return to_home()
 		case "seek":
 			sound_seek(request.position)
 			echo(stage, true)
@@ -853,6 +1018,10 @@ const on_the_reel = (present) =>
 function end_presentation(why = "") {
 	const was = stage.present
 	if (!was) return false
+	// **a pin is not a cast** (§7.5): a hand's `dismiss` takes down what a hand put
+	// up, and the home is nobody's cast — so the list on a fridge stays. To take a
+	// screen off its pin a hand pins the gear, which is one press
+	if (was.pinned && why === "dismissed") return false
 	stage = { ...stage, present: null }
 	showing$.set(stage)
 	clearTimeout(hold_timer)
@@ -878,7 +1047,25 @@ function end_presentation(why = "") {
 		}
 	}
 	echo(stage, true)
-	if ((why === "held" || why === "ended") && on_the_reel(was)) advance_item()
+	// **a pin does not end** (§7.5): the item of a pinned reel is followed by the
+	// next — its first again at the last — and a pinned record that ended by
+	// itself is drawn again, because a frame's whole job is to keep going. That is
+	// the one difference from a cast, and it lives here.
+	if (was.pinned) {
+		if (why !== "held" && why !== "ended") return true
+		return advance_item().then((moved) => (moved ? true : draw_home()))
+	}
+	// a cast's reel plays through by kind: an item that ended is followed by the
+	// next, and only the *last* one is an end
+	if ((why === "held" || why === "ended") && on_the_reel(was)) {
+		advance_item()
+		return true
+	}
+	// **a cast's own end lands on the home, not on a blank gear** (§7.5): a fridge
+	// goes back to its list, and a frame back to its picture. A home of the gear
+	// needs nothing drawn — the cover that was under the note is still the room —
+	// and `home` is `to_home`'s own landing, which draws it itself.
+	if (why !== "bed" && why !== "home" && home_of(home) !== "gear") draw_home()
 	return true
 }
 
@@ -942,11 +1129,11 @@ async function set_presentation(next) {
 
 /** **A presentation's own shape, from the record's fetched answer** — the kind
  *  it was drawn as, when it went up, and when (if ever) it ends by itself. */
-async function present_truth(truth, record, said_kind, { reel = false } = {}) {
+async function present_truth(truth, record, said_kind, { reel = false, pin = false } = {}) {
 	const state = shown_of({ record, kind: said_kind }, truth)
 	const kind = String(truth.kind ?? "unknown")
 	const at = Date.now()
-	const hold = hold_of(kind, at, { reel })
+	const hold = hold_of(kind, at, { reel, pin })
 	await set_presentation({
 		mode: state.mode,
 		item: state.item,
@@ -954,6 +1141,9 @@ async function present_truth(truth, record, said_kind, { reel = false } = {}) {
 		kind,
 		at,
 		until: hold ? hold.until : 0,
+		// **the home's own drawing** (§7.5): a hand's dismiss cannot take it down,
+		// and its end belongs to the pin (a loop) rather than to the stage
+		pinned: !!pin,
 	})
 	return true
 }
@@ -994,10 +1184,11 @@ async function bed_start(truth, record, said_kind, { session = false, clears = f
 }
 
 /** **A record drawn on the channel its own kind decides** (§7.3) — the one place
- *  the two channels are chosen, for a hand's cue and for a session item alike. */
-async function draw_truth(truth, record, said_kind, { session = false, reel = false, clears = false } = {}) {
+ *  the two channels are chosen, for a hand's cue and for a session item alike,
+ *  and for the screen's own home (§7.5, `pin`). */
+async function draw_truth(truth, record, said_kind, { session = false, reel = false, pin = false, clears = false } = {}) {
 	if (channel_of(truth.kind) === "bed") return bed_start(truth, record, said_kind, { session, clears })
-	await present_truth(truth, record, said_kind, { reel })
+	await present_truth(truth, record, said_kind, { reel, pin })
 	return true
 }
 
@@ -1007,6 +1198,8 @@ async function draw_truth(truth, record, said_kind, { session = false, reel = fa
 async function adopt(session) {
 	const index = Math.max(0, Math.trunc(Number(session?.index)) || 0)
 	if (!item_of(session, index)) return
+	// a cast: what is on the screen from here is the hand's, not the home's
+	on_home = false
 	// **a later `load` replaces the session whole** (§7.2), so the bed it replaces
 	// goes with it: a reel that opens on a picture is not the song before it — and
 	// the picture is the whole room until the reel reaches a track
@@ -1020,7 +1213,7 @@ async function adopt(session) {
 /** One item of a session, drawn by its own kind's channel (§7.3). The session is
  *  put on the stage *before* the drawer changes, so the echo that rides the
  *  change already names the item it is on. */
-async function play_item(session, index, { clears = false } = {}) {
+async function play_item(session, index, { clears = false, pin = false } = {}) {
 	const item = item_of(session, index)
 	if (!item) return false
 	const prev = playing_session
@@ -1034,6 +1227,7 @@ async function play_item(session, index, { clears = false } = {}) {
 	const ok = await draw_truth(truth, item.id, item.kind ?? "", {
 		session: true,
 		reel: session.kind === "reel",
+		pin,
 		clears,
 	})
 	if (!ok) {
@@ -1052,6 +1246,8 @@ async function play_record(record, said_kind) {
 	const mine = ++generation
 	const truth = await truth_of(record, said_kind)
 	if (mine !== generation) return false
+	// a cast: what is on the screen from here is the hand's, not the home's
+	on_home = false
 	return draw_truth(truth, record, said_kind, {
 		session: false,
 		clears: clears_presentation("play", channel_of(truth.kind)),
@@ -1066,20 +1262,81 @@ async function present_record(record, said_kind) {
 	const truth = await truth_of(record, said_kind)
 	if (mine !== generation) return "stale"
 	if (channel_of(truth.kind) === "bed") return "bed"
+	// a cast over the home: the pin's bed keeps playing under it and comes back
+	// when the presentation is released (§7.5)
+	on_home = false
 	await present_truth(truth, record, said_kind, { reel: playing_session?.session?.kind === "reel" })
 	return "present"
 }
 
+/**
+ * **The screen's home is drawn** (`docs/vidni.md` §7.5) — what a screen does when
+ * nobody is casting, and what a released or stopped screen lands on. It is a pin
+ * drawn by **the same kind table as a cast** ([`draw_truth`]): a note over the
+ * bed, a picture full-bleed, a video in its own element, or a reel played item by
+ * item. The gear is the absence of a home, which is the same drawing with
+ * nothing in it.
+ *
+ * `on_home` is the whole of §7.5's one difference, and it is read at the two
+ * places a cast's shape differs: [`hold_of`]'s `pin` (a frame's picture has no 8 s
+ * end) and [`after_of`]'s (a frame's reel loops).
+ */
+async function draw_home() {
+	const pin = home_of(home)
+	on_home = true
+	if (pin === "gear") {
+		if (stage.present) end_presentation("home")
+		sound_stop()
+		playing_session = null
+		set_bed(null)
+		show({ bed: null, present: null })
+		return true
+	}
+	const mine = ++generation
+	if (pin.session) {
+		// a pinned **reel** (§7.5): a session like any other, from its first picture
+		sound_stop()
+		playing_session = null
+		set_bed(null)
+		await play_item({ ...pin.session, index: 0 }, 0, { clears: true, pin: true })
+		return true
+	}
+	const truth = await truth_of(pin.record, pin.kind)
+	if (mine !== generation) return false
+	playing_session = null
+	return draw_truth(truth, pin.record, pin.kind, { session: false, pin: true, clears: true })
+}
+
+/**
+ * **A cast comes off and the home is what is left** (§7.5, §7.6): `stop`, `pin`
+ * and `release` all land here. A screen already showing its own home is not
+ * changed — a release on a pin is not a restart of the slideshow, and a pin that
+ * only says what the home already was is not a flicker.
+ */
+async function to_home() {
+	if (on_home) {
+		echo(stage, true)
+		return true
+	}
+	end_presentation("home")
+	sound_stop()
+	playing_session = null
+	set_bed(null)
+	return draw_home()
+}
+
 /** **The session's next item**, drawn on its own channel — what a `skip`, a
  *  reel's own end and a track that played out all do. `null` at the end: an
- *  album is not a ring and neither is a cast reel (§7.3). */
+ *  album is not a ring and neither is a cast reel (§7.3) — a **pinned** reel is
+ *  the one thing that goes round again ([`after_of`], §7.5). */
 function advance_item() {
 	const now = session_now()
 	if (!now) return Promise.resolve(false)
-	const next = next_of(now)
-	if (!next) return Promise.resolve(false)
-	return play_item(playing_session.session, next.index, {
+	const at = after_of(now, { pin: on_home })
+	if (at == null) return Promise.resolve(false)
+	return play_item(playing_session.session, at, {
 		clears: playing_session.session.kind === "reel",
+		pin: on_home,
 	})
 }
 
@@ -1089,10 +1346,11 @@ function advance_item() {
 function skip() {
 	const now = session_now()
 	if (!now) return forward(10)
-	const next = next_of(now)
-	if (!next) return echo(stage, true)
-	return play_item(playing_session.session, next.index, {
+	const at = after_of(now, { pin: on_home })
+	if (at == null) return echo(stage, true)
+	return play_item(playing_session.session, at, {
 		clears: playing_session.session.kind === "reel",
+		pin: on_home,
 	})
 }
 
@@ -1142,8 +1400,8 @@ function echo(state, force = false) {
 	const row = stage_row({
 		at: Date.now(),
 		name: screen_name,
-		// slice B: the gear is still every screen's home (a pin is D)
-		home: "gear",
+		// **where a released screen lands** (§7.5): the pin a hand set, or the gear
+		home,
 		session: playing_session?.session?.id ?? "",
 		index: playing_session?.index ?? 0,
 		position: clock.position,
@@ -1151,9 +1409,12 @@ function echo(state, force = false) {
 		playing: clock.playing,
 		present: state?.present ? present_row(state.present) : null,
 	})
-	const key = `${state?.bed?.mode ?? "idle"}|${state?.bed?.item?.id ?? ""}|${row.session}:${row.index}|${Math.round(row.position)}|${row.playing}|${row.name}|${row.present?.record ?? ""}|${row.present?.kind ?? ""}`
+	const key = `${state?.bed?.mode ?? "idle"}|${state?.bed?.item?.id ?? ""}|${row.session}:${row.index}|${Math.round(row.position)}|${row.playing}|${row.name}|${row.present?.record ?? ""}|${row.present?.kind ?? ""}|${row.home === "gear" ? "gear" : row.home.record ?? row.home.session?.id ?? ""}`
 	const gap = clock.playing ? STAGE_BEAT_MS : IDLE_BEAT_MS
 	if (!force && key === last_echo.key && row.at - last_echo.at < gap) return
+	// the first echo this page writes: a row **older** than it, found on our own
+	// `stage` resource, is a page before this one (§7.4's boot read)
+	if (!booted_at) booted_at = row.at
 	last_echo = { key, at: row.at }
 	put_stage(device, row)
 }

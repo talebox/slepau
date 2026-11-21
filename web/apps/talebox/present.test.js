@@ -116,12 +116,31 @@ test("the machine and the home grow no cast chrome", () => {
 	for (const path of ["../../common/comps/Machine.svelte", "../../common/comps/Gears.svelte", "./Home.svelte"]) {
 		const source = read(path)
 		assert.doesNotMatch(source, /Present\.svelte|nomination\$/, path)
+		// **D's pin is the picker's, not the machine's** (§7.5): a screen's home is
+		// a hand's act from the picker's rows, so the gear and the home grow none
+		// of it either
+		assert.doesNotMatch(source, /data-cast-pin|data-cast-release|home_said_of/, path)
 	}
-	// and the verb list is still the eleven words: nothing joined the wire
+	// and the verb list is **the closed list, and only D's two words joined it** —
+	// a slice that wants a verb argues with this line
 	assert.match(CAST, /data-cast-present/)
 	const CUE = read("./cue.js")
-	assert.match(
-		CUE,
-		/export const VERBS = \["load", "play", "pause", "skip", "stop", "seek", "present", "dismiss", "name", "refused", "pose"\]/,
-	)
+	const list = CUE.match(/export const VERBS = \[([^\]]*)\]/)
+	assert.ok(list, "cue.js spells one closed verb list")
+	const verbs = [...list[1].matchAll(/"([a-z]+)"/g)].map((m) => m[1])
+	assert.deepEqual(verbs, [
+		"load",
+		"play",
+		"pause",
+		"skip",
+		"stop",
+		"seek",
+		"present",
+		"dismiss",
+		"name",
+		"refused",
+		"pose",
+		"pin",
+		"release",
+	])
 })

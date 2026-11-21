@@ -474,7 +474,7 @@ export function strip_of(device, stage, cue = null) {
 		clock: clock_of(row.position, row.duration),
 		playing: row.playing,
 		said: row.playing ? "playing" : "paused",
-		session: row.session,
+		session: String(row.session ?? ""),
 		index: row.index,
 		title: String(item?.title ?? ""),
 		artist: String(item?.artist ?? ""),

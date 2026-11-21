@@ -846,7 +846,36 @@ screen"** on a hand revokes it (auth's existing revocation).
 type joins — a headless box, a wall tablet, a browser tab on a TV — and once 7.8
 lands the same exchange can happen entirely on the LAN, though it never needs to.
 
-### 7.10 The old open questions, answered
+### 7.11 The way out — a screen can become a hand again
+
+The owner, 2026-11-21: *"big flaw for devices that could optionally be made
+screens — how exactly is screen mode turned off?"* Found in the code: in the pose
+`#island` is `display: none` and `#chrome` answers only the stage's transport, and
+the one control that writes the pose word is the **account page**, which is an
+island. So an optional screen is a one-way door: a tablet set to `screen` has no
+way back short of clearing the app's data.
+
+**Three ways out, cheapest first.**
+
+1. **On the device — hold the stage.** A press-and-hold anywhere on the stage for
+   ~2 s (a finger, or a television remote's OK) opens one small sheet: *This
+   device is a screen · Switch to hand*. Choosing it writes the pose word (a
+   device fact, `@stores/pose::turn`) and comes back into the shell. It works when
+   idle (the gear is the only thing there) and while something plays (hold on the
+   cover). A **hold**, not a tap, so a sleeve cannot change the mode, and the
+   sheet is a second deliberate press.
+2. **From a hand** — **Switch to hand** on that screen's row in the picker. It is
+   one cue intent (`pose`, a closed verb, addressed to that device); the device
+   writes its own word when it hears it, so the pose never stops being the
+   device's own truth. This is how a television you cannot reach is changed.
+3. **Forget this screen** — revocation (7.9): the device drops back to pairing,
+   which is how it stops being a screen at all.
+
+**What this is not.** Not a settings row on the screen itself (a screen is touch
+and go), and not a browser-only path: the hold works in a tab exactly as it does
+in the app, which is what closes the browser's own one-way door.
+
+### 7.12 The old open questions, answered
 
 1. **What does "skip" mean on a screen?** A real queue now exists, so it is the
    bed's next item; the phone card's ±10 s remains for a screen with no session.

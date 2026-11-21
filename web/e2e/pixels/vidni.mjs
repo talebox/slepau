@@ -31,10 +31,24 @@
  *
  *   idle         the darkroom's ground, one gear path drawn (a non-empty `d`)
  *                centred within a few px of the viewport, **zero** tappable
- *                things under the screen root, and the shot is *not blank*.
+ *                things under the screen root, the shot *not blank* — and the
+ *                gear an **outline**: `fill: none` with a stroke of the room's
+ *                ink, a hollow middle in the shot, and a few per cent of bright
+ *                ink in its own box (a disc is ~50%). Still under reduce, which
+ *                is the lane's opening state.
  *   sound        a hand's `play` on the screen: the record's own cover
  *                (`image/webp` in `page.responses`) blurred on a still layer at
- *                the back, the three transport controls centred in front of it.
+ *                the back and **tinted** by a 50% black scrim (measured: the
+ *                same cover patch halves its mean), and the bed's own transport
+ *                is the **ring** — `@comps/Waveform`'s dial in the gear's own
+ *                box and on the room's centre, the three controls in its hollow
+ *                and still between two reads a second apart.
+ *   morph        the owner's own transition (2026-11-21): the gear and the ring
+ *                are one cross-fade on the house's 2 s, so `opacity(gear) +
+ *                opacity(ring) ≈ 1` at the mid shot in both directions; the
+ *                gear turns while motion is allowed and stands still under
+ *                reduce; the room lands on the ring alone, and on the gear alone
+ *                after the hand's Stop.
  *   dpad         the room without a pointer: every control under the stage is
  *                focusable and shows a ring of **ours** (≥2px, solid, read off
  *                the computed style after focusing), a real arrow key moves the
@@ -101,6 +115,11 @@ import { mint_id } from "../../apps/tavla/lib/ids.js"
 
 /** The flow(s) this module drives; `shoot.mjs` dispatches on the name. */
 export const VIDNI_FLOWS = ["vidni", "vidni-web"]
+
+/** **The gear's own units across its box** (`Vidni.svelte`: 17 teeth, the path's
+ *  reach 10.5 → a 21-unit viewBox). A `stroke-width` is in these units, so this
+ *  is the scale that turns one into the pixels a room sees. */
+const TEETH_UNITS = 21
 
 /** The pose's own elements, measured and kept in `measurements.json`. */
 export const VIDNI_NAMED = [
@@ -203,6 +222,18 @@ async function play_this(hand) {
 		return document.querySelector(".cast")?.innerText ?? "(no cast on the page)"
 	})()`)
 	if (clicked !== true) throw new Error(`no "Play this" — the hand's panel says: ${clicked}`)
+}
+
+/** **Stop, on the hand's own panel** (§2's `stop`): the cue that empties the
+ *  bed — the screen goes back to its gear, and the hand lets go of it. */
+async function stop_this(hand) {
+	await open_cast(hand)
+	const clicked = await hand.eval(`(() => {
+		const b = [...document.querySelectorAll(".cast .acts button")].find((b) => b.textContent.trim() === "Stop")
+		if (b) { b.click(); return true }
+		return document.querySelector(".cast")?.innerText ?? "(no cast on the page)"
+	})()`)
+	if (clicked !== true) throw new Error(`no "Stop" — the hand's panel says: ${clicked}`)
 }
 
 /** Open the picker and cast to the screen whose name says `device`. */
@@ -865,6 +896,14 @@ async function corpus({ base, token, out }) {
 		// a full-bleed picture is drawn from the larger rung (`cue.js::PICTURE_Q`)
 		`/kurji/kurji/${landed.picture}?type=image/webp&max=2000_2`,
 		`/kurji/kurji/${landed.picture2}?type=image/webp&max=2000_2`,
+		// **the dial's own numbers** (§7.3): a screen's ring asks
+		// `@stores/peaks` for the record's buckets as soon as the bed names one, and
+		// kurji answers `202` while it builds them — a lane that shot a ":waiting"
+		// face would be judging a placeholder. Warmed here so both sizes draw the
+		// sound's real shape.
+		`/kurji/kurji/${landed.first}/peaks`,
+		`/kurji/kurji/${landed.second}/peaks`,
+		`/kurji/kurji/${landed.harbour}/peaks`,
 	])
 	console.log(
 		`[pixels]   vidni corpus: sound ${landed.first}, sound ${landed.second}, ` +
@@ -1081,6 +1120,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		const path = svg && svg.querySelector("path")
 		const d = (path && path.getAttribute("d")) || ""
 		const r = path && path.getBoundingClientRect()
+		// **the ink is a line, not a disc** (2026-11-21): a fill and a stroke are
+		// two different drawings, and the computed style is where the difference
+		// is declared — the pixels below are where it is *seen*.
+		const ink = path ? getComputedStyle(path) : null
 		const stage = document.querySelector(".vidni")
 		const css = (el) => (el ? getComputedStyle(el).backgroundColor : "")
 		// Chromium serializes the darkroom's palette as oklch: its first number is
@@ -1095,6 +1138,15 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			island: getComputedStyle(document.getElementById("island")).display,
 			d: d.length,
 			box: r ? { cx: r.x + r.width / 2, cy: r.y + r.height / 2, w: r.width, h: r.height } : null,
+			// the svg's own box: rotation cannot change a declared size, and this is
+			// the box the ring has to arrive in (§7.3)
+			svg: svg
+				? { w: parseFloat(getComputedStyle(svg).width), h: parseFloat(getComputedStyle(svg).height) }
+				: null,
+			ink: ink
+				? { fill: ink.fill, stroke: ink.stroke, width: parseFloat(ink.strokeWidth) || 0 }
+				: null,
+			turn: svg ? getComputedStyle(svg).transform : "",
 			viewport: { w: innerWidth, h: innerHeight },
 			stage_bg: css(stage),
 			body_bg: css(document.body),
@@ -1133,20 +1185,64 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		`stage ${idle.stage_bg} (lightness ${idle.light}), body ${idle.body_bg} (lightness ${idle.body_light})`,
 	)
 	await shoot("idle", size)
+	// **the stroke is ink too**: the path's bounding box is its *geometry*, and an
+	// outline reaches half a stroke past it — so the box the room is judged
+	// outside of wears that margin, and a bright pixel beyond it is something
+	// else in the room (there is nothing else in this room).
+	const stroke_px = (idle.ink?.width ?? 0) * ((idle.svg?.w ?? 0) / TEETH_UNITS)
+	const pad = Math.ceil(stroke_px / 2) + 1
 	const idle_px = pixels(
 		await page.screenshot(),
 		idle.box && {
-			x: Math.floor(idle.box.cx - idle.box.w / 2) - 1,
-			y: Math.floor(idle.box.cy - idle.box.h / 2) - 1,
-			right: Math.ceil(idle.box.cx + idle.box.w / 2) + 1,
-			bottom: Math.ceil(idle.box.cy + idle.box.h / 2) + 1,
+			x: Math.floor(idle.box.cx - idle.box.w / 2) - pad,
+			y: Math.floor(idle.box.cy - idle.box.h / 2) - pad,
+			right: Math.ceil(idle.box.cx + idle.box.w / 2) + pad,
+			bottom: Math.ceil(idle.box.cy + idle.box.h / 2) + pad,
 		},
 	)
+	// **The gear is an outline** (2026-11-21 — the owner: "it's supposed to be an
+	// outline not a filled white gear btw"). Its pixels are measured here, for the
+	// evidence and the assertions below: the middle of its own box (a filled gear
+	// is the room's ink there, ~247), the bright fraction of the box (a stroke is
+	// a few per cent; a disc is about half), and the transform twice — still under
+	// reduce, which is where the lane opens.
+	const core = Math.max(8, Math.round((idle.box?.w ?? 40) * 0.04))
+	const core_px = idle.box
+		? pixels(
+				await page.screenshot({
+					x: Math.round(idle.box.cx - core / 2),
+					y: Math.round(idle.box.cy - core / 2),
+					width: core,
+					height: core,
+				}),
+			)
+		: null
+	const ink_px = idle.box
+		? pixels(
+				await page.screenshot({
+					x: Math.floor(idle.box.cx - idle.box.w / 2),
+					y: Math.floor(idle.box.cy - idle.box.h / 2),
+					width: Math.ceil(idle.box.w),
+					height: Math.ceil(idle.box.h),
+				}),
+			)
+		: null
+	/** the stroke's weight in screen px: the path's units through the box's scale */
+	const ink_px_wide = stroke_px
+	const still_a = await page.eval(`getComputedStyle(document.querySelector(".vidni svg.gear")).transform`)
+	await sleep(700)
+	const still_b = await page.eval(`getComputedStyle(document.querySelector(".vidni svg.gear")).transform`)
 	evidence(`idle-${size.name}`, {
 		background: idle.stage_bg,
 		lightness: idle.light,
 		gear_chars: idle.d,
 		centre: idle.box && { x: +idle.box.cx.toFixed(1), y: +idle.box.cy.toFixed(1) },
+		box: idle.box && { w: +idle.box.w.toFixed(1), h: +idle.box.h.toFixed(1) },
+		svg: idle.svg,
+		ink: idle.ink && { ...idle.ink, px: +ink_px_wide.toFixed(2) },
+		hollow_mean: core_px && +core_px.mean.toFixed(2),
+		ink_pct: ink_px && +(ink_px.bright * 100).toFixed(2),
+		still_under_reduce: still_a === still_b,
 		viewport: idle.viewport,
 		controls: idle.controls,
 		mean: +idle_px.mean.toFixed(2),
@@ -1157,13 +1253,16 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	console.log(
 		`[pixels]   vidni idle ${size.name}: bg ${idle.stage_bg} (lightness ${idle.light}), ` +
 			`gear d ${idle.d} chars at ${idle.box?.cx.toFixed(1)},${idle.box?.cy.toFixed(1)} ` +
-			`of ${idle.viewport.w}x${idle.viewport.h}, controls ${idle.controls}, ` +
-			`bright ${(idle_px.bright * 100).toFixed(2)}%, mean ${idle_px.mean.toFixed(1)}, ` +
-			`corners ${idle_px.corner.toFixed(1)}, bright outside the gear ${idle_px.bright_outside}`,
+			`of ${idle.viewport.w}x${idle.viewport.h}, outline ${idle.ink?.width} of the path's units ` +
+			`(${ink_px_wide.toFixed(1)}px) with fill "${idle.ink?.fill}", hollow mean ` +
+			`${core_px?.mean.toFixed(1)}, ink ${((ink_px?.bright ?? 0) * 100).toFixed(2)}% of its box, ` +
+			`controls ${idle.controls}, bright ${(idle_px.bright * 100).toFixed(2)}%, ` +
+			`mean ${idle_px.mean.toFixed(1)}, corners ${idle_px.corner.toFixed(1)}, ` +
+			`bright outside the gear ${idle_px.bright_outside}, still ${still_a === still_b}`,
 	)
 	add(
 		"idle_is_not_blank",
-		idle_px.bright > 0.01 && idle_px.mean > 0.01,
+		idle_px.bright > 0.002 && idle_px.mean > 0.01,
 		`bright ${(idle_px.bright * 100).toFixed(2)}% of ${idle_px.width}x${idle_px.height}, mean ${idle_px.mean.toFixed(1)}`,
 	)
 	add(
@@ -1171,6 +1270,44 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		idle_px.corner < 40 && idle_px.bright_outside === 0,
 		`the corners average ${idle_px.corner.toFixed(1)} (the darkroom's black); ` +
 			`${idle_px.bright_outside} bright pixels outside the gear's box`,
+	)
+	// **The gear is an outline** (2026-11-21 — the owner: "it's supposed to be an
+	// outline not a filled white gear btw"). Two facts, one declared and one
+	// seen: the path's computed `fill` is `none` with a stroke of the room's ink,
+	// and in the shot the middle of the gear is black while its ink is a *line*
+	// near the rim — the bright fraction inside the gear's own box is a stroke's
+	// (a few per cent), where a filled gear's is about half of it.
+	add(
+		"the_gear_is_stroked_not_filled",
+		!!idle.ink && idle.ink.fill === "none" && idle.ink.width > 0 && !/none/.test(idle.ink.stroke),
+		`the path's fill is "${idle.ink?.fill}" with a stroke of "${idle.ink?.stroke}" ` +
+			`${idle.ink?.width} of the drawing's own units (${ink_px_wide.toFixed(1)}px on this room's ` +
+			`${idle.svg?.w?.toFixed(0)}px gear)`,
+	)
+	add(
+		"the_gear_centre_is_hollow",
+		!!core_px && core_px.mean < 12,
+		`the ${core}x${core}px middle of the gear averages ${core_px?.mean.toFixed(1)} ` +
+			`(a filled gear is ~247 there: the room's ink)`,
+	)
+	add(
+		"the_gears_ink_is_a_ring_not_a_disc",
+		!!ink_px && ink_px.bright > 0.005 && ink_px.bright < 0.15,
+		`${((ink_px?.bright ?? 0) * 100).toFixed(2)}% of the gear's own box is bright ink — ` +
+			`a line around the rim, where a filled gear's disc is ~78%`,
+	)
+	// **and motion is only on when the lane allowed it**: `cdp.mjs` opens every
+	// flow with `reduce`, but a later checkpoint switches it off and the *second*
+	// size inherits that — so the read is the media query's own answer, not an
+	// assumption. Under reduce: the same transform twice; with motion allowed: two
+	// different ones. (That it *turns* when allowed is asserted again by `morph`,
+	// where the switch is deliberate.)
+	const still = await page.eval(`matchMedia("(prefers-reduced-motion: reduce)").matches`)
+	add(
+		"the_gear_moves_only_when_motion_is_allowed",
+		still ? still_a === still_b : still_a !== still_b,
+		`reduce ${still}: the gear's transform was ${still_a === still_b ? "the same" : "different"} ` +
+			`700 ms apart (${still_a})`,
 	)
 
 	// ── a hand, and its picker ────────────────────────────────────────
@@ -1190,8 +1327,25 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	await pick_screen(hand, SCREEN)
 	await wait_for(page, draws(records.first), "the screen playing the hand's first record", 45000)
 
-	// ── sound: the cover, blurred, behind three centred controls ───────
+	// ── sound: the ring over the blurred, tinted cover ──────────────────
 	mark("sound")
+	// **The room has landed before it is measured.** The cross-fade is the house's
+	// 2 s and the *second* size's page opens with motion allowed (`cdp.mjs` opens
+	// the first with reduce, and a later checkpoint switches it off and never back),
+	// so a checkpoint that measured the instant the cue landed would measure a
+	// half-drawn room — the gear still up and the cover at 40%. The `morph`
+	// checkpoint is the one that *looks* at the middle; this one waits for the end.
+	await wait_for(
+		page,
+		`(() => {
+			const g = document.querySelector(".vidni svg.gear")
+			const t = document.querySelector(".vidni .transport")
+			return !!g && Number(getComputedStyle(g).opacity) === 0 &&
+				!!t && Number(getComputedStyle(t).opacity) === 1
+		})()`,
+		"the gear's fade out to land",
+		15000,
+	)
 	const sound = await page.eval(`(() => {
 		const top = document.querySelector('.vidni .layer[data-vidni-layer="top"]')
 		const cover = top?.querySelector(".cover")
@@ -1206,10 +1360,35 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			return { x: r.x, y: r.y, w: r.width, h: r.height, cx: r.x + r.width / 2, cy: r.y + r.height / 2 }
 		}
 		const at = document.elementFromPoint(vp.w / 2, vp.h / 2)
+		// **the ring** (§7.3): the bed's own transport is Waveform's dial in the
+		// gear's own box, and the three controls sit in its hollow
+		const dial = document.querySelector(".vidni .transport .dial")
+		// **the gear's box is read with its turn taken off**: a rotated element's
+		// bounding box is its rotated extent, and what the ring has to match is the
+		// box the gear *is*, not the square its rotation sweeps
+		const gear = document.querySelector(".vidni svg.gear")
+		let gear_box = null
+		if (gear) {
+			const was = gear.style.transform
+			gear.style.transform = "none"
+			const r = gear.getBoundingClientRect()
+			gear_box = { w: r.width, h: r.height, cx: r.x + r.width / 2, cy: r.y + r.height / 2 }
+			gear.style.transform = was
+		}
+		const strip = document.querySelector(".vidni .transport")
 		return {
 			mode: top?.dataset.vidniMode ?? "",
 			cover: cover && { src: cover.currentSrc, natural: cover.naturalWidth, filter: getComputedStyle(cover).filter, ...box(cover) },
 			transport: transport && box(transport),
+			gap: strip ? getComputedStyle(strip).columnGap : "",
+			room_dial: strip ? getComputedStyle(strip).getPropertyValue("--room-dial") : "",
+			ring: transport?.dataset.vidniTransport ?? "none",
+			dial: dial ? { ...box(dial), state: dial.dataset.vidniRing } : null,
+			gear: gear_box,
+			scrim: (() => {
+				const s = document.querySelector(".vidni .layer .scrim")
+				return s ? Number(getComputedStyle(s).opacity) : null
+			})(),
 			buttons: buttons.map(box),
 			go: transport?.querySelector(".go") ? box(transport.querySelector(".go")) : null,
 			// the cover comes before the transport in the layer, and the thing at
@@ -1311,6 +1490,123 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		"the_cover_came_back_an_image",
 		/image\/webp/.test(cover_mime),
 		`the cover's response is '${cover_mime || "no response"}'`,
+	)
+	// **The bed's own transport is the ring** (§7.3, the owner's ask): the
+	// family's own dial (`@comps/Waveform`'s `pose="ring"`) in the gear's own box —
+	// so idle → playing is a cross-fade *in place* — with the room's three
+	// controls in its hollow. One transport, never two: the `full` strip is gone.
+	add(
+		"the_beds_transport_is_the_ring",
+		sound.ring === "full" && !!sound.dial && sound.dial.state === "up",
+		`transport "${sound.ring}", the dial ${sound.dial ? `is up (${sound.dial.state})` : "is absent"}`,
+	)
+	const sized =
+		!!sound.dial &&
+		!!sound.gear &&
+		Math.abs(sound.dial.w - sound.gear.w) <= 1 &&
+		Math.abs(sound.dial.h - sound.gear.h) <= 1
+	const concentric =
+		!!sound.dial &&
+		!!sound.gear &&
+		Math.abs(sound.dial.cx - sound.viewport.w / 2) <= 3 &&
+		Math.abs(sound.dial.cy - sound.viewport.h / 2) <= 3 &&
+		Math.abs(sound.gear.cx - sound.viewport.w / 2) <= 3 &&
+		Math.abs(sound.gear.cy - sound.viewport.h / 2) <= 3
+	add(
+		"the_ring_is_the_gears_own_size",
+		sized && concentric,
+		`the dial is ${sound.dial?.w.toFixed(1)}x${sound.dial?.h.toFixed(1)} at ` +
+			`${sound.dial?.cx.toFixed(1)},${sound.dial?.cy.toFixed(1)} against the gear's ` +
+			`${sound.gear?.w.toFixed(0)}x${sound.gear?.h.toFixed(0)} at ` +
+			`${sound.gear?.cx.toFixed(1)},${sound.gear?.cy.toFixed(1)} of a ` +
+			`${sound.viewport.w}x${sound.viewport.h} room`,
+	)
+	// …and the rim lands where the teeth were: the dial's own drawing is 196 units
+	// across with the band's outer radius at 90 (`@comps/Waveform`), and the gear's
+	// ink reached half its own box's width at rest (`idle.box`)
+	const rim_r = (sound.dial?.w ?? 0) * (90 / 196)
+	const teeth_r = (idle.box?.w ?? 0) / 2
+	add(
+		"the_ring_lands_where_the_teeth_were",
+		rim_r > 0 && teeth_r > 0 && Math.abs(rim_r - teeth_r) / teeth_r <= 0.08,
+		`the dial's rim is ${rim_r.toFixed(1)}px from the centre; the gear's ink reached ` +
+			`${teeth_r.toFixed(1)}px (${(((rim_r - teeth_r) / Math.max(1, teeth_r)) * 100).toFixed(1)}% out)`,
+	)
+	// **The cover behind it is tinted, and the number is the scrim's own** (§7.3):
+	// the same crop of the cover twice — once with the scrim suppressed (one inline
+	// style, put straight back), once as the room draws it. A black `#000` at
+	// opacity a multiplies a pixel by (1 - a), so a 50% scrim **halves the mean**;
+	// that ratio, read off the two shots, is the assertion. The crop is a strip of
+	// cover at the room's left, clear of the ring and of every control at both
+	// sizes.
+	const patch = {
+		x: Math.round(size.width * 0.02),
+		y: Math.round(size.height * 0.32),
+		width: Math.max(8, Math.round(size.width * 0.12)),
+		height: Math.max(8, Math.round(size.height * 0.3)),
+	}
+	const scrim_set = (opacity) =>
+		page.eval(`(() => {
+			const s = document.querySelector(".vidni .layer .scrim")
+			if (!s) return null
+			s.style.transition = "none"
+			s.style.opacity = ${JSON.stringify(opacity)}
+			return Number(getComputedStyle(s).opacity)
+		})()`)
+	const bare_scrim = await scrim_set("0")
+	const bare_px = pixels(await page.screenshot(patch))
+	const scrim_landed = await scrim_set("")
+	const tinted_px = pixels(await page.screenshot(patch))
+	await page.eval(`(() => {
+		const s = document.querySelector(".vidni .layer .scrim")
+		if (s) s.style.transition = ""
+		return true
+	})()`)
+	const tint_ratio = tinted_px.mean / Math.max(0.01, bare_px.mean)
+	add(
+		"the_cover_is_tinted_behind_the_ring",
+		scrim_landed === 0.5 &&
+			bare_scrim === 0 &&
+			tint_ratio > 0.46 &&
+			tint_ratio < 0.54 &&
+			!/brightness/.test(sound.cover?.filter ?? "none"),
+		`the scrim is ${scrim_landed}: the same patch of cover averages ` +
+			`${bare_px.mean.toFixed(1)} bare and ${tinted_px.mean.toFixed(1)} tinted ` +
+			`(ratio ${tint_ratio.toFixed(3)}; a 50% black scrim halves it), and the cover's ` +
+			`filter is "${sound.cover?.filter}" — a scrim, not a brightness filter`,
+	)
+	// **The buttons stay put** (§7.3): the ring may carry progress — its played arc
+	// and head move with the clock — but a control that moves under a hand is the
+	// bug this rule exists for. Two reads a second apart: the same three boxes, and
+	// the same pixels in the middle button's own core (the dial's ink never enters
+	// the hollow, so a change there would be the *button* moving or changing).
+	const box_read = () =>
+		page.eval(`(() => [...document.querySelectorAll(".vidni .transport button")].map((b) => {
+			const r = b.getBoundingClientRect()
+			return { x: r.x, y: r.y, w: r.width, h: r.height }
+		}))()`)
+	const go_crop = sound.go && {
+		x: Math.round(sound.go.x + sound.go.w * 0.2),
+		y: Math.round(sound.go.y + sound.go.h * 0.2),
+		width: Math.max(4, Math.round(sound.go.w * 0.6)),
+		height: Math.max(4, Math.round(sound.go.h * 0.6)),
+	}
+	const boxes_a = await box_read()
+	const go_a = go_crop ? pixels(await page.screenshot(go_crop)) : null
+	await sleep(1000)
+	const boxes_b = await box_read()
+	const go_b = go_crop ? pixels(await page.screenshot(go_crop)) : null
+	const held_still =
+		boxes_a.length === 3 &&
+		boxes_a.every((b, i) =>
+			["x", "y", "w", "h"].every((k) => Math.abs(b[k] - boxes_b[i][k]) < 0.5),
+		)
+	add(
+		"the_buttons_do_not_move",
+		held_still && !!go_a && !!go_b && Math.abs(go_a.mean - go_b.mean) < 1.5,
+		`the three controls are at ${boxes_a.map((b) => `${b.x.toFixed(1)},${b.y.toFixed(1)}`).join(" ")} ` +
+			`and, 1 s later, ${boxes_b.map((b) => `${b.x.toFixed(1)},${b.y.toFixed(1)}`).join(" ")}; ` +
+			`the middle button's core averages ${go_a?.mean.toFixed(1)} → ${go_b?.mean.toFixed(1)}`,
 	)
 	await shoot("sound", size)
 
@@ -1536,6 +1832,23 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		cover: sound.cover?.src,
 		cover_bytes: cover_mime,
 		filter: sound.cover?.filter,
+		transport: sound.ring,
+		dial: sound.dial && {
+			w: +sound.dial.w.toFixed(1),
+			h: +sound.dial.h.toFixed(1),
+			cx: +sound.dial.cx.toFixed(1),
+			cy: +sound.dial.cy.toFixed(1),
+			state: sound.dial.state,
+		},
+		gear: sound.gear && { w: +sound.gear.w.toFixed(1), h: +sound.gear.h.toFixed(1) },
+		rim: { dial: +rim_r.toFixed(1), teeth: +teeth_r.toFixed(1) },
+		tint: {
+			scrim: scrim_landed,
+			bare: +bare_px.mean.toFixed(2),
+			tinted: +tinted_px.mean.toFixed(2),
+			ratio: +tint_ratio.toFixed(3),
+		},
+		still: { boxes: boxes_b.length, moved: !held_still, go: [go_a?.mean, go_b?.mean] },
 		buttons: sound.buttons.map((b) => ({ x: +b.cx.toFixed(1), y: +b.cy.toFixed(1), w: +b.w.toFixed(1) })),
 		group: { lo: +group.lo.toFixed(1), hi: +group.hi.toFixed(1), span: +span.toFixed(1) },
 		group_centre: +groupCx.toFixed(1),
@@ -1548,9 +1861,163 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	})
 	console.log(
 		`[pixels]   vidni sound ${size.name}: ${sound.mode}, cover ${sound.cover?.natural}px ` +
-			`'${cover_mime}', filter ${sound.cover?.filter}, ` +
+			`'${cover_mime}', filter ${sound.cover?.filter}, tint ${tint_ratio.toFixed(3)} ` +
+			`(${bare_px.mean.toFixed(1)} → ${tinted_px.mean.toFixed(1)} at scrim ${scrim_landed}); ` +
+			`the ring in ${sound.dial?.w.toFixed(0)}x${sound.dial?.h.toFixed(0)} at ` +
+			`${sound.dial?.cx.toFixed(1)},${sound.dial?.cy.toFixed(1)} (gear ${sound.gear?.w.toFixed(0)}), ` +
+			`rim ${rim_r.toFixed(1)} vs teeth ${teeth_r.toFixed(1)}; ` +
 			`${sound.buttons.length} controls at ${sound.buttons.map((b) => b.cx.toFixed(0)).join("/")} ` +
 			`(middle ${sound.go?.cx.toFixed(1)}) of ${sound.viewport.w}`,
+	)
+
+	// ── the morph: the gear into the ring, and back ────────────────────
+	// **The owner's own words** (2026-11-21): "couldn't we just smoothly transition
+	// the rotating white gear ... to the audio player in circle mode? and transition
+	// smoothly back when stopped playing". One 2 s cross-fade **in place** — the
+	// same centre, the same diameter — the gear's silhouette going out as the ring
+	// comes up.
+	//
+	// **The arithmetic of a cross-fade**: both ends run the house's one duration
+	// (`--vidni-fade`, 2 s) on the same `ease-in-out` clock from the same instant,
+	// so at any moment in between `opacity(gear) + opacity(ring) ≈ 1`. That sum,
+	// read off the computed styles at the two mid shots, is the assertion: it is
+	// *one* cross-fade, not two animations that happen to overlap. The shots'
+	// means are reported beside it and must sit between the two landed ends'.
+	mark("morph")
+	// motion is the lane's deliberate exception (`cdp.mjs` opens with reduce), and a
+	// fade wanted must be switched back — exactly as the `fade` checkpoint does
+	await page.cmd("Emulation.setEmulatedMedia", {
+		features: [{ name: "prefers-reduced-motion", value: "no-preference" }],
+	})
+	await sleep(300)
+	const MORPH = `(() => {
+		const op = (sel) => { const el = document.querySelector(sel); return el ? Number(getComputedStyle(el).opacity) : null }
+		const box = (sel) => { const el = document.querySelector(sel); if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, cx: r.x + r.width / 2, cy: r.y + r.height / 2 } }
+		return {
+			gear: op(".vidni svg.gear"),
+			ring: op(".vidni .transport.ring"),
+			dial: op(".vidni .transport .dial"),
+			bed: op('.vidni .layer[data-vidni-channel="bed"]'),
+			gear_box: box(".vidni svg.gear"),
+			dial_box: box(".vidni .transport .dial"),
+			layers: document.querySelectorAll(".vidni .layer").length,
+			live: document.querySelectorAll('.vidni .layer:not([data-vidni-layer="leaving"])').length,
+		}
+	})()`
+	// **the gear turns while motion is allowed** — the other half of the `idle`
+	// checkpoint's stillness under reduce: the same computed transform, twice,
+	// 700 ms apart
+	const turn_a = await page.eval(`getComputedStyle(document.querySelector(".vidni svg.gear")).transform`)
+	await sleep(700)
+	const turn_b = await page.eval(`getComputedStyle(document.querySelector(".vidni svg.gear")).transform`)
+	add(
+		"the_gear_turns_when_motion_is_allowed",
+		turn_a !== turn_b,
+		`the gear's transform went ${turn_a} → ${turn_b} in 700 ms`,
+	)
+	// — the ring as it landed (the `sound` checkpoint stood on it)
+	const morph_landed = await page.eval(MORPH)
+	await shoot("morph-ring", size)
+	const morph_ring_px = pixels(await page.screenshot())
+	// — **the return**: the hand's own Stop empties the bed (§2)
+	await stop_this(hand)
+	await wait_for(
+		page,
+		`document.querySelector(".vidni svg.gear")?.dataset.vidniGear === "up"`,
+		"the gear coming back",
+		20000,
+	)
+	await sleep(900)
+	const morph_back_mid = await page.eval(MORPH)
+	await shoot("morph-return-mid", size)
+	await sleep(1600)
+	const morph_back = await page.eval(MORPH)
+	await shoot("morph-idle", size)
+	const morph_gear_px = pixels(await page.screenshot())
+	// — and out again: the hand holds its record and picks the same screen
+	await foreground(page)
+	await hold(hand, { id: records.first, title: "the first" })
+	await pick_screen(hand, SCREEN)
+	await wait_for(
+		page,
+		`!!document.querySelector('.vidni .layer[data-vidni-channel="bed"]:not([data-vidni-layer="leaving"])')`,
+		"the bed arriving again",
+		45000,
+	)
+	await sleep(900)
+	const morph_mid = await page.eval(MORPH)
+	await shoot("morph-mid", size)
+	const morph_mid_px = pixels(await page.screenshot())
+	await sleep(1700)
+	const morph_in = await page.eval(MORPH)
+	await shoot("morph-playing", size)
+	const morph_play_px = pixels(await page.screenshot())
+	// back to the lane's own state, so every checkpoint after this is the one it was
+	await page.cmd("Emulation.setEmulatedMedia", {
+		features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+	})
+	// one cross-fade: the two opacities are two halves of one whole. **The ring's
+	// opacity is the transport's** — the dial has no opacity of its own (it is a
+	// child of `.transport.ring`), so what is read here is the strip's.
+	const one_fade = (at) =>
+		at.gear !== null && at.ring !== null && Math.abs(at.gear + at.ring - 1) <= 0.15
+	const halves = (at) =>
+		one_fade(at) &&
+		at.gear > 0.15 &&
+		at.gear < 0.85 &&
+		at.bed !== null &&
+		at.bed > 0 &&
+		at.bed < 1
+	add(
+		"the_ring_grows_out_of_the_gear",
+		halves(morph_mid) && morph_mid.bed > 0 && morph_mid.bed < 1,
+		`~1 s into the cast: gear ${morph_mid.gear}, ring ${morph_mid.ring} (sum ${(morph_mid.gear + morph_mid.ring).toFixed(2)}), ` +
+			`the bed's cover ${morph_mid.bed} — both shapes half drawn, on one clock`,
+	)
+	add(
+		"the_morph_lands_on_the_ring_alone",
+		morph_in.gear === 0 && morph_in.ring === 1 && morph_in.live === 1,
+		`at 2.6 s: gear ${morph_in.gear}, ring ${morph_in.ring}, ${morph_in.live} live layer(s) — the bed`,
+	)
+	add(
+		"the_gear_comes_back_when_the_bed_stops",
+		halves(morph_back_mid) && morph_back_mid.bed > 0 && morph_back_mid.bed < 1,
+		`~1 s after the Stop: gear ${morph_back_mid.gear}, ring ${morph_back_mid.ring} ` +
+			`(sum ${(morph_back_mid.gear + morph_back_mid.ring).toFixed(2)}), the cover ${morph_back_mid.bed}`,
+	)
+	add(
+		"the_room_is_the_gear_alone",
+		morph_back.layers === 0 && morph_back.gear === 1 && morph_back.ring === null && morph_back.dial === null,
+		`after the fade: ${morph_back.layers} layer(s), gear ${morph_back.gear}, ` +
+			`the ring ${morph_back.ring === null ? "unmounted" : morph_back.ring}`,
+	)
+	add(
+		"the_morph_is_one_shape_in_the_middle",
+		morph_mid_px.mean > Math.min(morph_ring_px.mean, morph_gear_px.mean) &&
+			morph_mid_px.mean < Math.max(morph_ring_px.mean, morph_gear_px.mean),
+		`the shot's mean ~1 s in is ${morph_mid_px.mean.toFixed(1)}, between the ring landed ` +
+			`${morph_ring_px.mean.toFixed(1)} and the gear alone ${morph_gear_px.mean.toFixed(1)}`,
+	)
+	evidence(`morph-${size.name}`, {
+		turn: { a: turn_a, b: turn_b },
+		landed: { gear: morph_landed.gear, ring: morph_landed.ring, dial: morph_landed.dial, bed: morph_landed.bed },
+		morph_back_mid: { gear: morph_back_mid.gear, ring: morph_back_mid.ring, bed: morph_back_mid.bed },
+		back: { gear: morph_back.gear, ring: morph_back.ring, layers: morph_back.layers },
+		mid: { gear: morph_mid.gear, ring: morph_mid.ring, dial: morph_mid.dial, bed: morph_mid.bed },
+		morph_in: { gear: morph_in.gear, ring: morph_in.ring, live: morph_in.live },
+		means: {
+			ring: +morph_ring_px.mean.toFixed(2),
+			gear: +morph_gear_px.mean.toFixed(2),
+			out_mid: +morph_mid_px.mean.toFixed(2),
+			playing: +morph_play_px.mean.toFixed(2),
+		},
+		boxes: { gear: morph_in.gear_box, dial: morph_in.dial_box },
+	})
+	console.log(
+		`[pixels]   vidni morph ${size.name}: gear→ring ${morph_mid.gear}+${morph_mid.ring}=${(morph_mid.gear + morph_mid.ring).toFixed(2)} ` +
+			`~1 s in, landed ${morph_in.gear}/${morph_in.ring}; stop → ${morph_back_mid.gear}+${morph_back_mid.ring}=` +
+			`${(morph_back_mid.gear + morph_back_mid.ring).toFixed(2)}, gear alone ${morph_back.gear} with ${morph_back.layers} layer(s); ` +
+			`means ${morph_gear_px.mean.toFixed(1)} → ${morph_mid_px.mean.toFixed(1)} → ${morph_ring_px.mean.toFixed(1)}`,
 	)
 
 	// ── §7.10's way out, while a sound plays ─────────────────────────
@@ -2732,8 +3199,20 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		20000,
 	)
 	// **and the fade lands before the shot**: the room as a person sees it after
-	// the note, not the ghost of the two layers crossing
-	await wait_for(page, `${SCRIM} === 0`, "the dim to land", 10000)
+	// the note, not the ghost of the two layers crossing. If the bed's own level is
+	// 0.5 (the ring's tint) or 0 (nothing playing), the wait is for the scrim to
+	// *stop moving* — a wait that names the number would turn a missing tint into a
+	// timeout instead of the assertion that says so (`dismiss`'s own `back.scrim`).
+	const scrim_settled = await (async () => {
+		let was = await page.eval(SCRIM)
+		for (let i = 0; i < 60; i++) {
+			await sleep(120)
+			const now = await page.eval(SCRIM)
+			if (now === was && now !== null) return now
+			was = now
+		}
+		return was
+	})()
 	const back = await page.eval(STAGE)
 	const back_strip = await queue_hand.eval(CAST_STRIP)
 	add(
@@ -2741,12 +3220,15 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		dismiss_mid !== undefined,
 		`the note's layer went ${JSON.stringify(series.map((s) => s.note))} after the dismiss`,
 	)
-	// **and the light comes back on the same 2 s** (§7.3): the scrim under the
-	// note is partway down while the note is going and gone when it has gone
+	// **and the light comes back on the same 2 s** (§7.3): the note's scrim is off
+	// while the note is going and the cover is back at its own **50% tint** when it
+	// has gone — the level the ring leaves it at, not `0`: the bed's face is the
+	// player, and the cover behind it stays a shade down (`the_cover_is_tinted_behind_the_ring`)
 	add(
-		"the_cover_comes_back_into_the_light",
-		series.some((s) => s.dim !== null && s.dim > 0 && s.dim < 0.58) && back.scrim === 0,
-		`the scrim went ${JSON.stringify(series.map((s) => s.dim))} and is ${back.scrim} after`,
+		"the_cover_comes_back_tinted",
+		series.some((s) => s.dim !== null && s.dim > 0 && s.dim < 0.58) && back.scrim === 0.5,
+		`the scrim went ${JSON.stringify(series.map((s) => s.dim))} and settled at ${scrim_settled}, ` +
+			`is ${back.scrim} after (the note's 0.58 → the cover's own 0.5)`,
 	)
 	add(
 		"the_cover_is_back",
@@ -2856,8 +3338,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		after_image.mode === "sound" && after_image.transport === "full" && image_back?.over === "",
 		`after the hold the top layer is ${after_image.mode}, transport "${after_image.transport}", ` +
 			`present "${image_back?.over}"`,
-	)
-	// the picture's own layer is gone once its fade has landed (2.08 s,
+	)	// the picture's own layer is gone once its fade has landed (2.08 s,
 	// `Vidni.svelte::prune`) — the bed's layer never left, so it cannot be the
 	// clock this shot waits on
 	await wait_for(
@@ -3160,12 +3641,20 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	)
 	await foreground(page)
 	try {
-		await wait_for(page, `!!document.querySelector(".vidni svg.gear")`, "the screen back at its gear", 20000)
+		// **The gear is mounted for the room's whole life** (§7.3 — it is the
+		// "nothing" the ring cross-fades with), so "back at its gear" is the gear
+		// *up* and every layer gone, not the element's existence.
+		await wait_for(
+			page,
+			`document.querySelector(".vidni svg.gear")?.dataset.vidniGear === "up" && !document.querySelector(".vidni .layer")`,
+			"the screen back at its gear",
+			20000,
+		)
 	} catch (e) {
 		throw new Error(`${e.message}\n${await where(page, queue_hand)}`)
 	}
 	const after_take = await page.eval(`(() => ({
-		gear: !!document.querySelector(".vidni svg.gear"),
+		gear: document.querySelector(".vidni svg.gear")?.dataset.vidniGear === "up",
 		layers: document.querySelectorAll(".vidni .layer").length,
 		bed: document.querySelector("[data-sound]") ? document.querySelector("[data-sound]").currentSrc : "",
 		playing: document.querySelector("[data-sound]") ? !document.querySelector("[data-sound]").paused : false,

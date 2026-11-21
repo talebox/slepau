@@ -12,7 +12,7 @@
 > and `cue/{device}`, a hand's intent — on chunk
 > (`slepau/chunk/src/db/cue.rs`, `web/common/stores/screens.js`, §2). What is
 > still unverified is §8. The pixel lane's `vidni` walk proves the pose through
-> `idle`, `sound`, `dpad`, `echo`, `fade`, `cut`, `note` and `video`, the hand's
+> `idle`, `sound`, `morph`, `dpad`, `echo`, `fade`, `cut`, `note` and `video`, the hand's
 > sentences through `superseded` and `refused`, slice B's session through
 > `session`, `skip`, `paused`, `drift`, `named` and its follow-up's `attached`,
 > `one-off`, `detach`, `reattach` and `take`, and slice C's two
@@ -128,7 +128,10 @@ pointer, so every control the stage draws must be focusable, must show focus,
 and must move with the D-pad: the transport's three buttons are real
 `<button>`s, `Vidni.svelte`'s `remote_key` walks them with the arrow keys a
 D-pad arrives as (Chromium moves focus on nothing by itself), and the ring is
-ours — 3px, drawn, not the engine's 1px `auto` hairline. The shell's own entry
+ours — 3px, drawn, not the engine's 1px `auto` hairline. **The ring's dial is a
+fourth focusable thing** — `@comps/Waveform`'s `role="slider"`, whose arrows
+seek — but no D-pad lands on it: `remote_key` moves between the three buttons
+only. The shell's own entry
 screen (`app/src/shell.css`) carries the same ring, because a television with
 no session opens there. The pixel lane's `dpad` checkpoint asserts the
 *structure* — focusable, ringed, arrows move, Enter clicks, the ring is painted
@@ -287,20 +290,29 @@ lights down in *both* themes) with every piece of furniture gone. `#chrome` hold
 the screen; the drawer, the pills, the search and the serration are not rendered
 at all; `#island` is never mounted.
 
-**Nothing playing: the machine's own gear, screen-sized, white on black.** The
+**Nothing playing: the machine's own gear, screen-sized, white on black — an
+outline, never a filled disc** (the owner, 2026-11-21: *"it's supposed to be an
+outline not a filled white gear btw"*). The
 drawing exists and is not a logo file: it is the solver's gear path,
 `gear(n, phase, c)` in `web/common/utils/gears/core.js` — the node
 `Machine.svelte` parks at the corner and `Gears.svelte` meshes on home. No
 `web/common/optics/icons/*.svg` and no `LyraMark.svelte` (tavla's lyre) is a
 gear; the machine's mark *is* the solved gear, and a second one drawn by hand
-would be the second spelling of the one thing the shell is. It is filled with the
-room's ink (`--text-main` under `.darkroom`: near-white on near-black) and it
-**turns**, on the machine's own clock (`--phi`, transform-only; `Gears.svelte`
-and `gears/Rack.svelte` say why nothing in `gears/` may own a timeline) — because
-a still white shape left on a television for hours is a burn-in.
-`prefers-reduced-motion` stands it still, and that still gear is a lane shot.
+would be the second spelling of the one thing the shell is. It is a **stroke on
+that silhouette** — `fill: none`, `stroke: currentColor`, `stroke-width: 0.3` of
+the path's own units, so it is the drawing's own weight and not a constant in
+screen pixels: **~8 px on the 1600×1000 room's 560 px gear** and ~3 px on the
+phone's 218 px one. A hair under 1% of the room's height, which is ~5 mm on a
+55-inch set read from three metres — the number the lane reports, not a guess.
+It is drawn in the room's ink (`--text-main` under `.darkroom`: near-white on
+near-black) and it **turns**, on the machine's own clock (`--phi`, transform-only;
+`Gears.svelte` and `gears/Rack.svelte` say why nothing in `gears/` may own a
+timeline) — because a still white shape left on a television for hours is a
+burn-in. `prefers-reduced-motion` stands it still, and that still gear is a lane
+shot.
 
-**A sound: the cover, blurred, on the back; three controls in the middle.** The
+**A sound: the cover, blurred and half down, on the back; the ring player in the
+middle.** The
 cover is the record's own picture rung — `poster_at(record, POSTER_Q)`
 (`web/common/utils/media.js`: `type=image/webp&max=500_2`) — and that is what
 makes the blur cheap: 500 px of picture, `object-fit: cover`, `filter:
@@ -310,15 +322,49 @@ re-evaluated every frame, which this tree already paid to learn
 (`web/common/comps/gears/Rim.svelte`: *never an SVG filter — a filter in there
 re-evaluates every single frame*). So the backdrop is a still layer, filtered
 once; the 2 s fade is the opacity of the layer above it. No dependency and no
-`backdrop-filter`.
+`backdrop-filter`. **The cover wears a 50% black scrim** while it is the bed's
+own face (the owner: *"still album cover is blurred back but with a slight
+darker tint say 50%"*): a flat layer at `opacity: 0.5`, so the pixels behind it
+are halved — the lane measures the same patch of cover with the scrim off and on
+and asserts the ratio — and not a `brightness()` filter, which would darken the
+room's white ink with the picture and would have to be re-evaluated every frame
+while it faded. A note or a picture over the cover keeps **its own** scrim at
+**0.58** (§7.3): the two are one element at two levels, never one scrim doing
+two jobs.
 
-The transport is the shell's one player at room size: `@stores/sound`'s
-`toggle()`, and the two seeks the phone's own card already presses —
-`seekbackward` / `seekforward` in `sound.js`'s `session_wire()` table, ±10 s by
-default (`NowPlaying.kt`'s `onRewind`/`onFastForward` land on that table). Three
-controls and nothing else: no timeline, no clock, no download chip, no name. A
-screen never mints a second element; `Player.svelte` is the chrome over the same
-store, and these are the same three calls.
+**The transport is the ring** — `@comps/Waveform`'s `pose="ring"`, the same dial
+the viewer's player wears, at the room's own size (the gear's box, so the two
+cross-fade in place) with the room's three controls in its hollow: play/pause on
+the centre, the two skips just outside the rim, where the house has always put
+them. They are `@stores/sound`'s `toggle()`, and the two seeks the phone's own
+card already presses — `seekbackward` / `seekforward` in `sound.js`'s
+`session_wire()` table, ±10 s by default (`NowPlaying.kt`'s
+`onRewind`/`onFastForward` land on that table). Three controls and nothing else:
+no timeline, no clock, no download chip, no name. **`Player.svelte` is not
+mounted**, and that is a decision: it is the house chrome for a *viewer in a
+page* — its ring box is capped at `21rem` (a phone-shaped card, far too small at
+three metres), its hollow carries one bare glyph and a clock rather than the two
+skips, and it adopts and measures the element for a strip. The screen reuses the
+drawing (`@comps/Waveform`), the numbers (`@stores/peaks`, one ask per record)
+and the same three calls — one player, two spellings, and no second dial drawn
+by hand.
+
+**The gear and the ring are one shape, cross-faded in place** (2026-11-21, the
+owner: *"couldn't we just smoothly transition the rotating white gear … to the
+audio player in circle mode? and transition smoothly back when stopped
+playing"*). They share the room's centre and one diameter (`--room-dial`:
+`min(56vmin, 42rem)`), so the dial's band lands where the gear's teeth were (its
+outer edge is the gear's radius; where *inside* that band the wave sits is the
+sound's own level, so a quiet track draws a smaller ring), the
+gear goes to `opacity: 0` on exactly the clock the ring comes up to `1` — the
+house's **2 s**, and **0** under `prefers-reduced-motion`, §7.3's law and not a
+second duration — so at any moment in between `opacity(gear) + opacity(ring) ≈
+1`. The gear's `--phi` clock keeps running while it goes, so the silhouette
+dissolves *mid-turn*; the ring does not turn, because the dial's angle **is** the
+seek position (its played arc and head are the progress) — a rotating dial would
+move the playhead. When the bed stops — a `stop`, the album's end, a `dismiss`
+that empties it — the same 2 s runs the other way, and the gear is left alone on
+the black.
 
 **A note: drawn as a note.** The note's view over the socket (`chunks/{id}`)
 hands `props.title` and `body` — never a text to parse (`docs/notes.md`) — so the
@@ -401,13 +447,42 @@ assertions throw (the lane's habit since `tavla-chat`'s `drop-middle`):
 - **`idle`** — the computed background is the darkroom's black; one gear path is
   drawn (a non-empty `d`), centred within a few pixels of the viewport; **zero**
   `[href]`, `button` and `[role=button]` under the screen root; the shot's pixels
-  outside the gear's own box are black.
+  outside the gear's own box (plus half its stroke) are black. **And the gear is
+  an outline** (2026-11-21): the path's computed `fill` is `none` with a stroke of
+  the room's ink, `stroke-width` `0.3` of the path's units — **8.0 px** on the
+  560 px gear at `1600x1000`, ~3 px on the 218 px one at `390x844`; the
+  **20×20 px middle** of the gear averages **0.0** (a filled gear is the room's
+  ink there, ~247), and bright ink is **8.0%** of the gear's own box at
+  `1600x1000` (**6.5%** on the phone; the fraction moves a little with the tooth
+  phase) — a line around the rim, where a filled disc is ~78%. Under `reduce` two
+  reads of the transform 700 ms apart are the same; with motion allowed (the
+  second size opens that way, and `morph` asserts it deliberately) they differ.
 - **`sound`** — a second page (the hand) writes `play` into `cue/{device}`. The
   backdrop's `currentSrc`, and that response's `content-type` in
   `page.responses`, say **`image/webp`** — the crash's own assertion, made in the
   one lane that sees the bytes that came back; the backdrop's computed `filter`
-  is not `none`; the three transport controls sit inside the middle third of the
-  viewport.
+  is `blur(48px)`; the three transport controls sit inside the middle of the
+  viewport, **on the bed's ring** (below); and **the cover is tinted**: the same
+  patch of cover shot with the scrim suppressed and with it on averages
+  **65.0 → 32.2 (ratio 0.496)** at `1600x1000` and `52.7 → 26.5 (0.504)` at
+  `390x844` — a black scrim at `0.5` halves the pixels, which is the arithmetic
+  the assertion states.
+- **`morph`** — **the owner's own transition** (2026-11-21, §7.3): the bed is
+  playing, so the gear is at `0` and the ring at `1`; the hand's **Stop** empties
+  it and the same 2 s runs backwards. Shot at ~1 s in **both directions**,
+  `opacity(gear) + opacity(ring)` is **0.94** going out (`0.53 + 0.41`) and
+  **1.00** coming back (`0.43 + 0.57`), with the bed's cover at the same value as
+  the ring — one cross-fade, not two overlaps. The ring is the gear's own box
+  (the dial `560×560` at the gear's `560×560`, both on the room's centre to
+  0.1 px) and its rim — the band's outer edge, 90 of the dial's 98-unit half-box
+  — is `257.1 px` from the centre against the gear's ink `248.1 px` (3.6% out:
+  the band lands where the teeth were, and where inside it the wave sits is the
+  sound's level). At 2.6 s the room
+  is the ring alone (`0`/`1`, one live layer), and after the Stop it is the gear
+  alone (`1`, no ring at all, no layer). The gear **turns** with motion allowed
+  (two transforms 700 ms apart differ) and stood still under reduce (`idle`); the
+  shots' means go **3.4 (gear alone) → 19.8 (half of each) → 31.5 (ring
+  landed)**, so the middle is *between* the two ends rather than a cut.
 - **`dpad`** — **a television has no pointer** (§1, §7.10): every interactive
   element under the stage is focusable (`tabIndex >= 0`, not disabled) and, after
   focusing it, its computed outline is **ours and not the engine's** (solid, at
@@ -504,21 +579,23 @@ elements) and *off the hand's strip* (the echo's `present`):
   and the bed's layer is still under it; the bed's element and the echo's clock
   both keep moving (~2 s apart, so the music did not stop for the words); the
   room's transport is a **hairline** — its middle control **42 px** against the
-  cover's **140 px** at `1600x1000`, `37` against `94` at `390x844`, and still
+  ring's **110 px** at `1600x1000`, `37` against `85` at `390x844`, and still
   the element `elementFromPoint` finds at its centre; the cover is **dimmed** by
-  a scrim at **0.58** that *fades* (`0.46` at ~1.3 s, `0.58` landed) rather than
-  snapping, and the note itself arrives on the **2 s** (`0.78` at ~1.3 s, `1`
-  landed); the echo's `present` is the note's record. PNG `note-over-bed`.
+  a scrim at **0.58** that *fades* (`0.56` at ~1.3 s from the bed's own `0.50`,
+  `0.58` landed) rather than snapping, and the note itself arrives on the **2 s**
+  (`0.74–0.78` at ~1.3 s, `1` landed); the echo's `present` is the note's record.
+  PNG `note-over-bed`.
 - **`note-skip`** — **a bed action never dismisses a note** (§7.3's owner rule):
   the hand's Skip moves the bed to `2 of 2` (the screen's element is the second
   record, the echo's index 2) and the note is still on top with the echo still
   naming it. PNG `note-skip`.
 - **`dismiss`** — the hand's Dismiss takes it down on the same 2 s: the note's
   layer is sampled every 200 ms and goes `1 → 0.97 → 0.90 → 0.79 → 0.64 → 0.44 →
-  0.29` while the scrim goes `0.58 → 0.56 → 0.52 → 0.36 → 0.17` (the cover comes
-  into the light, not to a cut), then the top layer is the cover with the
-  **full** transport, the bed's place is untouched (`2 of 2`, and its element
-  never paused), and the echo's `present` is empty. PNG `cover-returned`.
+  0.29` while the scrim comes down from the note's **0.58** to the bed's own
+  **0.5** (the cover stays a shade down, because the ring is its face now), then
+  the top layer is the cover with the **full** (ring) transport, the bed's place
+  is untouched (`2 of 2`, and its element never paused), and the echo's `present`
+  is empty. PNG `cover-returned`.
 - **`present-image`** — a picture **full-bleed**: the `<img>` is the viewport's
   own box (`1600x1000` in `1600x1000`), its response is `image/webp`, the bed is
   still playing under it with the hairline, and the echo names it; then **the
@@ -814,8 +891,8 @@ that music, though this probably wouldn't be true for a video/movie"*.
 
 | item kind | channel | the bed | the stage draws |
 |---|---|---|---|
-| music / audio | **bed** | replaced by the new item | blurred cover + transport, as built |
-| note / text | **present** | **keeps playing** | the note over the dimmed cover; the transport fades to a hairline |
+| music / audio | **bed** | replaced by the new item | the blurred cover at its **50% scrim** + the **ring player**, grown out of the gear |
+| note / text | **present** | **keeps playing** | the note over the cover's **0.58** scrim; the transport fades to a hairline |
 | image | **present** | **keeps playing** | full-bleed, held **8 s**, then the cover returns |
 | video | **present, exclusive** | **paused**, resumed when it ends | full-bleed; no cover behind it |
 
@@ -826,8 +903,18 @@ Rules the owner settled:
   is asking for the song.
 - **A video owns the screen** until it ends or a hand stops it; a bed item never
   interrupts one.
-- **The transport is the bed's** while a note or image is up, drawn as a hairline;
-  a video's own transport is the video's.
+- **The bed's own transport is the ring** (§1): one transport, not two — the
+  centred strip is gone, the dial is the same three buttons' home, and the
+  *hairline* it becomes under a note or a picture is the same three buttons,
+  thinner. A video's own transport is still the video's.
+- **The gear is the bed's "nothing"**: idle → playing and playing → idle are one
+  **2 s** cross-fade in place, the gear's outline going out as the ring comes up
+  (and back when the bed stops), so `opacity(gear) + opacity(ring) ≈ 1`
+  throughout. Under `prefers-reduced-motion` both directions are the cut this
+  section's one duration always becomes — never a second duration.
+- **The buttons never move.** The ring may carry progress (its played arc and
+  head follow the clock), but the three controls sit still while it does: a
+  control moving under a hand is a bug, and the lane reads their boxes 1 s apart.
 - **A reel does not loop** unless it was cast from a source that loops; a *pinned*
   reel may loop (7.5).
 - **Every change is the 2 s fade** (§5), including a note arriving over a cover

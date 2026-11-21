@@ -2382,7 +2382,7 @@ mod tests {
 	use common::utils::MutexRecover;
 
 	use super::*;
-	use crate::db::{VersionInfo, meta::FileMeta, version::VersionString};
+	use crate::db::{Arrived, VersionInfo, meta::FileMeta, version::VersionString};
 
 	fn test_ip() -> ClientIp { ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
 
@@ -3134,6 +3134,106 @@ mod tests {
 		assert!(
 			media.get("taken").is_none(),
 			"1970 is not a capture date: {media}"
+		);
+	}
+
+	/// **A picture the box files on a member's behalf is on that member's
+	/// wall** — the invariant the owner's eleven were reported missing by
+	/// (`docs/tavla.md`, the generated picture).
+	///
+	/// The call is `slepau/tavla/src/tools/kurji.rs::keep`'s own: the asker's
+	/// `auth` cookie, a `Content-Disposition` naming `tavla_<promptid>_<n>.png`,
+	/// `X-Taken` carrying the maker's moment, and `x-real-ip: 127.0.0.1`
+	/// because the chain is local and tavla speaks for itself. Nothing here
+	/// is a browser's: the POST is the box's, which is exactly why the door's
+	/// own test has to make it.
+	///
+	/// **Three facts are what a wall reads, and this asserts all three.**
+	/// The record is `owner`'s (`is_owner` — the facts pages are owner-scoped,
+	/// so somebody else's record is not on their wall however fresh the read);
+	/// it is not still crossing (`Media::still_arriving` — a nameless ingest
+	/// is counted and in no view, invisible **even after a reload**); and the
+	/// row that `GET /facts/mine` hands the room carries the name, the kind,
+	/// the counter and the told date the grid draws. A picture that fails any
+	/// of them is a picture in the chat and nothing on the wall.
+	#[tokio::test]
+	async fn a_picture_filed_for_a_member_is_on_that_members_wall() {
+		crate::test_env::init();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let (tx_resource, _rx) =
+			tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
+
+		// Exactly what `keep` sends (`tools/kurji.rs`), header for header.
+		let mut headers = HeaderMap::new();
+		headers.insert(
+			header::CONTENT_DISPOSITION,
+			"attachment; filename=\"tavla_3dc2595f-05c9-456d-b3a9-3f282f8d68df_1.png\""
+				.parse()
+				.unwrap(),
+		);
+		headers.insert("x-taken", "1791072016".parse().unwrap());
+		headers.insert("x-real-ip", "127.0.0.1".parse().unwrap());
+		let posted = media_post(
+			State(db.clone()),
+			State(tx_resource),
+			State(None),
+			Extension(user("rubend")),
+			test_ip(),
+			headers,
+			Body::from(vec![9u8, 8, 7, 6, 5]),
+		)
+		.await
+		.unwrap_or_else(|_| panic!("the tool's own call is accepted"));
+		let body = axum::body::to_bytes(posted.into_response().into_body(), usize::MAX)
+			.await
+			.unwrap();
+		let record: serde_json::Value = serde_json::from_slice(&body).expect("the record");
+		let id: MediaId = record["id"].as_str().unwrap().parse().unwrap();
+
+		// (1) theirs: the facts door answers about one owner's records only.
+		let db = db.rlock();
+		assert!(
+			db.is_owner(id, "rubend"),
+			"a picture the box made for a member is that member's record"
+		);
+		// (2) not crossing: a made picture carries its name at the door, so it
+		// is a member of every view from the second it lands.
+		assert!(
+			!db.get(id).unwrap().rlock().still_arriving(),
+			"a made picture is never a nameless ingest"
+		);
+		// (3) on the page the room draws from, with the facts the grid reads.
+		let page = db.facts_mine_page("rubend", None, 10_000);
+		let row = page
+			.rows
+			.iter()
+			.find(|row| row.id == id)
+			.unwrap_or_else(|| panic!("the wall's own page holds it: {:?}", page.rows));
+		assert_eq!(row.name, "tavla_3dc2595f-05c9-456d-b3a9-3f282f8d68df_1.png");
+		assert_eq!(row.kind, "image", "a picture, in the room's own word");
+		assert_eq!(row.arrival.as_ref().map(|a| a.how), Some(Arrived::Drop));
+		assert!(
+			row.counted,
+			"on the counter, which is the gallery's own fact"
+		);
+		assert_eq!(
+			row.taken.as_ref().map(|t| (t.ts, t.confidence)),
+			Some((1_791_072_016, taken::Confidence::Told)),
+			"the maker's moment, at the person's own rung"
+		);
+		assert_eq!(
+			page.arriving,
+			Some(0),
+			"and nothing about it is still crossing"
+		);
+		// …and it is on *that* member's wall, not the household's: another
+		// member's page is not a view of these records.
+		assert!(
+			db.facts_mine_page("someone_else", None, 10_000)
+				.rows
+				.iter()
+				.all(|row| row.id != id),
+			"one member's wall never lists another's made pictures"
 		);
 	}
 

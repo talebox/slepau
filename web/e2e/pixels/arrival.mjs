@@ -29,7 +29,13 @@
  * "media" passes comfortably and a room that throws the ask away cannot.
  *
  * The pictures are the evidence: `before` is the room with its corpus,
- * `after` is the same room once the tile has landed. The numbers a picture
+ * `after` is the same room once the tile has landed. **The upload is the box's
+ * own call, not a browser's** — `tavla_<id>_<n>.png` in the
+ * `Content-Disposition`, `X-Taken`, and `x-real-ip: 127.0.0.1`, exactly what
+ * `slepau/tavla/src/tools/kurji.rs::keep` sends when `gen_image` has drawn
+ * something (`docs/tavla.md`, the generated picture) — so the walk proves the
+ * arrival the owner's eleven were about, not a person's drop that shares the
+ * door. The numbers a picture
  * cannot carry — the cell count either side, the new record's own id, the
  * milliseconds between the door's answer and the tile, and the frames and
  * doors of the exchange in between — ride `measurements.json`, written even
@@ -156,10 +162,20 @@ export async function drive_arrival(page, size, shoot, { base, token, evidence }
 	// tools/kurji.rs::keep`): the maker knows the moment, and a dated arrival
 	// is the top of the room's newest order — where a landing record is asked
 	// for by name.
+	//
+	// **The call is `keep`'s own, header for header** — `tavla_<id>_<n>.png`,
+	// `X-Taken`, and `x-real-ip: 127.0.0.1` (the chain is local and tavla
+	// speaks for itself). A person's drop can never carry the last one, so a
+	// lane that omits it proves an arrival a *browser* makes, not the one a
+	// made picture makes; the owner's report was about the latter
+	// (`docs/tavla.md`, the generated picture).
 	const stamp = Date.now()
-	const name = `arrival-${stamp}.png`
+	const name = `tavla_${stamp}_1.png`
 	const bytes = sample_png(96 + (stamp % 64), 64)
-	const landed = await upload(base, token, name, bytes, { taken: Math.floor(stamp / 1000) })
+	const landed = await upload(base, token, name, bytes, {
+		taken: Math.floor(stamp / 1000),
+		ip: "127.0.0.1",
+	})
 	if (!landed?.id) throw new Error(`the upload door answered no id: ${JSON.stringify(landed).slice(0, 300)}`)
 
 	// **The arrival is the clock's start**: the door's answer is the moment the

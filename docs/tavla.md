@@ -421,6 +421,22 @@ only pre-warmed rungs (the one picture the `1000` rung, collage tiles the
 gallery's `500`, a video's still its `ss=1` key), so a message never queues a
 cold build.
 
+**And a picture the box drew is on its asker's wall, exactly as if they had
+dropped it.** The call `keep` makes is the whole reason it can be: the asker's
+own cookie, so the record is *theirs*; the name in the `Content-Disposition`, so
+it is never the one shape a wall cannot draw (a nameless ingest, still crossing —
+`docs/kurji.md`, "A record the box can't describe is not a member yet"); the
+door's plain drop arrival, so it is on the counter; and `X-Taken` for its date,
+so `newest` puts it where a person would look. Nothing about it is a second
+shelf: `facts/mine` lists it, the room's own page holds it, and its tile asks
+its rungs like any other — `slepau/kurji/src/ends.rs`'s
+`a_picture_filed_for_a_member_is_on_that_members_wall` files the tool's own call,
+header for header, and the pixels lane's `--flow kurji-arrival` lands one **the
+same way** and asks the open room for the tile (`web/e2e/pixels/arrival.mjs`).
+What the wall cannot do is hear about it on its own: freshness rides the box's
+`media` ping alone (`docs/room.md` §2, one snapshot per session), so a room whose
+socket missed the ping draws the picture on its next pull and not before.
+
 ## 3. The views
 
 `conversations` (the sidebar) grew five fields and kept its shape — the row was

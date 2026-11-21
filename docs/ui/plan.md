@@ -79,7 +79,15 @@ switcher, everywhere**:
   when the *ring* is an anchor — that question is `docs/ui/chrome.md`'s.
 - **One component**, hero-sized on the guest door and alive on the home
   island; layout for n gears is computed (`@utils/gears`, `gears.test.js`).
-  **Entering an island is a dive into its gear.**
+  **Entering an island is a dive into its gear.** The maths is closed-form
+  and its tolerances are *stated*: two meshing teeth are drawn `CLEAR`
+  narrower per flank than the trapezoid `TOOTH` describes, so the tightest mesh
+  the machine can draw keeps a measured 0.13 module units of air — the test
+  sweeps a whole cycle of every pair of tooth counts the registry can hand it
+  and floors the number, rather than asserting "no overlap" about outlines
+  that are meant to interlock. The ring's tooth count is the smallest integer
+  that holds its planets (bisected, not guessed), and its planets close the
+  turn to 1e-15 rad.
 
 ## Color — one hue, small offsets
 

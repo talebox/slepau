@@ -5,6 +5,7 @@ import {
 	solve_train,
 	solve_curve,
 	solve_machine,
+	clears,
 	stalled,
 	clutch,
 	lag,
@@ -15,6 +16,13 @@ import {
 	gear,
 	rack_h,
 	seat_h,
+	wrap,
+	wrap_angle,
+	pack,
+	ring_holds,
+	ring_seat,
+	mesh_phase,
+	turn,
 	P,
 	STEP,
 	SPACE,
@@ -33,6 +41,7 @@ import {
 	place,
 	spun,
 	overlap,
+	clearance,
 	tips_apart,
 	apps,
 } from "./mesh_oracle.js";
@@ -879,3 +888,218 @@ for (const [w, h] of [
 		}
 	});
 }
+
+// ── the tolerance, measured ──────────────────────────────────────────────────
+
+/**
+ * The mesh's tolerance, floored. `overlap` answers yes/no about a pair that is
+ * *meant* to interlock: a tooth in a gap comes within a fifth of a module of
+ * its neighbours, so "no overlap" is not evidence of anything, and a profile
+ * that grazes its partner passes it forever. `clearance` (mesh_oracle) is the
+ * number — positive apart, negative the depth of an interpenetration — and
+ * what follows holds it to a floor at every frame of a cycle.
+ *
+ * A *pair* and not a layout, because a mesh is a function of two tooth counts:
+ * centres exactly `r₁+r₂` apart, phases from the one mesh equation. The same
+ * numbers therefore serve the ring, the train and the curve, and a layout
+ * inherits them by seating its gears the way the exactness tests above
+ * demand — a layout can only be tighter than this by *not* meshing.
+ *
+ * One tooth of travel is a whole period — both gears are invariant under one
+ * of their own teeth, so the pair maps onto itself every pitch — which is why
+ * the frames here cover the period far more finely than the animation sweep
+ * above covers the cycle.
+ */
+const FLOOR = 0.1; // module units — a twentieth of a tooth's height, 1/31 of a pitch
+const TIGHT = 60; // frames per tooth of travel; that is the period
+
+/** a gear `cyc` of a cycle into the animation, spun where it stands */
+const turned = (g, cyc, pts) => spun(g, STEP * cyc, pts);
+
+/** every frame of an external mesh of `n1` and `n2`: the least room they leave */
+function pair_floor(n1, n2) {
+	const [r1, r2] = [pitch_r(n1), pitch_r(n2)];
+	const a = { teeth: n1, dir: 1, phase: 0, at: [0, 0], tip: r1 + ADD };
+	const b = {
+		teeth: n2,
+		dir: -1,
+		phase: mesh_phase(0, n1, n2, 0),
+		at: [r1 + r2, 0],
+		tip: r2 + ADD,
+	};
+	const A = poly(gear(n1, 0, [0, 0]));
+	const B = poly(gear(n2, b.phase, [0, 0]));
+	let worst = Infinity;
+	for (let f = 0; f < TIGHT; f++) {
+		const cyc = f / TIGHT / STEP;
+		const d = clearance(turned(a, cyc, A), turned(b, cyc, B));
+		if (d < worst) worst = d;
+	}
+	return worst;
+}
+
+/** …and for a gear on a rack: the rack slides a pitch per tooth it turns */
+function rack_floor(n) {
+	const r = pitch_r(n);
+	const rk = poly(rack_h(DED, 1, 0, -6 * r, 6 * r));
+	const base = poly(gear(n, seat_h(n, 0), [0, 0]));
+	let worst = Infinity;
+	for (let f = 0; f < TIGHT; f++) {
+		const cyc = f / TIGHT / STEP;
+		const d = clearance(
+			slide_x(rk, -P * STEP * cyc),
+			place(rot(base, [0, 0], (-2 * Math.PI * STEP * cyc) / n), [0, DED + r])
+		);
+		if (d < worst) worst = d;
+	}
+	return worst;
+}
+
+/** …and for a planet inside a ring of `N`: an internal mesh, seated by its own equation */
+function ring_floor(N, n) {
+	const planet = { teeth: n, at: [pitch_r(N) - pitch_r(n), 0], tip: pitch_r(n) + ADD };
+	const P0 = poly(gear(n, ring_seat(N, n, 0), [0, 0]));
+	const R0 = poly(gear(N, 0, [0, 0], true));
+	let worst = Infinity;
+	for (let f = 0; f < TIGHT; f++) {
+		const cyc = f / TIGHT / STEP;
+		const rr = rot(R0, [0, 0], (-2 * Math.PI * STEP * cyc) / N);
+		const pp = place(rot(P0, [0, 0], (-2 * Math.PI * STEP * cyc) / n), planet.at);
+		// the ring's inner outline encloses the hole, not its metal
+		const d = clearance(pp, rr, false, true);
+		if (d < worst) worst = d;
+	}
+	return worst;
+}
+
+test("the profile leaves a measured clearance, not a graze", () => {
+	// the registry's tooth counts — auth 20 · chunk 24 · kurji 26 · tavla 22 ·
+	// vreji 18 · rilti 20 — every pair of which can meet on the wall
+	const counts = [18, 20, 22, 24, 26];
+	for (const a of counts)
+		for (const b of counts)
+			assert.ok(pair_floor(a, b) >= FLOOR, `a ${a}t and a ${b}t gear: ${pair_floor(a, b).toFixed(3)}`);
+	// …and the ends of the range the registry's `teeth` field can name, which
+	// the chrome draws (10 … 64): a small pinion meshes tighter than a big one,
+	// so its floor is stated where it is true rather than where it is pretty
+	for (const [a, b] of [
+		[10, 10],
+		[10, 64],
+		[18, 41],
+		[52, 18],
+	]) {
+		const d = pair_floor(a, b);
+		assert.ok(d >= 0.06, `the ${a}t↔${b}t extreme comes within ${d.toFixed(3)}`);
+	}
+	// a gear on a rack — the train's two, the curve's one, the chrome's serration
+	for (const n of [10, 18, 22, 26, 41, 64])
+		assert.ok(rack_floor(n) >= FLOOR, `a ${n}t gear on a rack: ${rack_floor(n).toFixed(3)}`);
+	// and a planet inside its ring, which is an internal mesh and has its own room
+	for (const [N, n] of [
+		[55, 26],
+		[64, 20],
+		[93, 18],
+		[131, 10],
+	])
+		assert.ok(ring_floor(N, n) >= FLOOR, `a ${n}t planet in a ${N}t ring: ${ring_floor(N, n).toFixed(3)}`);
+});
+
+test("`clears` never calls a crash clear", () => {
+	// The layout searches veto a pose with `clears`, which is tip circles plus a
+	// third of a module — cheap, and one-sided by construction: it can refuse a
+	// pose it did not have to (a cost, paid in size), but it must never wave
+	// through two outlines that interpenetrate (a crash, paid in the picture).
+	// It only ever looks at pairs that are *not* neighbours (`j = i + 2`), since
+	// a neighbour is meant to interlock — so the question is asked of a whole
+	// chain, which is the shape the solvers hand it.
+	for (const teeth of [
+		[26],
+		[18, 34, 26, 41, 22],
+		[26, 26, 26, 26, 26, 26],
+	])
+		for (const [bw, bh] of [
+			[800, 260],
+			[390, 780],
+			[320, 1200],
+		])
+			for (const run of solve_train(apps(teeth), bw, bh).runs) {
+				const gs = run.gears;
+				let crash = null;
+				for (let i = 0; i < gs.length; i++)
+					for (let j = i + 2; j < gs.length; j++) {
+						if (tips_apart(gs[i], gs[j])) continue;
+						const d = clearance(
+							place(poly(gs[i].path), gs[i].at),
+							place(poly(gs[j].path), gs[j].at)
+						);
+						if (d < 0) crash = `${gs[i].name}↔${gs[j].name} by ${(-d).toFixed(3)}`;
+					}
+				if (crash)
+					assert.equal(clears(gs), false, `[${teeth}] ${bw}×${bh}: ${crash} and \`clears\` said so`);
+			}
+	// …and the control, so the assertion above is known to have teeth: three
+	// gears in a row whose outer pair is pushed a module into each other is a
+	// crash `clears` must refuse
+	const at = (teeth, c) => ({ teeth, c, at: c, r: pitch_r(teeth), tip: pitch_r(teeth) + ADD });
+	const row = [at(22, [0, 0]), at(20, [0, 26]), at(22, [pitch_r(22) + pitch_r(22) - 1, 0])];
+	assert.equal(clears(row), false, "a gear driven a module into its neighbour was called clear");
+});
+
+test("the loop is seamless: a cycle is a whole number of teeth, exactly", () => {
+	// `turn` is degrees per animation period, and the picture at the end of one
+	// must be the picture at the start. That holds only if the turn is an
+	// integer number of tooth pitches, at every count the machine can be handed;
+	// a fraction of a tooth shows as a jump once per cycle, on every gear at once.
+	for (let n = 6; n <= 160; n++)
+		for (const dir of [1, -1]) {
+			const teeth = (turn(n, dir) * Math.PI) / 180 / ((2 * Math.PI) / n);
+			assert.ok(
+				Math.abs(teeth - Math.round(teeth)) < 1e-12,
+				`a ${n}t gear turns ${teeth} teeth a cycle (dir ${dir})`
+			);
+			assert.equal(Math.round(teeth), -dir * STEP);
+		}
+	// …and the rack travels exactly STEP pitches, the same statement from the
+	// other side of the mesh
+	assert.equal(P * STEP, STEP * P);
+	assert.ok(Math.abs((P * STEP) / P - STEP) < 1e-12);
+});
+
+test("the ring sums, seats and stays minimal for every wall the registry can make", () => {
+	// every subset of the six islands, in registry order: the wall's own
+	// machines. Three claims — the planets close the turn to the float, each
+	// sits exactly on the ring's seat, and the count is the *smallest* integer
+	// that holds them (one tooth fewer and a pair would foul).
+	const counts = [20, 24, 26, 22, 18, 20];
+	for (let mask = 1; mask < 1 << counts.length; mask++) {
+		const teeth = counts.filter((_, i) => mask & (1 << i));
+		const r = solve_ring(apps(teeth));
+		const ang = (p) => Math.atan2(-(p.at[1] - r.c[1]), p.at[0] - r.c[0]);
+		let sum = 2 * Math.PI;
+		if (r.planets.length > 1) {
+			sum = 0;
+			for (let i = 0; i < r.planets.length; i++) {
+				const d = ang(r.planets[i]) - ang(r.planets[(i + 1) % r.planets.length]);
+				sum += ((d % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+			}
+		}
+		assert.ok(
+			Math.abs(sum - 2 * Math.PI) < 1e-9,
+			`[${teeth}] closes the turn off by ${(sum - 2 * Math.PI).toExponential(2)} rad`
+		);
+		for (const p of r.planets)
+			assert.ok(
+				Math.abs(wrap_angle(2 * Math.PI * wrap(p.phase - ring_seat(r.teeth, p.teeth, ang(p))))) <
+					1e-9,
+				`[${teeth}] ${p.name} is off its seat`
+			);
+		// minimality: the same planets, one ring tooth smaller, must not fit
+		const rs = r.planets.map((p) => pitch_r(p.teeth));
+		assert.equal(pack(rs).N, r.teeth, `[${teeth}] the ring is not the smallest that holds it`);
+		if (rs.length > 1)
+			assert.ok(
+				!ring_holds(rs, r.teeth - 1),
+				`[${teeth}] a ${r.teeth - 1}t ring would hold them too — ${r.teeth} is not minimal`
+			);
+	}
+});

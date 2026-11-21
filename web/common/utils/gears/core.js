@@ -24,6 +24,26 @@ export const P = Math.PI * M; // one tooth, along any pitch line
 export const ADD = 0.85; // tooth reach above the pitch line
 export const DED = 1.05; // …and below it (deeper, so tips clear roots)
 export const TOOTH = 0.6; // tooth width at the root, in pitch units
+/**
+ * The air each flank leaves its partner, in module units — **per flank**, so
+ * two meshing teeth stand `2·CLEAR` apart at their nearest. It is the number
+ * the mesh's safety is stated in, and it is *built into the shape* rather than
+ * checked after the fact: `gear()` and `rack_path()` both back their flanks
+ * off by it, which leaves the tooth's centre, its slope and every phase
+ * equation untouched.
+ *
+ * Why it has to be a constant at all: a trapezoid tooth is a *chord* of the
+ * involute the same module would cut, and a chord of a convex flank lies
+ * inside its gear — so the profile did always clear, but only by the chord's
+ * own error: measured at 0.04 module units for the registry's tightest pair
+ * (two 18t gears), and 0.038 for a 10t on a rack. That is a fortieth of a
+ * pitch — under a fifth of a pixel at the settled chrome pitch — and nothing
+ * can be asserted about a number that small without a sieve. `CLEAR` puts a
+ * real gap under it: 0.05 per flank lifts the measured floor to 0.13, which is
+ * 0.6px at the chrome's pitch (a module is 4.8px there) and a 6% narrower
+ * tooth — invisible, and `gears.measure.mjs` prints the whole sweep.
+ */
+export const CLEAR = 0.05;
 export const BACK = 4; //  backing behind a rack's root line — wide enough to carry a name, like the ring's RIM
 export const RIM = 6; //   the ring's rim — wide enough to carry a name
 export const PAD = 1.5; // breathing room inside the viewBox
@@ -56,22 +76,37 @@ export const centroid = (gs) =>
 
 /**
  * A gear whose teeth *straddle* its pitch circle: root at r∓DED, tip at
- * r±DED. That is the whole reason teeth interlock instead of colliding — a
+ * r±ADD. That is the whole reason teeth interlock instead of colliding — a
  * neighbour's tip lands in this one's root gap, not on its body.
  *
  * `phase` is the tooth-*centre* phase in pitch units; it is the single
  * unknown every meshing equation below solves for. `gear_path` counts its
- * offset from a tooth's leading edge, hence the −TOOTH/2.
+ * offset from a tooth's leading edge, hence the −half-width below.
+ *
+ * The tooth is backed off `CLEAR` per flank from the trapezoid that `TOOTH`
+ * and `ADD`/`DED` describe: same centre, same lean, `2·CLEAR` of air where it
+ * meshes. Nothing downstream reads a tooth's *width* — every seat equation
+ * below is about the tooth's centre and the pitch — so the clearance moves no
+ * phase, no position and no speed.
  */
 export function gear(n, phase, c, internal = false) {
 	const s = internal ? -1 : 1;
 	const root = pitch_r(n) - s * DED;
+	const tip = root + s * (ADD + DED);
+	const pitch = (2 * Math.PI) / n;
+	// the tooth's width at each end, in radians: `TOOTH`'s, less the clearance
+	// (an arc, so the flanks keep the lean `TOOTH` gave them)
+	const across = TOOTH * pitch - (2 * CLEAR) / root;
+	const edge = TOOTH * pitch * 0.5 - (2 * CLEAR) / tip;
 	return gear_path({
 		radius: root,
 		teeth: n,
 		toothHeight: s * (ADD + DED),
-		toothWidth: (TOOTH * 2 * Math.PI * root) / n,
-		toothOffset: phase - TOOTH / 2,
+		toothWidth: across * root,
+		tipWidth: edge,
+		// `gear_path` measures its offset in pitch units from a tooth's
+		// *leading edge*, which is half a drawn tooth before the centre
+		toothOffset: phase - across / (2 * pitch),
 		center: c,
 	});
 }
@@ -148,8 +183,10 @@ export function rack_path(rail, q, s0, s1, bend) {
 	let d = `M ${pt(a, hv(a, back))} L ${pt(a, hv(a, root))}`;
 	for (let j = Math.ceil(a / P - q); P * (j + q) - w / 2 < b; j++) {
 		const c = P * (j + q);
-		const [l, r] = [c - w / 2, c + w / 2];
-		const [ql, qr] = [c - w / 4, c + w / 4];
+		// …each flank backed off `CLEAR`, as a gear's is: the tooth keeps its
+		// centre and its lean, so a rack still seats a gear by `rack_seat` alone
+		const [l, r] = [c - w / 2 + CLEAR, c + w / 2 - CLEAR];
+		const [ql, qr] = [c - w / 4 + CLEAR, c + w / 4 - CLEAR];
 		d += ` L ${pt(l, hv(l, root))} L ${pt(ql, hv(ql, tip))}`;
 		d += ` L ${pt(qr, hv(qr, tip))} L ${pt(r, hv(r, root))}`;
 	}

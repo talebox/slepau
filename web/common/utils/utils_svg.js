@@ -33,6 +33,18 @@ export function gear_path(options = {}) {
 	let toothRTotal = toothRWidth + toothRSpacing;
 	// console.log(toothRWidth, toothRSpacing);
 
+	/** The tooth's width at its tip, in radians. Half its width at the root is
+	 * the shape every caller had before this was a knob — spelled the same way,
+	 * so a caller that passes nothing gets the old path byte for byte — and a
+	 * caller that draws a *meshing* tooth passes its own, narrower one, so the
+	 * flank keeps its slope and the tooth keeps its centre while both its ends
+	 * move in. */
+	let tipRWidth = options.tipWidth;
+	const [tip_a, tip_b] =
+		tipRWidth === undefined
+			? [toothRWidth / 4, (toothRWidth / 4) * 3]
+			: [(toothRWidth - tipRWidth) / 2, (toothRWidth + tipRWidth) / 2];
+
 	const polarToCartesianC = (a, r) => {
 		return polarToCartesianForSvg(a + (toothRTotal * toothOffset) + (offset * Math.PI * 2), r, center)
 	}
@@ -44,9 +56,9 @@ export function gear_path(options = {}) {
 		// path += `l${toothWidth/2} 0`;
 		// path += `l${toothWidth/4} ${toothHeight}`;
 		let at = (toothRWidth + toothRSpacing) * i;
-		path += `L` + polarToCartesianC(at + toothRWidth / 4, ro);
-		path += `L` + polarToCartesianC(at + (toothRWidth / 4) * 3, ro);
-		path += `L` + polarToCartesianC(at + (toothRWidth / 4) * 4, ri);
+		path += `L` + polarToCartesianC(at + tip_a, ro);
+		path += `L` + polarToCartesianC(at + tip_b, ro);
+		path += `L` + polarToCartesianC(at + toothRWidth, ri);
 		path += `L` + polarToCartesianC(at + toothRWidth + toothRSpacing, ri);
 	}
 	path += "z";

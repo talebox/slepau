@@ -44,31 +44,34 @@ function least_gap(R, r, o) {
  * The ring, solved: tooth count, and each planet's bearing.
  *
  * The mesh only asks integer questions — a ring is a tooth count — so the
- * answer is the first feasible integer at or past the floor (a planet must
- * fit inside, with air). Feasibility (the least gaps summing to no more
- * than a full turn) is monotone in the radius, so bracket by doubling and
- * bisect on N itself; the slack an integer buys over the exact radius is
- * dealt back to the gaps in proportion, so bigger pairs get more air.
+ * answer is the **smallest** feasible integer. Feasibility (the least gaps
+ * summing to no more than a full turn) is monotone in the radius, hence in N;
+ * a ring narrower than one planet's diameter holds nobody, so the search
+ * doubles from there until it fits and then bisects down to the minimum — no
+ * guessed floor survives in the answer. The slack an integer buys over the
+ * exact radius is dealt back to the gaps in proportion, so bigger pairs get
+ * more air.
  *
- * The one comparison floats cannot hold exactly gets one tolerance: a
- * symmetric machine closes the turn at *exactly* 2π — six equal planets are
- * six acos(½)s — and the sum comes back a few ULPs wide. 1e-9 rad is far
- * above float noise and a millionth of a tooth, so it can only admit rings
- * the mathematics already admits.
+ * It used to start at `ceil(2·(2·max r + 1.5))` and search only *upward*, on
+ * the argument that no smaller ring could hold the planets. That is true of
+ * the diameter and false of the pairs: a 20t and a 26t planet pack into 54
+ * teeth, and the old floor said 55, so that wall paid a tooth of ring — and
+ * every pixel of its gears — for a guess.
  */
 export function pack(rs) {
 	const n = rs.length;
 	const gap_at = (R) => rs.map((r, i) => least_gap(R, r, rs[(i + 1) % n]));
-	const feasible = (N) =>
-		n < 2 || gap_at(N / 2).reduce((s, d) => s + d, 0) <= 2 * Math.PI + 1e-9;
-	let N = Math.ceil(2 * (2 * Math.max(...rs) + 1.5));
-	if (!feasible(N)) {
-		let lo = N;
-		let hi = 2 * N;
-		while (!feasible(hi)) {
-			lo = hi;
-			hi *= 2;
-		}
+	const feasible = (N) => ring_holds(rs, N);
+	// the one machine with no pair to clear: a lone planet wants a ring it fits
+	// inside with air, and any count past that is as good as any other
+	let N =
+		n < 2
+			? Math.ceil(2 * (2 * Math.max(...rs, 0) + 1.5))
+			: Math.max(1, Math.ceil(4 * Math.max(...rs)));
+	if (n > 1) {
+		let hi = N;
+		while (!feasible(hi)) hi *= 2;
+		let lo = 0; // a ring of nothing holds nobody
 		while (hi - lo > 1) {
 			const m = (lo + hi) >> 1;
 			if (feasible(m)) hi = m;
@@ -89,6 +92,25 @@ export function pack(rs) {
 
 /** the packed ring's tooth count alone — for anything that needs its scale */
 export const ring_teeth = (rs) => pack(rs).N;
+
+/**
+ * The packing question, asked directly: **would a ring of `N` teeth hold these
+ * planets?** `pack` bisects on it; the tests ask it of `N − 1` to prove that
+ * the ring it shipped is the smallest that fits, rather than trusting the
+ * search that found it.
+ *
+ * The one comparison floats cannot hold exactly gets one tolerance: a
+ * symmetric machine closes the turn at *exactly* 2π — six equal planets are
+ * six acos(½)s — and the sum comes back a few ULPs wide. 1e-9 rad is far above
+ * float noise and a millionth of a tooth, so it can only admit rings the
+ * mathematics already admits.
+ */
+export const ring_holds = (rs, N) =>
+	rs.length < 2 ||
+	rs
+		.map((r, i) => least_gap(N / 2, r, rs[(i + 1) % rs.length]))
+		.reduce((s, d) => s + d, 0) <=
+		2 * Math.PI + 1e-9;
 
 /**
  * `apps` is [{ name, label, teeth, … }]; every field is carried through.

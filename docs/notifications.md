@@ -192,8 +192,15 @@ A projection still needs a live process on the desktop:
   swallowed (see The budget).
 - **Delivery**: a `Deliver` trait — `Native` (`notify-rust`, Rust-only, ACL
   `core:default`), `Recorded` (`app_headless` prints `{"event":"notice",…}`, how
-  `test app` asserts the budget), `Quiet` (mobile foreground, no D-Bus). A click
-  emits `talebox://open {seq, path}` **and stores it** beside that `seq`
+  `test app` asserts the budget), `Quiet` (mobile foreground, no D-Bus). The
+  desktop says on a thread of its own: a sentence can be composed inside a tokio
+  task (the doorbell's two-second window) and `notify-rust`'s D-Bus call is
+  std-blocking — and zbus's bridge may want a runtime of its own, which a
+  `block_on` from a tokio worker answers with *Cannot start a runtime from
+  within a runtime*. `Native::deliver` therefore hands the notice to one
+  long-lived thread that owns no reactor (`notify.rs::tell`), which is also what
+  keeps a `clear` and the bubble behind it in the order they were delivered. A
+  click emits `talebox://open {seq, path}` **and stores it** beside that `seq`
   (`notify::open`); the bridge clicks an `<a href=path>` so the shell's
   delegator runs `navigate()` *and* `show()` — the cross-island rule. The store
   is the cold start's other door: a tap that *launched* the app lands before any

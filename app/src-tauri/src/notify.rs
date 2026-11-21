@@ -929,21 +929,74 @@ pub trait Deliver: Send + Sync {
 /// The desktop's own notification service. `notify-rust` and not a Tauri
 /// plugin: a plugin is reached over the IPC, and the webview is not getting
 /// a way to raise notifications — the ACL stays `core:default`.
+///
+/// **Every bubble is said on a thread of its own.** [`Native::deliver`] hands
+/// the notice down a channel and returns; the thread behind it owns no
+/// reactor and does both the standing-id bookkeeping and the blocking
+/// `show()`. The reason is the doorbell: its sentence is composed inside a
+/// tokio task (`say`'s two-second window), and `notify-rust`'s D-Bus call is
+/// std-blocking — and zbus's bridge may want a runtime of its own, which a
+/// `block_on` from a tokio worker answers with "Cannot start a runtime from
+/// within a runtime". Saying on a thread that owns no reactor is the same
+/// reason the action handle already waits on one.
 #[cfg(desktop)]
 pub struct Native {
-	/// The bubble each id last put up, by the id the service gave it.
-	/// Handing it back is what makes the second one *replace* the first
-	/// instead of stacking behind it — the ids are the server's own, so
-	/// nothing here can stomp another app's notification. Keyed by
-	/// [`Notice::id`], so the chat row's per-room bubbles stand apart.
-	standing: Mutex<HashMap<String, u32>>,
+	/// The tube to the thread that says — one for the life of the process, so
+	/// bubbles are said in the order they were delivered, a `clear` and the
+	/// next bubble sharing an id included.
+	outbox: Mutex<std::sync::mpsc::Sender<Notice>>,
+}
+
+/// One bubble as the service takes it: what it says, which service id it
+/// replaces, and where a click goes. Nothing of the row that composed it —
+/// the service knows bubbles, [`Notice`] is the row.
+#[cfg(desktop)]
+#[derive(Clone, Debug)]
+struct Post {
+	/// The service id this bubble replaces, when one is still standing.
+	replaces: Option<u32>,
+	title: String,
+	body: Option<String>,
+	/// Where a click opens ([`open`]).
+	path: String,
+}
+
+/// Who says a [`Post`]. The production one is `notify-rust`; a test records
+/// instead, which is how "the saying happens on a thread that owns no
+/// runtime" is provable without a D-Bus session.
+#[cfg(desktop)]
+trait Speaker: Send + Sync {
+	/// Say one bubble; the service id it was given, when the service took it.
+	fn show(&self, post: Post) -> Option<u32>;
 }
 
 #[cfg(desktop)]
 impl Native {
-	pub fn new() -> Self {
+	pub fn new() -> Self { Self::speaking(Arc::new(NotifyRust)) }
+
+	/// [`Native::new`], with something other than notify-rust to say the bubble.
+	fn speaking(speaker: Arc<dyn Speaker>) -> Self {
+		let (outbox, inbox) = std::sync::mpsc::channel();
+		// **The bubble each id last put up**, by the id the service gave it.
+		// Handing it back is what makes the second one *replace* the first
+		// instead of stacking behind it — the ids are the server's own, so
+		// nothing here can stomp another app's notification. Keyed by
+		// [`Notice::id`], so the chat row's per-room bubbles stand apart. Only
+		// the delivery thread ever touches it, so a clear and the bubble behind
+		// it cannot race.
+		let standing = Mutex::new(HashMap::new());
+		std::thread::Builder::new()
+			.name("talebox-notices".to_owned())
+			.spawn(move || {
+				while let Ok(notice) = inbox.recv() {
+					tell(speaker.as_ref(), &standing, &notice);
+				}
+			})
+			// A machine that cannot start one thread has no notification service
+			// either; the sends below then fail quietly.
+			.ok();
 		Self {
-			standing: Mutex::new(HashMap::new()),
+			outbox: Mutex::new(outbox),
 		}
 	}
 }
@@ -951,26 +1004,55 @@ impl Native {
 #[cfg(desktop)]
 impl Deliver for Native {
 	fn deliver(&self, notice: &Notice) {
-		// **A bubble coming down.** The desktop's own service has no
-		// close-by-id — `notify-rust` closes through the handle a click is
-		// already waiting on — and a desktop bubble only ever stands while the
-		// window is behind something else, where reading never happens (`say`
-		// hushes in front). So a clear forgets the standing id, which is what
-		// makes the room's next bubble fresh, and says so at `debug` rather
-		// than claim a bubble it cannot take down. On a phone the OS channel
-		// owns this (`Notices.kt::say`).
-		if notice.clear {
-			self.standing.mlock().remove(&notice.id);
-			debug!("Nothing to close for {} here.", notice.id);
-			return;
+		if self.outbox.mlock().send(notice.clone()).is_err() {
+			debug!("Nobody is listening for notices; the delivery thread is gone.");
 		}
+	}
+}
+
+/// **One notice, said.** The body of the delivery thread: a clear forgets the
+/// standing id, and a sentence is composed through the seam and its service id
+/// remembered so the next bubble under that id replaces it.
+///
+/// **A bubble coming down.** The desktop's own service has no close-by-id —
+/// `notify-rust` closes through the handle a click is already waiting on — and
+/// a desktop bubble only ever stands while the window is behind something
+/// else, where reading never happens (`say` hushes in front). So a clear
+/// forgets the standing id, which is what makes the room's next bubble fresh,
+/// and says so at `debug` rather than claim a bubble it cannot take down. On a
+/// phone the OS channel owns this (`Notices.kt::say`).
+#[cfg(desktop)]
+fn tell(speaker: &dyn Speaker, standing: &Mutex<HashMap<String, u32>>, notice: &Notice) {
+	if notice.clear {
+		standing.mlock().remove(&notice.id);
+		debug!("Nothing to close for {} here.", notice.id);
+		return;
+	}
+	let post = Post {
+		replaces: standing.mlock().get(&notice.id).copied(),
+		title: notice.title.clone(),
+		body: notice.body.clone(),
+		path: notice.path.clone(),
+	};
+	if let Some(id) = speaker.show(post) {
+		standing.mlock().insert(notice.id.clone(), id);
+	}
+}
+
+/// The real [`Speaker`]: `notify-rust`, and the handle a click waits on.
+#[cfg(desktop)]
+struct NotifyRust;
+
+#[cfg(desktop)]
+impl Speaker for NotifyRust {
+	fn show(&self, post: Post) -> Option<u32> {
 		let mut bubble = notify_rust::Notification::new();
-		bubble.appname("Talebox").summary(&notice.title);
-		if let Some(body) = &notice.body {
+		bubble.appname("Talebox").summary(&post.title);
+		if let Some(body) = &post.body {
 			bubble.body(body);
 		}
-		if let Some(id) = self.standing.mlock().get(&notice.id) {
-			bubble.id(*id);
+		if let Some(id) = post.replaces {
+			bubble.id(id);
 		}
 		#[cfg(all(unix, not(target_os = "macos")))]
 		{
@@ -980,10 +1062,10 @@ impl Deliver for Native {
 			// it is about. The handle blocks until that happens or the
 			// bubble goes away, so it waits on a thread of its own — one
 			// per bubble, and at most three ever stand at once.
-			match bubble.action("default", "Open").show() {
+			return match bubble.action("default", "Open").show() {
 				Ok(handle) => {
-					self.standing.mlock().insert(notice.id.clone(), handle.id());
-					let path = notice.path.clone();
+					let id = handle.id();
+					let path = post.path;
 					std::thread::spawn(move || {
 						handle.wait_for_action(|action| {
 							if action == "default" {
@@ -995,15 +1077,27 @@ impl Deliver for Native {
 							}
 						});
 					});
+					Some(id)
 				},
 				// Failures say nothing, ever: no notification service is a
 				// fact about the machine, not news for the person at it.
-				Err(err) => debug!("Nobody took the notice: {err}"),
-			}
+				Err(err) => {
+					debug!("Nobody took the notice: {err}");
+					None
+				},
+			};
 		}
 		#[cfg(not(all(unix, not(target_os = "macos"))))]
-		if let Err(err) = bubble.show() {
-			debug!("Nobody took the notice: {err}");
+		{
+			// These platforms show the bubble and have nowhere to route a click.
+			let _ = post.path;
+			return match bubble.show() {
+				Ok(handle) => Some(handle.id()),
+				Err(err) => {
+					debug!("Nobody took the notice: {err}");
+					None
+				},
+			};
 		}
 	}
 }
@@ -4509,6 +4603,95 @@ mod tests {
 			bubble.body.as_deref(),
 			Some("at the door"),
 			"the bubble moved on, even though nothing buzzed"
+		);
+	}
+
+	// ── the saying happens off the reactor ────────────────────────────
+
+	/// The seam's recording twin: what it was asked to say, whether it ran on a
+	/// thread that owned a runtime, and a ping per post so a test can wait for
+	/// the delivery thread instead of sleeping.
+	#[cfg(desktop)]
+	#[derive(Default)]
+	struct Recorded {
+		posts: Mutex<Vec<Post>>,
+		on_a_runtime: Mutex<Vec<bool>>,
+		ping: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+	}
+
+	#[cfg(desktop)]
+	impl Speaker for Recorded {
+		fn show(&self, post: Post) -> Option<u32> {
+			let on_a_runtime = tokio::runtime::Handle::try_current().is_ok();
+			self.on_a_runtime.mlock().push(on_a_runtime);
+			self.posts.mlock().push(post);
+			if let Some(ping) = self.ping.mlock().as_ref() {
+				let _ = ping.send(());
+			}
+			// Any id will do: the bookkeeping is `tell`'s, not the seam's.
+			Some(7)
+		}
+	}
+
+	/// **A bubble is said on a thread that owns no reactor.** The doorbell says
+	/// its sentence from inside a tokio task ([`say`]'s two-second window), and
+	/// notify-rust's D-Bus call is std-blocking — and zbus's bridge may want a
+	/// runtime of its own, which a `block_on` from a worker answers with
+	/// "Cannot start a runtime from within a runtime". So the saying happens on
+	/// a thread that owns no runtime, and this is the invariant, not the
+	/// plumbing: `deliver` hands the notice over and returns.
+	#[cfg(desktop)]
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+	async fn a_bubble_is_said_on_a_thread_that_owns_no_runtime() {
+		let recorded = Arc::new(Recorded::default());
+		let (said, heard) = std::sync::mpsc::channel();
+		recorded.ping.mlock().replace(said);
+		let native = Arc::new(Native::speaking(recorded.clone()));
+		let notice = compose(Kind::Shared, &[shared_item("babab_dabab", "anna")]).remove(0);
+		tokio::spawn(async move { native.deliver(&notice) })
+			.await
+			.expect("deliver says its piece on the worker and returns");
+		heard
+			.recv_timeout(Duration::from_secs(10))
+			.expect("the delivery thread says the bubble");
+		assert_eq!(
+			recorded.posts.mlock()[0].title,
+			"anna shared a note with you.",
+			"the bubble reached the seam"
+		);
+		assert!(
+			recorded.on_a_runtime.mlock().iter().all(|on| !on),
+			"the saying happens on a thread that owns no runtime"
+		);
+	}
+
+	/// **A clear is handled in the order it was delivered.** One delivery thread
+	/// is what keeps a `clear` from racing the sentence behind it: the next
+	/// bubble under the same id arrives after the clear ran, so it is fresh
+	/// (nothing to replace) instead of replacing a bubble already taken down.
+	#[cfg(desktop)]
+	#[test]
+	fn a_clear_is_handled_in_the_order_it_was_delivered() {
+		let recorded = Arc::new(Recorded::default());
+		let (said, heard) = std::sync::mpsc::channel();
+		recorded.ping.mlock().replace(said);
+		let native = Native::speaking(recorded.clone());
+		let bubble =
+			compose(Kind::Chats, &[chat("c", "Groceries", "anna", &["me"])]).remove(0);
+		native.deliver(&bubble);
+		native.deliver(&Notice::clearing("c"));
+		native.deliver(&bubble);
+		for _ in 0..2 {
+			heard
+				.recv_timeout(Duration::from_secs(10))
+				.expect("the delivery thread says both bubbles");
+		}
+		let posts = recorded.posts.mlock();
+		assert_eq!(posts.len(), 2, "a clear is not a bubble");
+		assert_eq!(posts[0].replaces, None);
+		assert_eq!(
+			posts[1].replaces, None,
+			"the clear ran first, so the bubble behind it is fresh"
 		);
 	}
 }

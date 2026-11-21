@@ -77,6 +77,40 @@
 	let phase = 0;
 	let gearing;
 	let stale;
+	/** the transport's strip, bound: the one focusable thing a room has */
+	let strip;
+
+	/**
+	 * **A television has no pointer, so the room must be drivable without one.**
+	 * A remote's D-pad arrives in the page as arrow keys (`KEYCODE_DPAD_LEFT` →
+	 * `ArrowLeft`), and Chromium does **not** move focus on an arrow by default —
+	 * spatial navigation is off — so without this the three controls were
+	 * reachable by nothing at all on the one device this mode exists for
+	 * (`docs/vidni.md` §1). One row, both axes: up/left is the one before,
+	 * right/down the one after, wrapping at the ends, and a press with nothing
+	 * in the strip yet lands on the room's own play.
+	 *
+	 * `defaultPrevented` is respected so a sheet opened over the stage (the way
+	 * out, §7.10) keeps its own keys, and a text field elsewhere would too — the
+	 * screen pose has neither today, which is why this is safe here.
+	 */
+	function remote_key(e) {
+		if (!strip || e.defaultPrevented) return;
+		const one_of = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+		const step = one_of[e.key];
+		if (step === undefined) return;
+		const buttons = [...strip.querySelectorAll("button")];
+		if (!buttons.length) return;
+		e.preventDefault();
+		const at = buttons.indexOf(document.activeElement);
+		// nothing in the row yet (a boot, or a hand back from a sheet): the room's
+		// own play is where a remote lands
+		if (at < 0) {
+			(buttons.find((b) => b.classList.contains("go")) ?? buttons[0]).focus();
+			return;
+		}
+		buttons[(at + step + buttons.length) % buttons.length].focus();
+	}
 
 	/**
 	 * **The way out** (`docs/vidni.md` §7.10): a hold on the ground opens one
@@ -204,6 +238,17 @@
 		if (!sheet) end();
 	}
 
+	/** **One keydown, two readers.** The hold (§7.10) speaks first: Enter/Space
+	 *  on the ground are its gesture and it preventDefaults them, and with the
+	 *  sheet up a fresh Enter/Space is the choice. A remote's arrows are the
+	 *  transport's own Tab (`remote_key`), which bows out on a `defaultPrevented`
+	 *  event — so the two never fight over a key, and neither needed its own
+	 *  listener. */
+	function on_keys(e) {
+		on_keydown(e);
+		remote_key(e);
+	}
+
 
 	/** A video's layer is the presentation channel's box: its own one element is
 	 *  adopted into it (`@stores/screens::adopt_picture`), so a crossing never
@@ -277,7 +322,7 @@
 </script>
 
 <svelte:window
-	on:keydown={on_keydown}
+	on:keydown={on_keys}
 	on:keyup={on_keyup}
 	on:pointerup={on_pointerend}
 	on:pointercancel={on_pointerend}
@@ -353,6 +398,7 @@
 			class:hairline={transport === "hairline"}
 			class:video={transport === "video"}
 			data-vidni-transport={transport}
+			bind:this={strip}
 		>
 			<button
 				aria-label="Skip back 10 seconds"
@@ -628,6 +674,28 @@
 	.transport button:hover,
 	.transport button:focus-visible {
 		background: rgba(0, 0, 0, 0.6);
+	}
+
+	/* **The focus ring, and it has to be seen from a sofa** (`docs/vidni.md` §1,
+	   §7.10): a television's only input is a remote, whose D-pad arrives as the
+	   arrow keys `remote_key` answers — and a ring you cannot find is the same as
+	   no focus at all. Ours, not the engine's hairline: Chromium's own is a 1px
+	   `auto` outline, which at three metres is invisible, so the width and the
+	   style here are both deliberate. The dark halo keeps the ring legible over a
+	   bright cover, where a bare white outline is not (§7.3's blur can be pale).
+	   `:focus-visible` and not `:focus` so a hand on the glass never sees it. */
+	.transport button:focus-visible {
+		background: rgba(0, 0, 0, 0.72);
+		outline: 3px solid #fff;
+		outline-offset: 4px;
+		box-shadow: 0 0 0 10px rgba(0, 0, 0, 0.55);
+	}
+
+	/* the hairline is a tenth of the strip's height, so its ring is drawn close */
+	.transport.hairline button:focus-visible {
+		outline-width: 2px;
+		outline-offset: 2px;
+		box-shadow: 0 0 0 6px rgba(0, 0, 0, 0.6);
 	}
 
 	.transport .go {

@@ -111,6 +111,35 @@ the stripped APK's actual size (C4's ndkVersion pin), video playback
 through the capped media range window (§3.2 — first play should start
 promptly and re-request 206 windows), and #7's redirect delivery.
 
+**The television (2026-11-21).** The manifest now declares the app
+TV-installable (`touchscreen`/`faketouch` and `software.leanback`, all
+`required="false"`), gives `MainActivity` a `LEANBACK_LAUNCHER` filter and a
+320×180 `android:banner` (`docs/vidni.md` §1), and the stage's controls are
+focusable with a drawn ring (`Vidni.svelte`'s `remote_key`, the pixel lane's
+`dpad` checkpoint — structural only, in chromium, with synthesized keys). A
+Google TV / Android TV owes what a desk cannot say:
+
+- **The app appears on the TV home row**, with the rendered banner at the
+  launcher's own crop, and **opens when its tile is pressed** — that is
+  `LEANBACK_LAUNCHER` and `android:banner` surviving a real launcher, not a
+  merged manifest.
+- **A real remote drives the transport**: the D-pad's arrows move the focus
+  ring between Skip back / Play / Skip forward (and wrap at both ends), the
+  centre button presses the control it is drawn on, and the ring is readable
+  from where you sit. A television's `KEYCODE_DPAD_*` arriving as `ArrowLeft`/
+  `ArrowRight` and its OK arriving as `Enter` is exactly the assumption the
+  desk could not check.
+- **Nothing on the screen needs a pointer**: no control is reachable only by
+  touch or hover anywhere in the screen pose, including a note's hairline
+  transport and any sheet opened over the stage (§7.10's way out, when it
+  lands).
+- **A no-session television** reaches the shell's own entry screen
+  (`app/src/index.html`) with its buttons ringed and reachable — the family key
+  field is a keyboard's, so what a remote can do there is worth seeing before
+  §7.9's pairing code exists.
+- **Doze and the socket**: whether a screen's socket survives a television's
+  sleep (`docs/vidni.md` §8 — a frozen screen misses a cast).
+
 **The richer bubbles (2026-10-09).** The record now carries a group, a room,
 a tail and an image path (`docs/notifications.md`, "The record"); what a desk
 asserts is the shape, so a phone still owes: a chat bubble that expands into

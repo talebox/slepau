@@ -135,6 +135,53 @@ def round_off [file: string, size: int] {
 	mv -f .tmp/optics/rounded.png $file
 }
 
+# The house's own word, as a raster: `optics/fonts/OpenSans.woff2` (water.css's
+# leading family) decompressed to a ttf ImageMagick can read. librsvg takes its
+# text from fontconfig and ignores `@font-face`, so the banner's name is drawn
+# by magick and never through the stylesheet — the glyph still is.
+#
+# `woff2_decompress` is the woff2 package's own tool (it comes with the fonts
+# it converts). A box without it is told once, and the name falls back to the
+# first sans fontconfig answers with rather than failing the whole render: a
+# banner in the wrong face is still a banner, and no APK should fail to build
+# over a font. Installed on the dev box — see "Tools" above.
+def house_font []: nothing -> string {
+	let woff = $"($OPTICS)/fonts/OpenSans.woff2"
+	let ttf = ".tmp/optics/OpenSans.ttf"
+	if ($ttf | path exists) { return $ttf }
+	if (which woff2_decompress | is-empty) {
+		print "woff2_decompress isn't installed; the banner's name wears the system sans."
+		return "DejaVu-Sans"
+	}
+	cp $woff .tmp/optics/
+	^woff2_decompress .tmp/optics/OpenSans.woff2
+	$ttf
+}
+
+# The Android TV banner: `res/drawable-xhdpi/banner.png`, 320x180 — the size
+# Android TV's home row asks a tv-compatible app for (160x90dp at xhdpi), which
+# is why it is xhdpi and not another density. The app's own glyph and its name
+# on the house's ground (`palette`'s bg/ink, the same pair the launcher tile
+# wears), rasterized here for the same reason as every other icon: a committed
+# PNG is a decision nobody can re-run, and this one must change with the glyph.
+#
+# The manifest points at it (`android:banner="@drawable/banner"`), so the path
+# and the resource name are one fact: rename either and the TV row goes blank.
+def tv_banner [svg: string, name: string, out: string] {
+	let p = (palette "talebox")
+	let font = (house_font)
+	mkdir .tmp/optics
+	# the mark, at a third of the banner's height with room to breathe
+	glyph $svg .tmp/optics/banner-glyph.png 88 $p.ink
+	# the name, at ten-foot size: the stroke is a half pixel, which is what makes
+	# a regular-weight face read as a title from across a room (a variable
+	# font's wght axis is not reachable from magick, and a synthesized bold is a
+	# smear — worse than a hair of stroke)
+	^magick -background none -fill $p.ink -stroke $p.ink -strokewidth 0.5 -font $font -pointsize 42 $"label:($name)" .tmp/optics/banner-name.png
+	# glyph at the left, name beside it, both on the optical centre line
+	^magick -size 320x180 $"canvas:($p.bg)" .tmp/optics/banner-glyph.png -gravity West -geometry +28+1 -composite .tmp/optics/banner-name.png -gravity West -geometry +128+0 -composite -depth 8 -define png:exclude-chunks=date,time $out
+}
+
 # The webmanifest a page links, `gen/`-relative: the icons sit beside it,
 # the screenshots one folder up. Parcel's webmanifest transformer resolves
 # (and hashes) every src, so the `?width`/`?as` queries do the resizing.
@@ -225,6 +272,13 @@ export def "optics render" [] {
 	# `ic_launcher_background`, this same ground; iOS gets `--ios-color`
 	# below for the same reason.
 	round_off app/src-tauri/icons/icon.png 1024
+
+	# The Android TV banner, from the same mark: gitignored like the launcher
+	# rasters beside it (app/.gitignore), and the manifest's `android:banner`
+	# points at the resource name this line always writes.
+	mkdir app/src-tauri/gen/android/app/src/main/res/drawable-xhdpi
+	tv_banner $"($OPTICS)/icons/talebox.svg" "Talebox" app/src-tauri/gen/android/app/src/main/res/drawable-xhdpi/banner.png
+
 	if (which cargo-tauri | is-not-empty) {
 		cd app/src-tauri
 		# `--ios-color` is not cosmetic: the App Store refuses an icon with an
@@ -238,5 +292,5 @@ export def "optics render" [] {
 		print $"cargo-tauri isn't installed; app/src-tauri/icons/icon.png is fresh, run `cargo tauri icon icons/icon.png --ios-color ($p.bg)` in app/src-tauri to fan it out."
 	}
 
-	print $"optics rendered: ($glyphs | length) glyphs, ($MANIFESTS | length) manifests, and the app icon."
+	print $"optics rendered: ($glyphs | length) glyphs, ($MANIFESTS | length) manifests, the app icon, and the TV banner."
 }

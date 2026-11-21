@@ -143,6 +143,28 @@ and says so out loud when they aren't:
 Without a keystore you get an unsigned build, which is fine for a phone you
 own: `app android --debug` produces a sideloadable APK.
 
+**The manifest also says the app can live on a television**
+(`app/src-tauri/gen/android/app/src/main/AndroidManifest.xml`, tracked — the
+`gen/android` tree is committed because every file in it carries a real fix,
+and `tauri android init` would regenerate it from the CLI's own template and
+lose them). Android reads `android.hardware.touchscreen` as **required by
+default**, so a leanback device filtered the app out before it ran: Play called
+the television unsupported and a sideloaded APK was installed and invisible.
+Three declarations answer it, all `required="false"` so the phone's install is
+untouched: `android.hardware.touchscreen` and `android.hardware.faketouch` (the
+pair a TV-compatible app declares), and `android.software.leanback` (a shape we
+*can* wear — `true` would hide the app from every phone in the house).
+
+**The launch activity carries a second filter.** A leanback launcher lists only
+activities with `android.intent.category.LEANBACK_LAUNCHER`, so `MainActivity`
+has that beside its `LAUNCHER` filter: one activity, one APK, and a phone's
+launcher never sees the TV category. That row draws `android:banner` —
+320×180 at `drawable-xhdpi` (160×90dp), the size a TV home row asks for —
+rendered by `optics render` from the same mark as the launcher icon
+(`scripts/optics.nu`'s `tv_banner`, the `Talebox` glyph and name on the house's
+ground) and gitignored like every other raster, so a glyph change is still one
+svg, one command, one commit.
+
 ### The scanner, and the Google code it ships
 
 The first screen's Scan button is the app's own camera: `QrScanActivity.kt`
@@ -797,6 +819,8 @@ from the browser.
   the app behaves anywhere else.
 - **Icons.** `src-tauri/icons/` is rendered by `optics render`
   (`scripts/optics.nu`) from the svgs in `web/common/optics/`, along with the
-  Android launcher rasters, and gitignored — run it once after a fresh clone,
-  before `cargo check` here. Only the adaptive-icon XMLs and `colors.xml` stay
+  Android launcher rasters and the Android TV banner
+  (`gen/android/app/src/main/res/drawable-xhdpi/banner.png`, the manifest's
+  `android:banner`), and gitignored — run it once after a fresh clone, before
+  `cargo check` here. Only the adaptive-icon XMLs and `colors.xml` stay
   tracked.

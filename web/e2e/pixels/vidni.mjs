@@ -35,6 +35,13 @@
  *   sound        a hand's `play` on the screen: the record's own cover
  *                (`image/webp` in `page.responses`) blurred on a still layer at
  *                the back, the three transport controls centred in front of it.
+ *   dpad         the room without a pointer: every control under the stage is
+ *                focusable and shows a ring of **ours** (≥2px, solid, read off
+ *                the computed style after focusing), a real arrow key moves the
+ *                focus along the row and wraps at both ends, a real Enter on the
+ *                focused control raises a click, and the ring is *painted* (the
+ *                pixels beside the button are bright). Structural proof of a
+ *                remote's road, not a remote — `docs/vidni.md` §1, §6.
  *   fade-mid     with motion allowed, ~1 s into a cue's record change: the
  *                arriving layer's opacity is strictly between 0 and 1, and the
  *                shot's mean luminance is between the two landed ends'.
@@ -1306,6 +1313,158 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		`the cover's response is '${cover_mime || "no response"}'`,
 	)
 	await shoot("sound", size)
+
+	// ── dpad: the room a remote can drive ─────────────────────────────────
+	// **A television has no pointer** (`docs/vidni.md` §1), so every control the
+	// stage draws has to be reachable with arrows and OK *and* has to show
+	// focus: a ring nobody can see is a button nobody can press. The D-pad
+	// reaches the page as arrow keys (`KEYCODE_DPAD_LEFT` → `ArrowLeft`), which
+	// is what `Vidni.svelte`'s `remote_key` answers — Chromium moves focus on
+	// nothing by itself, spatial navigation being off — and the ring is read
+	// off the computed style *after focusing*, because that is the only place
+	// a stylesheet's promise can be checked.
+	//
+	// **This is structural proof, not a television's remote.** It says the row
+	// is reachable and drawn; it cannot say that a real remote sends these keys,
+	// that its OK arrives as `Enter`, or that 3px of white reads from a sofa —
+	// those are §6's ledger and a device's answer.
+	const dpad = await page.eval(`(() => {
+		const strip = document.querySelector(".vidni .transport")
+		const els = [...document.querySelectorAll(".vidni button, .vidni [tabindex], .vidni a[href]")]
+		const rows = els.map((el) => {
+			el.focus()
+			const cs = getComputedStyle(el)
+			return {
+				label: (el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 24),
+				tabIndex: el.tabIndex,
+				disabled: el.disabled === true || el.getAttribute("aria-disabled") === "true",
+				reached: document.activeElement === el,
+				ring: el.matches(":focus-visible"),
+				style: cs.outlineStyle,
+				width: parseFloat(cs.outlineWidth) || 0,
+				color: cs.outlineColor,
+			}
+		})
+		// start from a known end so a key's move is unambiguous, and count real
+		// clicks to prove OK reaches the control it is drawn on
+		window.__dpad_clicks = 0
+		document.addEventListener("click", () => window.__dpad_clicks++, true)
+		const buttons = [...strip.querySelectorAll("button")]
+		if (buttons.length) buttons[0].focus()
+		return { rows, count: rows.length, buttons: buttons.length }
+	})()`)
+	// a real Tab first: the keyboard is the modality a remote is, and it is what
+	// makes a `:focus-visible` honest. Then back to the row's first control, so
+	// what the arrows do below is a known start.
+	await page.key("Tab", { keyCode: 9 })
+	await page.eval(`document.querySelectorAll(".vidni .transport button")[0].focus()`)
+	const walk_focus = async (key, keyCode) => {
+		await page.key(key, { keyCode })
+		return page.eval(`(() => {
+			const buttons = [...document.querySelectorAll(".vidni .transport button")]
+			return { at: buttons.indexOf(document.activeElement), count: buttons.length }
+		})()`)
+	}
+	// one full lap from the first control: → → → wraps to it, ← wraps back
+	const rights = [
+		await walk_focus("ArrowRight", 39),
+		await walk_focus("ArrowRight", 39),
+		await walk_focus("ArrowRight", 39),
+	]
+	const left = await walk_focus("ArrowLeft", 37)
+	// **and OK**: a real Enter on whatever is focused — the type a device sends a
+	// remote's centre button as (`\r` text; a raw keydown activates nothing)
+	await page.cmd("Input.dispatchKeyEvent", {
+		type: "keyDown",
+		key: "Enter",
+		code: "Enter",
+		windowsVirtualKeyCode: 13,
+		nativeVirtualKeyCode: 13,
+		text: "\r",
+	})
+	await page.cmd("Input.dispatchKeyEvent", {
+		type: "keyUp",
+		key: "Enter",
+		code: "Enter",
+		windowsVirtualKeyCode: 13,
+		nativeVirtualKeyCode: 13,
+	})
+	const clicks = await page.eval(`window.__dpad_clicks`)
+	add(
+		"every_control_is_focusable",
+		dpad.count > 0 && dpad.rows.every((r) => r.reached && r.tabIndex >= 0 && !r.disabled),
+		`${dpad.count} interactive elements under the stage: ` +
+			dpad.rows.map((r) => `"${r.label}" tabIndex ${r.tabIndex}${r.disabled ? " DISABLED" : ""}`).join(", "),
+	)
+	// ours, not the engine's hairline: a `1px auto` outline is what a page gets
+	// for free and what nobody can see from across a room
+	add(
+		"every_control_shows_focus",
+		dpad.count > 0 && dpad.rows.every((r) => r.ring && r.width >= 2 && r.style === "solid"),
+		`after focusing: ` +
+			dpad.rows
+				.map((r) => `"${r.label}" ${r.style} ${r.width}px ${r.color} (focus-visible ${r.ring})`)
+				.join(", "),
+	)
+	// the ring is painted, not only declared: the pixels beside a control's own
+	// box are brighter with the ring than with none
+	await page.eval(`document.querySelectorAll(".vidni .transport button")[1].focus()`)
+	await page.settle()
+	const ring_box = dpad.buttons
+		? await page.eval(`(() => {
+			const b = document.querySelectorAll(".vidni .transport button")[1].getBoundingClientRect()
+			return { x: b.x, y: b.y, w: b.width, h: b.height }
+		})()`)
+		: null
+	const ring_px = ring_box
+		? pixels(await page.screenshot(), {
+				x: Math.round(ring_box.x - 8),
+				y: Math.round(ring_box.y + ring_box.h / 2 - 2),
+				right: Math.round(ring_box.x - 2),
+				bottom: Math.round(ring_box.y + ring_box.h / 2 + 2),
+			})
+		: null
+	add(
+		"the_focus_ring_is_painted",
+		!!ring_px && ring_px.bright > 0,
+		ring_px
+			? `the 6x4px strip just left of the focused control is ${(ring_px.bright * 100).toFixed(2)}% bright (mean ${ring_px.mean.toFixed(1)})`
+			: "no control to measure",
+	)
+	const lap = [...rights, left].map((r) => r.at).join("→")
+	add(
+		"arrows_move_the_focus",
+		dpad.buttons === 3 &&
+			rights[0].at === 1 &&
+			rights[1].at === 2 &&
+			rights[2].at === 0 &&
+			left.at === 2,
+		`from control 0: → → → ← landed on ${lap} of ${dpad.buttons} (want 1→2→0→2)`,
+	)
+	add(
+		"ok_reaches_the_control",
+		clicks >= 1,
+		`a real Enter on the focused control raised ${clicks} click(s)`,
+	)
+	evidence(`dpad-${size.name}`, {
+		controls: dpad.count,
+		rows: dpad.rows.map((r) => ({
+			label: r.label,
+			tabIndex: r.tabIndex,
+			disabled: r.disabled,
+			outline: `${r.style} ${r.width}px`,
+			focus_visible: r.ring,
+		})),
+		lap: [...rights, left].map((r) => r.at),
+		clicks,
+		ring_bright_pct: ring_px ? +(ring_px.bright * 100).toFixed(2) : null,
+	})
+	console.log(
+		`[pixels]   vidni dpad ${size.name}: ${dpad.count} controls, outlines ` +
+			dpad.rows.map((r) => `${r.style} ${r.width}px`).join(" / ") +
+			`, arrows ${lap}, Enter ${clicks} click(s), ring ${ring_px ? `${(ring_px.bright * 100).toFixed(2)}%` : "-"}`,
+	)
+	await shoot("dpad", size)
 	// ── the mark inside the middle button, in both states ───────────────
 	// A pause mark is two strokes with no area: **filled, it draws nothing** —
 	// the app's pause button was an empty circle on WebKitGTK (2026-11-21),

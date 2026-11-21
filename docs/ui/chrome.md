@@ -68,10 +68,13 @@ element the gears mesh against — is exactly one on screen at a time.
 - **The gear** — the current app's actual gear, centre off-screen past that
   corner, meshing the serration. Teeth come from the registry's
   per-island `teeth` (18–26 today; `BASE_TEETH` 26, clamped 10–64); the
-  ring solves its own count from its planets. One tick = one tooth pitch =
-  360/N of rotation (kurji 13.8°, vreji 20°) and one pitch of serration
-  travel; pitch, the one scale knob, settled at **15px** — small teeth
-  read as noise long before they read as small.
+  ring solves the **smallest** count that holds its planets. One tick = one
+  tooth pitch = 360/N of rotation (kurji 13.8°, vreji 20°) and one pitch of
+  serration travel; pitch, the one scale knob, settled at **15px** — small
+  teeth read as noise long before they read as small. The tooth itself is a
+  trapezoid backed off `CLEAR` per flank (`core.js`), which is what makes "the
+  gear meshes the serration" a measured gap rather than a haircut: no gear
+  code reads the tooth's width, so the clearance moves no phase and no tick.
 
 **Which corner** is the island's own: the registry entry's `corner`, left
 when it says nothing, `right` for tavla — and `@stores/islands` publishes it
@@ -504,11 +507,14 @@ the jam is already static.
 ## Not a physics engine
 
 What exists is a *closed-form kinematic solver* — positions, phases, speeds
-and rack travel, analytic from one integer per gear and proved by polygon
-intersection. A physics engine would lose determinism (integrated state is
-path-dependent, so nothing for `gears.test.js` to assert), the one clock (an
-integrator's history is a second clock), and correctness (teeth would
-interpenetrate at some ratio on someone's phone): the problem is
+and rack travel, analytic from one integer per gear, and proved by the
+**measured clearance** between every meshing pair rather than by "these two
+outlines do not overlap": teeth that interlock are supposed to come close, so
+the number is the evidence and the floor is the assertion (`mesh_oracle`'s
+`clearance`, `gears.test.js`). A physics engine would lose determinism
+(integrated state is path-dependent, so nothing for `gears.test.js` to assert),
+the one clock (an integrator's history is a second clock), and correctness
+(teeth would interpenetrate at some ratio on someone's phone): the problem is
 *scheduling*, not dynamics.
 
 ## The playground

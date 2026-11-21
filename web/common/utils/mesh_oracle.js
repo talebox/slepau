@@ -58,8 +58,7 @@ function inside(p, pts) {
 			n = !n;
 	}
 	return n;
-}
-const crosses = (a, b, c, d) => {
+}const crosses = (a, b, c, d) => {
 	const o = (p, q, r) =>
 		Math.sign((q[1] - p[1]) * (r[0] - q[0]) - (q[0] - p[0]) * (r[1] - q[1]));
 	return o(a, b, c) !== o(a, b, d) && o(c, d, a) !== o(c, d, b);
@@ -123,6 +122,87 @@ export function overlap(A, B, invA = false, invB = false) {
  */
 export const tips_apart = (a, b, d = [0, 0]) =>
 	Math.hypot(a.at[0] + d[0] - b.at[0], a.at[1] + d[1] - b.at[1]) >= a.tip + b.tip;
+
+const point_seg = (p, q, r) => {
+	const [vx, vy] = [r[0] - q[0], r[1] - q[1]];
+	const [wx, wy] = [p[0] - q[0], p[1] - q[1]];
+	const L = vx * vx + vy * vy;
+	const t = L ? Math.max(0, Math.min(1, (wx * vx + wy * vy) / L)) : 0;
+	return Math.hypot(p[0] - (q[0] + vx * t), p[1] - (q[1] + vy * t));
+};
+
+const edge_dist = (p, B, bound) => {
+	let b = bound;
+	for (let j = 0; j < B.length; j++) {
+		const d = point_seg(p, B[j], B[(j + 1) % B.length]);
+		if (d < b) b = d;
+	}
+	return b;
+};
+
+/**
+ * **The measured tolerance**: how far apart two outlines are, positive, or how
+ * deep they interpenetrate, negative. `overlap` answers yes/no about a pair
+ * that is *meant* to interlock — a tooth sitting in a gap comes within a
+ * tenth of a module of its neighbours, and "not overlapping" is no evidence
+ * of anything. This is the number a profile is held to: `gears.test.js` floors
+ * it over a whole animation cycle, for every pair of tooth counts the machine
+ * can produce, so a tooth that grazes its partner is a red test rather than a
+ * megapixel nobody looked at.
+ *
+ * Positive is the plain distance between the two closed outlines; negative is
+ * the deepest a vertex of one reaches into the other, which is the honest size
+ * of a shallow crossing. Two passes, coarse then fine: the coarse one seeds
+ * the bound the fine one prunes with, so the cost is near the contact and not
+ * the eleven teeth nobody is looking at.
+ */
+export function clearance(A, B, invA = false, invB = false) {
+	let depth = 0;
+	// `inv` is a ring gear's outline: it encloses the air inside the annulus,
+	// so a point of the other outline "inside" it is the hole, not a crash.
+	if (!invB) for (const p of A) if (inside(p, B)) depth = Math.max(depth, edge_dist(p, B, Infinity));
+	if (!invA) for (const p of B) if (inside(p, A)) depth = Math.max(depth, edge_dist(p, A, Infinity));
+	if (depth > 0) return -depth;
+	const b = bbox(B);
+	let best = Infinity;
+	for (let i = 0; i < A.length; i += 6) {
+		const d = edge_dist(A[i], B, best);
+		if (d < best) best = d;
+	}
+	for (let i = 0; i < A.length; i++) {
+		const p = A[i];
+		const p2 = A[(i + 1) % A.length];
+		if (
+			Math.min(p[0], p2[0]) - best > b[2] ||
+			Math.max(p[0], p2[0]) + best < b[0] ||
+			Math.min(p[1], p2[1]) - best > b[3] ||
+			Math.max(p[1], p2[1]) + best < b[1]
+		)
+			continue;
+		for (let j = 0; j < B.length; j++) {
+			const q = B[j];
+			const q2 = B[(j + 1) % B.length];
+			const o = (u, v, w) =>
+				(v[1] - u[1]) * (w[0] - v[0]) - (v[0] - u[0]) * (w[1] - v[1]);
+			if (o(p, p2, q) * o(p, p2, q2) < 0 && o(q, q2, p) * o(q, q2, p2) < 0) return 0;
+			if (
+				Math.max(q[0], q2[0]) + best < Math.min(p[0], p2[0]) ||
+				Math.min(q[0], q2[0]) - best > Math.max(p[0], p2[0]) ||
+				Math.max(q[1], q2[1]) + best < Math.min(p[1], p2[1]) ||
+				Math.min(q[1], q2[1]) - best > Math.max(p[1], p2[1])
+			)
+				continue;
+			const d = Math.min(
+				point_seg(p, q, q2),
+				point_seg(p2, q, q2),
+				point_seg(q, p, p2),
+				point_seg(q2, p, p2)
+			);
+			if (d < best) best = d;
+		}
+	}
+	return best;
+}
 
 /** test machines: n islands from a list of tooth counts */
 export const apps = (teeth) => teeth.map((t, i) => ({ name: `g${i}`, teeth: t }));

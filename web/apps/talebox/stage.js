@@ -35,11 +35,16 @@
  *   paused — a picture with no controls is a room nobody can restart.
  * - **what a cast of one record will do** ([`cast_of`], §7.12): the picker's
  *   sentence and the verb the press becomes, both out of the answers above.
+ * - **a pin is drawn by this same table** (§7.5, D): a screen's home is a note, a
+ *   picture or a reel, drawn by `channel_of`/`exclusive_of`/`hold_of` like any
+ *   cast — and the one difference is that it does not end ([`hold_of`]'s `pin`,
+ *   [`after_of`]'s loop).
  */
 
 /** **How long an image is held**, ms (§7.3) — then the presentation ends by
  *  itself and the cover returns. The one clock a photo frame and a cast's
- *  picture share (a *pinned* reel may loop, §7.5 — D). */
+ *  picture share: a *pinned* single picture has no hold at all, and a *pinned*
+ *  reel holds each item for exactly this long (§7.5). */
 export const HOLD_MS = 8_000
 
 /** **How long a video's transport stays after a gesture**, ms (§7.3) — three
@@ -91,14 +96,38 @@ export const bed_under = (kind) => (exclusive_of(kind) ? "paused" : "plays")
  * only a hand (or the video's own end) takes it down. An image is held
  * [`HOLD_MS`]; inside a **reel**, a note is held the same way, because a reel
  * that waits for a hand is a stopped reel (§7.3: a reel plays through by kind).
+ *
+ * **A pin has no end at all** (§7.5): a frame showing one picture is the
+ * screen's *home*, so it stays until a hand changes it — the one difference
+ * between a pin and a cast, said here. A pinned **reel** does hold each item (a
+ * slideshow, one every 8 s), which is why `reel` is asked before `pin`.
  */
-export function hold_of(kind, at = Date.now(), { reel = false } = {}) {
+export function hold_of(kind, at = Date.now(), { reel = false, pin = false } = {}) {
 	const k = String(kind)
+	if (pin && !reel) return null
 	// an image is always held; **a note is not** — outside a reel a note stays
 	// until a hand takes it down, which is the owner's rule above
 	if (!IMAGE_KINDS.includes(k) && !(reel && k === "note")) return null
 	const from = Number(at) || Date.now()
 	return { at: from, until: from + HOLD_MS }
+}
+
+/**
+ * **What follows an item that ended** (§7.5): the session's next index — or, on a
+ * **pin**, the first one again, because a photo frame's whole job is to keep
+ * going. A cast's reel does **not** loop (§7.3): its last item is the end of it,
+ * and `null` is "nothing follows".
+ *
+ * The one line that differs, so "a pinned reel may loop" cannot leak into a
+ * cast's reel: a caller asks with the flag it means, and `screens.js` asks with
+ * the home's own.
+ */
+export function after_of(session, { pin = false } = {}) {
+	const items = Array.isArray(session?.items) ? session.items : []
+	if (!items.length) return null
+	const at = Math.max(0, Math.trunc(Number(session.index) || 0)) + 1
+	if (at < items.length) return at
+	return pin ? 0 : null
 }
 
 /** Has a presentation's own end arrived? (`until` absent is "a hand's to end") */

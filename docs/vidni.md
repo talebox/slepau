@@ -2,12 +2,13 @@
 
 > **Status: design decided, 2026-11-16; slices 1–4 built 2026-11-19; §7 is the
 > redesign the owner asked for on 2026-11-21, agreed the same day — slices A (the
-> backbone: two rows and the echo), B (the session follows the hand) and C (the
-> two-channel stage: a bed, and a note, an image or a video over it) are built,
-> and §7.10's way out (a hold on the screen, and the `pose` cue from a hand) is
-> built; D–E are not.** §5 is the owner's done-list and has not moved a word;
-> §1–§4 are the decisions, each with the alternative it rejected; §6 says how a
-> screen is proved and carries the ledger.
+> backbone: two rows and the echo), B (the session follows the hand), C (the
+> two-channel stage: a bed, and a note, an image or a video over it) and D (the
+> home: `pin`, `release`, a name that outlives the page, and authority that
+> expires) are built, and §7.10's way out (a hold on the screen, and the `pose`
+> cue from a hand) is built; E is not.** §5 is the owner's done-list and has not
+> moved a word; §1–§4 are the decisions, each with the alternative it rejected;
+> §6 says how a screen is proved and carries the ledger.
 > The built wire is **two rows per screen** — `stage/{device}`, the screen's echo,
 > and `cue/{device}`, a hand's intent — on chunk
 > (`slepau/chunk/src/db/cue.rs`, `web/common/stores/screens.js`, §2). What is
@@ -15,9 +16,10 @@
 > `idle`, `sound`, `morph`, `dpad`, `echo`, `fade`, `cut`, `note` and `video`, the hand's
 > sentences through `superseded` and `refused`, slice B's session through
 > `session`, `skip`, `paused`, `drift`, `named` and its follow-up's `attached`,
-> `one-off`, `detach`, `reattach` and `take`, and slice C's two
+> `one-off`, `detach`, `reattach` and `take`, slice C's two
 > channels through `present-cast`, `present-note`, `note-skip`, `dismiss`,
-> `present-image`, `present-video` and `reel`, and the focused-window report's
+> `present-image`, `present-video` and `reel`, **slice D's home through `pin`,
+> `name-survives-reload`, `home-after-cast` and `release`**, and the focused-window report's
 > `background`, `background-pending` and `background-resume` (a hidden screen
 > obeys within the bound, a request is drawn in flight beside the echo, and a
 > focus re-read refreshes without replaying a command); `--flow vidni-web` proves
@@ -341,7 +343,7 @@ the shell root. So `Shell.svelte` draws the screen, `shell.js` mounts no island
 and no history seam while the pose is a screen (a screen has no URLs to move),
 and `body[data-vidni]` — written the way `Shell.svelte` already writes
 `data-dive` — carries the pose into `shell.scss`: the page pinned to the house's
-darkroom (`common/optics/styles/water.css`'s `.darkroom`: a room that keeps its
+darkroom (`web/common/optics/styles/water.css`'s `.darkroom`: a room that keeps its
 lights down in *both* themes) with every piece of furniture gone. `#chrome` holds
 the screen; the drawer, the pills, the search and the serration are not rendered
 at all; `#island` is never mounted.
@@ -771,6 +773,77 @@ Each of the five is reached by a real navigation (`page.goto`) and a real press,
 so a picture that no surface offered would fail here rather than pass on a store
 seeded behind the panel.
 
+**Slice D's checkpoints** (built 2026-11-24), the home, the pin and a name that
+outlives the page — every one of them taking its number off the **echo's own
+row**, read from the hand's socket, beside a picture of the room:
+
+- **`pin`** — the picture is nominated on its own surface (§7.12's road) and the
+  picker's row offers **Pin** with a title that says *what it will pin*; the
+  press writes one `pin` cue and casts nothing. The screen draws the picture
+  full-bleed with **no transport** (a home is nobody's bed), the echo's `home` is
+  the record, and the echo's `present` carries **no `until`** — a pin does not
+  end, which is §7.5's one difference from a cast, visible as the absence of a
+  field. The strip says `home: vidni-picture.png`. PNG `pin-<w>x<h>.png`, the
+  picker `pin-picker-<w>x<h>.png`.
+- **`name-survives-reload`** — the screen's page is **reloaded** (a fridge
+  rebooting) and comes back drawing its pin, because its `home` is on the echo it
+  re-reads; a hand's picker then still says the name that hand gave it
+  (`Kitchen 1600` / `Kitchen 390`), not the device id — the gap this slice
+  closes. The same row says `held by <who>`: the pin was an act, and the hand
+  that wrote it holds the screen (§7.4). PNG of the row
+  `name-survives-reload-…`.
+- **`home-after-cast`** — a second picture is presented from its own surface the
+  way §7.12 presents anything: it **takes** the screen, is held its 8 s (§7.3),
+  and when it ends the room is the **pin** again — not a gear, not nothing. Two
+  numbers, `cast` and `home`. PNG `home-after-cast-<w>x<h>.png`.
+- **`release`** — the same landing, asked for: the second cast is up and one
+  press on the strip's **Release to its home** writes `release`; the echo's
+  `home` is unchanged (a release never changes the home, it puts the screen back
+  on it), its `session` is empty, and the room is the pin's picture again. PNG
+  `release-<w>x<h>.png`.
+
+**Slice D's four red proofs**, run and restored, one line each:
+
+- (a) **a screen that forgets its own name** — drop the name out of the boot
+  read (`if (!screen_name && row.name) screen_name = row.name` in `boot_read`):
+  `name-survives-reload` fails by name — **"the reloaded screen's name in a
+  hand's picker"** — with the picker's row reading `nunup-batun-1600`.
+- (b) **a pin that ends like a cast** — pass `reel` but not `pin` to `hold_of`
+  in `present_truth` (so a pinned picture is held 8 s): `pin` fails by name —
+  `a_pin_does_not_end_and_the_echo_says_so` — with the echo's `present` carrying
+  an `until`.
+- (c) **a cast's end that lands on nothing** — delete the `draw_home()` at the
+  end of `end_presentation`: `home-after-cast` fails by name — **"the screen to
+  come back to its pin"** — with the room empty after the hold
+  (`layers: []`).
+- (d) **a release that is heard and does nothing** — give `act`'s `release` its
+  own case that only re-echoes: `release` fails by name — **"the screen to go
+  back to its home on a release (before its cast's hold could end it)"** — with
+  the second cast still on the screen. The first shape of this proof taught the
+  checkpoint something: with a 25 s window a broken release **passed**, because
+  the cast's own 8 s hold ended and drew the home — so the window is under
+  `HOLD_MS` and the verb is the only way through it.
+
+**D's witnesses in the box:** `db/cue.rs`'s
+`the_pinned_verbs_carry_their_home` (a pin of a record, a reel and the gear; a
+pin with no home, with both a record and a session, with a blank record and with
+a session standing outside its items — each refused in a sentence),
+`a_home_rides_the_echo` (all three shapes round-trip through the stage row, and a
+home the box cannot read is refused on the echo too) and
+`authority_expires_after_thirty_minutes` (`AUTHORITY_MS` is 1 800 000, and the
+edge: held one millisecond before, nobody's at exactly thirty minutes).
+`socket.rs`'s `a_load_carries_a_session_and_the_future_verbs_stay_refused` now
+witnesses the other half — a `pin` with its home and a `release` alone both
+reach the box over a real socket and leave **one** cue row, while a word this
+build does not know is still refused and stores nothing. `cue.test.js` holds the
+hand's side without a browser: `a home is the gear, a record or a reel — and a
+hand reads it in one phrase`, `the stage echoes the home, and the strip says
+where a release lands`, `pin and release are closed verbs, and a pin carries its
+home` and `authority is the last hand, and it expires after thirty minutes`;
+`stage.test.js` holds §7.5's one difference — `a pinned picture is held for ever,
+and a pinned reel keeps going` — beside the half that must not move (a **cast's**
+reel still stops at its last item).
+
 **What C's checkpoints had to be told** (harness facts, each found by a
 checkpoint failing first, and each now a comment where it lives):
 
@@ -1099,15 +1172,51 @@ Rules the owner settled:
 - **Hands name screens.** A screen has almost no input ("touch and go"), so the
   name is a hand's `name` intent onto the `stage` row; the screen never writes
   it. The idle gear wears it as a whisper.
+- **A name outlives the screen's own page.** The row's one writer is the screen,
+  and a fresh page used to forget `screen_name` and re-echo without it, so the
+  picker fell back to the device id and a fridge tablet that rebooted was
+  nameless until somebody renamed it. **Built, so:** at boot the screen
+  **re-reads its own last `stage` row** once and keeps what it finds — the name,
+  and the home (§7.5) — because the box already holds that row (`Cues`), the name
+  on it was a **hand's** (the screen is not naming itself), and freshness is
+  45 s (`STAGE_FRESH_MS`), far longer than a reboot. The read is subscribed
+  **before** the page's first echo and the two ride one socket in order, so the
+  box's answer is the page before this one; the read accepts only a row **older
+  than that first echo** (anything newer is the page talking to itself) and
+  **re-says** the row the moment it settles, because a screen that had not said
+  it was up yet would be a screen no picker offers. Two stores of the
+  same fact also mean a divergence is harmless — the cue row a screen replays at
+  boot and its own echo both carry the name, and the echo is the one the picker
+  reads.
+  - *Why not the cue row alone*: the cue row is a hand's **last intent**, so a
+    screen that had been skipped after it was named would replay a `skip` and
+    learn nothing. *Why not a name a screen writes for itself*: §7.11's fourth
+    answer stands — a screen is touch and go, and naming is a hand's.
 - **Authority is the hand that wrote the last intent**, told apart by `from`. A
-  second hand sees `held by <who>` and takes over with one press (a later `at`);
-  the loser is told "another hand took the screen" (built). Authority also
-  **expires**: 30 minutes with no intent and any hand may take it without a
-  fight.
+  second hand sees **`held by <who>`** on the screen's row and on the strip
+  (built: the picker reads one cue row per screen while it is open, and the
+  strip reads the row it already holds), and takes over with one press — any
+  press that writes a later `at`; the loser is told "another hand took the
+  screen" (built).
+- **Authority expires**: **30 minutes** (`AUTHORITY_MS`, both ends) with no
+  intent and any hand may take it **without a fight**. The number is judged
+  where the row is: the box can hold the `at` it already stores (and
+  `Cue::held_at` answers it), where a hand's own timer dies with its page. What
+  expiry changes is not who wins — a later `at` always wins — but **what is
+  said**: a hand whose own last word is older than thirty minutes is not told it
+  lost the screen, and `held by` is nobody's, so a screen a family left alone
+  overnight is simply free in the morning.
+  - *Proof without waiting half an hour*: `cue.test.js` moves the clock, not the
+    code — held at `at + AUTHORITY_MS − 1`, nobody's at `at + AUTHORITY_MS`, and
+    `db/cue.rs`'s cell asserts the same edge on the box's side.
 - **Stale screens are dropped for now** (the owner): the picker still lists only
   what is up. A longer directory with "3 min ago" ghosts is a later nicety.
 
 ### 7.5 The home: the gear, or a pin
+
+> **Built, 2026-11-24.** The shapes, the verbs and the controls are below; the
+> proofs are §6's `pin`, `name-survives-reload`, `home-after-cast` and
+> `release`.
 
 The owner: *"there would also be other kinds of screens, ones that will be pinned
 to a certain note (example a tablet on a fridge)"*.
@@ -1118,21 +1227,92 @@ to a certain note (example a tablet on a fridge)"*.
 - A pin is drawn by the same kind table as a cast (7.3) — the pin is *what a
   screen does when nobody is casting*, nothing more. The one difference: **a
   pinned reel may loop**, a cast's reel does not (7.3), because a photo frame's
-  whole job is to keep going.
+  whole job is to keep going. Said once, and it is the same sentence: **a cast
+  ends; a pin does not.** A pinned picture has no 8 s hold, a pinned reel goes
+  round, and a pinned film plays again when it ends.
 - A hand pins it (`pin` intent) — the same reason a hand names it: the screen has
   no input.
 - A cast **takes** the screen (2 s fade) and, when it releases or ends, the screen
   fades back to its **home**, not to a blank gear: the fridge returns to the list.
-- `release` puts a screen back to its home on demand.
+- `release` puts a screen back to its home on demand; `stop` lands there too
+  (7.6), because a stop is a release with the intent "nothing more".
+
+**The wire.** `home` is a field both rows already had (`Stage::home`,
+`Cue::home`), and it is one of exactly three shapes:
+
+| `home` | what the screen does | how a hand reads it |
+|---|---|---|
+| `"gear"` (or absent) | nothing: the gear, the screen's own nothing | `home: the gear` |
+| `{record, kind?, title?}` | one record, drawn by its kind's channel — a note over the bed, a picture full-bleed, a film in its own element | `home: <title>`, else the record's id |
+| `{session}` | a session (§7.2's own shape, items and index), played item by item | `home: <the session's title>` |
+
+`kind` and `title` are display words — the kind is **a hint, never the truth**
+(§4: the screen draws by the record's own probe), and the title is what a hand
+reads back so it never has to re-resolve a record to say where a screen lives.
+A `pin` **carries** the home (a pin with none is refused); a `release` **carries
+no target of its own** — a record, a session or a position on a release row is
+refused, because it asks for the home the screen already has — though a hand's
+row may **restate** the `home` in force, and the box validates that like any
+other. Every
+later act restates the home the same way it restates the session (one row is
+LWW, and a `pause` that left the home off would un-pin the screen on the box),
+and every screen **echoes** it: the `stage` row's `home` is where a released
+screen lands, so a hand reads it off the screen and never off its own hope.
+
+**Where a hand presses it.** Two presses, both in the picker (§7.10.1's freeze
+binds the **machine and the home**, and neither grows a control — §7.12's
+"one question, not two" is untouched):
+
+- **Pin** — on a screen's row in the picker's list, beside *Switch to hand*. It
+  pins that screen to **what the hand is holding**: the record a surface
+  nominated, else the reel the queue holds (a photo frame's slideshow), else the
+  record the shell's element holds — and **the gear** when nothing is held,
+  which is the one-press way back to "no pin". Its tooltip says what it will
+  pin, and the row already says `home: …`, so the press needs no dialog. A pin
+  **takes** the screen (it is an act, §7.4) and casts nothing: a pin is what a
+  screen does when nobody is casting.
+- **Release to its home** — on the screen's own strip, beside *Detach* and *Take
+  it with me*. One `release` cue: whatever is cast comes off and the screen lands
+  on its home.
+
+**What the screen does with it**, in the two places the difference lives: it
+**draws** the home exactly as a cast is drawn (`draw_truth`, the same kind table)
+and it reads §7.5's flag at two seams — `stage.js::hold_of(kind, at, {reel,
+pin})` (a pinned record that is not in a reel has **no end**) and
+`stage.js::after_of(session, {pin})` (a pinned reel's last item is followed by
+its first; a cast's is followed by nothing). `screens.js` asks with the home's
+own flag, which is why **a cast's reel still does not loop**: the flag is not a
+mode, it is "what is on the screen is the home".
+
+**A pin is not a cast, and a cast is not a pin.** Three consequences worth the
+words:
+
+- **A hand's `dismiss` cannot take a pin down** — a dismiss takes down what a
+  hand put up, and the home is nobody's cast. A screen comes *off* its pin by
+  being **pinned to the gear** (one press, and the home is the gear again); a
+  **cast** comes off by being released.
+- **A release on a screen already showing its own pin is not a change**: no
+  flicker, and a pinned reel keeps its place rather than starting over.
+- **A cast's end draws the home again** — of the gear it draws nothing (the
+  cover under the note is still the room), of a pin it draws the pin. That is
+  also why a pin's own reel restarts from its first picture after a cast: a home
+  is where a screen goes, and where a frame's slideshow begins is its first
+  picture.
 
 ### 7.6 Expiry and failure
 
 - **A cue older than 2 minutes is not obeyed.** A screen that wakes goes to its
-  home rather than starting a ten-minute-old video to an empty room.
+  home rather than starting a ten-minute-old video to an empty room. (Unbuilt —
+  E. What D does at a wake is narrower and is not this rule: a screen re-reads
+  its own `stage` row for the **name and the home**, never a cue, and obeys
+  nothing by doing it.)
 - **A record that will not play writes `error`** to the `stage` row (a refusal
   name, not a stack): the hand sees why, and the screen fades home after a beat.
+  (Unbuilt — E.)
 - `stop` releases the screen (7.5), so nothing is ever left on a screen nobody
-  asked for.
+  asked for — and since D that means it lands on the **home** rather than on the
+  gear: a hand that stops a song on the fridge's tablet finds the shopping list
+  again, not a blank darkroom.
 
 ### 7.7 The slices
 
@@ -1161,9 +1341,17 @@ to a certain note (example a tablet on a fridge)"*.
    `dismiss` (the fade down and the bed's place untouched), `present-image`
    (full-bleed, held 8.0 s), `present-video` (the bed paused, then resumed where
    it was), `reel` (a session of pictures and a track, item by item) — §6.
-4. **D — names, pins, takeover.** The name prompt on first cast, the whisper on
-   the gear, `pin`, `release`, authority and its expiry, the loser's sentence.
-   *Proof:* a second hand takes over; a pinned screen returns to its note.
+4. **D — names, pins, takeover. Built** (2026-11-24). The name prompt on first
+   cast, the whisper on the gear, `pin` and `release` (the closed list's twelfth
+   and thirteenth words), a screen's `home` drawn on the two channels,
+   authority, its **expiry** and the loser's sentence. The rules are
+   `apps/talebox/stage.js::hold_of`/`after_of` (the one difference: a pin does
+   not end) and `cue.js::home_of`/`held_by`/`contested`; the store is
+   `@stores/screens`' `home`; the verbs are `db/cue.rs`'s `pin`/`release` with
+   `Home`. *Proof:* `pin`, `name-survives-reload`, `home-after-cast`, `release`
+   (§6) — a screen pinned to a picture and coming back to it, a name that outlives
+   the screen's own reload, a cast's end that lands on the home, and a second
+   hand told *held by <who>* before it takes the screen with one press.
 5. **E — expiry and errors.** The 2-minute rule, `error`, the fade home.
    *Proof:* a stale row is not obeyed; an undecodable record says so.
 6. **G — onboarding a screen** (7.9): a screen with no session shows a code and
@@ -1556,11 +1744,13 @@ and one in the pocket.
 - **Whether a screen's socket survives a television's doze** as a phone's does:
   the cue rides the socket (§2), so a frozen screen misses a cast, and a wake
   that names one device is deliberately not this mode.
-- **§7 D–E are unbuilt.** Slices A — the two rows and the echo —, B — the
-  session follows the hand — and C — the two-channel stage, the 8 s hold and the
-  reel — are built (§2, §6, §7.1, §7.2, §7.3, §7.7): a screen echoes
+- **§7 E is unbuilt; D is built.** Slices A — the two rows and the echo —, B —
+  the session follows the hand —, C — the two-channel stage, the 8 s hold and
+  the reel — and D — names, the home, `pin`/`release`, authority and its expiry
+  — are built (§2, §6, §7.1, §7.2, §7.3, §7.4, §7.5, §7.7): a screen echoes
   `stage/{device}`, a hand reads it, a hand's cast session is followed by the
-  screen with one drift-correcting `seek`, and a note, an image or a video drawn
-  over the bed is a field of that same echo. Pins, authority's expiry, the
-  2-minute rule, `error` and the pairing code are the agreed design and exist only
-  on this page.
+  screen with one drift-correcting `seek`, a note, an image or a video drawn over
+  the bed is a field of that same echo, and a screen's home is a pin it returns
+  to and a name that survives its own reload. The 2-minute rule, `error`, the
+  fade home and the pairing code are the agreed design and exist only on this
+  page.

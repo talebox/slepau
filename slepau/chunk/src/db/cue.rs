@@ -28,9 +28,10 @@
 //! **What is built**: `at`, `session`, `index`, `position`, `duration`,
 //! `playing` and — C's two channels (§7.3) — `present` on the stage; `at`,
 //! `from`, `verb`, `record`, `kind`, B's `session`/`index`/`position`/`name`,
-//! C's `present` target and §7.10's `pose` word on the cue. Still **declared**
-//! and not obeyed: the stage's `name` and `error`, and the cue's `home` (D–E) —
-//! it rides the wire so the shape is stable and the run is a parse away
+//! C's `present` target, §7.10's `pose` word on the cue, and **D's** `pin`/
+//! `release` with the `home` both rows now carry (§7.5). Still **declared** and
+//! not obeyed: the stage's `error` — and what a screen *draws* from a home — the
+//! row says it, the box parses it ([`Home`]), and the drawing is the screen's
 //! (`docs/vidni.md` §7.7).
 
 use std::collections::BTreeMap;
@@ -40,17 +41,19 @@ use serde_json::Value;
 
 use super::DB;
 
-/// The closed verb list as slices A–C and §7.10 obey it: **B's** `load` (a
+/// The closed verb list as slices A–D and §7.10 obey it: **B's** `load` (a
 /// session), `seek` (a position) and `name` (a hand naming the screen, §7.4),
 /// the built acts (`play`, `pause`, `skip`, `stop`), **C's** `present` and
 /// `dismiss` (a record up over the bed, and its end, §7.3), **§7.10's** `pose`
 /// (a hand asking a device to become a pose word — the device writes its own
-/// word when it hears it), and the screen's one answer in a hand's row
-/// (`refused`). `here` is gone — it is the stage row now (§7.1) — and **D's**
-/// `pin` and `release` are still to come; a row that names one today is refused,
-/// which is the closedness the verb list is for.
-pub const VERBS: [&str; 11] = [
-	"load", "play", "pause", "skip", "stop", "seek", "present", "dismiss", "name", "refused", "pose",
+/// word when it hears it), **D's** `pin` (a hand pins a screen to a home, §7.5)
+/// and `release` (a hand puts a screen back on the home it has), and the screen's
+/// one answer in a hand's row (`refused`). `here` is gone — it is the stage row
+/// now (§7.1) — and the list stays closed: a row that names a word outside it is
+/// refused, which is the closedness this list is for.
+pub const VERBS: [&str; 13] = [
+	"load", "play", "pause", "skip", "stop", "seek", "present", "dismiss", "name", "refused", "pose", "pin",
+	"release",
 ];
 
 /// **The three pose words** a `pose` cue may carry (`docs/vidni.md` §1, §7.10):
@@ -79,6 +82,13 @@ pub const STAGE_BEAT_MS: u64 = 2_000;
 /// the stage row's slow beat.
 pub const IDLE_BEAT_MS: u64 = 15_000;
 
+/// **How long a hand's authority lasts**, ms (`docs/vidni.md` §7.4): 30 minutes
+/// after a hand's last intent, any hand may take the screen without a fight. It
+/// is the box's own judgement of the `at` on the row it already holds, not a
+/// clock a hand keeps — a cue row outlives the page session a hand's timer dies
+/// with.
+pub const AUTHORITY_MS: u64 = 30 * 60 * 1000;
+
 /// **What is up over the bed** (`docs/vidni.md` §7.3): the presentation's
 /// record, the kind the screen drew it as, when it went up, and — for an
 /// image's 8 s hold — when it ends by itself.
@@ -99,10 +109,13 @@ pub struct Present {
 pub struct Stage {
 	/// The screen's own clock, ms since the epoch — what freshness is judged by.
 	pub at: u64,
-	/// The name a hand gave it (§7.4). **Declared**; no hand sets one until D.
+	/// The name a hand gave it (§7.4) — a `name` cue the screen copies onto its own
+	/// echo, where it outlives the page it was given on ([`crate::db::cue`]'s
+	/// `boot_read` on the other side of the wire).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub name: Option<String>,
-	/// The gear, or a pin (§7.5). **Declared**; slice A's screens are all gear.
+	/// The gear, or a pin (§7.5) — a [`Home`], and the same shape the cue carries:
+	/// a screen reports what it goes back to, validated by [`Home::parse`].
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub home: Option<Value>,
 	/// The **session id** the screen is playing (§7.2) — the cue's session
@@ -169,6 +182,12 @@ impl Stage {
 					));
 				}
 			}
+		}
+		// **The echo's home is a real home** (§7.5): a screen reports the home it goes
+		// back to, and a pin no hand could have written is refused rather than drawn
+		// — one parser for the cue's home and the echo's.
+		if let Some(home) = &stage.home {
+			Home::parse(home)?;
 		}
 		Ok(stage)
 	}
@@ -271,6 +290,90 @@ impl Session {
 	}
 }
 
+/// **What a screen's home is** (`docs/vidni.md` §7.5): the gear — nothing pinned —
+/// or a pin. A pin is *what a screen does when nobody is casting*, nothing more:
+/// one record (a fridge's shopping list, a frame's one picture) or a session (a
+/// photo frame's reel, played item by item — a pinned reel may loop, a cast's may
+/// not, and the loop is the screen's rule, not the box's).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Home {
+	/// The gear: nothing pinned — the screen's own nothing.
+	Gear,
+	/// A pin to one record: a note (a fridge's shopping list), a picture (a frame).
+	Record { record: String, kind: String, title: String },
+	/// A pin to a session — a photo frame's reel, played item by item.
+	Reel { session: Session },
+}
+
+impl Home {
+	/// The home a JSON value claims to be — **refused in a sentence** when it is not
+	/// one. A pin holds exactly one thing, a record or a session and never both; a
+	/// pinned session is a session like any other and is played, so it is
+	/// [`Session::validate`]'s to refuse. The two display words are never checked:
+	/// `kind` is the same hint a cast carries (§4) and `title` is what a hand reads
+	/// back.
+	pub fn parse(value: &Value) -> Result<Home, String> {
+		match value {
+			Value::String(word) if word == "gear" => Ok(Home::Gear),
+			Value::String(word) => {
+				Err(format!("'{word}' is not a home; a screen's home is the gear or a pin."))
+			},
+			Value::Object(pin) => match (pin.get("record"), pin.get("session")) {
+				(Some(_), Some(_)) => Err("A pin is a record or a session, not both.".into()),
+				(None, Some(session)) => {
+					let session: Session = serde_json::from_value(session.clone()).map_err(|err| {
+						format!("A session is {{id, kind, key, title, items, index}}: {err}")
+					})?;
+					session.validate()?;
+					Ok(Home::Reel { session })
+				},
+				(Some(record), None) => {
+					let record = record.as_str().unwrap_or("");
+					if record.trim().is_empty() {
+						return Err(
+							"A pin carries the record it holds ('record') or the reel it plays ('session').".into()
+						);
+					}
+					Ok(Home::Record {
+						record: record.to_owned(),
+						kind: pin.get("kind").and_then(Value::as_str).unwrap_or("").to_owned(),
+						title: pin.get("title").and_then(Value::as_str).unwrap_or("").to_owned(),
+					})
+				},
+				(None, None) => Err(
+					"A pin carries the record it holds ('record') or the reel it plays ('session').".into(),
+				),
+			},
+			_ => Err("A home is the gear, a record {record, kind?, title?} or a reel {session}.".into()),
+		}
+	}
+
+	/// The home as the JSON the wire carries: the gear as the one word, a record as
+	/// `{record, kind?, title?}`, a reel as `{session}` — so a cue and an echo say a
+	/// home the same way, and an unknown display word is the field's absence rather
+	/// than an empty one (the session's own habit).
+	pub fn to_json(&self) -> Value {
+		match self {
+			Home::Gear => Value::String("gear".into()),
+			Home::Record { record, kind, title } => {
+				let mut pin = serde_json::Map::new();
+				pin.insert("record".into(), Value::String(record.clone()));
+				for (field, word) in [("kind", kind), ("title", title)] {
+					if !word.is_empty() {
+						pin.insert(field.into(), Value::String(word.clone()));
+					}
+				}
+				Value::Object(pin)
+			},
+			Home::Reel { session } => {
+				let mut pin = serde_json::Map::new();
+				pin.insert("session".into(), serde_json::to_value(session).unwrap_or(Value::Null));
+				Value::Object(pin)
+			},
+		}
+	}
+}
+
 /// **One hand's intent**, exactly as it rides the wire (`docs/vidni.md` §2,
 /// §7.1): `{at, from, verb, record?, kind?, session?, index?, position?,
 /// present?, name?, home?}`.
@@ -315,7 +418,10 @@ pub struct Cue {
 	/// it; the screen copies it onto its own `stage` row).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub name: Option<String>,
-	/// The home a `pin`/`release` sets (§7.5). **Declared**; D sends it.
+	/// The home a `pin` sets, and the home in force a `release` restates (§7.5):
+	/// required by a `pin`, allowed on a `release` and refused on neither, and
+	/// parsed by [`Home::parse`] whatever the verb — a row cannot smuggle a home the
+	/// box cannot read.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub home: Option<Value>,
 	/// **§7.10's word the device should become** (`auto` | `screen` | `hand`): a
@@ -393,10 +499,37 @@ impl Cue {
 					return Err("A present names the record it shows ('present').".into());
 				}
 			}
+			// **D's home** (§7.5): a `pin` names the home the screen goes back to and
+			// carries it — a row without one is a pin to nothing. A `release` names
+			// nothing of its own: the home it returns to is the one the screen already
+			// has, so a row that carried a second one would be a pin.
+			"pin" => {
+				if cue.home.is_none() {
+					return Err("A pin carries the home it pins the screen to ('home': the gear, a record {record, kind?, title?} or a reel {session}).".into());
+				}
+			},
+			"release" => {
+				if cue.record.is_some()
+					|| cue.kind.is_some()
+					|| cue.present.is_some()
+					|| cue.session.is_some()
+					|| cue.position.is_some()
+				{
+					return Err(
+						"A release carries nothing: it puts the screen back on the home it has.".into(),
+					);
+				}
+			},
 			_ => {}
 		}
 		if let Some(session) = &cue.session {
 			session.validate()?;
+		}
+		// **Whatever the verb, a home on the row is a home** (§7.5) — the same
+		// sentences a screen's echo gets, so neither row can carry one the other
+		// could not read.
+		if let Some(home) = &cue.home {
+			Home::parse(home)?;
 		}
 		Ok(cue)
 	}
@@ -406,6 +539,13 @@ impl Cue {
 	/// millisecond still fold to the one that sorts later rather than to
 	/// whichever message arrived last.
 	pub fn later_than(&self, held: &Cue) -> bool { (self.at, &self.from) > (held.at, &held.from) }
+
+	/// **The hand that wrote this row still holds the screen at `now`** (§7.4):
+	/// authority is the last intent, and it expires [`AUTHORITY_MS`] after it was
+	/// said — from then on any hand may take the screen without a fight.
+	/// `saturating_sub` because a row whose clock is ahead of the box's is skew, and
+	/// skew is not a takeover.
+	pub fn held_at(&self, now: u64) -> bool { now.saturating_sub(self.at) < AUTHORITY_MS }
 
 	/// The row as a JSON value, for the reply a write gets back.
 	pub fn to_json(&self) -> Value { serde_json::to_value(self).unwrap_or(Value::Null) }
@@ -700,13 +840,13 @@ mod tests {
 	}
 
 	/// **The verb is one of a closed list** (`docs/vidni.md` §7.1): an open word is
-	/// obeyed, and a word the redesign retired (`here`) or has not built yet
-	/// (`pin`, `release`) is refused — a cue is an act, not a hint.
+	/// obeyed, and a word the redesign retired (`here`) or has not reached yet
+	/// (`takeover`) is refused — a cue is an act, not a hint.
 	#[test]
 	fn the_verb_is_a_closed_word() {
 		assert_eq!(Cue::parse(&cue("play", 1, "a").to_json().to_string()).unwrap().verb, "play");
 		// `here` is no cue's verb any more: the screen says it in its stage row
-		for bad in ["", "PLAY", "cast", "here", "pin", "release"] {
+		for bad in ["", "PLAY", "cast", "here", "takeover"] {
 			let raw = cue(bad, 1, "a").to_json().to_string();
 			assert!(Cue::parse(&raw).is_err(), "'{bad}' is no cue's verb");
 		}
@@ -753,12 +893,12 @@ mod tests {
 	}
 
 	/// **C opens two words and nothing else** (`docs/vidni.md` §7.1, §7.3): the
-	/// list is still closed — `pin` and `release` are D's, `here` is the stage row
-	/// now, and a word nobody built is refused in a sentence that names the list
-	/// this box does obey.
+	/// list is still closed — D's `pin` and `release` are its twelfth and thirteenth
+	/// words (their own cell below), `here` is the stage row now, and a word nobody
+	/// built is refused in a sentence that names the list this box does obey.
 	#[test]
 	fn the_closed_words_still_refuse() {
-		for bad in ["pin", "release", "takeover", "here", "cast", "", "PLAY"] {
+		for bad in ["takeover", "here", "cast", "", "PLAY"] {
 			let raw = cue(bad, 1, "a").to_json().to_string();
 			let err = Cue::parse(&raw).err().unwrap_or_else(|| panic!("'{bad}' is no cue's verb"));
 			assert!(err.contains("the screen answers"), "'{bad}' is refused in a sentence: {err}");
@@ -1010,5 +1150,170 @@ mod tests {
 		assert!(cues.up(1_000 + STAGE_FRESH_MS + 1).is_empty(), "the stage went stale");
 		assert_eq!(cues.get("tv").unwrap().verb, "play", "…and the cue is still there");
 		assert_eq!(cues.counts(), (1, 1));
+	}
+
+	/// **D's two verbs, and what each carries** (`docs/vidni.md` §7.5): a `pin` names
+	/// the home a screen goes back to — the gear, one record, or a reel — and a row
+	/// without one pins nothing; a `release` carries nothing of its own, because the
+	/// home it returns to is the one the screen already has.
+	#[test]
+	fn the_pinned_verbs_carry_their_home() {
+		fn read(row: &Cue) -> Home {
+			Home::parse(row.home.as_ref().expect("the row carries a home"))
+				.expect("a home the box can read")
+		}
+		fn refused(row: &Cue) -> String {
+			Cue::parse(&row.to_json().to_string())
+				.err()
+				.unwrap_or_else(|| panic!("'{}' is no cue", row.verb))
+		}
+		/// A verb with no record and no kind — what a `release` may carry.
+		fn bare(verb: &str, at: u64) -> Cue {
+			let mut row = cue(verb, at, "phone");
+			row.record = None;
+			row.kind = None;
+			row
+		}
+
+		let mut reel = session(
+			"reel:ferry",
+			vec![
+				Item { kind: "raster".into(), ..item("babab_dabab", "Windward") },
+				item("babab_dabad", "Slack Tide"),
+			],
+			1,
+		);
+		reel.kind = "reel".into();
+		reel.title = "The ferry".into();
+		let reel_wire = serde_json::to_value(&reel).unwrap_or(Value::Null);
+
+		// a note on a fridge: the record, the kind the hand believed, the words
+		let mut list = cue("pin", 5, "phone");
+		list.home = Some(json!({"record": "babab_dabab", "kind": "note", "title": "Shopping"}));
+		let said = Cue::parse(&list.to_json().to_string()).unwrap();
+		assert_eq!(said.verb, "pin");
+		assert_eq!(
+			read(&said),
+			Home::Record { record: "babab_dabab".into(), kind: "note".into(), title: "Shopping".into() }
+		);
+		assert_eq!(
+			said.to_json()["home"],
+			json!({"record": "babab_dabab", "kind": "note", "title": "Shopping"}),
+			"the pin rides the row's own field, exactly as a hand wrote it"
+		);
+
+		// a photo frame: the reel round-trips item by item, kinds and all
+		let mut frame = cue("pin", 6, "phone");
+		frame.home = Some(json!({"session": reel_wire.clone()}));
+		let said = Cue::parse(&frame.to_json().to_string()).unwrap();
+		assert_eq!(read(&said), Home::Reel { session: reel.clone() }, "the whole reel round-trips");
+
+		// pinning the gear is unpinning: the one word that says nothing is pinned
+		let mut gear = cue("pin", 7, "phone");
+		gear.home = Some(json!("gear"));
+		let said = Cue::parse(&gear.to_json().to_string()).unwrap();
+		assert_eq!(read(&said), Home::Gear);
+		assert_eq!(said.to_json()["home"], json!("gear"), "the gear is one word, not an empty pin");
+
+		// a pin with no home pins nothing at all
+		let err = refused(&cue("pin", 5, "phone"));
+		assert!(err.contains("A pin carries the home"), "{err}");
+
+		// a pin holds one thing: both a record and a session is neither
+		let mut both = cue("pin", 5, "phone");
+		both.home = Some(json!({"record": "babab_dabab", "session": reel_wire.clone()}));
+		assert!(refused(&both).contains("not both"));
+		// a blank record is a pin to nothing, and so is an empty pin
+		let mut blank = cue("pin", 5, "phone");
+		blank.home = Some(json!({"record": "  "}));
+		assert!(refused(&blank).contains("the record it holds"));
+		let mut empty = cue("pin", 5, "phone");
+		empty.home = Some(json!({}));
+		assert!(refused(&empty).contains("the record it holds"));
+
+		// a pinned reel is a session like any other: it stands on one of its items,
+		// and the session's own sentence comes through
+		let mut nowhere = reel.clone();
+		nowhere.index = 2;
+		let mut bad = cue("pin", 5, "phone");
+		bad.home = Some(json!({"session": serde_json::to_value(&nowhere).unwrap_or(Value::Null)}));
+		assert!(refused(&bad).contains("nowhere"), "{}", refused(&bad));
+
+		// a release carries nothing: who, when, and the home the screen already has
+		let said = Cue::parse(&bare("release", 8).to_json().to_string()).unwrap();
+		assert_eq!(said.verb, "release");
+		assert_eq!(said.home, None, "a release need not restate the home");
+		let mut restated = bare("release", 8);
+		restated.home = Some(json!("gear"));
+		assert_eq!(
+			read(&Cue::parse(&restated.to_json().to_string()).unwrap()),
+			Home::Gear,
+			"the hand's row may restate the home in force"
+		);
+		for carried in [
+			Cue { record: Some("babab_dabab".into()), ..bare("release", 8) },
+			Cue { session: Some(reel.clone()), ..bare("release", 8) },
+			Cue { present: Some("babab_dabab".into()), ..bare("release", 8) },
+			Cue { position: Some(31.0), ..bare("release", 8) },
+		] {
+			assert!(refused(&carried).contains("carries nothing"), "{carried:?}");
+		}
+	}
+
+	/// **A home rides the echo** (`docs/vidni.md` §7.5): the stage says what the
+	/// screen goes back to — the gear, a record or a reel — and the box reads it with
+	/// the same sentences it reads a cue's home with, so a screen cannot report a home
+	/// no hand could have pinned.
+	#[test]
+	fn a_home_rides_the_echo() {
+		let mut reel = session(
+			"reel:ferry",
+			vec![item("babab_dabab", "Windward"), item("babab_dabad", "Slack Tide")],
+			0,
+		);
+		reel.kind = "reel".into();
+		let reel = serde_json::to_value(&reel).unwrap_or(Value::Null);
+
+		for home in [
+			json!("gear"),
+			json!({"record": "babab_dabab", "kind": "raster", "title": "The wall"}),
+			json!({"session": reel.clone()}),
+		] {
+			let raw = json!({"at": 5, "home": home, "position": 0, "duration": 0, "playing": false});
+			let said = Stage::parse(&raw.to_string()).unwrap_or_else(|err| panic!("{home}: {err}"));
+			assert_eq!(said.home.as_ref(), Some(&home), "the echo keeps the home it reported");
+			// and back out to the wire: `to_json` says the same home a cue would carry
+			let again = Stage::parse(&said.to_json().to_string()).unwrap();
+			assert_eq!(again.home.as_ref(), Some(&home));
+			assert_eq!(again.to_json()["home"], home);
+		}
+
+		// a home no hand could have pinned is refused, not drawn
+		for (home, wanted) in [
+			(json!({"record": "", "session": reel.clone()}), "not both"),
+			(json!("mantelpiece"), "is not a home"),
+			(json!(7), "A home is the gear"),
+		] {
+			let raw = json!({"at": 5, "home": home, "position": 0, "duration": 0, "playing": false});
+			let err = Stage::parse(&raw.to_string()).err().unwrap_or_else(|| panic!("{home} is no home"));
+			assert!(err.contains(wanted), "{home}: {err}");
+		}
+	}
+
+	/// **Authority expires** (`docs/vidni.md` §7.4): the hand that wrote the last
+	/// intent holds the screen for thirty minutes and not a millisecond longer. It
+	/// is the box's judgement of the row's own `at` — no clock of a hand's — so a
+	/// hand whose page session died still holds it; the edge is the no-fight: at
+	/// exactly thirty minutes any hand may take the screen without a word.
+	#[test]
+	fn authority_expires_after_thirty_minutes() {
+		assert_eq!(AUTHORITY_MS, 1_800_000, "thirty minutes, in the file's own ms");
+		let held = cue("play", 1_000, "phone");
+		assert!(held.held_at(1_000), "the hand that just spoke holds the screen");
+		assert!(held.held_at(1_000 + AUTHORITY_MS - 1), "…and right up to the edge");
+		assert!(!held.held_at(1_000 + AUTHORITY_MS), "at thirty minutes it is any hand's");
+		assert!(!held.held_at(1_000 + AUTHORITY_MS * 2), "and after it, nobody's by right");
+		// a row whose clock is ahead of the box's is skew, and skew is not a takeover
+		assert!(held.held_at(995), "a box clock behind the row hands nobody the screen");
 	}
 }

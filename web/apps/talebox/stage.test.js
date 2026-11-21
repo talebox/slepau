@@ -15,6 +15,7 @@ import {
 	IMAGE_KINDS,
 	PRESENT_KINDS,
 	STRIP_MS,
+	after_of,
 	bed_under,
 	cast_of,
 	channel_of,
@@ -206,4 +207,44 @@ test("a hand says what a kind is with the drawer's own words", () => {
 	// never a guess at a medium
 	assert.equal(word_of("station"), "something")
 	assert.equal(word_of(""), "something")
+})
+
+/**
+ * **A pin is drawn by the same kind table as a cast, and it does not end**
+ * (`docs/vidni.md` §7.5) — the one difference, in two cells: a frame's picture
+ * has no 8 s hold, and a frame's reel goes round again. A **cast's** picture and
+ * a **cast's** reel still do neither (§7.3), which is the half of the rule that
+ * must not be lost.
+ */
+test("a pinned picture is held for ever, and a pinned reel keeps going", () => {
+	// a cast's picture is held `HOLD_MS`; a pin's is the screen's home and stays
+	assert.deepEqual(hold_of("raster", 1_000), { at: 1_000, until: 1_000 + HOLD_MS })
+	assert.equal(hold_of("raster", 1_000, { pin: true }), null, "a frame's one picture has no end")
+	assert.equal(hold_of("video", 1_000, { pin: true }), null, "a pinned film is not held either")
+	// **a pinned reel does hold each item** — a slideshow, one every 8 s
+	assert.deepEqual(hold_of("raster", 1_000, { reel: true, pin: true }), {
+		at: 1_000,
+		until: 1_000 + HOLD_MS,
+	})
+	assert.deepEqual(hold_of("note", 1_000, { reel: true, pin: true }), { at: 1_000, until: 1_000 + HOLD_MS })
+	// and a note that is nobody's frame still waits for a hand
+	assert.equal(hold_of("note", 1_000), null)
+
+	const reel = {
+		id: "reel:the-wall",
+		kind: "reel",
+		items: [{ id: "a" }, { id: "b" }, { id: "c" }],
+		index: 0,
+	}
+	// **a cast's reel does not loop** (§7.3): its last item is the end of it
+	assert.equal(after_of(reel), 1)
+	assert.equal(after_of({ ...reel, index: 1 }), 2)
+	assert.equal(after_of({ ...reel, index: 2 }), null, "the end of a cast reel is nothing")
+	// **a pinned reel may loop** (§7.5): round to its first picture
+	assert.equal(after_of({ ...reel, index: 2 }, { pin: true }), 0)
+	assert.equal(after_of(reel, { pin: true }), 1, "the loop only changes the end")
+	// degenerate rows answer nothing rather than wrapping somewhere
+	assert.equal(after_of(null), null)
+	assert.equal(after_of({ items: [] }), null)
+	assert.equal(after_of({ items: [{ id: "a" }], index: 7 }, { pin: true }), 0)
 })

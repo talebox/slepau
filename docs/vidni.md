@@ -1028,6 +1028,9 @@ and device id cannot overwrite the screen's kept ones. Per size:
   `expired-…` (the hand).
 - **`wrong-code`** — `ZZZZZZ`, which never existed: the same shape of no, by UI
   and by API, `403` and *That code isn't on this box.* PNG `wrong-code-…`.
+  (`expired` and `wrong-code` are cells inside the `reroll` step — one page,
+  one clock — so the flow has four marks and six pictures; the two refusals
+  are photographs of a step that was already standing there.)
 - **`paired`** — the hand types the live code: the box enrols the screen's own
   key and holds a member session; the screen's next poll collects it (the
   `Set-Cookie` is a login's), the page reloads into the gear, and `/auth/user`
@@ -2032,7 +2035,7 @@ and one in the pocket.
 - **Whether a screen's socket survives a television's doze** as a phone's does:
   the cue rides the socket (§2), so a frozen screen misses a cast, and a wake
   that names one device is deliberately not this mode.
-- **Slices A — E are built.** A — the two rows and the echo —, B — the session
+- **Slices A — E and G are built.** A — the two rows and the echo —, B — the session
   follows the hand —, C — the two-channel stage, the 8 s hold and the reel —, D —
   names, the home, `pin`/`release`, authority and its expiry — and E — the
   2-minute staleness rule, the stage row's `error` and the 4 s fade home (§2,
@@ -2041,5 +2044,8 @@ and one in the pocket.
   a note, an image or a video drawn over the bed is a field of that same echo, a
   screen's home is a pin it returns to and a name that survives its own reload,
   and a screen woken by an old cue or asked for a record it cannot play goes to
-  its home and says why. **Not built**: G — the pairing code (§7.9), which is
-  the next slice — and F, local-when-we-can (§7.8), last and optional.
+  its home and says why. **G — the pairing code — is built too** (§7.9, §6): a
+  device with no session and no touchscreen draws six characters and a QR, a
+  hand approves them with a signature bound to the screen's own key, and the
+  screen collects a login's session; *Forget this screen* takes it back to the
+  pose. **Not built**: F, local-when-we-can (§7.8), last and optional.

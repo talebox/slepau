@@ -635,7 +635,12 @@ screen replaying its last cue when focused). One cell per promise, both sizes,
   Skip is pressed there. The screen's echo names item `2 of 3` in **≤ 1.5 s**
   (measured **165 ms** before the fix and **51–333 ms** after — a real WebSocket
   delivers while hidden, which is why the browser is the *less* broken place),
-  and the strip's clock still advances ~2.4 s later. PNG `background`.
+  and the screen is still *playing* while nobody looks: the cell reads **the
+  element's own clock** (measured **0.26 s → 2.67 s** in 2.4 s, never paused, in
+  a hidden document), not the echo's — a hidden tab's 2 s beat is Chromium's to
+  delay (measured 566 ms … 1.7 s late) and sampling it short would measure the
+  browser. A second cell holds the other half: **one fresh beat since the
+  sample**, within 30 s. PNG `background`.
 - **`background-pending`** — the screen's page is **frozen**
   (`Page.setWebLifecycleState`), the app's state when WebKitGTK gives a hidden
   window no JS at all, and the hand starts another item. The bar must keep the

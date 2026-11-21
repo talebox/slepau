@@ -1028,6 +1028,26 @@ async function warm(base, token, urls) {
 	}
 }
 
+/** **The boot script the last size left on the screen page.** `be()` is a
+ *  `Page.addScriptToEvaluateOnNewDocument`, a registration that outlives the
+ *  size that made it — while the *word* it writes is the word of the size that
+ *  made it too. The 1600 walk's script therefore wrote `pose=screen` (and its
+ *  own device id) on the phone size's every later load, so §7.10's switch —
+ *  which reloads to take the word the sheet wrote — came back as a **screen**
+ *  again and `pose-idle` failed 20 s later with the gear still up. One size
+ *  alone never shows it: the script it removes is the only one there. */
+let size_boot = null
+
+/** Take a boot script off a page — and a script the flow already took off
+ *  itself is not a failure (`walk_size`'s §7.10 and `walk_web`'s boot both
+ *  remove their own, so the identifier a size hands on may be spent). */
+async function unbe(page, boot) {
+	if (!boot?.identifier) return
+	await page
+		.cmd("Page.removeScriptToEvaluateOnNewDocument", { identifier: boot.identifier })
+		.catch(() => {})
+}
+
 /** A page as a device of its own: the word (a screen, or explicitly a hand)
  *  and the name a cue is addressed to, before the bundle boots. **The word is
  *  always written** — `localStorage` is one origin's, so the screen page's
@@ -1198,7 +1218,11 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// idle sheet's Switch to hand must be the thing that writes this page's
 	// word, so the lane's boot script is removed before that press — otherwise
 	// it would write `screen` again over the reload the way back takes.
+	// **The last size's word is still registered on this page** (`size_boot`):
+	// it would write its own pose and name over every load of this size's walk.
+	await unbe(page, size_boot)
 	const boot = await be(page, { device: SCREEN, screen: true })
+	size_boot = boot
 	// **What came back, not what a warm cache remembered** — the sound
 	// checkpoint's `image/webp` is the crash's own assertion, so the bytes are
 	// fetched this run.
@@ -4868,15 +4892,88 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		bg_obeyed !== null && bg_obeyed <= 1500,
 		`the echo named item 2 in ${bg_obeyed} ms (the bound is 1500)`,
 	)
-	// the clock still advances while nothing is in front — read off the same
-	// strip, ~2.4 s apart, so "the row landed" is not "the beat stopped"
-	const bg_clock1 = (await bg_hand.eval(CAST_STRIP))?.clock
+	// **The screen is still *playing* while nobody is looking** — the owner's
+	// worry is a screen that stops when nobody watches it, and the honest witness
+	// of that is **the element's own clock**, not the echo's. The echoed
+	// `position` is a *row's age*, twice over: it is written at the skip's own
+	// instant — before the new item has a clock — and it is written again only on
+	// `screens.js::watch`'s `setInterval(2000)` beat, which a hidden tab's timers
+	// are Chromium's to throttle. So `0:00 / 2:00` on the strip is a fact about a
+	// beat or a fetch, and a cell that reads only it cannot tell "the screen
+	// stopped" from "nobody asked it lately". Both witnesses are read here — the
+	// element's `currentTime`/`paused` off `[data-sound]`, the echoed `position`
+	// off the hand's strip — and the run prints both, whichever of them moved.
+	const witness = async () => ({
+		el: await page.eval(ELEMENT),
+		echo: await bg_hand.eval(CAST_STRIP),
+		hidden: await page.eval("document.hidden"),
+		// the device's own wish (`@stores/background`; ON unless the person turned
+		// it off): `@stores/sound`'s `gate` pauses a hidden page's element **only**
+		// when this is off, so a paused element here would name the rule that did it
+		wish: await page.eval(
+			`(() => { try { return localStorage.getItem("tavla:background") } catch (e) { return "(no store)" } })()`,
+		),
+	})
+	const secs = (t) => (t == null ? "–" : `${Number(t).toFixed(2)} s`)
+	// **The sample must sit inside playback, not inside the `load`.** The skip's
+	// echo names item 2 at once (221 ms above) while that item's own bytes are
+	// still coming to a hidden tab, so the row reads `0:00 / 2:00` for as long as
+	// the fetch takes — and a 2.4 s window opened there measures the fetch, not a
+	// screen that stops when nobody watches. The element is asked to be *running*
+	// first (`!paused && currentTime > 0.2`), which is the same fact the cells
+	// below are about; how long that took is printed, because it is the window
+	// the old cell was sampling blind.
+	let bg_start = null
+	const bg_start_t0 = Date.now()
+	try {
+		await wait_for(
+			page,
+			`(() => { const v = document.querySelector("[data-sound]"); return !!v && !v.paused && v.currentTime > 0.2 })()`,
+			"the hidden screen's element to run",
+			20000,
+		)
+		bg_start = Date.now() - bg_start_t0
+	} catch (e) {
+		bg_start = null
+	}
+	const bg_a = await witness()
 	await sleep(2400)
-	const bg_clock2 = (await bg_hand.eval(CAST_STRIP))?.clock
+	const bg_b = await witness()
+	const bg_ran = Number(bg_b.el?.time ?? 0) - Number(bg_a.el?.time ?? 0)
 	add(
 		"the_background_clock_still_advances",
-		seconds_of(bg_clock2) > seconds_of(bg_clock1),
-		`the backgrounded screen's clock went "${bg_clock1}" → "${bg_clock2}"`,
+		!!bg_a.el && !!bg_b.el && bg_a.el.paused === false && bg_b.el.paused === false && bg_ran > 1.5,
+		`the hidden screen's element ran ${secs(bg_a.el?.time)} → ${secs(bg_b.el?.time)} in 2.4 s ` +
+			`(paused ${bg_a.el?.paused}/${bg_b.el?.paused}, hidden ${bg_a.hidden}/${bg_b.hidden}, ` +
+			`started ${bg_start ?? "never"} ms after the skip's echo); ` +
+			`the echo carried "${bg_a.echo?.clock}" → "${bg_b.echo?.clock}"`,
+	)
+	// **…and the echo still arrives at all** — not on time, which is why this is a
+	// second cell: **one new beat since the sample above**, inside a window wide
+	// enough that a throttled timer is still an answer. A strip that never moves
+	// while the element runs is a hand told a stale second forever; that is the
+	// failure left here, and it is not the cell above's.
+	let bg_beat = null
+	const bg_beat_t0 = Date.now()
+	const bg_from = seconds_of(bg_b.echo?.clock) ?? seconds_of(bg_a.echo?.clock) ?? 0
+	try {
+		await wait_for(
+			bg_hand,
+			`(() => { const m = /^(\\d+):(\\d{2}) \\/ (\\d+):(\\d{2})$/.exec((${CAST_STRIP})?.clock ?? ""); ` +
+				`return !!m && Number(m[1]) * 60 + Number(m[2]) > ${bg_from} })()`,
+			"the hidden screen's next echo",
+			30000,
+		)
+		bg_beat = Date.now() - bg_beat_t0
+	} catch (e) {
+		bg_beat = null
+	}
+	const bg_echo_c = await bg_hand.eval(CAST_STRIP)
+	add(
+		"the_background_echo_still_arrives",
+		bg_beat !== null,
+		`the echo's clock went "${bg_b.echo?.clock}" → "${bg_echo_c?.clock}" ` +
+			`(${bg_beat ?? "no"} ms after the 2.4 s sample; the window is 30000 — a hidden tab's beat is Chromium's to be late)`,
 	)
 	await foreground(page)
 	await shoot("background", size)
@@ -4994,7 +5091,17 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	await shoot("background-settled", size)
 	evidence(`background-${size.name}`, {
 		obeys_ms: bg_obeyed,
-		clock: { first: bg_clock1, second: bg_clock2 },
+		element: {
+			first: bg_a.el?.time,
+			second: bg_b.el?.time,
+			run_ms: bg_ran * 1000,
+			started_ms: bg_start,
+			paused: [bg_a.el?.paused, bg_b.el?.paused],
+			hidden: [bg_a.hidden, bg_b.hidden],
+			src: bg_a.el?.src,
+			wish: bg_a.wish,
+		},
+		echo: { first: bg_a.echo?.clock, second: bg_b.echo?.clock, later: bg_echo_c?.clock, beat_ms: bg_beat },
 		before_freeze: { place: before_freeze?.bar?.place, title: before_freeze?.bar?.title },
 		in_flight: {
 			place: flight?.bar?.place,
@@ -5009,7 +5116,9 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	})
 	console.log(
 		`[pixels]   vidni background ${size.name}: a hidden screen obeyed in ${bg_obeyed} ms ` +
-			`(clock ${bg_clock1} → ${bg_clock2}); a frozen one held "${flight?.bar?.place}" ` +
+			`(element ${secs(bg_a.el?.time)} → ${secs(bg_b.el?.time)} in 2.4 s, paused ${bg_a.el?.paused} → ` +
+			`${bg_b.el?.paused}, hidden ${bg_a.hidden}, started ${bg_start ?? "never"} ms after the skip; ` +
+			`its echo carried "${bg_a.echo?.clock}" → "${bg_b.echo?.clock}", the next beat in ${bg_beat ?? "never"} ms); a frozen one held "${flight?.bar?.place}" ` +
 			`"${flight?.bar?.title}" with "${flight?.bar?.pending}" in flight and settled in ` +
 			`${settled} ms; a focus re-read left the index at ${replay_index} (was ${skip_index}), ` +
 			`a new skip moved it to ${new_index}`,
@@ -5210,7 +5319,11 @@ async function walk_web(flow, page, size, shoot, ctx = {}) {
 	// identifier is kept so the flow can take it away for the boot that must
 	// read `localStorage` alone.
 	mark("settings")
+	// **and the last size's word, taken off this page** (`size_boot`): a browser
+	// hand's boot script would otherwise answer for the size that is not here
+	await unbe(page, size_boot)
 	const boot = await be(page, { device: SCREEN })
+	size_boot = boot
 	await page.goto(`${base}/app/auth/account`)
 	await wait_for(
 		page,

@@ -846,7 +846,7 @@ screen"** on a hand revokes it (auth's existing revocation).
 type joins — a headless box, a wall tablet, a browser tab on a TV — and once 7.8
 lands the same exchange can happen entirely on the LAN, though it never needs to.
 
-### 7.11 The way out — a screen can become a hand again
+### 7.10 The way out — a screen can become a hand again
 
 The owner, 2026-11-21: *"big flaw for devices that could optionally be made
 screens — how exactly is screen mode turned off?"* Found in the code: in the pose
@@ -875,7 +875,7 @@ way back short of clearing the app's data.
 and go), and not a browser-only path: the hold works in a tab exactly as it does
 in the app, which is what closes the browser's own one-way door.
 
-### 7.12 The old open questions, answered
+### 7.11 The old open questions, answered
 
 1. **What does "skip" mean on a screen?** A real queue now exists, so it is the
    bed's next item; the phone card's ±10 s remains for a screen with no session.

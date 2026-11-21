@@ -133,6 +133,8 @@ test("the act is mounted beside the strip, and never on a body that only offers 
 	// takes no act (a card is the door), and an element with no record behind it
 	// has no id a cue could name
 	const source = readFileSync(new URL("./media_html.js", import.meta.url), "utf8")
+	// the whole road, not its halves: the component handed in reaches the mount
+	assert.match(source, /const view = mount_sound\(el, src, kind, Player, inert, Act\)/)
 	assert.match(source, /const id = Act && !inert \? record_id\(src\) : ""/)
 	assert.match(source, /props: \{ record: id, kind, title: name, icon: true \}/)
 })

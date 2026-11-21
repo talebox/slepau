@@ -318,7 +318,7 @@ export function dress_media(node, spec) {
 		if (!kind) return
 		el.setAttribute(MARK, "")
 		if (kind === "picture") return dress_picture(el, node)
-		const view = mount_sound(el, src, kind, Player, inert)
+		const view = mount_sound(el, src, kind, Player, inert, Act)
 		if (view) views.set(el, view)
 	}
 

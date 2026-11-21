@@ -22,7 +22,7 @@
 > and `pose-cue`, with `docs/readme.md` indexing this. **§7.12 — every media
 > type's road to the screen, and the control a hand presses — is decided and
 > built**, and proved through the surfaces a person uses (`picture-on`,
-> `video-on`, `note-on`, `sound-on`, `page-on`).
+> `video-on`, `note-on`, `sound-on`, `page-on` and `sound-in-a-note`).
 
 **`vidni`** is Lojban for *screen, display*. It is the name of the mode and the
 settings row — and in prose a phone is **a hand** and a TV is **a screen**, two
@@ -571,6 +571,12 @@ screen).
   `unknown`) is presented too, and the screen draws **no element at all** — its
   id and one sentence — while the bed keeps playing (§4's drawer). This is the
   kind that proves the table has no hole in it.
+- **`sound-in-a-note`** — **a sound written into someone else's words**: a note
+  whose body embeds a record (`(audio/{id})`, the twins' own markup) is opened on
+  chunk's page, its preview pane is asked for (a device setting, off by default),
+  and the act the action mounted **beside the house's strip** is pressed — the
+  note's own *Present on…* is the other one in the DOM. The picker names it as a
+  sound, and the screen's bed becomes that record.
 
 Each of the five is reached by a real navigation (`page.goto`) and a real press,
 so a picture that no surface offered would fail here rather than pass on a store
@@ -1301,9 +1307,10 @@ and one in the pocket.
   fridge"). That is §7.5's `pin`, slice D, and it is a screen's *home* rather
   than a hand's act.
 - **Proved by the pixel lane through the surfaces a person uses**: `picture-on`,
-  `video-on`, `note-on`, `sound-on` and `page-on` open the record in kurji's
-  viewer, press *Present on…* and pick the screen — while C's own
-  `present-note`, `present-image` and `present-video` keep the panel road (§6).
+  `video-on`, `note-on`, `sound-on`, `page-on` and `sound-in-a-note` open the
+  record in kurji's viewer or on chunk's page, press *Present on…* and pick the
+  screen — while C's own `present-note`, `present-image` and `present-video`
+  keep the panel road (§6).
 
 ## 8. Unverified, and not built
 

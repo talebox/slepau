@@ -845,9 +845,29 @@ async function corpus({ base, token, out }) {
 	})
 	const said = await r.text()
 	if (!r.ok) throw new Error(`landing the note: ${r.status} ${said.slice(0, 300)}`)
+	// **A note with a sound written into its body** (§7.12): the twins' markup for
+	// an embedded record is the bare `(audio/<id>)` (`utils/regex.js`), which
+	// `formatting.js` renders into `<audio controls>` and `@utils/media_html`
+	// dresses with the house's strip — the one place a record has no chrome of its
+	// own but that strip, and so the one place the action mounts the cast act.
+	const sound_note = {
+		id: mint_id(),
+		title: "The room, with the tape",
+		body: `The line that mattered:\n\n(audio/${landed.voice})\n`,
+	}
+	const rs = await fetch(`${base}/chunk/chunks`, {
+		method: "PUT",
+		headers: { cookie: `auth=${token}`, "content-type": "application/json" },
+		body: JSON.stringify({
+			value: `# ${sound_note.title}\n\n${sound_note.body}\n\nid: ${sound_note.id}\n`,
+		}),
+	})
+	const sound_said = await rs.text()
+	if (!rs.ok) throw new Error(`landing the note with a tape: ${rs.status} ${sound_said.slice(0, 300)}`)
 	media = {
 		...landed,
 		note,
+		sound_note,
 		// the album as the shelf will draw it: the filename order, with the ids
 		// the upload door minted (the lane's waits are by record, not by title)
 		album: {
@@ -884,7 +904,7 @@ async function corpus({ base, token, out }) {
 		`[pixels]   vidni corpus: sound ${landed.first}, sound ${landed.second}, ` +
 			`sound ${landed.harbour} (${OTHER.title}), voice ${landed.voice}, ` +
 			`video ${landed.clip}, picture ${landed.picture}, picture ${landed.picture2}, ` +
-			`notebook ${landed.notebook}, note ${note.id}`,
+			`notebook ${landed.notebook}, note ${note.id}, tape note ${sound_note.id}`,
 	)
 	return media
 }
@@ -3696,17 +3716,127 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`strip present "${sound_on_strip?.over}"`,
 	)
 
+	// ── a sound written into a note's body ─────────────────────────
+	// **A record inside someone else's words** (§7.12): the note's own page dresses
+	// its body with the house's strip (`@utils/media_html`, handed `Player`), and
+	// the *action* mounts the record's cast act with it — the one place in the
+	// house where a sound has no chrome of its own but that strip. The preview
+	// pane is a device setting (`explicit_preview`, off by default), so the press
+	// that opens it is the pane's own door.
+	mark("sound-in-a-note")
+	await surface_hand.goto(`${base}/app/chunk/edit/${records.sound_note.id}`)
+	try {
+		await wait_for(surface_hand, `!!document.querySelector(".preview-btn")`, "the note's preview door", 60000)
+		await surface_hand.eval(`document.querySelector(".preview-btn").click()`)
+		await wait_for(
+			surface_hand,
+			`document.querySelectorAll("[data-present-on]").length >= 2`,
+			"the note's own act and the act beside the body's strip",
+			30000,
+		)
+	} catch (e) {
+		const said = await surface_hand
+			.eval(
+				`(() => ({
+					text: document.body.innerText.slice(0, 300),
+					acts: [...document.querySelectorAll("[data-present-on]")].map((b) => b.outerHTML.slice(0, 160)),
+					strips: document.querySelectorAll("[data-media-view]").length,
+					errors: (window.__errors || []).slice(0, 6),
+				}))()`,
+			)
+			.catch(() => "(no page)")
+		throw new Error(`${e.message}\n--- the note's page: ${JSON.stringify(said)}`)
+	}
+	const body_acts = await surface_hand.eval(`(() =>
+		[...document.querySelectorAll("[data-present-on]")].map((b) => ({
+			record: b.getAttribute("data-present-record"),
+			kind: b.getAttribute("data-present-kind"),
+			icon: b.classList.contains("icon"),
+		}))
+	)()`)
+	add(
+		"a_sound_in_a_notes_body_offers_the_act_beside_its_strip",
+		body_acts.some((b) => b.record === records.voice && b.kind === "audio"),
+		`the note's acts are ${JSON.stringify(body_acts)}`,
+	)
+	const body_act = await surface_hand.eval(`(() => {
+		const b = [...document.querySelectorAll("[data-present-on]")].find((b) => b.getAttribute("data-present-record") === ${JSON.stringify(records.voice)})
+		if (!b) return false
+		b.click()
+		return true
+	})()`)
+	if (body_act !== true) throw new Error("the body's strip offered no act to press")
+	try {
+		await wait_for(
+			surface_hand,
+			`!!document.querySelector("[data-cast-nomination]")`,
+			"the picker opening on the body's sound",
+			20000,
+		)
+	} catch (e) {
+		const panel = await surface_hand.eval(`document.querySelector(".cast")?.innerText ?? "(no cast panel)"`)
+		throw new Error(`${e.message}\n--- the panel: ${panel}`)
+	}
+	const body_nom = await surface_hand.eval(`(() => {
+		const p = document.querySelector("[data-cast-nomination]")
+		return { said: (p?.textContent ?? "").replace(/\\s+/g, " ").trim(), kind: p?.querySelector("[data-cast-nomination-kind]")?.textContent.trim() ?? "" }
+	})()`)
+	await crop(surface_hand, ".cast .picker", "sound-in-a-note-picker", size, ctx)
+	add(
+		"and_the_picker_names_the_body_s_record_as_a_sound",
+		body_nom.kind === "a sound" && /takes the music's place on the screen/.test(body_nom.said),
+		`the picker says "${body_nom.said}" (${body_nom.kind})`,
+	)
+	await pick_device(surface_hand, SCREEN)
+	await foreground(page)
+	try {
+		await wait_for(
+			page,
+			`(() => { const v = document.querySelector("[data-sound]"); return !!v && !!v.currentSrc && v.currentSrc.includes(${JSON.stringify(records.voice)}) && v.paused === false })()`,
+			"the body's sound on the screen's bed",
+			30000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, surface_hand)}`)
+	}
+	evidence(`sound-in-a-note-${size.name}`, { acts: body_acts, picker: body_nom, bed: records.voice })
+	console.log(
+		`[pixels]   vidni sound-in-a-note ${size.name}: the body's strip offered "${body_nom.said}"; ` +
+			`the screen's bed is that record`,
+	)
+
 	// **Back to the gear, so `pose-idle` below holds an *idle* screen** (its own
 	// words are "the screen is at its gear — `take` left it there", and this
 	// block is what comes between). One `stop` from the hand whose record is up,
 	// and the room is nobody's again (§7.6).
-	await surface_hand.eval(`(() => {
-		const b = [...document.querySelectorAll(".cast .acts button")].find((b) => b.textContent.trim() === "Stop")
-		if (b) b.click()
-		return !!b
-	})()`)
+	// one press on the panel's **Stop** — and, if the panel's own `busy` latch is
+	// still up from the cast (a write whose ack is slow under a loaded machine),
+	// the press is made again once it clears. This is the walk's cleanup, not a
+	// claim: the claim above was that the body's sound reached the bed.
+	const press_stop = () =>
+		surface_hand.eval(`(() => {
+			const b = [...document.querySelectorAll(".cast .acts button")].find((b) => b.textContent.trim() === "Stop")
+			if (!b) return "no Stop on the panel"
+			if (b.disabled) return "disabled"
+			b.click()
+			return true
+		})()`)
+	let stop_said = await press_stop()
+	for (let i = 0; i < 6 && stop_said !== true; i++) {
+		await sleep(2000)
+		stop_said = await press_stop()
+	}
 	await foreground(page)
-	await wait_for(page, `!!document.querySelector(".vidni svg.gear")`, "the screen back at its gear after §7.12", 20000)
+	try {
+		await wait_for(
+			page,
+			`!!document.querySelector(".vidni svg.gear")`,
+			"the screen back at its gear after §7.12",
+			20000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n--- the Stop press said: ${stop_said}\n${await where(page, surface_hand)}`)
+	}
 
 	// ── §7.10: the idle screen's own way back ───────────────────────
 	// **The owner's one-way door, closed on the device itself** (§7.10): the

@@ -43,6 +43,8 @@
 	import Search from "@comps/Search.svelte";
 	import Identity from "@comps/Identity.svelte";
 	import SoundPill from "@comps/SoundPill.svelte";
+	import { bar$ as bar } from "@stores/bar";
+	import { cast as cast_at } from "@stores/screens";
 	import Vidni from "./Vidni.svelte";
 	import Cast from "./Cast.svelte";
 	import { pose$ } from "@stores/pose";
@@ -99,12 +101,24 @@
 	 * once"): the owner put it there, and what home still has none of is the
 	 * *chrome* — the machine's corner, the serration, the launcher.
 	 */
-	$: held = !!$sound.src;
+	$: held = !!$bar.remote || !!$bar.src;
+	/** **A transport press goes where the bar's truth is** (§7.2): the screen's
+	 *  echo takes `play`/`pause` and `seek` as cues while attached; only a
+	 *  detached hand's pill moves its own element. */
+	const bar_toggle = () =>
+		$bar.remote
+			? cast_at($bar.device, $bar.playing ? "pause" : "play").catch(() => {})
+			: sound_toggle();
+	const bar_seek = (detail) =>
+		$bar.remote
+			? cast_at($bar.device, "seek", { position: detail }).catch(() => {})
+			: sound_seek(detail, true);
 	$: finished =
+		!$bar.remote &&
 		held &&
-		!$sound.playing &&
-		$sound.duration > 0 &&
-		$sound.position >= $sound.duration - 0.25;
+		!$bar.playing &&
+		$bar.duration > 0 &&
+		$bar.position >= $bar.duration - 0.25;
 	let retiring;
 	$: if (finished) {
 		clearTimeout(retiring);
@@ -566,14 +580,15 @@
 			{#if held}
 				<div class="sound">
 					<SoundPill
-						src={$sound.src}
-						under={$sound.title}
-						playing={$sound.playing}
-						position={$sound.position}
-						length={$sound.duration}
-						refused={$sound.error}
-						on:toggle={() => sound_toggle()}
-						on:seek={(e) => sound_seek(e.detail, true)}
+						src={$bar.src}
+						id={$bar.id}
+						under={$bar.under}
+						playing={$bar.playing}
+						position={$bar.position}
+						length={$bar.duration}
+						refused={$bar.refused}
+						on:toggle={bar_toggle}
+						on:seek={(e) => bar_seek(e.detail)}
 					/>
 				</div>
 			{/if}

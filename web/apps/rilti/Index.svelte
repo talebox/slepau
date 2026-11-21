@@ -71,6 +71,7 @@
 	 *  and the transport presses write intents at it rather than moving the
 	 *  hand's own element. */
 	import { cast as cast_at, remote$ } from "@stores/screens";
+	import { attached$ } from "@stores/queue";
 	import { clock_of } from "../talebox/cue.js";
 	/** **The queue is the shell's, not this island's** (`@stores/queue`): a track
 	 *  that plays out advances it with any island on screen, and coming back
@@ -313,9 +314,37 @@
 	}
 
 	$: current = $queue$ ? track_of($queue$) : undefined;
-	/** **The screen's bar** (§7.2): the echo the hand follows, or `null` when no
-	 *  cast stands — then the bar is the hand's element's, as it always was. */
-	$: remote = $remote$;
+	/** **The screen's bar** (§7.2): the echo the hand follows. While a cast
+	 *  stands the bar is the screen's **even before an echo names an item** — so
+	 *  a hand that just started another album shows the screen's nothing (or the
+	 *  item it is still on) beside its request, never its own queue pretending to
+	 *  be the room. */
+	$: remote = $remote$ ?? ($attached$ ? blank_remote($attached$) : null);
+	/** **A request in flight** (§7.2) — the item this hand asked for and the echo
+	 *  has not confirmed; drawn as "sending…" beside the echoed item, which stays
+	 *  authoritative until the screen says otherwise. */
+	$: pending = remote?.pending ?? null;
+
+	/** What a bar draws while attached and the screen's echo has not arrived yet:
+	 *  the screen's *nothing* — its name as the title, no place, no clock — never
+	 *  a fallback to the hand's own queue. */
+	function blank_remote(device) {
+		return {
+			device,
+			name: device,
+			session: "",
+			index: 0,
+			title: "",
+			artist: "",
+			place: "",
+			of: 0,
+			position: 0,
+			duration: 0,
+			playing: false,
+			at: 0,
+			pending: null,
+		};
+	}
 	/** The queue's place in the album — `2 of 9`, the *other* number the bar
 	 *  says, kept apart from the track's own clock (`@stores/queue`'s
 	 *  `place_of`). */
@@ -784,8 +813,11 @@
 			<div
 				class="now"
 				class:remote
+				class:pending={!!pending}
 				data-playing={playing}
 				data-track={on_bar.id}
+				data-pending={pending?.verb ?? ""}
+				data-pending-title={pending?.title ?? ""}
 				data-index={(remote ? remote.index : $queue$.index) + 1}
 				data-tracks={remote ? remote.of : $queue$.tracks.length}
 				data-album={remote ? remote.session : $queue$.key}
@@ -811,7 +843,11 @@
 					</span>
 					<span class="what">
 						<strong>{on_bar.title}</strong>
-						<span>{album_line}</span>
+						<span
+							>{album_line}{#if pending}<span class="sending" data-sending
+									> · {pending.title ? `sending ${pending.title}…` : "sending…"}</span
+								>{/if}</span
+						>
 					</span>
 					<!-- **Two numbers, and they are not the same number.** The clock is where
 					     the element is in the song (`0:07 / 0:44`, `@utils/media::time_readout`);
@@ -1639,6 +1675,12 @@
 		font-size: 0.82em;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	/* **The request, in flight** (§7.2): the echoed item stays the bar's, and the
+	   thing the hand just asked for is said here until an echo confirms it. */
+	.now .what .sending {
+		color: var(--accent, var(--text-main));
+		font-style: italic;
 	}
 	.at {
 		grid-area: at;

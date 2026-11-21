@@ -17,9 +17,12 @@
 > `session`, `skip`, `paused`, `drift`, `named` and its follow-up's `attached`,
 > `one-off`, `detach`, `reattach` and `take`, and slice C's two
 > channels through `present-cast`, `present-note`, `note-skip`, `dismiss`,
-> `present-image`, `present-video` and `reel`; `--flow vidni-web` proves a browser
-> may choose to be a screen; and §7.10's way out through `pose-hold`, `pose-idle`
-> and `pose-cue`, with `docs/readme.md` indexing this.
+> `present-image`, `present-video` and `reel`, and the focused-window report's
+> `background`, `background-pending` and `background-resume` (a hidden screen
+> obeys within the bound, a request is drawn in flight beside the echo, and a
+> focus re-read refreshes without replaying a command); `--flow vidni-web` proves
+> a browser may choose to be a screen; and §7.10's way out through `pose-hold`,
+> `pose-idle` and `pose-cue`, with `docs/readme.md` indexing this.
 
 **`vidni`** is Lojban for *screen, display*. It is the name of the mode and the
 settings row — and in prose a phone is **a hand** and a TV is **a screen**, two
@@ -268,6 +271,48 @@ where it believes the screen should be. A screen that plays a session's track
 out moves on to the next item itself; an album is not a ring, so its last track
 stops there.
 
+**Every change is a ping; every intent is executed once.** Nothing polls either
+row. A `stage` write pings `stage/{device}` and a `cue` write pings
+`cue/{device}` (both are `ChunkDB::quiet_resources` — a room's two rows never
+turn the machine's gear); the reader re-reads the row the ping names. The 2 s
+beat is only the *clock* — the row a playing screen echoes so a hand's strip
+moves — and every actual change (`load`, `play`, `pause`, `skip`, `stop`,
+`seek`, `present`, `dismiss`, `name`, a track that played out) writes its own row
+at once. A throttled timer therefore costs a hand a stale *second*, never a
+stale *item*.
+
+**The screen remembers the `(at, from)` of the last cue it *obeyed***
+(`cue.js::obeyed`, §6's `background-resume`). A row that comes back — a
+resubscribed read, a reconnecting socket, and in particular the app's
+focused-window edge, where a **carried** socket's `wake() → refresh()` asks every
+open read again — is an update to *state*, never a second act. Without that
+guard, focusing a GTK screen replayed the last cue: a `skip` skipped again (the
+owner's report, 2026-11-21). What a focus/visibility edge *does* do is
+**refresh**: the screen re-writes its echo and a hand re-reads the `stage` row it
+follows. Neither re-reads a `cue` row on purpose — the screen's cue is only ever
+re-read by the socket that lost it, and it executes once.
+
+**The bar draws the echo and, beside it, the request in flight** (`pending`).
+Until a `stage` row reflects the load/skip/pause a hand wrote, the bar keeps the
+*screen's* item — the old one, still authoritative — and says `sending …`. An
+echo **older** than the request that does not reflect it is dropped as evidence;
+an echo **newer** than it that ignores it ends the request (the screen, or
+another hand, answered). The hand's own queue is never the bar while attached:
+its selection is a request, and a person who taps track 7 sees the screen's
+track 3 with `sending track 7…` beside it, not a stale local queue.
+
+**One bar, three surfaces.** rilti's bar, home's pill, the launcher's pill and
+the serration's ear all read one derivation, `@stores/bar::bar$`: **attached,
+the echo** — its item, place, clock and `playing` — and **detached, `$sound`**,
+exactly as before. The bug that made it one derivation (the owner, 2026-11-21:
+*the older song is shown for anything that only shows the store values*) is
+that a hand's own element keeps the last song it played locally for the whole
+cast (`begin_at` writes a `load` and touches nothing in the palm), so a surface
+reading `$sound` named the older song while the room was on another. The pill's
+transport goes where the bar's truth is: attached, its play/pause and seek are
+**cues at the screen** (the rilti bar's `remote_act` pattern), never the palm's
+element; detached, they are the element's, as they always were.
+
 A note and a video arrive over **this same verb**: one verb carries a record, and
 what the record *is* is the record's kind (§4), never a verb of its own.
 
@@ -493,6 +538,60 @@ assertions throw (the lane's habit since `tavla-chat`'s `drop-middle`):
   (the gear) and `take-bar-<w>x<h>.png` (the hand's bar).
 - **`refused`** and **`superseded`** are not pixels: the hand's own page is read
   for its sentence, and the screen's DOM still shows the second hand's record.
+
+**The focus/background checkpoints** (2026-11-21's owner report — a bar stuck on
+the old item "until it randomly syncs when the window is focused", and a GTK
+screen replaying its last cue when focused). One cell per promise, both sizes,
+`TALEBOX_LANE_SHIFT=970`:
+
+- **`background`** — a hand casts a three-item session, a third page takes the
+  foreground so the hand **and** the screen are background tabs, and the hand's
+  Skip is pressed there. The screen's echo names item `2 of 3` in **≤ 1.5 s**
+  (measured **165 ms** before the fix and **51–333 ms** after — a real WebSocket
+  delivers while hidden, which is why the browser is the *less* broken place),
+  and the strip's clock still advances ~2.4 s later. PNG `background`.
+- **`background-pending`** — the screen's page is **frozen**
+  (`Page.setWebLifecycleState`), the app's state when WebKitGTK gives a hidden
+  window no JS at all, and the hand starts another item. The bar must keep the
+  **echoed** item (`2 of 3`, its title) and say `sending <the requested title>…`
+  (`data-pending="load"`, `data-pending-title`) — never draw the request as the
+  truth and never fall back to the hand's own queue. PNG `background-bar`. The
+  same cell without the fix: no pending mark at all, so a person cannot tell
+  the request went.
+- **`background-resume`** — the frozen screen is made visible again and the echo
+  names the requested item in **150 ms** (≤ 1.5 s), with the request cleared;
+  then a `skip` is executed and the **focus path itself** is forced
+  (`db.refresh()` — the carried socket's `wake() → refresh()`, which asks every
+  open read again). The echo's index must **not move** (a skip is not replayed);
+  a real blur+focus must not move it either; and a **new** skip must still move
+  it. Before the guard this cell failed exactly as the owner described:
+  index `1 → 2` on `refresh()` alone ("focusing the screen skipped again").
+  PNG `background-settled`.
+- **`pill`** — **one bar, three surfaces** (§2): home's `SoundPill` is the one
+  surface that used to read `$sound` alone, while the palm held an older song
+  (`Breakwater`) and the cast session was another (`Night Ferry`). Attached, the
+  pill says the session's first item and the echo's clock (the cast strip's
+  `m:ss` is one of the pill's halves), **not** the palm's older song; its play
+  button is a `pause` **cue** — the screen pauses and the palm's element stays
+  paused; detaching returns the pill to the hand's own sound. PNG `pill`.
+  **Red proof:** point the pill back at `$sound` (six props, `Home.svelte`);
+  the cell fails with home's pill reading `Breakwater` while the cast strip
+  reads `1 of 3 · Slack Tide` — the bug as it stands.
+
+**The focus/background red proofs**, run and restored:
+
+- (a) **Execute on every arrival** (`screens.js::act` without
+  `cue.js::obeyed`): the walk fails by name —
+  `a_focus_reread_does_not_replay_the_last_skip` — with the echo's index moved
+  `1 → 2` by `db.refresh()` alone, and the follow-up skip then a no-op because
+  the replay had already carried it to the last item.
+- (b) **A bar with no request state** (`remote$.pending` always `null`, the
+  `want_of`/`pending_of` record removed): `the_request_is_visible_in_flight`
+  fails with `pending ""` while the screen is frozen and the hand has asked for a
+  different item.
+- (c) The unit cell `an out-of-order echo neither confirms a request nor strands
+  it` (`cue.test.js`) fails if `pending_of` accepts an echo older than the
+  request as an answer.
 
 **Slice C's checkpoints** (§7.3, §7.7 C) — the two channels, each number read
 *off the screen* (`STAGE`: the layers, the room's one transport, the two media
@@ -764,7 +863,7 @@ What exists instead is **one relationship, two states** — *attached* and
 
 | state | the hand's bar | the screen |
 |---|---|---|
-| **attached** (a cast starts here) | the screen's bar: its item, place, clock, transport → intents. **Its music does not play in the palm** — starting one is a `load`, not a local act | obeys the hand |
+| **attached** (a cast starts here) | the screen's bar: its item, place, clock, transport → intents. **Its music does not play in the palm** — starting one is a `load`, not a local act. A request the echo has not answered yet is drawn beside it as `sending …` | obeys the hand |
 | **detached** (explicit) | its own sound again, and a quiet `Kitchen · playing X · Attach` chip | keeps playing what it was; nothing changes |
 
 Re-attaching is one press: the hand's bar becomes the screen's again and its own

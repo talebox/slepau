@@ -319,12 +319,21 @@
 								data-cast-index={$claimed$?.stage ? $claimed$.stage.index + 1 : ""}
 								data-cast-session={$claimed$?.stage?.session ?? ""}
 								data-cast-over={$claimed$?.stage?.present?.record ?? ""}
+								data-cast-pending={$claimed$?.pending?.verb ?? ""}
+								data-cast-pending-title={$claimed$?.pending?.title ?? ""}
 							>
 								<span class="who" data-cast-name>{strip.name}</span>
 								{#if strip.place}<span class="place" data-cast-place>{strip.place}</span>{/if}
 								<span class="clock" data-cast-clock>{strip.clock}</span>
 								<span class="what" data-cast-what>{strip.said}</span>
 								{#if strip.title}<span class="title" data-cast-title>{strip.title}</span>{/if}
+								{#if $claimed$?.pending}
+									<span class="sending" data-cast-sending
+										>{$claimed$.pending.title
+											? `sending ${$claimed$.pending.title}…`
+											: "sending…"}</span
+									>
+								{/if}
 							</p>
 						{/if}
 						{#if naming}

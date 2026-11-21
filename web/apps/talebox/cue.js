@@ -181,6 +181,108 @@ export const fold_stage = (held, next) => (!held || !next ? next ?? held : next.
 export const up = (stage, now, window = STAGE_FRESH_MS) =>
 	!!stage && Number.isFinite(stage.at) && now - stage.at <= window
 
+/**
+ * **An intent is obeyed at most once** (`docs/vidni.md` §7.2). A screen holds
+ * the `(at, from)` of the last cue it *executed*; a redelivered row — a
+ * resubscribed read, a focus/visibility re-read, a reconnecting socket, a
+ * duplicate ping — is an update to state, never a second act. The row is the
+ * same words either way, and `later` is already the wire's own ordering; this
+ * is that ordering asked about *execution* rather than about which row stands.
+ *
+ * `seen` is `{at, from}` (or a whole cue row); `{at: 0}` obeys the first row.
+ */
+export const obeyed = (seen, row) => !later(row, seen)
+
+/**
+ * **What a hand's act asks the echo to say** — the display half of a request,
+ * so a bar can tell "the screen has not heard me yet" from "the screen is on
+ * it" without reading the wire (`pending_of`). One shape per verb:
+ *
+ *   load   `{session, index}`   — that session, on that item
+ *   skip   `{session, index}`   — the same session, on the next item
+ *   play   `{playing: true}`    / pause `{playing: false}`
+ *   seek   `{position}`         — within a beat of that second
+ *   stop   `{session: ""}`      — no session, not playing
+ *   name   `{name}`
+ *
+ * Anything else (`present`, `dismiss`, a screen's `refused`) asks the *stage*
+ * channel, not the bar, and has no pending state here.
+ */
+export function want_of(verb, { at = 0, from = "", session = "", index = 0, position = 0, name = "", title = "" } = {}) {
+	switch (verb) {
+		case "load":
+		case "skip":
+			return {
+				verb,
+				at,
+				from,
+				session: String(session ?? ""),
+				index: Number(index) || 0,
+				// the item's own words, so a bar can say *what* is on its way
+				title: String(title ?? ""),
+			}
+		case "play":
+		case "pause":
+			return { verb, at, from, playing: verb === "play" }
+		case "seek":
+			return { verb, at, from, position: Number(position) || 0 }
+		case "stop":
+			return { verb, at, from, session: "" }
+		case "name":
+			return { verb, at, from, name: String(name ?? "") }
+		default:
+			return null
+	}
+}
+
+/** Does this echo say what the request asked? **By content, not by arrival** —
+ *  a redelivered old row is the one thing a focus re-read can hand back, and
+ *  it must never confirm a request it predates. */
+export function reflects(want, echo) {
+	const row = stage_of(echo)
+	if (!want) return true
+	if (!row) return false
+	switch (want.verb) {
+		case "load":
+			return row.session === want.session && row.index === want.index
+		case "skip":
+			// a session this hand has not seen named (a fresh claim) confirms on
+			// the index alone; one it has must be the same session
+			return (!want.session || row.session === want.session) && row.index === want.index
+		case "play":
+			return row.playing === true
+		case "pause":
+			return row.playing === false
+		case "seek":
+			return Math.abs(row.position - want.position) <= 2
+		case "stop":
+			return !row.session && !row.playing
+		case "name":
+			return !want.name || row.name === want.name
+		default:
+			return true
+	}
+}
+
+/**
+ * **A request still in flight**, or `null` once the echo has answered it.
+ *
+ * Two ways it ends: the echo **reflects** the request (`reflects`), or the echo
+ * is **newer than the request and does not** — a later row that ignores what
+ * was asked is the screen's (or another hand's) answer, and the bar must not
+ * keep a lost request pending forever. An echo **older** than the request that
+ * does not reflect it is the one a focus re-read can hand back: it is dropped
+ * as evidence, and the request stays in flight. That is the whole of "drop an
+ * echo older than the cue it does not reflect".
+ */
+export function pending_of(want, echo) {
+	if (!want) return null
+	const row = stage_of(echo)
+	if (!row) return want
+	if (reflects(want, row)) return null
+	return Number(row.at) >= Number(want.at) ? null : want
+}
+
 /** A cue row, as written — the one place its fields are laid out. */
 export function cast(verb, { record = "", kind = "", present = "", from = "", at = Date.now(), ...rest } = {}) {
 	const row = { verb, at, from }

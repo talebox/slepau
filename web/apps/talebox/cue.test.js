@@ -22,7 +22,10 @@ import {
 	fold_stage,
 	later,
 	obey_pose,
+	obeyed,
+	pending_of,
 	pose_word_of,
+	reflects,
 	request_of,
 	row_of,
 	shown_of,
@@ -30,6 +33,7 @@ import {
 	stage_row,
 	strip_of,
 	up,
+	want_of,
 } from "./cue.js"
 
 const at = 1_700_000_000_000
@@ -413,4 +417,99 @@ test("hearing a pose:hand cue calls the pose turn exactly once", async () => {
 	assert.deepEqual(words, ["hand"], "a play is not this device's pose")
 	assert.equal(await obey_pose(cast("pose", { from: "phone", at, pose: "square" }), turn), "")
 	assert.deepEqual(words, ["hand"], "a word this tree does not have is not a turn")
+})
+
+/** **An intent is obeyed at most once** (`docs/vidni.md` §7.2, §6): the screen
+ *  holds the `(at, from)` of the last cue it executed, and the same row coming
+ *  back — a resubscribed read, a focus/visibility re-read, a reconnecting
+ *  socket, a duplicate ping — is an update to state, never a second act. This
+ *  is the guard that makes a focus re-read safe: without it, coming back to a
+ *  GTK window replayed the last `skip`. */
+test("a redelivered cue is never a second act", () => {
+	const skip = cast("skip", { from: "phone", at })
+	const seen = { at: skip.at, from: skip.from }
+	assert.equal(obeyed(seen, skip), true, "the same row again is already obeyed")
+	// the row the screen reads off the wire, not the one it wrote
+	assert.equal(obeyed(seen, row_of(JSON.stringify(skip))), true)
+	assert.equal(obeyed({ at: 0, from: "" }, skip), false, "the first row is obeyed")
+	assert.equal(obeyed(seen, cast("skip", { from: "phone", at: at + 1 })), false, "a later act is new")
+	assert.equal(obeyed(seen, cast("pause", { from: "phone", at: at - 1 })), true, "an older row cannot act")
+	// another hand in the same millisecond is the later row by the wire's own tie-break
+	assert.equal(obeyed(seen, cast("skip", { from: "tablet", at })), false)
+})
+
+/** **What a request asks the echo to say** — one shape per bar verb, and a
+ *  presentation (or a refusal) is not one. */
+test("a request's wish is the echo's fields, per verb", () => {
+	assert.deepEqual(want_of("load", { at, from: "phone", session: "s1", index: 2, title: "Boys" }), {
+		verb: "load",
+		at,
+		from: "phone",
+		session: "s1",
+		index: 2,
+		title: "Boys",
+	})
+	assert.deepEqual(want_of("skip", { at, from: "phone", session: "s1", index: 3 }), {
+		verb: "skip",
+		at,
+		from: "phone",
+		session: "s1",
+		index: 3,
+		title: "",
+	})
+	assert.deepEqual(want_of("pause", { at, from: "phone" }), { verb: "pause", at, from: "phone", playing: false })
+	assert.deepEqual(want_of("seek", { at, from: "phone", position: 12 }), {
+		verb: "seek",
+		at,
+		from: "phone",
+		position: 12,
+	})
+	assert.deepEqual(want_of("stop", { at, from: "phone" }), { verb: "stop", at, from: "phone", session: "" })
+	assert.equal(want_of("present", { at, from: "phone" }), null, "the stage channel asks nothing of the bar")
+})
+
+/** **A stale echo is dropped, not obeyed** — the one thing a focus re-read can
+ *  hand back is an old row, and it must never confirm a request it predates.
+ *  A row *newer* than the request that ignores it is the screen's answer, so
+ *  the request ends there rather than pending forever. */
+test("an out-of-order echo neither confirms a request nor strands it", () => {
+	const want = want_of("load", { at, from: "phone", session: "s2", index: 1, title: "Boys" })
+	// the echo that reflects it — a ping applied the row, with no tick in sight
+	const landed = stage_row({ at: at + 40, session: "s2", index: 1, position: 0, duration: 200, playing: true })
+	assert.equal(reflects(want, landed), true)
+	assert.equal(pending_of(want, landed), null, "the echo answered the request")
+
+	// the old row, redelivered by a focus re-read (older than the request)
+	const stale = stage_row({ at: at - 4000, session: "s1", index: 4, position: 90, duration: 200, playing: true })
+	assert.equal(reflects(want, stale), false)
+	assert.deepEqual(pending_of(want, stale), want, "a stale echo is not evidence either way")
+
+	// a *newer* row that is not what was asked: lost or superseded, and the bar
+	// must not keep it pending
+	const other = stage_row({ at: at + 900, session: "s3", index: 0, position: 0, duration: 200, playing: true })
+	assert.equal(pending_of(want, other), null)
+
+	// no echo at all still means "in flight"
+	assert.deepEqual(pending_of(want, null), want)
+	assert.equal(pending_of(null, stale), null, "nothing asked, nothing pending")
+})
+
+/** **A request is drawn beside the echo, never instead of it** (`docs/vidni.md`
+ *  §7.2's bar): the strip keeps the screen's item until the echo reflects the
+ *  hand's request — the person sees *the screen's truth* with the request
+ *  visibly on its way. */
+test("the bar keeps the echoed item while a request is in flight", () => {
+	const session = { id: "s1", kind: "album", key: "k", title: "The Fame", items: [{ id: "a", title: "Alejandro" }, { id: "b", title: "Boys Boys Boys" }] }
+	const echoed = stage_row({ at: at - 10, session: "s1", index: 0, position: 30, duration: 200, playing: true })
+	const before = strip_of("tv", echoed, { session })
+	assert.equal(before.title, "Alejandro")
+	assert.equal(before.place, "1 of 2")
+	// the hand taps track 2: the request is in flight, the echo is still track 1
+	const want = want_of("load", { at, from: "phone", session: "s1", index: 1, title: "Boys Boys Boys" })
+	assert.deepEqual(pending_of(want, { ...echoed, at: at - 10 }), want)
+	// …and the echo that reflects it is the bar's new item
+	const after = strip_of("tv", stage_row({ at: at + 20, session: "s1", index: 1, position: 0, duration: 200, playing: true }), { session })
+	assert.equal(after.title, "Boys Boys Boys")
+	assert.equal(after.place, "2 of 2")
+	assert.equal(pending_of(want, stage_row({ at: at + 20, session: "s1", index: 1, position: 0, duration: 200, playing: true })), null)
 })

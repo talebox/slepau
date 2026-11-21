@@ -41,7 +41,9 @@ export const CHANNELS = ["bed", "present"]
  * `@stores/screens::showing$` holds them). Pure: the caller owns the DOM tick
  * that flips a new layer from `opacity: 0` to `1`.
  *
- * - nothing on either channel → no layers (the gear).
+ * - nothing on either channel → no layer is *live*: whatever was on the stage
+ *   is on its way out on the same 2 s (`leaving: true`), and the gear comes
+ *   back underneath it — emptying the room is a fade, never a cut.
  * - a layer whose channel and key are already live → the same layer, its item
  *   refreshed (a pause, a title); `added` does not name it.
  * - a new bed, or a new presentation → the old one leaves, the new one arrives.
@@ -66,7 +68,16 @@ export function next_layers(layers, state = {}) {
 			item: present.item,
 			key: `present:${present.item.key}`,
 		})
-	if (!wanted.length) return { layers: [], added: [] }
+	// **an empty room is a fade too** (§7.3, the owner's correction of 2026-11-21):
+	// a `stop`, the album's end, or a `dismiss` that empties the bed takes the last
+	// layer to `opacity: 0` on the house's 2 s while the gear comes back under it —
+	// the return half of the same cross-fade that brought the ring. The caller
+	// drops the faded layer once its transition has landed.
+	if (!wanted.length)
+		return {
+			layers: (layers ?? []).map((l) => (l.leaving ? l : { ...l, leaving: true })),
+			added: [],
+		}
 
 	const live = (layers ?? []).filter((l) => !l.leaving)
 	const kept = new Set()

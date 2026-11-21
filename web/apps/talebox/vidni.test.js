@@ -91,13 +91,22 @@ test("a presentation with no bed is the whole room", () => {
 	const one = next_layers([], state(null, present("image", "i")))
 	assert.deepEqual(keys(one.layers), ["present:image:i:top"])
 	assert.equal(top_of(one.layers), "present:image:i")
-	// and taking it down leaves the gear
-	assert.deepEqual(next_layers(one.layers, state()), { layers: [], added: [] })
+	// and taking it down leaves the gear — on the same 2 s: emptying the room is
+	// a fade, never a cut (the return half of the gear's cross-fade, §7.3)
+	const down = next_layers(one.layers, state())
+	assert.deepEqual(down.added, [])
+	assert.deepEqual(keys(down.layers), ["present:image:i:leaving"])
+	assert.equal(top_of(down.layers), null)
+	// …and it stays leaving until its owner prunes it, never re-arriving
+	assert.deepEqual(keys(next_layers(down.layers, state()).layers), ["present:image:i:leaving"])
 })
 
-test("stopping empties the stage, so the gear is what is left", () => {
+test("stopping empties the stage on the fade, so the gear comes back under it", () => {
 	const a = next_layers([], state(bed("a")))
-	assert.deepEqual(next_layers(a.layers, state()), { layers: [], added: [] })
+	const stopped = next_layers(a.layers, state())
+	assert.deepEqual(stopped.added, [])
+	assert.deepEqual(keys(stopped.layers), ["bed:a:leaving"])
+	assert.equal(top_of(stopped.layers), null)
 })
 
 test("the fade is two seconds", () => {

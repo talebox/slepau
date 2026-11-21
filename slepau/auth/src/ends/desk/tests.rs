@@ -41,6 +41,7 @@ fn app(db: LockedAtomic<DBAuth>, ceremony: Arc<Ceremony>) -> Router {
 			db,
 			ceremony,
 			record: Arc::new(auth::session::Record::open()),
+			pair: Arc::new(auth::pair::Pairing::open()),
 		})
 }
 
@@ -205,7 +206,11 @@ async fn every_admin_sees_the_houses_links_and_none_of_the_boxes() {
 
 	let bob = login_as(&db, &ceremony, "bob", "bob's pass").await;
 	let (status, desk) = knock(&db, &ceremony, Some(&bob)).await;
-	assert_eq!(status, StatusCode::OK, "the desk is the admin's landing");
+	assert_eq!(
+		status,
+		StatusCode::OK,
+		"the desk is the admin's landing: {desk}"
+	);
 	let bobs: Vec<&str> = desk["invites"]
 		.as_array()
 		.unwrap()

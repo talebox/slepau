@@ -46,6 +46,7 @@
 	import { bar$ as bar } from "@stores/bar";
 	import { cast as cast_at } from "@stores/screens";
 	import Vidni from "./Vidni.svelte";
+	import Pair from "./Pair.svelte";
 	import Cast from "./Cast.svelte";
 	import { pose$ } from "@stores/pose";
 	import { watch as watch_screen } from "@stores/screens";
@@ -58,7 +59,7 @@
 	import { HOME, SIZES } from "@stores/registry";
 	import { in_app, pending$, family_info } from "@stores/bridge";
 	import { socket_status$ } from "@stores/socket";
-	import { signed_out$ } from "@stores/user";
+	import { signed_out$, logged_in$ } from "@stores/user";
 	import { honesty_status } from "@utils/honesty";
 	import { login } from "@utils/utils";
 	import { unread } from "../tavla/store/views.js";
@@ -476,8 +477,16 @@
 <svelte:window on:keydown={on_key} />
 
 {#if screen}
-	<!-- A screen: the room's television, alone on black. -->
-	<Vidni />
+	<!-- A screen: the room's television, alone on black. **With no session it
+	     draws the pairing pose** (§7.9) — six characters and a QR, and the gear
+	     only once a hand has approved it. Nothing is drawn while `/auth/user`
+	     is in flight: a flash of the hand's world, or of a gear nobody is
+	     signed in behind, is worse than one black frame. -->
+	{#if $logged_in$ === false}
+		<Pair />
+	{:else if $logged_in$}
+		<Vidni />
+	{/if}
 {:else}
 	<!-- A hand: the one act its held sound has — send it to a screen (§2). -->
 	<Cast />

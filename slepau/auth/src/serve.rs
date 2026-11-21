@@ -25,7 +25,9 @@ use tokio::sync::watch;
 use tower_governor::GovernorLayer;
 use tower_http::timeout::TimeoutLayer;
 
-use crate::{db, ends, fed::Ceremony, relay, session::Record, validate::KP};
+use crate::{
+	db, ends, fed::Ceremony, pair::Pairing, relay, session::Record, validate::KP,
+};
 
 pub const SERVICE: &str = "auth";
 pub const GREETING: &str = "\
@@ -69,6 +71,10 @@ pub struct AppState {
 	pub db: LockedAtomic<db::DBAuth>,
 	pub ceremony: Arc<Ceremony>,
 	pub record: Arc<Record>,
+	/// **The pairing door's pending map** (`crate::pair`): codes minted and not
+	/// yet collected. A field rather than a process global so a test hands in
+	/// a clock it can move, and a restart honestly forgets every pending code.
+	pub pair: Arc<Pairing>,
 }
 
 #[cfg(test)]
@@ -85,6 +91,7 @@ impl AppState {
 			db,
 			ceremony: Arc::new(Ceremony::unfederated()),
 			record: Arc::new(Record::open()),
+			pair: Arc::new(Pairing::open()),
 		}
 	}
 }
@@ -108,6 +115,11 @@ pub fn router(state: AppState) -> Router {
 
 	let governor_conf = governor(2, 5);
 	let governor_conf_relaxed = governor(5, 30);
+	// A paired screen asks every couple of seconds for a minute and then
+	// never again: a poll's limiter, not the mint's. Still a limiter — the
+	// handle is the credential, but a stranger does not get to guess it at
+	// speed either.
+	let governor_conf_collect = governor(1, 60);
 
 	let app = Router::new()
 		// **The box's own doors.** Everything here is a machine, a key or a
@@ -169,9 +181,17 @@ pub fn router(state: AppState) -> Router {
 		// router's own `/fed/doc` anyway — `/auth/fed/doc` from the box's
 		// front door; the per-caller counts stay honest on their own — see
 		// `ends::fed::member_routes`.
-		.merge(ends::fed::member_routes().layer(axum::middleware::from_fn(
-			crate::validate::flow::auth_required,
-		)))
+		//
+		// The pairing door's hand half rides here: reading a code and signing
+		// it is a member's act, and a stranger who has not joined has nothing
+		// to approve a screen with.
+		.merge(
+			ends::fed::member_routes()
+				.merge(ends::pair::member_routes())
+				.layer(axum::middleware::from_fn(
+					crate::validate::flow::auth_required,
+				)),
+		)
 		// Gated on the `status:read` capability instead of a role, so the
 		// safety screen's service account reaches it without being an admin.
 		.route("/status", get(ends::admin::get_status))
@@ -188,6 +208,9 @@ pub fn router(state: AppState) -> Router {
 				// the rest of this group: a device enrols as whoever is holding
 				// the token, and can never enrol as anybody else.
 				.route("/user/device", post(ends::user_device))
+				// …and its forget: §7.9's last clause. Self-scoped for the same
+				// reason — the screen is the asking member's device.
+				.merge(ends::pair::self_routes())
 				// …and one for their own sessions. Same rule, same reason: no
 				// name in the path, so these can only ever be about the token
 				// asking. Until now only an admin could see or refuse a
@@ -209,8 +232,17 @@ pub fn router(state: AppState) -> Router {
 		// has to sign.
 		.route("/invite", get(ends::invite_peek).post(ends::invite_redeem))
 		.merge(ends::fed::public_routes())
+		// A screen with no session draws its six characters here (§7.9); the
+		// mint is public and limited with the doors a stranger may knock on.
+		.merge(ends::pair::public_routes())
 		// The request limiter :)
 		.layer(GovernorLayer::new(governor_conf.clone()))
+		// A screen's poll, with a poll's bucket rather than the mint's.
+		.merge(
+			Router::new()
+				.merge(ends::pair::collect_routes())
+				.layer(GovernorLayer::new(governor_conf_collect.clone())),
+		)
 		.merge(
 			Router::new()
 				.route("/user/{user}/photo", get(ends::user_photo))
@@ -320,6 +352,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		db: db.clone(),
 		ceremony,
 		record,
+		pair: Arc::new(Pairing::open()),
 	});
 
 	// The seal lane: checkpoint + ops-since into the pool, debounced on
@@ -419,6 +452,13 @@ mod tests {
 			(Rung::Admin, "GET", "/desk"),
 			// The doc in force is every member's.
 			(Rung::Member, "GET", "/fed"),
+			// §7.9's hand half: a code's facts and a signature over them are a
+			// member's, while the mint and the screen's poll are how a stranger
+			// stops being one.
+			(Rung::Member, "GET", "/pair/ZZZZZZ"),
+			(Rung::Member, "POST", "/pair/ZZZZZZ/approve"),
+			(Rung::Public, "POST", "/pair"),
+			(Rung::Public, "POST", "/pair/ZZZZZZ/collect"),
 			// The doors a stranger has to reach: they are how you stop being
 			// one.
 			(Rung::Public, "POST", "/login"),
@@ -470,6 +510,7 @@ mod tests {
 			db: db.clone(),
 			ceremony: ceremony.clone(),
 			record: Arc::new(Record::open()),
+			pair: Arc::new(Pairing::open()),
 		})
 		.oneshot(req.body(Body::empty()).unwrap())
 		.await

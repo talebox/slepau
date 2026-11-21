@@ -246,6 +246,7 @@ import { AUDIO_FLOWS, AUDIO_NAMED, drive_audio } from "./audio.mjs"
 import { RILTI_FLOWS, RILTI_NAMED, drive_rilti, rilti_library, rilti_seed } from "./rilti.mjs"
 import { ARRIVAL_FLOWS, ARRIVAL_NAMED, drive_arrival } from "./arrival.mjs"
 import { VIDNI_FLOWS, VIDNI_NAMED, drive_vidni } from "./vidni.mjs"
+import { PAIR_FLOWS, PAIR_NAMED, drive_vidni_pair } from "./pair.mjs"
 import { HOME_FLOWS, drive_home } from "./home.mjs"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -369,6 +370,8 @@ const NAMED = [
 	...AUDIO_NAMED,
 	// …and the screen pose's own (`vidni.mjs`).
 	...VIDNI_NAMED,
+	// …and the pairing pose's and the hand's pair door (`pair.mjs`).
+	...PAIR_NAMED,
 	// …and the listening's (`rilti.mjs`): the shelf, the now bar and the lists.
 	...RILTI_NAMED,
 	// …and the open room awaiting a record (`arrival.mjs`): the grid and its cells.
@@ -1188,7 +1191,7 @@ function args(argv) {
 		else if (a === "--no-touch") out.touch = false
 		else if (a === "--help") {
 			console.log(
-				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-arrival|kurji-refused|kurji-zoom|kurji-audio|play-audio|rilti-albums|rilti-library|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media|tavla-audio|tavla-acts|tavla-days|home-gears|vidni|vidni-web]\n" +
+				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-arrival|kurji-refused|kurji-zoom|kurji-audio|play-audio|rilti-albums|rilti-library|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media|tavla-audio|tavla-acts|tavla-days|home-gears|vidni|vidni-web|vidni-pair]\n" +
 					"       [--sizes 1600x1000,390x844] [--out <dir>] [--base <url>] [--user alice] [--pass …] [--token <file>]\n" +
 					"       [--keep-stack] [--no-touch]"
 			)
@@ -1333,13 +1336,19 @@ try {
 						dir: join(opts.out, ".flacs"),
 						log: (m) => console.log(`[pixels] ${m}`),
 					})
-	} else if (opts.flow === "vidni" || opts.flow === "vidni-web") {
+	} else if (
+		opts.flow === "vidni" ||
+		opts.flow === "vidni-web" ||
+		PAIR_FLOWS.includes(opts.flow)
+	) {
 		// The screen's ground is its own pose, seeded **in the page** (`vidni.mjs`),
 		// and the records a hand casts land through kurji's own door inside the
 		// walk — two sounds with real cover art, a clip, and a chunk note — so
 		// the lane's shared corpus is not what these shots are about and the
 		// librarian is owed nothing. `vidni-web` is the same screen chosen on the
-		// account page, so its ground is the same corpus.
+		// account page, so its ground is the same corpus. `vidni-pair`'s ground
+		// is the pairing door itself and the member the lane logs in as; nothing
+		// is cast.
 		measurements.corpus = { word: "vidni", records: 0 }
 	} else if (opts.home) {
 		// Home's ground is the registry itself: the wall is one gear per island
@@ -1477,6 +1486,16 @@ try {
 				base: BASE,
 				token,
 				corpus: measurements.corpus,
+			})
+		else if (PAIR_FLOWS.includes(opts.flow))
+			await drive_vidni_pair(opts.flow, page, size, shoot, {
+				base: BASE,
+				// A hand is a second page with the lane's own session; the screen is
+				// the page being shot, and its cookie is removed first (`pair.mjs`).
+				browser,
+				token,
+				out: opts.out,
+				evidence: (name, value) => (measurements.evidence[name] = value),
 			})
 		else if (VIDNI_FLOWS.includes(opts.flow))
 			await drive_vidni(opts.flow, page, size, shoot, {

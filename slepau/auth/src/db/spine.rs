@@ -309,6 +309,7 @@ fn fields_of(op: &Op) -> Option<(&User, Fields)> {
 		Op::SessionNew { user } => (user, Fields::Sessions),
 		Op::Revoke { user } => (user, Fields::Revoke),
 		Op::DeviceEnroll { user } => (user, Fields::Devices),
+		Op::DeviceForget { user } => (user, Fields::Devices),
 		_ => return None,
 	})
 }
@@ -478,6 +479,10 @@ pub enum Op {
 	},
 	/// A device enrolled, or a known one heartbeating its `seen`.
 	DeviceEnroll {
+		user: Box<User>,
+	},
+	/// A screen forgotten — the record without that key.
+	DeviceForget {
 		user: Box<User>,
 	},
 }
@@ -1093,7 +1098,8 @@ impl DBAuth {
 			| Op::PassReset { user }
 			| Op::SessionNew { user }
 			| Op::Revoke { user }
-			| Op::DeviceEnroll { user } => self.upsert_user(user),
+			| Op::DeviceEnroll { user }
+			| Op::DeviceForget { user } => self.upsert_user(user),
 			Op::NameReclaim { user } => {
 				self.departed.remove(&user.user);
 				self.upsert_user(user);
@@ -1915,6 +1921,14 @@ mod tests {
 				.any(|e| matches!(e.op.op, Op::InviteClaim { join: Some(_), .. })),
 			"and the booked join is one too"
 		);
+
+		// Leave the process-wide files the way we found them: `del_user`
+		// published a watermark for 'bob', and the guard this test holds only
+		// keeps a *concurrent* reader out — one that starts after this test
+		// would read a bob it never revoked, and mint a token at the same
+		// second the watermark names (`revoke::accepts` is `iat > mark`).
+		crate::revoke::publish(Default::default());
+		crate::device::publish(Default::default());
 	}
 
 	/// The op-log's promise: the ops a writer journaled, replayed into a
@@ -2784,6 +2798,9 @@ mod tests {
 				},
 				13 => Op::JoinDel {
 					id: InviteId::from(next_invite % 40 + 1),
+				},
+				14 => Op::DeviceForget {
+					user: Box::new(fuzz_user(subject, r)),
 				},
 				_ => Op::SettingsSet {
 					max_age: (r % 5000) as usize,

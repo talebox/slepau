@@ -115,6 +115,19 @@ impl User {
 		self.sessions.drain(..extra);
 	}
 
+	/// **Forget one of this member's devices** — the roster half of *Forget this
+	/// screen* (`docs/vidni.md` §7.9). Returns whether the key was here; a key
+	/// this record never held is already forgotten, not an error.
+	///
+	/// The device's session token names it (`crate::ends::mint_for`), and
+	/// `crate::session::resolve` refuses a token whose device is not enrolled —
+	/// so removing the row is an immediate revocation for that device alone.
+	pub fn device_forget(&mut self, key: &str) -> bool {
+		let before = self.devices.len();
+		self.devices.retain(|device| device.key != key);
+		before != self.devices.len()
+	}
+
 	/// Records a device that just enrolled, or refreshes one we know.
 	///
 	/// Returns whether this is a key we hadn't seen — a login re-enrolling

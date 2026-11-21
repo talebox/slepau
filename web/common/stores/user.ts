@@ -3,14 +3,27 @@
 // its loading screen with `innerHTML`, and the shell's `@comps/Gate.svelte`
 // renders them as text — so the one thing they must not carry is a tag with a
 // username interpolated into it.
+import { writable } from "svelte/store";
 import { is_admin, is_super } from "@utils/standing";
+
+/** **Is this page anybody?** `null` until the one ask lands, then the answer
+ *  `/auth/user` gave. A *screen* reads it before it draws: no session and no
+ *  touchscreen is a device waiting to be paired (`Pair.svelte`, §7.9), and the
+ *  gear must not flash first. */
+export const logged_in$ = writable<boolean | null>(null);
 
 export let user_claims = {};
 export let user_promise = fetch("/auth/user")
 	.then((r) => r.ok ? r.json() : Promise.reject(`Error ${r.status}`))
 	.then((claims) => {
 		Object.assign(user_claims, claims);
-		return { claims, logged_in: claims.user && claims.user !== "public" }
+		const logged_in = !!claims.user && claims.user !== "public";
+		logged_in$.set(logged_in);
+		return { claims, logged_in }
+	})
+	.catch((why) => {
+		logged_in$.set(false);
+		throw why;
 	})
 
 /**

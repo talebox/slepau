@@ -27,6 +27,24 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
+    <!-- A television is a screen (`docs/vidni.md` §1), and Android reads
+         `touchscreen` as **required unless the manifest says otherwise** — so
+         without these two lines every leanback device was filtered out before
+         the manifest was even read: Play refuses an install on an "unsupported"
+         device, and a sideloaded APK never reaches the TV home row. `faketouch`
+         is the same sentence for the devices that only pretend to have one.
+         Both false because the stage is driven by a remote's D-pad and by a
+         hand's cue, and the phone this APK is installed on is still a phone
+         (`Vidni.kt` reads the touchscreen; the shell's pose does the rest). -->
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:name="android.hardware.faketouch" android:required="false" />
+
+    <!-- Leanback is a shape we *can* wear, not the only one: `required="true"`
+         would hide the app from every phone and tablet in the house, which is
+         the half of the family that types. One APK serves both (`docs/vidni.md`
+         §1), and this pair is what a TV-compatible app declares. -->
+    <uses-feature android:name="android.software.leanback" android:required="false" />
+
     <!-- Backups and device transfers must not clone device.key — two phones
          signing as one identity is the exact thing the key forbids. -->
     <!-- Cleartext is a per-domain answer, not an app-wide flag: the only plain
@@ -38,6 +56,7 @@
     <application
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:banner="@drawable/banner"
         android:theme="@style/Theme.talebox_app"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -53,6 +72,18 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!-- The TV home row does not read `LAUNCHER`: a leanback launcher
+                 lists only activities carrying its own category, which is why
+                 a sideloaded APK used to be installed and invisible on a
+                 television. The same activity carries both, so the phone's
+                 launcher is unchanged (nothing on a phone answers
+                 `LEANBACK_LAUNCHER`) and one APK opens from either row. The
+                 `android:banner` above is the tile that row draws. -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
 
             <!-- The `talebox://pair?r=…&a=…` door: a shared pair link opens the

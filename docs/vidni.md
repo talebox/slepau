@@ -11,7 +11,7 @@
 > and `cue/{device}`, a hand's intent — on chunk
 > (`slepau/chunk/src/db/cue.rs`, `web/common/stores/screens.js`, §2). What is
 > still unverified is §8. The pixel lane's `vidni` walk proves the pose through
-> `idle`, `sound`, `echo`, `fade`, `cut`, `note` and `video`, the hand's
+> `idle`, `sound`, `dpad`, `echo`, `fade`, `cut`, `note` and `video`, the hand's
 > sentences through `superseded` and `refused`, slice B's session through
 > `session`, `skip`, `paused`, `drift`, `named` and its follow-up's `attached`,
 > `one-off`, `detach`, `reattach` and `take`, and slice C's two
@@ -95,6 +95,42 @@ next load, since a page that is a screen has no settings row to come back
 through. The app answers the file; a browser, only itself. The pixel lane also
 runs the bundle in chromium, so the word is what a shot sets and the hardware
 half is the unit test.
+
+**A television is a screen *and* an install** (2026-11-21). The pose above is
+what the app does once it is running on a television; getting it there was a
+separate gap, and the manifest closed it
+(`app/src-tauri/gen/android/app/src/main/AndroidManifest.xml`). Android reads
+`android.hardware.touchscreen` as **required unless the manifest says
+otherwise**, so every leanback device filtered the app out before a line of it
+ran — Play called the television unsupported and a sideloaded APK was installed
+and invisible. What the manifest now says, one APK:
+
+- `android.hardware.touchscreen` and `android.hardware.faketouch`, both
+  `required="false"` — the pair a TV-compatible app declares; a phone still
+  says it has one (`Vidni.kt`'s `FEATURE_TOUCHSCREEN` read decides the pose, not
+  the install);
+- `android.software.leanback` `required="false"` — a shape we *can* wear, not
+  the only one: `true` would hide the app from every phone in the house;
+- a second `MAIN` filter on `MainActivity` carrying
+  `android.intent.category.LEANBACK_LAUNCHER`, beside the phone's `LAUNCHER`
+  one — a leanback launcher lists only activities that say this, which is why
+  the TV home row showed nothing at all;
+
+and one picture: `android:banner`, 320×180 at `drawable-xhdpi` (160×90dp), the
+size the TV home row draws, rendered from the same mark as the launcher icon by
+`optics render` (`scripts/optics.nu`'s `tv_banner`) and gitignored like every
+other raster — a committed banner is a decision nobody can re-run.
+
+**What a remote can reach is a design rule, not a nicety.** A television has no
+pointer, so every control the stage draws must be focusable, must show focus,
+and must move with the D-pad: the transport's three buttons are real
+`<button>`s, `Vidni.svelte`'s `remote_key` walks them with the arrow keys a
+D-pad arrives as (Chromium moves focus on nothing by itself), and the ring is
+ours — 3px, drawn, not the engine's 1px `auto` hairline. The shell's own entry
+screen (`app/src/shell.css`) carries the same ring, because a television with
+no session opens there. The pixel lane's `dpad` checkpoint asserts the
+*structure* — focusable, ringed, arrows move, Enter clicks, the ring is painted
+— which is the most a desk can say; §8 keeps what only a television can settle.
 
 ## 2. The transport: two rows on chunk
 
@@ -360,6 +396,15 @@ assertions throw (the lane's habit since `tavla-chat`'s `drop-middle`):
   one lane that sees the bytes that came back; the backdrop's computed `filter`
   is not `none`; the three transport controls sit inside the middle third of the
   viewport.
+- **`dpad`** — **a television has no pointer** (§1, §7.10): every interactive
+  element under the stage is focusable (`tabIndex >= 0`, not disabled) and, after
+  focusing it, its computed outline is **ours and not the engine's** (solid, at
+  least 2px — Chromium's free `1px auto` ring is invisible from a sofa); a real
+  arrow key moves focus along the row and wraps at both ends; a real `Enter` —
+  what a device delivers a remote's centre button as — raises a click on the
+  focused control; and the ring is **painted**, read off the pixels just beside
+  the button. Structural proof of the road a remote takes, never a remote: what
+  a real key code arrives as, and whether the ring reads across a room, is §8's.
 - **`note`** — the title appears once as a text row, the props block is *not*
   drawn (`id:` absent from the rendered text), and the body's computed
   `font-size` is at reading size for the shot's width. **Since C** the note is a
@@ -890,8 +935,18 @@ in the app, which is what closes the browser's own one-way door.
 - **What a real television and a real tabletop report** (`UiModeManager`'s answers,
   and whether `FEATURE_TOUCHSCREEN` is false on either): the desk can read only
   the code path, so the owner's TV is slice 1's measurement.
-- **Whether a TV's own remote reaches the app at all, and as what.** If it does,
-  the transport may want the arrow keys; nothing here assumes one.
+- **Whether a TV's own remote reaches the app at all, and as what.** The desk's
+  answer is structural only (`dpad`, §6): the row is focusable, a ring is drawn
+  and painted, an arrow key moves it and `Enter` clicks it — in chromium, with
+  keys a browser synthesizes. Whether a television's `KEYCODE_DPAD_*` arrives in
+  the WebView as exactly those arrow keys, whether its centre button arrives as
+  `Enter`, and whether 3px of white reads from a sofa are the owner's remote and
+  his eyes, not a lane's.
+- **Whether the television's home row draws the banner we rendered**, at the
+  size and crop the launcher chooses: `android:banner` is proved present and
+  resolvable in the packaged manifest (§1), and the picture itself is
+  `optics render`'s — but a leanback launcher's own crop, its focus zoom and its
+  light/dark ground are only seen on the device.
 - **What `blur(48px)` on a 500 px cover costs on a television's GPU.** The desk's
   chromium is not that box: the rule — a still filtered layer, the fade on another
   element — is what this design can promise, and the number is a start.

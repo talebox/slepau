@@ -97,6 +97,21 @@ button[disabled] {
 	cursor: progress;
 }
 
+/* **Focus is drawn, not implied** (`docs/vidni.md` §1): the same file is what a
+ * television shows before it has a family, and a TV's only pointer is a
+ * remote's D-pad — a button with no ring is a button nobody can press on the
+ * one device that cannot tap. The accent is legible in both schemes (the
+ * ground and the button's own fill are both `--bg`/`--fg` pairs). */
+button:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+
+input:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
+}
+
 button.link {
 	margin: 0;
 	padding: 0;

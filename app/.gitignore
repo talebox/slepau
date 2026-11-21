@@ -14,7 +14,9 @@
 /src-tauri/gen/android/keystore.properties
 
 # Rendered by `optics render` (scripts/optics.nu) — the whole platform icon
-# fan-out and the Android launcher rasters. Run it once after a fresh clone;
-# the adaptive-icon XMLs (mipmap-anydpi-v26) and colors.xml stay tracked.
+# fan-out, the Android launcher rasters, and the Android TV banner. Run it once
+# after a fresh clone; the adaptive-icon XMLs (mipmap-anydpi-v26) and colors.xml
+# stay tracked.
 /src-tauri/icons
 /src-tauri/gen/android/app/src/main/res/mipmap-*/*.png
+/src-tauri/gen/android/app/src/main/res/drawable-xhdpi/banner.png

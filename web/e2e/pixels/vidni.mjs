@@ -597,7 +597,7 @@ async function where(page, hand) {
 			layers: [...document.querySelectorAll(".vidni .layer")].map((l) => l.dataset.vidniMode + ":" + l.dataset.vidniLayer),
 			bed: document.querySelector("[data-sound]") ? { src: document.querySelector("[data-sound]").currentSrc, paused: document.querySelector("[data-sound]").paused } : null,
 			videos: document.querySelectorAll("video").length,
-			text: document.querySelector(".vidni").innerText.slice(0, 200),
+			text: (document.querySelector(".vidni")?.innerText ?? "").slice(0, 200),
 			errors: (window.__errors || []).slice(0, 4),
 		}))()`)
 		.catch((why) => ({ why: String(why) }))
@@ -4606,7 +4606,8 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	try {
 		await wait_for(
 			page,
-			`!!document.querySelector(".vidni svg.gear")`,
+			`document.querySelector('.vidni svg.gear')?.dataset.vidniGear === "up" && ` +
+				`!document.querySelector('.vidni .layer')`,
 			"the screen back at its gear after §7.12",
 			20000,
 		)
@@ -4804,6 +4805,14 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// than the hand's own queue, and the focus edge **refreshes — it never
 	// replays** a command.
 	mark("background")
+	// **This tab was turned into a hand by `pose-idle`** (§7.10's own purpose: the
+	// word went screen → hand and the tab took the load that applies it). Every
+	// step from here is a screen's, so the device's boot word is re-armed and the
+	// tab loads again — the same door, backwards.
+	await be(page, { device: SCREEN, screen: true })
+	await page.goto(`${base}/app`)
+	await wait_for(page, `!!document.querySelector(".vidni")`, "the tab back as a screen", 30000)
+	await foreground(page)
 	const bg_hand = await open_page(ctx.browser)
 	await bg_hand.set_viewport({ width: 1200, height: 800, touch: true })
 	// a name of the size's own: the box keeps a device's two rows for the run's
@@ -4825,9 +4834,11 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	await bg_hand.eval(QUEUE(`queue.queue$.set(${THREE}); queue.begin_at(${THREE}, 0)`))
 	await wait_for(bg_hand, `!!document.querySelector(".now")`, "the hand's own bar")
 	await foreground(page)
-	// the screen was **named** earlier in this walk (`Kitchen <w>`), and the
-	// picker draws the name when a hand gave one — so this is the row to press
-	await pick_screen(bg_hand, `Kitchen ${size.width}`)
+	// This tab was reloaded above, and **a name does not survive its screen's own
+	// reload yet** (§7.4: the name is a hand's word on the *stage* row, and the
+	// row's writer re-echoes without it) — so the row is picked by its device id
+	// here. D owns making the name stick; this step is not the place to test it.
+	await pick_screen(bg_hand, SCREEN)
 	try {
 		await wait_for(
 			page,
@@ -5025,7 +5036,9 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	await pill_hand.eval(PLAY({ id: records.harbour, src: `/kurji/kurji/${records.harbour}`, kind: "audio", title: OTHER.tracks[0].title }))
 	await wait_for(pill_hand, `(${PILL})?.under === ${JSON.stringify(OTHER.tracks[0].title)}`, "the palm on the older song")
 	await foreground(page)
-	await pick_screen(pill_hand, `Kitchen ${size.width}`)
+	// the device id, not the name: this tab's name was lost to its own reload above
+	// (§7.4's gap, D's)
+	await pick_screen(pill_hand, SCREEN)
 	try {
 		await wait_for(
 			page,

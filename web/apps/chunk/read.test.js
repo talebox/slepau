@@ -193,7 +193,7 @@ test("the note open in front is the only read written: the editor, not a listing
 		/<svelte:document on:visibilitychange=\{sync_front\} \/>/,
 		"the tab going away"
 	)
-	assert.match(edit, /onDestroy\(\(\) => marks\.flush\(\)\)/, "spends the read on the way out")
+	assert.match(edit, /onDestroy\(\(\) => \{\s*marks\.flush\(\);/, "spends the read on the way out")
 	assert.match(
 		edit,
 		/\$: if \(front && view\) marks\.mark\(\{ chunk: view\.id, modified: view\.modified \}\)/,

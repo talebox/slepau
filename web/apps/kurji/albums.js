@@ -102,6 +102,30 @@ export function build_album(title, ids = []) {
 		.join("\n")}\n`
 }
 
+/**
+ * **An album as a reel** (`docs/vidni.md` §7.12) — what the corner act casts
+ * when the person is in an album, and the owner's own answer: *"id say the
+ * album if the user is in an album (kurji view) if he's on a single image on
+ * the inspector then a single still"*.
+ *
+ * The session's items carry **ids only**: the kind is a hint (§4), a record's
+ * own probe is the truth, and an album may hold a picture, a film and a song —
+ * each drawn on its own channel as the reel reaches it. `null` when there is no
+ * album or nothing in it to show.
+ */
+export function reel_of(album) {
+	const ids = Array.isArray(album?.ids) ? album.ids.filter(Boolean) : []
+	if (!album?.id || !ids.length) return null
+	return {
+		id: `reel:${album.id}`,
+		kind: "reel",
+		key: `album:${album.id}`,
+		title: album.title ?? "",
+		items: ids.map((id) => ({ id })),
+		index: 0,
+	}
+}
+
 // A fresh 32-bit note id in the node's own alphabet (`babab_dabab`) —
 // the same mint chunk's store uses, here because the create door's reply
 // carries no id back.

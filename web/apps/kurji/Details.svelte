@@ -26,7 +26,7 @@
 	import Takeover from "@comps/Takeover.svelte"
 	import Media from "./Media.svelte"
 	import Inspector from "./Inspector.svelte"
-	import Present from "../talebox/Present.svelte"
+	import { drop_subject, publish_subject } from "@stores/subject"
 	import { zoomable } from "./lens"
 	import { editing_id$, db, actions, view_list$ } from "./store"
 	import { Walker, off_picture, place_name } from "./viewer"
@@ -174,6 +174,19 @@
 	// The inspector's retry — and what a walked-to item's own asks use
 	const relook = () => walker.relook()
 	$: if (view) live(view)
+
+	// **The viewer's subject while it is on show** (`docs/vidni.md` §7.12): kurji's
+	// one stage is what the hand is looking at, so the shell's corner act presents
+	// *this* picture — a video, a sound, a document, or a file the box cannot
+	// read. A closed viewer withdraws its claim, and the page under it is the
+	// subject again.
+	$: if (shown)
+		publish_subject("kurji-view", {
+			record: media?.id ?? shown.id,
+			kind,
+			title: media?.name ?? shown.name ?? "",
+		})
+	$: if (!shown) drop_subject("kurji-view")
 
 	// Walk without going back to the grid: a hosted `list` (a chat's album) is
 	// the surface's own order, and its walk is told back to it; with no list
@@ -361,6 +374,8 @@
 	onDestroy(() => {
 		clearTimeout(ask_timer)
 		clearTimeout(hold_timer)
+		// the stage is closed; it is not what the corner act knows any more
+		drop_subject("kurji-view")
 	})
 	$: ask(zoom.scale)
 	// A new picture starts the climb again: the last one's high-water mark is
@@ -736,14 +751,10 @@
 				<span class="applying">Applying…</span>
 			{/if}
 
-			<!-- **The record's own cast act** (`docs/vidni.md` §7.12): a picture, a
-			     video, a document or a sound *this* viewer is showing goes on a screen
-			     — the same gesture whatever the kind, and the picker is the shell's
-			     one. It sits where the ✕ does, because a person who wants the thing on
-			     the wall is looking at the thing, not at the machine's machine. -->
-			<div class="cast-here">
-				<Present record={media.id} kind={kind} title={media.name ?? ""} />
-			</div>
+			<!-- **The record's own subject** (`docs/vidni.md` §7.12): this viewer *is*
+			     the record's surface, so it publishes what it shows while it is up and
+			     the shell's corner act presents it. There is no per-item button any
+			     more — the owner's answer 4 (*"yes definitely"*). -->
 
 			<!-- Last, so it paints over the picture — and it outlives the phone's
 			     sheet, which rides up over the stage after it -->
@@ -921,16 +932,8 @@
 		font-size: 1.2em;
 		line-height: 1;
 	}
-	/* **The record's own act** — in the stage's own corner, inset like the walk
-	   arrows so it costs no band and moves nothing: the ✕ is 44px at 12px, so
-	   this stands clear of it and a letterboxed picture leaves it on the black.
-	   The lift is the ✕'s (`--z-lift`): over the phone's sheet, under nothing. */
-	.cast-here {
-		position: absolute;
-		top: 16px;
-		right: 66px;
-		z-index: var(--z-lift);
-	}
+	/* **The record's own subject** is `@stores/subject`'s, not a button here:
+	   the corner act presents what the viewer shows (`docs/vidni.md` §7.12). */
 
 	.walk {
 		top: 50%;

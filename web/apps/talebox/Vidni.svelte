@@ -32,8 +32,8 @@
 	 *   **50% black scrim** whenever it is the bed's own face (§7.3);
 	 * - a **note** — its words over the *dimmed* cover, the music still playing,
 	 *   and the transport faded to a **hairline** at the bottom of the room;
-	 * - an **image** — full-bleed, held eight seconds by the store, then the
-	 *   cover returns by itself;
+	 * - an **image** — full-bleed, until something replaces it or a hand
+	 *   dismisses it (a cast has no clock, §7.3);
 	 * - a **video** — full-bleed with no cover behind it, wearing its poster
 	 *   until frame one, and the bed paused until it ends; its own transport is
 	 *   a strip at the bottom of the room, away while it plays and back on a
@@ -69,6 +69,7 @@
 	import Waveform from "@comps/Waveform.svelte";
 	import { turn as turn_pose } from "@stores/pose";
 	import { drawn, transport_shown, STRIP_MS } from "./stage.js";
+	import Note from "./Note.svelte";
 	import { FADE, next_layers, top_of } from "./vidni.js";
 	import { on_ground, press_hold } from "./hold.js";
 	import { gear, turn } from "@utils/gears/core";
@@ -506,13 +507,15 @@
 						     own `poster` is the record's rung until frame one lands (§3) -->
 						<div class="picture" use:picture></div>
 					{:else if layer.mode === "note"}
-						<article class="note">
-							<h1>{layer.item.title}</h1>
-							<p>{layer.item.body}</p>
-						</article>
+						<!-- **The note, rendered** (`docs/vidni.md` §7.12): the house
+						     renderer's own output through `Note.svelte` — the preview's
+						     policy, a room's reading size, and a crawl when the body is
+						     taller than the room. Its title is pinned and the body moves. -->
+						<Note title={layer.item.title} body={layer.item.body} {still} />
 					{:else if layer.mode === "image"}
-						<!-- full-bleed: the picture fills the room, and the store takes it
-						     down after eight seconds (§7.3) -->
+						<!-- full-bleed: the picture fills the room, and a *cast* stays until
+						     something replaces it or a hand dismisses it (§7.3's modes; only a
+						     reel advances on its own clock) -->
 						<img class="image" src={layer.item.cover} alt={layer.item.title || ""} />
 					{:else}
 						<!-- `unknown`: the id and one sentence, and no element (§4) -->
@@ -798,43 +801,6 @@
 		height: 100%;
 		object-fit: contain;
 		background: #000;
-	}
-
-	/* a note, at reading size for a room: line 1 is the title and the body sits
-	   under it — the props block is the note's tail, and it is never drawn
-	   (`docs/notes.md`, `docs/vidni.md` §3). A soft scrim keeps it legible over
-	   a bright cover. */
-	.note {
-		position: absolute;
-		inset: 0;
-		display: flex;
-		flex-direction: column;
-		gap: 0.8em;
-		justify-content: center;
-		padding: clamp(2rem, 8vmin, 6rem);
-		overflow: hidden;
-		background: linear-gradient(
-			100deg,
-			rgba(0, 0, 0, 0.62) 0%,
-			rgba(0, 0, 0, 0.34) 62%,
-			rgba(0, 0, 0, 0.12) 100%
-		);
-	}
-
-	.note h1 {
-		margin: 0;
-		font-size: clamp(2.4rem, 5.2vmin, 5rem);
-		line-height: 1.15;
-		font-weight: 600;
-	}
-
-	.note p {
-		margin: 0;
-		font-size: clamp(1.4rem, 2.6vmin, 2.4rem);
-		line-height: 1.45;
-		color: rgba(247, 247, 247, 0.86);
-		white-space: pre-wrap;
-		overflow: hidden;
 	}
 
 	/* what a screen says about a record it must not draw (§4) */

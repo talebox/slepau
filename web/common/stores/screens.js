@@ -148,10 +148,18 @@ export const claimed$ = writable(null)
  */
 export const nomination$ = writable(null)
 
-/** Nominate one record for the picker. A record with no id nominates nothing. */
-export function nominate({ record = "", kind = "", title = "" } = {}) {
-	if (!record) return null
-	const nom = { record: String(record), kind: String(kind ?? ""), title: String(title ?? ""), at: Date.now() }
+/** Nominate one record (or one real) for the picker. A record with no id and no
+ *  session nominates nothing: an album published as a reel is a session, and
+ *  the corner act nominates it when there is no screen to send it to yet. */
+export function nominate({ record = "", kind = "", title = "", session = null } = {}) {
+	if (!record && !session) return null
+	const nom = {
+		record: String(record),
+		kind: String(kind ?? ""),
+		title: String(title ?? ""),
+		session: session ?? null,
+		at: Date.now(),
+	}
 	nomination$.set(nom)
 	return nom
 }
@@ -677,9 +685,9 @@ let home = "gear"
  *  last echo must not undo what a hand has just said. */
 let home_known = false
 /** **Is the home what the screen is drawing?** — the flag §7.5's one difference
- *  hangs on: a pinned picture has no hold and a pinned reel loops, while a cast's
- *  picture is held 8 s and its reel stops at its end. A cast sets it false;
- *  [`draw_home`] sets it true. */
+ *  hangs on: a pinned picture has no hold and a pinned reel loops, while a
+ *  cast is held by nothing (its picture included) and its reel stops at its
+ *  end. A cast sets it false; [`draw_home`] sets it true. */
 let on_home = false
 /** The clock of this page's **first** echo: a row older than it, found on our own
  *  `stage` resource, is a page before this one (§7.4's boot read). */
@@ -689,9 +697,15 @@ let advancing = false
 /** Was the bed playing when a video took the screen? It is resumed at the
  *  video's end only when the video is what paused it (§7.3). */
 let bed_was_playing = false
-/** **The 8 s image hold's** own timer (§7.3): the presentation ends by itself
- *  and the cover returns, and the bed's clock never moved. */
-let hold_timer = 0
+/** **The reel's own clock** (§7.3): the presentation ends by itself and the
+ *  next item of the slideshow takes its place. It is only ever armed for a
+ *  **reel** — a cast has no clock at all, for any kind (a photograph included),
+ *  and a pin has none either. The bed's clock never moved. */
+let reel_timer = 0
+/** **A presented note, kept live** (`docs/vidni.md` §7.12): its `chunks/{id}`
+ *  subscription, its debounce, and the record it belongs to — so a note edited
+ *  while it is on the wall changes on the wall. */
+let note_live = { record: "", stop: null, timer: 0 }
 /** **The presentation video's one element** (§7.3, §4): a video is drawn on its
  *  own channel with the video's own transport, so it is not the bed's element —
  *  and it is still one element, born once and never per cast. */
@@ -779,8 +793,9 @@ export function watch() {
 		clearInterval(beat)
 		globalThis.document?.removeEventListener?.("visibilitychange", refresh)
 		globalThis.removeEventListener?.("focus", refresh)
-		clearTimeout(hold_timer)
-		hold_timer = 0
+		clearTimeout(reel_timer)
+		reel_timer = 0
+		stop_note()
 		clearTimeout(error_timer)
 		error_timer = 0
 		release = null
@@ -945,10 +960,48 @@ async function act(raw) {
 /** **C's `present`, obeyed** (§7.3): a note, an image or a video over the bed,
  *  which keeps playing. A hand that names a *bed* record is answered `refused`
  *  rather than starting a second sound — there is one element for music, and
- *  the bed owns it. */
+ *  the bed owns it. **The lifetime is a cast's**: what a hand pressed stays
+ *  until it is replaced or dismissed, whatever kind it is — a session playing
+ *  under it does not lend it a reel's clock (§7.3). */
 async function present_cue(row, request) {
 	const answer = await present_record(request.record, request.kind)
 	if (answer === "bed") refuse(row)
+}
+
+/** **A presented note is live** (§7.12): while a note is on the wall, its
+ *  `chunks/{id}` row is watched, and a write re-reads the body and re-renders
+ *  it — debounced, because a save and its props block land as one view and a
+ *  long note would otherwise decode its markdown twice. */
+function watch_note(record) {
+	stop_note()
+	if (!record) return
+	note_live.record = String(record)
+	const sub = db.subscribeTo(CHUNK.note(record), { init_with: undefined })
+	note_live.stop = sub.subscribe((view) => {
+		if (view === undefined) return
+		clearTimeout(note_live.timer)
+		note_live.timer = setTimeout(() => {
+			note_live.timer = 0
+			const present = stage.present
+			if (!present || present.mode !== "note" || present.record !== note_live.record) return
+			const item = {
+				...present.item,
+				title: String(view.props?.title ?? ""),
+				body: String(view.body ?? ""),
+			}
+			stage = { ...stage, present: { ...present, item } }
+			showing$.set(stage)
+		}, 120)
+	})
+}
+
+/** Stop watching the presented note — a new presentation, or none. */
+function stop_note() {
+	clearTimeout(note_live.timer)
+	note_live.timer = 0
+	note_live.stop?.()
+	note_live.stop = null
+	note_live.record = ""
 }
 
 /** **The presentation video's element**, born on first use and never a second.
@@ -1060,8 +1113,16 @@ const on_the_reel = (present) =>
 		String(present?.record ?? "")
 
 /**
- * **A presentation ends** (§7.3) — a hand's `dismiss`, an image's own 8 s, a
- * video's end, or a new bed replacing it.
+ * **A presentation ends** (§7.3) — a hand's `dismiss`, a reel's own clock, a
+ * video's end, or a new bed replacing it. **Which mode produces which reason**
+ * is the whole of §7.3's three lifetimes:
+ *
+ * - a **cast** ends on `dismissed` (a hand), `bed` (a new bed) or `home` (a
+ *   release/stop) — never on a clock;
+ * - a **reel** ends an item on `held` (its own `REEL_MS`, then the next item)
+ *   and its last item is where it stops; a video's `ended` is its own end;
+ * - a **pin** ends on `held`/`ended` and is redrawn or looped, never taken
+ *   down by a dismiss (§7.5).
  *
  * A **video gives the bed back**, resumed where the video paused it: the bed's
  * clock did not move while the video owned the room (§7.3). And a **reel plays
@@ -1077,8 +1138,9 @@ function end_presentation(why = "") {
 	if (was.pinned && why === "dismissed") return false
 	stage = { ...stage, present: null }
 	showing$.set(stage)
-	clearTimeout(hold_timer)
-	hold_timer = 0
+	clearTimeout(reel_timer)
+	reel_timer = 0
+	stop_note()
 	if (was.mode === "video") {
 		if (picture_el) {
 			picture_el.pause()
@@ -1150,8 +1212,12 @@ async function set_presentation(next) {
 	stage = { ...stage, present: next }
 	showing$.set(stage)
 	present$.set({ playing: false, position: 0, duration: 0 })
-	clearTimeout(hold_timer)
-	hold_timer = 0
+	clearTimeout(reel_timer)
+	reel_timer = 0
+	// **a note on the wall is kept live** (§7.12); any other presentation has no
+	// note to watch
+	if (next?.mode === "note") watch_note(next.record)
+	else stop_note()
 	if (next?.mode === "video") {
 		// **the video owns the screen** (§7.3): the bed is paused, and its clock
 		// stays where the pause left it
@@ -1167,10 +1233,10 @@ async function set_presentation(next) {
 			// the transport offers Play (§4's promise is about bytes, not gestures)
 		}
 	} else if (next?.until) {
-		// **the 8 s hold** (§7.3): an image ends by itself and the cover returns
-		hold_timer = setTimeout(
+		// **the reel's own clock** (§7.3): a slideshow advances every `REEL_MS`
+		reel_timer = setTimeout(
 			() => {
-				hold_timer = 0
+				reel_timer = 0
 				end_presentation("held")
 			},
 			Math.max(0, next.until - Date.now()),
@@ -1368,9 +1434,10 @@ async function present_record(record, said_kind) {
 	}
 	if (channel_of(truth.kind) === "bed") return "bed"
 	// a cast over the home: the pin's bed keeps playing under it and comes back
-	// when the presentation is released (§7.5)
+	// when the presentation is released (§7.5). **A hand's press is a cast**: its
+	// lifetime is "until replaced or dismissed", never the session's reel clock.
 	on_home = false
-	await present_truth(truth, record, said_kind, { reel: playing_session?.session?.kind === "reel" })
+	await present_truth(truth, record, said_kind, { reel: false })
 	return "present"
 }
 
@@ -1383,7 +1450,7 @@ async function present_record(record, said_kind) {
  * nothing in it.
  *
  * `on_home` is the whole of §7.5's one difference, and it is read at the two
- * places a cast's shape differs: [`hold_of`]'s `pin` (a frame's picture has no 8 s
+ * places a cast's shape differs: [`hold_of`]'s `pin` (a frame's picture has no
  * end) and [`after_of`]'s (a frame's reel loops).
  */
 async function draw_home() {

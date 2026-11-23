@@ -396,7 +396,8 @@ test("a presentation rides the echo and is not a session change", () => {
 	assert.equal(row.position, 161)
 	assert.equal(row.playing, true)
 
-	// **the 8 s hold is on the wire** (§7.3): an image says when it ends by itself
+	// **a reel's clock is on the wire** (§7.3): a reel's item says when it ends by
+	// itself, and a cast (`until: 0`) says only a hand ends it
 	const held = stage_of({ ...up, present: { record: "babab_daccc", kind: "raster", at, until: at + 8000 } })
 	assert.equal(held.present.until - held.present.at, 8000)
 

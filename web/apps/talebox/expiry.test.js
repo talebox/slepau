@@ -27,7 +27,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
 import { CUE_STALE_MS, ERRORS, ERROR_WORDS } from "./cue.js"
-import { ERROR_MS, HOLD_MS, STRIP_MS } from "./stage.js"
+import { ERROR_MS, REEL_MS, STRIP_MS } from "./stage.js"
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8")
 
@@ -42,11 +42,11 @@ test("the two numbers are the box's, and the beat has a reason", () => {
 	assert.equal(CUE_STALE_MS, 2 * 60_000)
 	assert.match(CUE, /export const CUE_STALE_MS = 2 \* 60_000/)
 	// **four seconds** is two echo beats — so a throttled screen's first write is
-	// read before the room changes — and half an image's hold, because a refusal
+	// read before the room changes — and half a reel's beat, because a refusal
 	// is news, not content
 	assert.equal(ERROR_MS, 4_000)
 	assert.equal(ERROR_MS, 2 * 2_000, "two beats")
-	assert.ok(ERROR_MS < HOLD_MS && ERROR_MS > STRIP_MS)
+	assert.ok(ERROR_MS < REEL_MS && ERROR_MS > STRIP_MS)
 	// …and the closed set is `db/cue.rs::ERRORS`, word for word, with a sentence
 	// for each
 	assert.deepEqual(Object.keys(ERROR_WORDS).sort(), [...ERRORS].sort())

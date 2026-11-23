@@ -1663,8 +1663,9 @@ crash, and not sit mute.
    `stale-cue` (an old row is not obeyed — before and after a waking screen) and
    `error` (a record that will not play says why and the room fades home), §6.
 6. **G — onboarding a screen. Built** (2026-11-25, §7.9): a screen with no
-   session shows a code and a hand approves it — the one road that needs no
-   keyboard. The doors are `slepau/auth/src/ends/pair.rs` (mint, facts,
+   session shows a code and a hand approves it — **the *login* road that needs no
+   keyboard; the *address* road is still open and is discovery's** (§7.9). The
+   doors are `slepau/auth/src/ends/pair.rs` (mint, facts,
    approve, collect, and *Forget this screen*), the rules `src/pair.rs`, the
    pose `apps/talebox/Pair.svelte`, the hand's field in `Cast.svelte`. *Proof:*
    `pairing`, `reroll`, `expired`, `wrong-code`, `paired`, `forgotten` (§6) —
@@ -1744,6 +1745,34 @@ screen"** on a hand revokes it (auth's existing revocation).
 type joins — a headless box, a wall tablet, a browser tab on a TV — and once 7.8
 lands the same exchange can happen entirely on the LAN, though it never needs to.
 
+**What this solves, and what it does not.** It removes the **login** step and
+nothing else. The **address** step is still a link: a browser tab on a television
+needs none, because the page was served by the box and `location.origin` *is* the
+box; the app is `tauri://localhost` and reaches the family's boxes through the
+core's own family record (`app/src-tauri/src/core/family.rs` — a typed key, an
+invite blob, the box's pair link, or a per-family build). **A fresh install that
+knows no family has no address, so the pairing pose has nothing to mint
+against** — the owner's finding of 2026-11-25: six characters are no use to a
+television that cannot find the house. The missing piece is **discovery**, not
+authentication, and it is not built. The proof is honest about its own reach:
+the lane's screen was **served by the box**, so every checkpoint held the address
+it never had to find.
+
+**Discovery, and why the code can go once it exists (2026-11-25, not built).**
+mDNS on the box plus a nearby list on the pairing pose answers the address
+without a keyboard. It does **not** answer admission — a stranger's phone on the
+same WiFi discovers the box too — so the code's second job survives; but its
+*shape* does not have to. The code exists only because the **hand initiates**: it
+types the code into its own surface, so the hand must be told which screen it is
+approving. Turn it round and the code disappears: the screen asks, the **box**
+asks the family (the notices road, `push.rs`), and a hand presses *yes* against
+the device key the request arrived with — no reading across a room, no 60 s race,
+and the binding is the request rather than a string a person carried. What stays
+is the pending map, the key binding, enrolment and *Forget this screen*; what
+goes is the code, the QR and the public half of the five doors. One fallback
+stays — the code, for a network that drops multicast or a house with no hand on
+it that evening. Open admission stays closed: no hand, no join.
+
 **Built, 2026-11-25.** Five doors, and each is the smallest shape that can carry
 its fact (`slepau/auth/src/ends/pair.rs`):
 
@@ -1789,8 +1818,9 @@ rungs; `pair.test.js` (eight cells) and `keys.test.js` (three) hold the page's
 half without a browser (the alphabet, the TTL edges, the QR's string, the signed
 bytes byte for byte, the device name's cross-language vector, and real Ed25519
 sign/verify through `crypto.subtle`).
-- **What is not built.** LAN pairing (§7.8's last paragraph — slice F), so the
-box is the only road; the QR is `${origin}/app?pair=CODE`, a link a phone's
+- **What is not built.** **Discovery** (the paragraph above), so the box is the
+  only road and a device must already know its address; the QR is
+  `${origin}/app?pair=CODE`, a link a phone's
 camera opens into the hand's field, not a scanner the page runs; the name a
 screen suggests is signed and shown to the approving hand, but the stage's name
 stays §7.4's (a hand gives it); and a screen's key lives in `localStorage`

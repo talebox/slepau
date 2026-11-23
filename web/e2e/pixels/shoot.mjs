@@ -1386,7 +1386,21 @@ try {
 			(MAIN === ROOT ? " (this checkout)" : ` (the main checkout, ${MAIN})`)
 	)
 
+	/**
+	 * **Where the minutes go** (the owner, 2026-11-25: *"why is this vidni gate
+	 * taking sooo freaking long to run, any change in vidni takes forever"*).
+	 * A walk is ~90 checkpoints and each one awaits a real transition — a 2 s
+	 * cross-fade, the 8 s hold, the 15 s idle beat, a 2 s press-and-hold — so the
+	 * total is the sum of waits nobody can shorten without weakening the
+	 * assertion. What *was* missing is the account: which checkpoint spent the
+	 * time (its own measurement, or the wait before it). Printed beside the line
+	 * the checkpoint already writes, so a run is also its own profile.
+	 */
+	let last_shoot = Date.now()
+	const started_at = Date.now()
 	async function shoot(checkpoint, size) {
+		const t0 = Date.now()
+		const since = t0 - last_shoot
 		const m = await page.eval(measure_js)
 		const png = await page.screenshot()
 		const got = png_size(png)
@@ -1471,6 +1485,13 @@ try {
 		// **The numbers are handed back** — a walk that owes an assertion about
 		// what this checkpoint drew (the ledger's right edge, say) judges the same
 		// measurement the file already keeps, never a probe of its own.
+		last_shoot = Date.now()
+		console.log(
+			`[pixels]   ⋯ ${checkpoint}-${size.name}: ` +
+				`measured in ${((last_shoot - t0) / 1000).toFixed(1)}s, ` +
+				`${(since / 1000).toFixed(1)}s since the last checkpoint ` +
+				`(${((last_shoot - started_at) / 1000).toFixed(0)}s into the run)`
+		)
 		return m
 	}
 

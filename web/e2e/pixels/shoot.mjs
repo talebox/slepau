@@ -233,7 +233,15 @@
  * scoped to their author, so a second member sees an empty shelf).
  */
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
+import {
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	readdirSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { launch, open_page, png_size } from "./cdp.mjs"
@@ -1176,12 +1184,16 @@ async function set_thinking_model(base, token, url) {
 // ── arguments ───────────────────────────────────────────────────────────
 
 function args(argv) {
-	const out = { flow: "kurji-room", sizes: DEFAULT_SIZES, user: "alice", pass: "alice-pass-1" }
+	const out = { flow: "kurji-room", sizes: DEFAULT_SIZES, user: "alice", pass: "alice-pass-1", only: [] }
 	for (let i = 0; i < argv.length; i++) {
 		const a = argv[i]
 		const take = () => argv[++i]
 		if (a === "--flow") out.flow = take()
 		else if (a === "--sizes") out.sizes = take()
+		// **One checkpoint, from a cold page** (`--flow vidni`): repeatable, a
+		// substring of the checkpoint's name; the walk's own `--only` (see
+		// `vidni.mjs`'s registry) runs each match through its setup.
+		else if (a === "--only") out.only.push(take())
 		else if (a === "--out") out.out = resolve(take())
 		else if (a === "--base") out.base = take()
 		else if (a === "--user") out.user = take()
@@ -1193,7 +1205,7 @@ function args(argv) {
 			console.log(
 				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-arrival|kurji-refused|kurji-zoom|kurji-audio|play-audio|rilti-albums|rilti-library|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media|tavla-audio|tavla-acts|tavla-days|home-gears|vidni|vidni-web|vidni-pair]\n" +
 					"       [--sizes 1600x1000,390x844] [--out <dir>] [--base <url>] [--user alice] [--pass …] [--token <file>]\n" +
-					"       [--keep-stack] [--no-touch]"
+					"       [--keep-stack] [--no-touch] [--only <checkpoint>]…   (vidni: run one checkpoint alone)"
 			)
 			process.exit(0)
 		} else throw new Error(`unknown argument: ${a}`)
@@ -1362,6 +1374,15 @@ try {
 	}
 
 	const profile = join(ROOT, ".tmp/pixels/.chrome-profile")
+	// **A run is its own profile** (`shoot.mjs`'s own words below), so the one the
+	// last run left behind is scratch: it holds a `talebox:pose` word and an `auth`
+	// cookie, and both outlive the stack they were written against
+	// (`TALEBOX_LANE_SHIFT` isolates ports, stacks and data — never the browser).
+	// A flow that boots on the previous flow's word is a screen nobody paired, and
+	// one that carries a dead stack's cookie lands as `public`: two other walks
+	// went red on exactly that tonight. The flow boots a page for every size it
+	// walks, so a cold profile costs it nothing it was not already paying.
+	rmSync(profile, { recursive: true, force: true })
 	// The chat's own pictures are asked to judge a *hover-revealed* meta line:
 	// headless chromium with no pointer reports `hover: none` and draws the
 	// touch branch in a 1600px window, so the tavla flows ask for a desk
@@ -1541,6 +1562,9 @@ try {
 				browser,
 				token,
 				out: opts.out,
+				// A checkpoint (or a substring's worth) from a cold page, through
+				// its own setup, instead of the walk; empty is the whole walk.
+				only: opts.only,
 				// What a picture cannot carry: the pixel means, the arriving layer's
 				// opacity at the middle and the ends, and the cut — the fade's proof.
 				evidence: (name, value) => (measurements.evidence[name] = value),

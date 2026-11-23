@@ -27,6 +27,30 @@
  * of this repo (`AGENTS.md`), and `tavla.mjs` already makes its corpus this
  * way: a record that arrives as a name is not a picture.
  *
+ * **The walk is a registry, not a chain** (2026-11-27). `walk_size` declares a
+ * unit per checkpoint — `unit(name, setup, body)` — and runs them in order; the
+ * whole walk is all of them, and `--only <substring>` (from `shoot.mjs`) runs
+ * the matches from a cold page. The rule that keeps a UI change cheap:
+ *
+ *   - `body` drives only the gesture the checkpoint is *about* and asserts it,
+ *     keeping the assertions, witness strings and PNG names it always had;
+ *   - `setup` writes its own preconditions through the box's own doors — the
+ *     stores (`queue.begin_at`, `sound.play`), a real press on a panel the walk
+ *     already drives, a socket row, a page reload — and must be a no-op when
+ *     the walk already stands there (that is what keeps the full walk one
+ *     pass). The helpers are named for the precondition (`ensure_hand`,
+ *     `ensure_session`, `ensure_pinned`, `present_note_on`, …).
+ *
+ * **Extending it**: add a unit where its checkpoint belongs, give it a setup
+ * from that vocabulary (or a new `ensure_…` beside them), and never reach into
+ * another unit's locals — cross-checkpoint facts live in the registry's shared
+ * block (`hand`, `queue_hand`, `album`, `NAME`, `S`, `PIN_FROM`, and the
+ * background slice's `bg_a`/`flight`/`settled` record that its third
+ * checkpoint reports). A checkpoint
+ * that genuinely depends on a gesture which cannot be re-written (only a press
+ * that has already happened) says what it inherits in its own comment and
+ * keeps its setup a no-op.
+ *
  * Checkpoints, one throw at the end of each size's walk:
  *
  *   idle         the darkroom's ground, one gear path drawn (a non-empty `d`)
@@ -122,7 +146,7 @@
  *                the corner act puts the note on it; no per-item button exists.
  */
 import { spawnSync } from "node:child_process"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { inflateSync } from "node:zlib"
 import { open_page } from "./cdp.mjs"
@@ -675,7 +699,7 @@ async function where(page, hand) {
 			errors: (window.__errors || []).slice(0, 4),
 		}))()`)
 		.catch((why) => ({ why: String(why) }))
-	const side = await hand
+	const side = await (hand ?? page)
 		.eval(`(() => ({
 			status: document.querySelector("[data-cast-status]")?.textContent ?? "",
 			strip: ${CAST_STRIP},
@@ -813,10 +837,55 @@ const OTHER = {
 	tracks: [{ n: 1, title: "Breakwater" }],
 }
 
+/** **The recipe's name** — the bytes below, in a word. It is the cache directory's
+ *  own name: two generations of this corpus never collide, and a run that finds a
+ *  finished one skips ffmpeg altogether (a checkpoint run should pay for its
+ *  checkpoint, not for a 45 s fractal it will not look at until §7.3). Bump it
+ *  whenever the ffmpeg lines below change; the old directory is then just stale
+ *  scratch under `.tmp`.
+ *
+ *  What made this smaller (the owner, 2026-11-25: *make that fixed corpus
+ *  smaller*): the long clip was 21 MB of 640x360@30 mandelbrot — nineteen seconds
+ *  of ffmpeg and most of the corpus' upload — for a picture the walk only ever
+ *  sees as *a video playing*. A smaller frame at a lower rate is the same
+ *  evidence: no checkpoint reads a video's dimensions or its frame count (they
+ *  read `paused`, `currentTime`, `duration`), and the 45 s length — the thing
+ *  §7.3's transport needs — is untouched. The sounds keep their two minutes: a
+ *  track that runs out under slice B's pause, skip and drift correction tests a
+ *  different thing than the one each checkpoint names. */
+const MEDIA_RECIPE = "v2-long480x270r12-clip480x270r24"
+
+/** The corpus' ten files, by the key the walk casts them under — one spelling, so
+ *  the recipe's own cache check and the ffmpeg lines below cannot drift apart. */
+const MEDIA_NAMES = {
+	first: "vidni-first.mp3",
+	second: "vidni-second.mp3",
+	harbour: "vidni-harbour.mp3",
+	voice: "vidni-voice.mp3",
+	clip: "vidni-clip.mp4",
+	long: "vidni-long.mp4",
+	picture: "vidni-picture.png",
+	picture2: "vidni-picture2.png",
+	picture3: "vidni-picture3.png",
+	notebook: "vidni-notebook.md",
+}
+
 /** Two sounds and a clip: ffmpeg writes the bytes (a repo dependency), and
  *  each one's cover is a real gradient — not the solid greys the fade used to
- *  be shot with, because a blurred solid proves less than a blurred picture. */
-function media_files(dir) {
+ *  be shot with, because a blurred solid proves less than a blurred picture.
+ *
+ *  **A run that finds the recipe already made does no ffmpeg at all** (`MEDIA_RECIPE`
+ *  is the directory's own name, under the lane's `.tmp`), and the files are
+ *  landed by `rename` from this process's own scratch tree — so two lanes cold at
+ *  the same moment each write a whole corpus and neither can leave the other half
+ *  a file. */
+function media_files(root) {
+	const home = join(root, MEDIA_RECIPE)
+	const products = () =>
+		Object.fromEntries(Object.entries(MEDIA_NAMES).map(([key, name]) => [key, join(home, name)]))
+	if (Object.values(MEDIA_NAMES).every((name) => existsSync(join(home, name)))) return products()
+	const dir = `${home}.making-${process.pid}`
+	rmSync(dir, { recursive: true, force: true })
 	mkdirSync(dir, { recursive: true })
 	const write = (name, args) => {
 		const path = join(dir, name)
@@ -878,20 +947,20 @@ function media_files(dir) {
 			...meta,
 		])
 	}
-	return {
-		first: sound("vidni-first.mp3", 220, "0x1f3a5f", "0x2a5f7a", {
+	const made = {
+		first: sound(MEDIA_NAMES.first, 220, "0x1f3a5f", "0x2a5f7a", {
 			title: ALBUM.tracks[0].title,
 			track: ALBUM.tracks[0].n,
 			artist: ALBUM.artist,
 			album: ALBUM.title,
 		}),
-		second: sound("vidni-second.mp3", 330, "0xffd166", "0xef476f", {
+		second: sound(MEDIA_NAMES.second, 330, "0xffd166", "0xef476f", {
 			title: ALBUM.tracks[1].title,
 			track: ALBUM.tracks[1].n,
 			artist: ALBUM.artist,
 			album: ALBUM.title,
 		}),
-		harbour: sound("vidni-harbour.mp3", 440, "0x0f4d5a", "0x2f8f6a", {
+		harbour: sound(MEDIA_NAMES.harbour, 440, "0x0f4d5a", "0x2f8f6a", {
 			title: OTHER.tracks[0].title,
 			track: OTHER.tracks[0].n,
 			artist: OTHER.artist,
@@ -901,30 +970,43 @@ function media_files(dir) {
 		// nobody's album — the seam every chat and every other island starts a
 		// sound through (`@stores/sound::play`) — so the walk can prove it never
 		// touches the bed.
-		voice: sound("vidni-voice.mp3", 180, "0x30343a", "0x5a5f66", { title: "A voice note" }),
-		clip: write("vidni-clip.mp4", [
+		voice: sound(MEDIA_NAMES.voice, 180, "0x30343a", "0x5a5f66", { title: "A voice note" }),
+		clip: write(MEDIA_NAMES.clip, [
 			"-f",
 			"lavfi",
 			"-i",
 			// a moving fractal, not a colour field: the shot has to show a *video*
 			// playing where a cover was, and a smooth gradient photographs as one
-			"mandelbrot=size=640x360:rate=30",
+			"mandelbrot=size=480x270:rate=24",
 			"-t",
 			"4",
+			"-c:v",
+			"libx264",
+			"-preset",
+			"veryfast",
+			"-crf",
+			"30",
 			"-pix_fmt",
 			"yuv420p",
 		]),
 		// **The transport's own clip** (§7.3): the clip above is the one that runs
 		// out under `present-video`'s waits, and a picture whose end lands in the
 		// middle of a strip being read is not a transport. Forty-five seconds is
-		// four checkpoint's worth of reach, pause, breathe and play again.
-		long: write("vidni-long.mp4", [
+		// four checkpoint's worth of reach, pause, breathe and play again — and the
+		// length is the only thing about it any checkpoint reads.
+		long: write(MEDIA_NAMES.long, [
 			"-f",
 			"lavfi",
 			"-i",
-			"mandelbrot=size=640x360:rate=30",
+			"mandelbrot=size=480x270:rate=12",
 			"-t",
 			"45",
+			"-c:v",
+			"libx264",
+			"-preset",
+			"veryfast",
+			"-crf",
+			"31",
 			"-pix_fmt",
 			"yuv420p",
 		]),
@@ -935,7 +1017,7 @@ function media_files(dir) {
 		// the shot has to *show* that the room is a picture now (the box's probe
 		// reads either as the same `raster`). A mandelbrot frame is one still, and
 		// two scales of it are two visibly different pictures.
-		picture: write("vidni-picture.png", [
+		picture: write(MEDIA_NAMES.picture, [
 			"-f",
 			"lavfi",
 			"-i",
@@ -943,7 +1025,7 @@ function media_files(dir) {
 			"-frames:v",
 			"1",
 		]),
-		picture2: write("vidni-picture2.png", [
+		picture2: write(MEDIA_NAMES.picture2, [
 			"-f",
 			"lavfi",
 			"-i",
@@ -953,7 +1035,7 @@ function media_files(dir) {
 		]),
 		// **a third picture for the reel** (§7.3, §7.12): a slideshow is three at
 		// least, so the `reel` checkpoint can see it advance twice
-		picture3: write("vidni-picture3.png", [
+		picture3: write(MEDIA_NAMES.picture3, [
 			"-f",
 			"lavfi",
 			"-i",
@@ -967,24 +1049,37 @@ function media_files(dir) {
 		// that proves the cast table has no hole in it. Written, not generated: the
 		// bytes are not the point, the kind is.
 		notebook: (() => {
-			const path = join(dir, "vidni-notebook.md")
+			const path = join(dir, MEDIA_NAMES.notebook)
 			writeFileSync(path, "# amp settings\n\nclean channel: bass 5, mid 6, treble 6.\n")
 			return path
 		})(),
 	}
+	// **Land it by `rename`**: the scratch tree is this process's own, the recipe's
+	// directory is every lane's, and a rename is the one write that cannot leave a
+	// reader half a file. The bare mp3s and covers the mux went through are scratch
+	// and leave with the tree.
+	for (const [key, path] of Object.entries(made)) {
+		mkdirSync(home, { recursive: true })
+		renameSync(path, join(home, MEDIA_NAMES[key]))
+	}
+	rmSync(dir, { recursive: true, force: true })
+	return products()
 }
 
 /** Land the corpus and the note, once per run; answer the ids the walk casts. */
 let media = null
 export async function corpus({ base, token, out }) {
 	if (media) return media
+	const marks = { start: Date.now() }
 	const files = media_files(join(out, ".vidni-media"))
+	marks.files = Date.now()
 	const landed = {}
 	for (const [key, path] of Object.entries(files)) {
 		const name = path.split("/").pop()
 		const record = await upload(base, token, name, readFileSync(path))
 		landed[key] = record.id
 	}
+	marks.upload = Date.now()
 	// **The box must have read the tags before the shelf can group them**: an
 	// album is the probe's `(artist, album)` pair (`slepau/rilti/src/shelf.rs`),
 	// so wait for the records' own probes rather than for a sleep that feels long
@@ -1009,6 +1104,7 @@ export async function corpus({ base, token, out }) {
 			)
 		await sleep(500)
 	}
+	marks.probe = Date.now()
 	// **A chunk note** through chunk's own door: line 1 is the title, the block
 	// names the note's own id (`docs/notes.md`), and the web never parses the
 	// text — the screen reads `props.title` and `body`. The `id` rides the
@@ -1097,6 +1193,7 @@ export async function corpus({ base, token, out }) {
 		},
 		"the note with a tape",
 	)
+	marks.notes = Date.now()
 	media = {
 		...landed,
 		note,
@@ -1127,7 +1224,9 @@ export async function corpus({ base, token, out }) {
 	// **The pictures warm before a screen asks for one.** kurji answers `202`
 	// for a rung it is still building, and a screen's `<img>` has no retry (a
 	// viewer's has) — the lane's own uploads queue the rung, so the lane waits
-	// for it rather than shooting a screen that asked a frame too early.
+	// for it rather than shooting a screen that asked a frame too early. **All at
+	// once**: each rung is its own build and the lane has nothing to learn from the
+	// order, so the waits overlap instead of queueing behind each other.
 	await warm(base, token, [
 		`/kurji/kurji/${landed.first}?type=image/webp&max=500_2`,
 		`/kurji/kurji/${landed.second}?type=image/webp&max=500_2`,
@@ -1146,6 +1245,12 @@ export async function corpus({ base, token, out }) {
 		`/kurji/kurji/${landed.second}/peaks`,
 		`/kurji/kurji/${landed.harbour}/peaks`,
 	])
+	marks.warm = Date.now()
+	// **Where a run's fixed minutes went** (`--only` made them visible: every
+	// checkpoint pays the corpus first). ffmpeg is `0.0` when a previous run made
+	// the recipe; the rest is the door, the box's probes and the rungs a screen
+	// would otherwise ask for too early.
+	const took = (a, b) => ((marks[b] - marks[a]) / 1000).toFixed(1)
 	console.log(
 		`[pixels]   vidni corpus: sound ${landed.first}, sound ${landed.second}, ` +
 			`sound ${landed.harbour} (${OTHER.title}), voice ${landed.voice}, ` +
@@ -1153,22 +1258,30 @@ export async function corpus({ base, token, out }) {
 			`picture ${landed.picture2}, notebook ${landed.notebook}, note ${note.id}, ` +
 			`tape note ${sound_note.id}`,
 	)
+	console.log(
+		`[pixels]   vidni corpus cost: files ${took("start", "files")} s, ` +
+			`upload ${took("files", "upload")} s, probe ${took("upload", "probe")} s, ` +
+			`notes ${took("probe", "notes")} s, warm ${took("notes", "warm")} s ` +
+			`(recipe ${MEDIA_RECIPE})`,
+	)
 	return media
 }
 
 /** Wait for one derived rung to be built (`200`), or fail saying what came. */
 async function warm(base, token, urls) {
-	for (const url of urls) {
-		for (let i = 0; ; i++) {
-			const r = await fetch(`${base}${url}`, { headers: { cookie: `auth=${token}` } })
-			if (r.ok) {
-				await r.arrayBuffer()
-				break
-			}
-			if (r.status !== 202 || i > 60)
-				throw new Error(`warming ${url}: ${r.status} ${(await r.text()).slice(0, 200)}`)
-			await sleep(500)
+	await Promise.all(urls.map((url) => warm_one(base, token, url)))
+}
+
+async function warm_one(base, token, url) {
+	for (let i = 0; ; i++) {
+		const r = await fetch(`${base}${url}`, { headers: { cookie: `auth=${token}` } })
+		if (r.ok) {
+			await r.arrayBuffer()
+			return
 		}
+		if (r.status !== 202 || i > 60)
+			throw new Error(`warming ${url}: ${r.status} ${(await r.text()).slice(0, 200)}`)
+		await sleep(500)
 	}
 }
 
@@ -1458,8 +1571,577 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	await wait_for(page, `!!document.querySelector(".vidni svg.gear")`, "the screen pose's gear")
 	await page.settle()
 
+	const units = []
+	const unit = (name, setup, body) => units.push({ name, setup, body })
+
+	// ── the checkpoint registry ────────────────────────────────────────
+	// **Every checkpoint is a unit** (`{ name, setup, body }`), and `setup`
+	// writes its own precondition through the box's own doors — a store write,
+	// a real press on the panel the walk already drives, a socket row, a
+	// reload — so a checkpoint can run from a cold page (the lane's `--only`)
+	// and the whole walk is the same units in order, their setups no-ops
+	// where the walk already stands. The body drives only the gesture the
+	// checkpoint is *about* and asserts it; the assertions, witness strings,
+	// PNG names and checkpoint names are the ones this walk always had.
+	//
+	// The shared facts a unit may need live here, in the walk's own scope —
+	// never in another unit's body. A unit that needs `hand`, `queue_hand`,
+	// `hand2`, `surface_hand`, `pill_hand`, `bg_hand`, `album`, `NAME`, a
+	// measurement or the rich note's address reads it from this block.
+	const first = { id: records.first, title: "the first" }
+	const second = { id: records.second, title: "the second" }
+	const album = records.album
+	const new_album = records.other_album
+	const new_track = new_album.tracks[0]
+	const NAME = `Kitchen ${size.width}`
+	const THREE_ALBUM = {
+		...album,
+		tracks: [...album.tracks, { n: 3, title: OTHER.tracks[0].title, id: records.harbour }],
+	}
+	const THREE = JSON.stringify(album_queue(THREE_ALBUM))
+	const NOTE_PATH = `/app/chunk/edit/${records.note.id}`
+	const RICH_NOTE_PATH = `/app/chunk/edit/${records.rich_note.id}`
+
+	let hand = null
+	let hand2 = null
+	let queue_hand = null
+	let surface_hand = null
+	let pill_hand = null
+	let bg_hand = null
+	/** facts a checkpoint measured that a later one's setup may need to
+	 *  re-write (the gear's own box, what is presented, who pinned). */
+	const S = {}
+	let PIN_FROM = null
+	/** **What the background slice measured** (`background`, `background-pending`)
+	 *  and `background-resume` reports beside its own numbers. Three checkpoints
+	 *  over one hidden screen: the checkpoint that showed the element's clock move
+	 *  is the one that took the reading, and the evidence is written once at the end
+	 *  of the slice. Left `null` under `--only background-resume` — a fact about the
+	 *  run, not a missing measurement. */
+	let bg_a = null
+	let bg_b = null
+	let bg_ran = null
+	let bg_start = null
+	let bg_echo_c = null
+	let bg_beat = null
+	let bg_obeyed = null
+	let before_freeze = null
+	let flight = null
+	let ask_t0 = null
+	let settled = null
+
+	const SECONDS = /^(\d+):(\d{2}) \/ (\d+):(\d{2})$/
+	const seconds_of = (clock) => {
+		const m = SECONDS.exec(clock ?? "")
+		return m ? Number(m[1]) * 60 + Number(m[2]) : null
+	}
+	const shape = (clock) => SECONDS.test(clock ?? "")
+
+	const screen_src = () =>
+		page.eval(`document.querySelector("[data-sound]")?.currentSrc ?? ""`)
+	const is_attached = (h) => !!h && h.eval(`!!document.querySelector("[data-cast-strip]")`).catch(() => false)
+
+
+	/** **The picker's row for a screen, by device** — the row carries
+	 *  `data-cast-screen` (its device id) whatever name a hand has given it, so
+	 *  this press is not hostage to the `named` checkpoint's title. */
+	const pick_device = async (hand, device) => {
+		await open_cast(hand)
+		await wait_for(
+			hand,
+			`!!document.querySelector('[data-cast-screen="${device}"]')`,
+			`the picker's row for ${device}`,
+			20000,
+		)
+		await hand.eval(`document.querySelector('[data-cast-screen="${device}"] .screen').click()`)
+	}
+
+	/** **A record, presented from its own surface** — walk the hand's page to the
+	 *  record's own address (`@stores/islands`' seam, no reload: the screen this
+	 *  hand was last on survives), read what the **corner act** says it knows, press
+	 *  it once, and answer the picker only when there is no screen yet. Every
+	 *  checkpoint below is the owner's answer 3: *the corner icon itself once u hit
+	 *  present just 'know' what the user is looking at and present it*.
+	 *
+	 *  Answers the act's witnesses and the picker's sentence, so a checkpoint can
+	 *  hold both.
+	 */
+	const present_from = async (hand, path, what, shot = "") => {
+		// a page that is not already the shell's cannot pushState across origins — the
+		// first record opens the hand's shell, and every later surface is the seam's
+		const here = await hand.eval(`location.href`).catch(() => "")
+		if (!here.startsWith(`${base}/app`)) {
+			await hand.goto(`${base}/app`)
+			await wait_for(hand, `!!document.querySelector(".cast .act")`, "the shell's cast act", 60000)
+		}
+		await spa_goto(hand, path)
+		try {
+			await wait_for(
+				hand,
+				`(() => { const b = document.querySelector(".cast .act"); return !!b && !!b.getAttribute("data-cast-subject-act") })()`,
+				`the corner act to know the ${what}`,
+				60000,
+			)
+		} catch (e) {
+			const said = await hand.eval(`document.body.innerText.slice(0, 400)`).catch(() => "(no page)")
+			throw new Error(`${e.message}\n--- the ${what}'s page says: ${said}`)
+		}
+		const surface = await hand.eval(SUBJECT)
+		// **The act's own disc, and the sentence it promises**, as pictures: the two
+		// things this slice is about, taken where a person sees them.
+		if (shot) await crop(hand, ".cast .act", `${shot}-button`, size, ctx)
+		await press_corner(hand)
+		// **One press to the screen the hand was last on**; with no screen yet the
+		// picker opens on the subject, and that is the one question a press could
+		// not answer.
+		let nom = { said: "", title: "", kind: "" }
+		if (!(await hand.eval(`!!document.querySelector("[data-cast-strip]")`))) {
+			// the panel may simply be closed — the chevron is its door, not a second question
+			await open_cast(hand)
+			try {
+				await wait_for(
+					hand,
+					`!!document.querySelector("[data-cast-strip]") || !!document.querySelector("[data-cast-screen]")`,
+					`the corner act's answer for the ${what}`,
+					20000,
+				)
+			} catch (e) {
+				const panel = await hand.eval(`document.querySelector(".cast")?.innerText ?? "(no cast panel)"`)
+				throw new Error(`${e.message}\n--- the panel: ${panel}`)
+			}
+		}
+		if (!(await hand.eval(`!!document.querySelector("[data-cast-strip]")`))) {
+			await wait_for(
+				hand,
+				`!!document.querySelector("[data-cast-nomination]")`,
+				`the picker opening on the ${what}`,
+				20000,
+			)
+			nom = await hand.eval(`(() => {
+				const p = document.querySelector("[data-cast-nomination]")
+				return {
+					said: (p?.textContent ?? "").replace(/\\s+/g, " ").trim(),
+					title: p?.querySelector("[data-cast-nomination-title]")?.textContent.trim() ?? "",
+					kind: p?.querySelector("[data-cast-nomination-kind]")?.textContent.trim() ?? "",
+				}
+			})()`)
+			if (shot) await crop(hand, ".cast .picker", `${shot}-picker`, size, ctx)
+			await pick_device(hand, SCREEN)
+		}
+		// **The panel is the screen's once the press lands** (§7.12): the record is
+		// spent, the strip is the echo's. A panel that never got there says so here,
+		// with its own words, instead of as three failed assertions later.
+		try {
+			await wait_for(
+				hand,
+				`!!document.querySelector("[data-cast-strip]") || !!document.querySelector("[data-cast-name-input]")`,
+				`the panel to become the screen's after presenting the ${what}`,
+				25000,
+			)
+		} catch (e) {
+			const panel = await hand.eval(
+				`(() => ({ text: document.querySelector(".cast")?.innerText ?? "(no cast panel)", status: document.querySelector("[data-cast-status]")?.textContent ?? "", said: document.querySelector(".cast .said")?.textContent ?? "" }))()`,
+			)
+			throw new Error(`${e.message}\n--- the panel: ${JSON.stringify(panel)}`)
+		}
+		S.presented = path
+		return { surface, nom }
+	}
+
+	/** **The sentence a press promises** (`cast_of(kind).said`, §7.12): the
+	 *  picker's own line when the press had to ask which screen, and the act's own
+	 *  tooltip when it did not — the same words in the same place a person reads
+	 *  them. */
+	const said_of = (from) => from?.nom?.said || from?.surface?.said || ""
+
+	/** **The note whose own title is on the wall** — the layer's title, not just
+	 *  "a note is up": a note replacing a note must not be read while the one it
+	 *  replaces is still the top layer. */
+	const note_up = (title) => `(() => {
+		const l = document.querySelector('.vidni .layer[data-vidni-layer="top"] .note')
+		if (!l) return false
+		const t = l.querySelector('[data-note-title]')?.textContent.trim() ?? ""
+		return t === ${JSON.stringify(title)}
+	})()`
+	/** **The layer has landed** — a presentation arrives on the 2 s fade (§7.3),
+	 *  so a shot read the instant the module appears is a blend of two things.
+	 *  Every §7.12 checkpoint waits for its own mode's layer to reach opacity 1
+	 *  before it reads a number or takes a picture. */
+	const top_landed = (mode) => `(() => {
+		const l = document.querySelector('.vidni .layer[data-vidni-layer="top"]')
+		return !!l && l.dataset.vidniMode === ${JSON.stringify(mode)} && Number(getComputedStyle(l).opacity) === 1
+	})()`
+
+	/** The nomination is **spent** by the press that used it (§7.12): the panel is
+	 *  the screen's now, and no record is waiting in it. */
+	const spent = (hand) =>
+		hand.eval(
+			`!document.querySelector("[data-cast-nomination]") && !!document.querySelector("[data-cast-strip]")`,
+		)
+	//
+	// **A frames read is a snapshot, so this waits for one.** A hand's page holds
+	// every WebSocket frame it has been sent, so the row is usually already there —
+	// but a *live* claim's row is a push that arrives on the screen's own beat, and
+	// a read made a few milliseconds early used to fail a checkpoint for a reason
+	// that was the lane's clock and not the box's (`a_screens_name_survives_its_own
+	// _reload` red once at each size across this slice's runs). Polling is the
+	// honest repair: the row is state, and a beat is two seconds (§7.1).
+	const stage_of_row = async (page, device, tries = 30) => {
+		for (let n = 0; n < tries; n++) {
+			for (let i = page.frames.length - 1; i >= 0; i--) {
+				const f = page.frames[i]
+				if (f.json?.resource !== `stage/${device}`) continue
+				let v = f.json.value
+				if (typeof v === "string") {
+					try {
+						v = JSON.parse(v)
+					} catch {
+						continue
+					}
+				}
+				if (v && v.at) return v
+			}
+			await sleep(150)
+		}
+		return null
+	}
+
+	/** The strip's `home:` line — the echo's own words for where a release lands. */
+	const HOME_SAID = `(document.querySelector("[data-cast-home-said]")?.textContent ?? "").trim()`
+	// ── the setup vocabulary ───────────────────────────────────────────
+	// Each helper writes one precondition and is a no-op when the walk
+	// already stands there, so the full walk pays almost nothing and a
+	// single checkpoint pays one page (and one reload at most).
+
+	/** The screen page, at its gear, its layers gone. */
+	async function ensure_gear() {
+		const at_gear = await page.eval(
+			`document.body.hasAttribute("data-vidni") &&
+				document.querySelector(".vidni svg.gear")?.dataset.vidniGear === "up" &&
+				!document.querySelector(".vidni .layer")`,
+		)
+		if (at_gear) return
+		await be(page, { device: SCREEN, screen: true })
+		await page.goto(`${base}/app`)
+		await wait_for(page, `!!document.querySelector(".vidni svg.gear")`, "the screen pose's gear", 45000)
+		await foreground(page)
+	}
+
+	/** A hand's own page, as a second device would be — no record held yet. */
+	async function ensure_hand_page() {
+		if (hand) return
+		hand = await open_page(ctx.browser)
+		await hand.set_viewport({ width: 1200, height: 800, touch: true })
+		await be(hand, { device: HAND })
+		await hand.goto(`${base}/app`)
+		await foreground(page)
+		await wait_for(hand, `!!document.querySelector("#island > *")`, "the hand's shell", 60000)
+	}
+
+	/** The hand is holding `record` on its own element (not cast). */
+	async function ensure_hand_holding(record = first) {
+		await ensure_hand_page()
+		const held = await hand.eval(
+			`(() => { const v = document.querySelector("[data-sound]"); return !!v && (v.currentSrc || "").includes(${JSON.stringify(record.id)}) })()`,
+		)
+		if (!held) await hold(hand, record)
+		await wait_for(hand, `!!document.querySelector(".cast .act")`, "the hand's cast act", 30000)
+	}
+
+	/** A hand attached to this screen, its bed drawing `record` (or, with no
+	 *  record, drawing any live bed). */
+	async function ensure_hand(record = first) {
+		if (hand && (await is_attached(hand))) {
+			if (!record) {
+				if (
+					await page.eval(
+						`!!document.querySelector('.vidni .layer[data-vidni-channel="bed"]:not([data-vidni-layer="leaving"])')`,
+					)
+				)
+					return
+			} else if (await page.eval(draws(record.id))) return
+		}
+		if (!record) record = first
+		await ensure_hand_holding(record)
+		if (!(await page.eval(draws(record.id)))) {
+			await pick_screen(hand, SCREEN)
+			await wait_for(page, draws(record.id), "the screen playing the hand's record", 45000)
+		}
+		await foreground(page)
+	}
+
+	/** A second hand, holding a record (the superseding hand of `superseded`). */
+	async function ensure_second_hand(record = second) {
+		if (!hand2) {
+			hand2 = await open_page(ctx.browser)
+			await hand2.set_viewport({ width: 1200, height: 800, touch: true })
+			await be(hand2, { device: mint_id().replace("_", "-") })
+			await hand2.goto(`${base}/app`)
+		}
+		if (!(await hand2.eval(`!!document.querySelector(".cast .act")`))) {
+			await hold(hand2, record)
+			await wait_for(hand2, `!!document.querySelector(".cast .act")`, "the second hand's cast act", 30000)
+		}
+		await foreground(page)
+	}
+
+	/** A hand page on rilti's shelf with the album in its queue (no cast yet). */
+	async function ensure_queue_hand() {
+		if (queue_hand) return
+		queue_hand = await open_page(ctx.browser)
+		await queue_hand.set_viewport({ width: 1200, height: 800, touch: true })
+		await be(queue_hand, { device: `hahad-${size.width > 1700 ? "fusop" : "fosop"}-${size.width}` })
+		await queue_hand.goto(`${base}/app/rilti`)
+		await foreground(page)
+		await wait_for(queue_hand, `!!document.querySelector(".tabs .lens")`, "rilti's tabs", 60000)
+		await play_album(queue_hand, album)
+		await wait_for(queue_hand, `!!document.querySelector(".now")`, "the album on the hand's bar", 30000)
+		await wait_for(
+			queue_hand,
+			`document.querySelector(".now")?.dataset.playing === "true"`,
+			"the hand's own element to start the album",
+			30000,
+		)
+	}
+
+	/** A session on this screen: `album` (at `index`, when it matters) playing,
+	 *  a hand that cast it, and the strip behind it. */
+	async function ensure_session(which = album, { index } = {}) {
+		const want = which.tracks[index ?? 0]
+		const place = `${(index ?? 0) + 1} of ${which.tracks.length}`
+		if (queue_hand) {
+			const strip = await queue_hand.eval(CAST_STRIP).catch(() => null)
+			if (strip) {
+				const src = await screen_src()
+				const on = which.tracks.some((t) => src.includes(t.id))
+				if (on && (index === undefined || strip.place === place)) return
+				await queue_hand.eval(
+					QUEUE(`queue.begin_at(${JSON.stringify(album_queue(which))}, ${index ?? 0})`),
+				)
+				await foreground(page)
+				await play_this(queue_hand)
+				await wait_for(page, draws(want.id), "the session's item", 60000).catch(() => {})
+				await foreground(page)
+				return
+			}
+		}
+		await ensure_queue_hand()
+		await queue_hand.eval(
+			QUEUE(`queue.begin_at(${JSON.stringify(album_queue(which))}, ${index ?? 0})`),
+		)
+		await foreground(page)
+		await pick_screen(queue_hand, SCREEN)
+		await wait_for(page, draws(want.id), "the screen playing the session's item", 60000)
+		await foreground(page)
+		await wait_for(
+			queue_hand,
+			`(${CAST_STRIP})?.what === "playing" && !/\\/ 0:00$/.test((${CAST_STRIP})?.clock ?? "")`,
+			"the screen's playing row on the strip",
+			20000,
+		).catch(() => {})
+	}
+
+	/** The screen's name, as a hand gave it (the panel's own field). */
+	async function ensure_named(name = NAME) {
+		await ensure_queue_hand()
+		if ((await queue_hand.eval(CAST_STRIP).catch(() => null))?.name === name) return
+		if (!(await is_attached(queue_hand))) {
+			await queue_hand.eval(QUEUE(`queue.begin_at(${JSON.stringify(album_queue(album))}, 0)`))
+			await foreground(page)
+			await pick_screen(queue_hand, SCREEN)
+			await wait_for(page, draws(album.tracks[0].id), "the bed", 60000).catch(() => {})
+		}
+		await open_cast(queue_hand)
+		await wait_for(queue_hand, `!!document.querySelector("[data-cast-name-input]")`, "the name field", 30000)
+		await pointer_field(queue_hand, "[data-cast-name-input]", name, "name")
+		await queue_hand.eval(`document.querySelector("[data-cast-name-save]")?.click()`)
+		await wait_for(queue_hand, `(${CAST_STRIP})?.name === ${JSON.stringify(name)}`, "the screen's name", 20000)
+		await foreground(page)
+	}
+
+	/** The hand has let go: a chip in its place and the screen playing on. */
+	async function ensure_detached() {
+		if (queue_hand && (await queue_hand.eval(`!!document.querySelector("[data-cast-chip]")`))) return
+		await ensure_session(new_album, { index: 0 })
+		await ensure_named(NAME)
+		if (await is_attached(queue_hand)) {
+			await open_more(queue_hand)
+			await queue_hand.eval(`document.querySelector("[data-cast-detach]")?.click()`)
+		}
+		await wait_for(queue_hand, `!!document.querySelector("[data-cast-chip]")`, "the detached chip", 15000)
+	}
+
+	/** The hand's own queue, playing in the palm and **not attached** — the road
+	 *  `pick_device` needs (an attached hand's panel shows its rows, not the
+	 *  screen list). */
+	async function ensure_palm(which = album) {
+		await ensure_queue_hand()
+		await queue_hand.eval(
+			QUEUE(`queue.begin_at(${JSON.stringify(album_queue(which))}, 0)`),
+		)
+		if (await is_attached(queue_hand)) {
+			await open_more(queue_hand)
+			await queue_hand.eval(`document.querySelector("[data-cast-detach]")?.click()`)
+			await wait_for(queue_hand, `!!document.querySelector("[data-cast-chip]")`, "the detached chip", 15000)
+		}
+		await foreground(page)
+	}
+
+	/** The §7.12 hand: on a record's own surface (the page `present_from` walks). */
+	async function ensure_surface_hand() {
+		if (surface_hand) return surface_hand
+		surface_hand = await open_page(ctx.browser)
+		await surface_hand.set_viewport({ width: 1200, height: 800, touch: true })
+		await be(surface_hand, { device: `hahad-${size.width > 1700 ? "dibup" : "dibok"}-${size.width}` })
+		await surface_hand.goto(`${base}/app`)
+		await foreground(page)
+		await wait_for(surface_hand, `!!document.querySelector("#island > *")`, "the hand's shell", 60000)
+		return surface_hand
+	}
+
+	/** Home's own hand (the pill's page), attached so its panel is real. */
+	async function ensure_pill_hand() {
+		if (!pill_hand) {
+			pill_hand = await open_page(ctx.browser)
+			await pill_hand.set_viewport({ width: 1200, height: 800, touch: true })
+			await be(pill_hand, { device: `hahad-${size.width > 1700 ? "pigop" : "pigok"}-${size.width}-pill` })
+			await pill_hand.goto(`${base}/app`)
+			await wait_for(pill_hand, `!!document.querySelector("#island > *")`, "home", 60000)
+		}
+		if (!(await is_attached(pill_hand))) {
+			await pill_hand.eval(QUEUE(`queue.queue$.set(${THREE}); queue.begin_at(${THREE}, 0)`))
+			await wait_for(pill_hand, `!!document.querySelector(".now")`, "the hand's own bar", 30000).catch(() => {})
+			await foreground(page)
+			await pick_screen(pill_hand, SCREEN)
+			await wait_for(page, draws(THREE_ALBUM.tracks[0].id), "the bed", 60000).catch(() => {})
+			await foreground(page)
+		}
+		return pill_hand
+	}
+
+	/** The §7.12 hand **attached** to this screen, over a playing bed: the ground
+	 *  of every checkpoint whose own page presses the corner act. A fresh hand is
+	 *  given a record and the picker's own press (a `play`, a real bed), because a
+	 *  corner act on a detached hand has no screen to answer. */
+	async function ensure_surface_attached() {
+		await ensure_surface_hand()
+		if (await is_attached(surface_hand)) return
+		await hold(surface_hand, first)
+		await pick_screen(surface_hand, SCREEN)
+		await wait_for(page, draws(first.id), "the bed the §7.12 hand cast", 45000)
+		await foreground(page)
+	}
+
+	/** The screen's home is a picture (`pin`), written through the picker's own
+	 *  Pin press, and the cue's `from` kept for the authority cell. */
+	async function ensure_pinned(picture = records.picture) {
+		const drawn = () =>
+			page.eval(
+				`(() => { const i = document.querySelector('.vidni .layer[data-vidni-layer="top"] .image'); return !!i && (i.currentSrc || "").includes(${JSON.stringify(picture)}) })()`,
+			)
+		if (await drawn()) return
+		await ensure_gear()
+		await ensure_surface_hand()
+		await surface_hand.goto(`${base}/app/kurji/k/${picture}`)
+		await wait_for(
+			surface_hand,
+			`(${SUBJECT})?.record === ${JSON.stringify(picture)}`,
+			"the corner act to know the picture",
+			60000,
+		)
+		await surface_hand.eval(`document.querySelector(".cast .more").click()`)
+		await wait_for(
+			surface_hand,
+			`!!document.querySelector('[data-cast-screen="${SCREEN}"]')`,
+			"the picker's list of screens",
+			20000,
+		)
+		const pinned = await surface_hand.eval(`(() => {
+			const b = document.querySelector('[data-cast-screen="${SCREEN}"] [data-cast-pin]')
+			if (!b) return "the screen's row has no Pin"
+			b.click()
+			return true
+		})()`)
+		if (pinned !== true) throw new Error(`the picker's row: ${pinned}`)
+		await wait_for(page, `(() => {
+			const i = document.querySelector('.vidni .layer[data-vidni-layer="top"] .image')
+			return !!i && (i.currentSrc || "").includes(${JSON.stringify(picture)})
+		})()`, "the screen to draw its pin", 45000)
+		await wait_for(page, `${OPACITY_OF("image")} === 1`, "the pin's picture to land", 10000)
+		PIN_FROM = cue_row(surface_hand, SCREEN)?.from ?? null
+		await foreground(page)
+	}
+
+	/** A note over a bed, its own page's corner act the press (`present_from`). */
+	async function present_note_on({ index = 0 } = {}) {
+		if (S.presented === NOTE_PATH) return
+		await ensure_session(album, { index })
+		await present_from(queue_hand, NOTE_PATH, "note")
+		S.presented = NOTE_PATH
+	}
+
+	/** The rich note (`rendered`/`live`), presented from its own page. */
+	async function present_rich_note() {
+		if (S.presented === RICH_NOTE_PATH) return
+		await ensure_surface_attached()
+		await present_from(surface_hand, RICH_NOTE_PATH, "note")
+		S.presented = RICH_NOTE_PATH
+	}
+
+	/** The §7.12 hand attached to this screen (the corner's one press). */
+	async function present_note_on_surface() {
+		await ensure_surface_attached()
+	}
+
+	/** The background group's ground: a three-track session cast to this screen
+	 *  from a hand nobody is looking at (left on `to`'s item). */
+	async function bg_scenario({ to = 0 } = {}) {
+		const place = `${to + 1} of 3`
+		if (
+			bg_hand &&
+			(await bg_hand.eval(`(${CAST_STRIP})?.place === ${JSON.stringify(place)}`).catch(() => false)) &&
+			(await page.eval(
+				`document.body.hasAttribute("data-vidni") && document.querySelector("[data-sound]")?.paused === false`,
+			).catch(() => false))
+		)
+			return
+		await be(page, { device: SCREEN, screen: true })
+		await page.goto(`${base}/app`)
+		await wait_for(page, `!!document.querySelector(".vidni")`, "the tab back as a screen", 30000)
+		await foreground(page)
+		if (!bg_hand) {
+			bg_hand = await open_page(ctx.browser)
+			await bg_hand.set_viewport({ width: 1200, height: 800, touch: true })
+			await be(bg_hand, { device: `hahad-${size.width > 1700 ? "bagop" : "bagok"}-${size.width}-bg` })
+			await bg_hand.goto(`${base}/app/rilti`)
+			await foreground(page)
+			await wait_for(bg_hand, `!!document.querySelector(".tabs .lens")`, "rilti's tabs", 60000)
+		}
+		await bg_hand.eval(QUEUE(`queue.queue$.set(${THREE}); queue.begin_at(${THREE}, 0)`))
+		await wait_for(bg_hand, `!!document.querySelector(".now")`, "the hand's own bar", 30000)
+		await foreground(page)
+		await pick_screen(bg_hand, SCREEN)
+		try {
+			await wait_for(
+				page,
+				`(() => { const v = document.querySelector("[data-sound]"); return !!v && !!v.currentSrc && v.currentSrc.includes(${JSON.stringify(THREE_ALBUM.tracks[0].id)}) })()`,
+				"the screen playing the session's first item",
+				60000,
+			)
+			await wait_for(bg_hand, `(${CAST_STRIP})?.place === "1 of 3"`, "the strip's 1 of 3", 30000)
+		} catch (e) {
+			throw new Error(`${e.message}\n${await where(page, bg_hand)}`)
+		}
+		if (to > 0) {
+			await bg_hand.eval(`document.querySelector("[data-cast-skip]")?.click()`)
+			await wait_for(bg_hand, `(${CAST_STRIP})?.place === ${JSON.stringify(place)}`, `the strip's ${place}`, 20000)
+		}
+		await foreground(page)
+	}
+
+
 	// ── idle: black, the machine's gear, nothing else ──────────────────
-	mark("idle")
+	unit("idle", async () => {}, async () => {
 	const idle = await page.eval(`(() => {
 		const svg = document.querySelector(".vidni svg.gear")
 		const path = svg && svg.querySelector("path")
@@ -1501,6 +2183,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			controls: document.querySelectorAll("#chrome a[href], #chrome button, #chrome [role=button]").length,
 		}
 	})()`)
+	S.gear_path = idle.box
 	add("pose_is_written", idle.attr && idle.darkroom, `data-vidni ${idle.attr}, darkroom ${idle.darkroom}`)
 	add("no_island", idle.island === "none", `#island display ${idle.island}`)
 	add("one_gear_path", idle.d > 100, `the gear's d is ${idle.d} chars`)
@@ -1655,20 +2338,26 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`700 ms apart (${still_a})`,
 	)
 
+	})
+
 	// ── a hand, and its picker ────────────────────────────────────────
-	mark("hand")
+	unit("hand", async () => {}, async () => {
 	// The hand is a page of its own: the shell's cast button, the screens that
 	// echoed its `stage` row, and the one sound it is holding. A real tap on a real
 	// button is the first cast of the run; every later change is a row.
-	const hand = await open_page(ctx.browser)
+	hand = await open_page(ctx.browser)
 	await hand.set_viewport({ width: 1200, height: 800, touch: true })
 	await be(hand, { device: HAND })
 	await hand.goto(`${base}/app`)
 	await foreground(page)
-	mark("hand-hold")
+	})
+
+	unit("hand-hold", ensure_hand_page, async () => {
 	await hold(hand, { id: records.first, title: "the first" })
 	await wait_for(hand, `!!document.querySelector(".cast .act")`, "the hand's cast act")
-	mark("hand-pick")
+	})
+
+	unit("hand-pick", ensure_hand_holding, async () => {
 	// **A field in this panel is pressable** (§7.13): `Pair a screen…` opens the
 	// one field a television cannot fill for itself, and the cell is the pointer's
 	// own road into it — a press at the field's centre, then characters.
@@ -1686,8 +2375,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	await pick_screen(hand, SCREEN)
 	await wait_for(page, draws(records.first), "the screen playing the hand's first record", 45000)
 
+	})
+
 	// ── sound: the ring over the blurred, tinted cover ──────────────────
-	mark("sound")
+	unit("sound", ensure_hand, async () => {
 	// **The room has landed before it is measured.** The cross-fade is the house's
 	// 2 s and the *second* size's page opens with motion allowed (`cdp.mjs` opens
 	// the first with reduce, and a later checkpoint switches it off and never back),
@@ -1884,7 +2575,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// across with the band's outer radius at 90 (`@comps/Waveform`), and the gear's
 	// ink reached half its own box's width at rest (`idle.box`)
 	const rim_r = (sound.dial?.w ?? 0) * (90 / 196)
-	const teeth_r = (idle.box?.w ?? 0) / 2
+	const teeth_w =
+		S.gear_path?.w ??
+		(await page.eval(`(() => { const p = document.querySelector(".vidni svg.gear path"); return p ? p.getBoundingClientRect().width : 0 })()`))
+	const teeth_r = teeth_w / 2
 	add(
 		"the_ring_lands_where_the_teeth_were",
 		rim_r > 0 && teeth_r > 0 && Math.abs(rim_r - teeth_r) / teeth_r <= 0.08,
@@ -2231,6 +2925,8 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`(middle ${sound.go?.cx.toFixed(1)}) of ${sound.viewport.w}`,
 	)
 
+	})
+
 	// ── the morph: the gear into the ring, and back ────────────────────
 	// **The owner's own words** (2026-11-21): "couldn't we just smoothly transition
 	// the rotating white gear ... to the audio player in circle mode? and transition
@@ -2244,7 +2940,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// read off the computed styles at the two mid shots, is the assertion: it is
 	// *one* cross-fade, not two animations that happen to overlap. The shots'
 	// means are reported beside it and must sit between the two landed ends'.
-	mark("morph")
+	unit("morph", ensure_hand, async () => {
 	// motion is the lane's deliberate exception (`cdp.mjs` opens with reduce), and a
 	// fade wanted must be switched back — exactly as the `fade` checkpoint does
 	await page.cmd("Emulation.setEmulatedMedia", {
@@ -2381,12 +3077,14 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`means ${morph_gear_px.mean.toFixed(1)} → ${morph_mid_px.mean.toFixed(1)} → ${morph_ring_px.mean.toFixed(1)}`,
 	)
 
+	})
+
 	// ── §7.10's way out, while a sound plays ─────────────────────────
 	// **A hold on the cover, not on a control** (`docs/vidni.md` §7.10): the
 	// press lands in the bottom-left of the room, away from the transport, and
 	// is held past the threshold. The sheet must come up **and the music must
 	// keep playing**: a screen's only interruption of a room is not a pause.
-	mark("pose-hold")
+	unit("pose-hold", ensure_hand, async () => {
 	const held_before = await page.eval(ELEMENT)
 	await hold_at(page, Math.round(size.width * 0.1), Math.round(size.height * 0.82))
 	try {
@@ -2426,21 +3124,16 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`the bed ran ${Number(held_at?.time).toFixed(2)} → ${Number(held_later?.time).toFixed(2)} s under it`,
 	)
 
+	})
+
 	// ── the echo: the hand reads the screen's own clock ───────────────
-	mark("echo")
+	unit("echo", ensure_hand, async () => {
 	// **The owner's sore thumb** (`docs/vidni.md` §7.1, §7.7): while the screen
 	// plays it echoes its `stage` every ~2 s with the element's *real* clock,
 	// and the hand that cast draws it live. The clock's shape is `m:ss / m:ss`
 	// — never a fixed number this walk wrote, never a dash — and it must
 	// **move**: a strip that never changes is not a clock. That last wait is
 	// the red proof's named failure (`docs/vidni.md` §6), so it says it.
-	const SECONDS = /^(\d+):(\d{2}) \/ (\d+):(\d{2})$/
-	const seconds_of = (clock) => {
-		const m = SECONDS.exec(clock ?? "")
-		return m ? Number(m[1]) * 60 + Number(m[2]) : null
-	}
-	const shape = (clock) => SECONDS.test(clock ?? "")
-	await wait_for(hand, `(${CAST_STRIP})?.clock`, "the hand's strip", 20000)
 	// the sound is playing by now (the `sound` checkpoint stood on it); the
 	// strip must read that, not the boot's quiet row
 	await wait_for(hand, `(${CAST_STRIP})?.what === "playing"`, "the hand's strip to say playing", 10000)
@@ -2522,8 +3215,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`element ${JSON.stringify(element)}`,
 	)
 
+	})
+
 	// ── the fade: two ends and a middle, over cue changes ──────────────
-	mark("fade")
+	unit("fade", ensure_hand, async () => {
 	// Motion is the lane's deliberate exception: `cdp.mjs` turns reduced motion
 	// **on** for every flow, and a fade wanted must be switched back.
 	await page.cmd("Emulation.setEmulatedMedia", {
@@ -2582,8 +3277,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`mean ${a_px.mean.toFixed(1)} → ${mid_px.mean.toFixed(1)} → ${b_px.mean.toFixed(1)}`,
 	)
 
+	})
+
 	// ── the cut: the same change under reduce is landed at 1 s ─────────
-	mark("cut")
+	unit("cut", () => ensure_hand(null), async () => {
 	await page.cmd("Emulation.setEmulatedMedia", {
 		features: [{ name: "prefers-reduced-motion", value: "reduce" }],
 	})
@@ -2604,8 +3301,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`opacity ${cut_opacity} after 1 s`,
 	)
 
+	})
+
 	// ── a note: line 1 the title, the body under it, no props block ────
-	mark("note")
+	unit("note", ensure_hand, async () => {
 	await hold(hand, { id: records.note.id, kind: "note", title: records.note.title })
 	await play_this(hand)
 	await wait_for(
@@ -2645,8 +3344,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`body ${note.font}px, props drawn ${note.props_drawn}`,
 	)
 
+	})
+
 	// ── a video: the shell's one element, full-bleed ───────────────────
-	mark("video")
+	unit("video", ensure_hand, async () => {
 	await hold(hand, { id: records.clip, kind: "video", title: "the walk's clip" })
 	await play_this(hand)
 	await wait_for(
@@ -2756,12 +3457,14 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`bed ${video.bed?.paused ? "paused" : "playing"} → ${after_clip.bed?.paused ? "paused" : "playing"}`,
 	)
 
+	})
+
 	// ── a second hand supersedes the first ────────────────────────────
-	mark("superseded")
+	unit("superseded", ensure_hand, async () => {
 	// The first hand is still holding the row it wrote (`claim`: "Playing on
 	// …", and its three controls). The second hand casts a different record at
 	// the same screen, through the same real button and picker.
-	const hand2 = await open_page(ctx.browser)
+	hand2 = await open_page(ctx.browser)
 	await hand2.set_viewport({ width: 1200, height: 800, touch: true })
 	await be(hand2, { device: mint_id().replace("_", "-") })
 	await hand2.goto(`${base}/app`)
@@ -2789,8 +3492,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	})
 	console.log(`[pixels]   vidni superseded ${size.name}: the first hand says "${hand_said}"`)
 
+	})
+
 	// ── a hand addressed is refused by that hand ──────────────────────
-	mark("refused")
+	unit("refused", ensure_second_hand, async () => {
 	// The pose replicates to nobody, so the box cannot promise a picker only
 	// holds screens: a `stage` row left by a device since made a hand is still
 	// offered, and **the named device is the one that refuses** (§2). So a
@@ -2820,15 +3525,16 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	evidence(`refused-${size.name}`, { hand: refused_said })
 	console.log(`[pixels]   vidni refused ${size.name}: "${refused_said}"`)
 
+	})
+
 	// ── B: the session follows the hand ──────────────────────────────
 	// **The hand's queue is rilti's own** (`docs/vidni.md` §7.2): a real album
 	// from the seeded corpus, tapped on the shelf's ▶ into the shell's queue,
 	// then cast as a `load`. The screen plays item 1 of N, and every later
 	// transport press below is a cue the screen obeys — the hand's own element
 	// is paused by the cast.
-	mark("session-cast")
-	const album = records.album
-	const queue_hand = await open_page(ctx.browser)
+	unit("session-cast", async () => {}, async () => {
+	queue_hand = await open_page(ctx.browser)
 	await queue_hand.set_viewport({ width: 1200, height: 800, touch: true })
 	await be(queue_hand, { device: `hahad-${size.width > 1700 ? "fusop" : "fosop"}-${size.width}` })
 	await queue_hand.goto(`${base}/app/rilti`)
@@ -2841,7 +3547,9 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		`document.querySelector(".now")?.dataset.playing === "true"`,
 		"the hand's own element to start the album",
 	)
-	mark("session-pick")
+	})
+
+	unit("session-pick", ensure_queue_hand, async () => {
 	await pick_screen(queue_hand, SCREEN)
 	await foreground(page)
 	try {
@@ -2968,6 +3676,8 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`(hand element ${hand_el?.paused ? "paused" : "playing"}, bar ${bar?.playing} ${bar?.clock})`,
 	)
 
+	})
+
 	// ── skip-key: **the room's own arrows are the timeline** (§7.3) ─────
 	// The owner, 2026-11-25: *pressing right/left on the screen should skip a song
 	// not just forward 10s or so. Doing what spotify does right always skips
@@ -2983,7 +3693,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// `DRIFT_MIN_MS` (§7.2). That correction is the hand's business and this
 	// checkpoint's subject is the room's keys, so each leg reads the element the
 	// room is actually playing. The index is the record in its `src`.
-	mark("skip-key")
+	unit("skip-key", () => ensure_session(album, { index: 0 }), async () => {
 	const key_start = await queue_hand.eval(CAST_STRIP)
 	const key_src = (el) => String(el?.src ?? "")
 	const TEN_4 = album.tracks[1].id
@@ -3078,8 +3788,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`(${key_src(prev_el)?.split("/").pop()})`,
 	)
 
+	})
+
 	// ── skip: the session's next item (§7.9's answered question) ──────
-	mark("session-skip")
+	unit("session-skip", () => ensure_session(album, { index: 0 }), async () => {
 	await queue_hand.eval(`document.querySelector("[data-cast-skip]")?.click()`)
 	await foreground(page)
 	try {
@@ -3122,9 +3834,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`echo index ${skip_strip?.index}`,
 	)
 
+	})
+
 	// ── named: a hand gives the screen its name (§7.4's first half) ────
-	mark("session-named")
-	const NAME = `Kitchen ${size.width}`
+	unit("session-named", ensure_session, async () => {
 	const prefill = await queue_hand.eval(
 		`document.querySelector("[data-cast-name-input]")?.value ?? ""`,
 	)
@@ -3177,8 +3890,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	evidence(`named-${size.name}`, { name: named?.name, prefill })
 	console.log(`[pixels]   vidni named ${size.name}: the strip says "${named?.name}"`)
 
+	})
+
 	// ── paused: the hand's pause is the screen's pause ────────────────
-	mark("session-paused")
+	unit("session-paused", ensure_session, async () => {
 	await queue_hand.eval(`document.querySelector("[data-cast-toggle]")?.click()`)
 	await foreground(page)
 	await wait_for(
@@ -3218,8 +3933,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		20000,
 	)
 
+	})
+
 	// ── drift: one seek past 1.5 s, no storm ─────────────────────────
-	mark("session-drift")
+	unit("session-drift", ensure_session, async () => {
 	const before_drift = await queue_hand.eval(CAST_STRIP)
 	const forced = await page.eval(`(() => {
 		const v = document.querySelector("[data-sound]")
@@ -3263,14 +3980,14 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`drift now ${drift_state?.drift} s, ${seeks} seek(s)`,
 	)
 
+	})
+
 	// ── attached: a start is a `load`, and the palm stays quiet ────────
 	// **The owner's correction** (2026-11-21): *"if u start playing something
 	// while attached it SHOULD mirror … the user is just changing what's being
 	// played"* — and it is not a mirror: the hand's music is the screen's, so a
 	// start is a `load` and nothing plays in the palm.
-	mark("attached")
-	const new_album = records.other_album
-	const new_track = new_album.tracks[0]
+	unit("attached", ensure_session, async () => {
 	await play_album(queue_hand, new_album)
 	await foreground(page)
 	try {
@@ -3322,11 +4039,13 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`at ${palm_b?.time} s`,
 	)
 
+	})
+
 	// ── a sound that is not a session plays in the hand ───────────────
 	// **"A different medium, not a change of what the room is watching"**
 	// (§7.2): the voice note is nobody's album (no album tag), it plays through
 	// the palm's one element, and the bed must not move.
-	mark("one-off")
+	unit("one-off", () => ensure_session(new_album, { index: 0 }), async () => {
 	await queue_hand.eval(
 		ONE_OFF({
 			id: records.voice,
@@ -3384,8 +4103,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`${Number(bed_a).toFixed(2)} → ${Number(bed_b).toFixed(2)} s ("${oneoff_strip?.title}")`,
 	)
 
+	})
+
 	// ── detach: one press, the bar is the hand's own, the screen plays on ──
-	mark("detach")
+	unit("detach", async () => { await ensure_session(new_album, { index: 0 }); await ensure_named() }, async () => {
 	// **the `⋯` is a press, not a picture** (§7.13): the pointer must find the
 	// summary the fold hangs on — a disclosure nobody can open is the same dead
 	// press as a text field nobody can type in
@@ -3449,8 +4170,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`the screen's clock ${Number(moved_a).toFixed(1)} → ${Number(moved_b).toFixed(1)} s`,
 	)
 
+	})
+
 	// ── re-attach: one press on the chip, the bar is the screen's again ──
-	mark("reattach")
+	unit("reattach", ensure_detached, async () => {
 	await queue_hand.eval(`document.querySelector("[data-cast-chip]")?.click()`)
 	try {
 		await wait_for(
@@ -3485,126 +4208,6 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`${re_hand?.src ? (re_hand.paused ? "paused" : "playing") : "empty"}`,
 	)
 
-	/** **The picker's row for a screen, by device** — the row carries
-	 *  `data-cast-screen` (its device id) whatever name a hand has given it, so
-	 *  this press is not hostage to the `named` checkpoint's title. */
-	const pick_device = async (hand, device) => {
-		await open_cast(hand)
-		await wait_for(
-			hand,
-			`!!document.querySelector('[data-cast-screen="${device}"]')`,
-			`the picker's row for ${device}`,
-			20000,
-		)
-		await hand.eval(`document.querySelector('[data-cast-screen="${device}"] .screen').click()`)
-	}
-
-	/** **A record, presented from its own surface** — walk the hand's page to the
-	 *  record's own address (`@stores/islands`' seam, no reload: the screen this
-	 *  hand was last on survives), read what the **corner act** says it knows, press
-	 *  it once, and answer the picker only when there is no screen yet. Every
-	 *  checkpoint below is the owner's answer 3: *the corner icon itself once u hit
-	 *  present just 'know' what the user is looking at and present it*.
-	 *
-	 *  Answers the act's witnesses and the picker's sentence, so a checkpoint can
-	 *  hold both.
-	 */
-	const present_from = async (hand, path, what, shot = "") => {
-		// a page that is not already the shell's cannot pushState across origins — the
-		// first record opens the hand's shell, and every later surface is the seam's
-		const here = await hand.eval(`location.href`).catch(() => "")
-		if (!here.startsWith(`${base}/app`)) {
-			await hand.goto(`${base}/app`)
-			await wait_for(hand, `!!document.querySelector(".cast .act")`, "the shell's cast act", 60000)
-		}
-		await spa_goto(hand, path)
-		try {
-			await wait_for(
-				hand,
-				`(() => { const b = document.querySelector(".cast .act"); return !!b && !!b.getAttribute("data-cast-subject-act") })()`,
-				`the corner act to know the ${what}`,
-				60000,
-			)
-		} catch (e) {
-			const said = await hand.eval(`document.body.innerText.slice(0, 400)`).catch(() => "(no page)")
-			throw new Error(`${e.message}\n--- the ${what}'s page says: ${said}`)
-		}
-		const surface = await hand.eval(SUBJECT)
-		// **The act's own disc, and the sentence it promises**, as pictures: the two
-		// things this slice is about, taken where a person sees them.
-		if (shot) await crop(hand, ".cast .act", `${shot}-button`, size, ctx)
-		await press_corner(hand)
-		// **One press to the screen the hand was last on**; with no screen yet the
-		// picker opens on the subject, and that is the one question a press could
-		// not answer.
-		let nom = { said: "", title: "", kind: "" }
-		if (!(await hand.eval(`!!document.querySelector("[data-cast-strip]")`))) {
-			// the panel may simply be closed — the chevron is its door, not a second question
-			await open_cast(hand)
-			try {
-				await wait_for(
-					hand,
-					`!!document.querySelector("[data-cast-strip]") || !!document.querySelector("[data-cast-screen]")`,
-					`the corner act's answer for the ${what}`,
-					20000,
-				)
-			} catch (e) {
-				const panel = await hand.eval(`document.querySelector(".cast")?.innerText ?? "(no cast panel)"`)
-				throw new Error(`${e.message}\n--- the panel: ${panel}`)
-			}
-		}
-		if (!(await hand.eval(`!!document.querySelector("[data-cast-strip]")`))) {
-			await wait_for(
-				hand,
-				`!!document.querySelector("[data-cast-nomination]")`,
-				`the picker opening on the ${what}`,
-				20000,
-			)
-			nom = await hand.eval(`(() => {
-				const p = document.querySelector("[data-cast-nomination]")
-				return {
-					said: (p?.textContent ?? "").replace(/\\s+/g, " ").trim(),
-					title: p?.querySelector("[data-cast-nomination-title]")?.textContent.trim() ?? "",
-					kind: p?.querySelector("[data-cast-nomination-kind]")?.textContent.trim() ?? "",
-				}
-			})()`)
-			if (shot) await crop(hand, ".cast .picker", `${shot}-picker`, size, ctx)
-			await pick_device(hand, SCREEN)
-		}
-		// **The panel is the screen's once the press lands** (§7.12): the record is
-		// spent, the strip is the echo's. A panel that never got there says so here,
-		// with its own words, instead of as three failed assertions later.
-		try {
-			await wait_for(
-				hand,
-				`!!document.querySelector("[data-cast-strip]") || !!document.querySelector("[data-cast-name-input]")`,
-				`the panel to become the screen's after presenting the ${what}`,
-				25000,
-			)
-		} catch (e) {
-			const panel = await hand.eval(
-				`(() => ({ text: document.querySelector(".cast")?.innerText ?? "(no cast panel)", status: document.querySelector("[data-cast-status]")?.textContent ?? "", said: document.querySelector(".cast .said")?.textContent ?? "" }))()`,
-			)
-			throw new Error(`${e.message}\n--- the panel: ${JSON.stringify(panel)}`)
-		}
-		return { surface, nom }
-	}
-
-	/** **The sentence a press promises** (`cast_of(kind).said`, §7.12): the
-	 *  picker's own line when the press had to ask which screen, and the act's own
-	 *  tooltip when it did not — the same words in the same place a person reads
-	 *  them. */
-	const said_of = (from) => from?.nom?.said || from?.surface?.said || ""
-
-	/** **The note whose own title is on the wall** — the layer's title, not just
-	 *  "a note is up": a note replacing a note must not be read while the one it
-	 *  replaces is still the top layer. */
-	const note_up = (title) => `(() => {
-		const l = document.querySelector('.vidni .layer[data-vidni-layer="top"] .note')
-		if (!l) return false
-		const t = l.querySelector('[data-note-title]')?.textContent.trim() ?? ""
-		return t === ${JSON.stringify(title)}
-	})()`
 
 	// ── C: the two-channel stage (§7.3, §7.7 C) ──────────────────────
 	// A **bed** (the music) and a **presentation** over it. Every number below
@@ -3612,8 +4215,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// is the screen's own `stage` echo — so "the bed still plays under the
 	// note" is the element *and* the row a hand reads.
 
+	})
+
 	// the album again from its own start, so the bed is on item 1 of 2
-	mark("present-cast")
+	unit("present-cast", ensure_session, async () => {
 	const queue_album = album_queue(album)
 	await queue_hand.eval(QUEUE(`queue.begin_at(${JSON.stringify(queue_album)}, 0)`))
 	await foreground(page)
@@ -3621,6 +4226,8 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	await foreground(page)
 	await wait_for(page, draws(album.tracks[0].id), "the bed back on the album's first item", 45000)
 	await wait_for(queue_hand, `(${CAST_STRIP})?.place === "1 of 2"`, "the strip's place again", 20000)
+
+	})
 
 	// ── **the dead `Dismiss`** (the owner, 2026-11-25: *dismiss button doesn't
 	// work*) ─────────────────────────────────────────────────────────
@@ -3631,7 +4238,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// does not exist when it has nothing to do, and this is its cell: the stage
 	// is empty, so there is no `Dismiss` to press — and the press, in a build
 	// that still offered it, moves nothing and says nothing.
-	mark("dismiss-empty")
+	unit("dismiss-empty", ensure_session, async () => {
 	const empty_before = await queue_hand.eval(CAST_STRIP)
 	const empty_press = await queue_hand.eval(`(() => {
 		const b = document.querySelector("[data-cast-dismiss]")
@@ -3679,13 +4286,17 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`the strip is still ${empty_after?.what} ${empty_after?.place}`,
 	)
 
+	})
+
 	// ── a note over a playing bed, and the hairline under it ──────────
-	mark("present-note")
+	unit("present-note", ensure_session, async () => {
 	await page.cmd("Emulation.setEmulatedMedia", {
 		features: [{ name: "prefers-reduced-motion", value: "no-preference" }],
 	})
 	await sleep(300)
-	const FULL_GO = sound.go?.h ?? 0
+	const FULL_GO = await page.eval(
+		`document.querySelector('.vidni .transport .go')?.getBoundingClientRect().height ?? 0`,
+	)
 	// **The note's own page is its surface** (§7.12): the hand is already on a
 	// screen (the bed above was cast from the picker), so one press on the corner
 	// act puts the note on it — no reload, no picker, no per-item button.
@@ -3701,6 +4312,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		throw new Error(`${e.message}\n--- the corner act: ${JSON.stringify(await queue_hand.eval(SUBJECT))}`)
 	}
 	await press_corner(queue_hand)
+	S.presented = NOTE_PATH
 	await foreground(page)
 	try {
 		await wait_for(
@@ -3833,8 +4445,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`${over_bed.go?.h?.toFixed(0)}px vs ${FULL_GO.toFixed(0)}px, fade ${note_mid}→${note_landed}`,
 	)
 
+	})
+
 	// ── a bed's skip does not dismiss the note (the owner's answer) ───
-	mark("note-skip")
+	unit("note-skip", () => present_note_on({ index: 0 }), async () => {
 	await queue_hand.eval(`document.querySelector("[data-cast-skip]")?.click()`)
 	await foreground(page)
 	await wait_for(queue_hand, `(${CAST_STRIP})?.place === "2 of 2"`, "the bed's skip under the note", 20000)
@@ -3867,8 +4481,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`is ${after_skip.bed?.src?.split("/").pop()} (${under_strip?.place})`,
 	)
 
+	})
+
 	// ── dismiss brings the cover back, and the bed's place is untouched ─
-	mark("dismiss")
+	unit("dismiss", () => present_note_on({ index: 1 }), async () => {
 	// **the screen keeps the foreground while a fade runs**: chromium does not
 	// animate a hidden tab's layers — a class that changes on a hidden page lands
 	// at its end value at once (the note's *arrival* is sampled the same way, and
@@ -3959,11 +4575,13 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`still ${back_strip?.place === "2 of 2" ? "right" : "WRONG"}, present "${back_strip?.over}"`,
 	)
 
+	})
+
 	// ── an image: full-bleed, and **still there after 20 s** ────────
 	// The owner's correction: a presented photograph is a **cast**, and a cast lasts
 	// until something replaces it or a hand dismisses it (§7.3's three modes).
 	// The old 8 s image hold would have taken this down twice over.
-	mark("still")
+	unit("still", ensure_session, async () => {
 	await present_from(queue_hand, `/app/kurji/k/${records.picture}`, "picture", "still-viewer")
 	await foreground(page)
 	await wait_for(
@@ -4089,8 +4707,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`still up 20 s later (${still_after.mode}), then the hand took it down`,
 	)
 
+	})
+
 	// ── a video: it owns the screen and pauses the bed ────────────────
-	mark("present-video")
+	unit("present-video", ensure_session, async () => {
 	await present_from(queue_hand, `/app/kurji/k/${records.clip}`, "video", "present-video-viewer")
 	await foreground(page)
 	await wait_for(
@@ -4192,8 +4812,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`${resumed.bed?.paused ? "paused" : "playing"} at ${resumed.bed?.time?.toFixed(1)} s`,
 	)
 
+	})
+
 	// ── a video's transport: away by default, back on a gesture ────────
-	mark("video-controls")
+	unit("video-controls", ensure_session, async () => {
 	// **The owner's report**: *"when playing a video the controls stay stuck in
 	// the middle of the screen obstructing the video view"*. A video's transport
 	// is a strip at the bottom of the room, away unless a gesture just asked for
@@ -4418,8 +5040,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`brought it back to "${landed?.label ?? "nothing"}"`,
 	)
 
+	})
+
 	// ── a reel: rilti's queue of pictures and a track, by kind ────────
-	mark("reel")
+	unit("reel", ensure_session, async () => {
 	// **A reel is a session whose items are pictures and notes as well as tracks**
 	// (§7.3). rilti's shelf and playlists are kurji's *audio* rows, so a list of
 	// pictures has no tab yet: the walk composes the queue the hand's bar reads
@@ -4551,11 +5175,13 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`→ ${reel_three.mode} on a skip ("${reel_under_strip?.place}")`,
 	)
 
+	})
+
 	// ── take it with me: the hand adopts at the echo's position ──────
 	// **Detaching's useful sibling** (§7.2): the hand carries the music out and
 	// the screen goes back to its gear. `stop` is the seam D's `release`/home
 	// replaces (`@stores/queue::take`).
-	mark("take")
+	unit("take", ensure_session, async () => {
 	// let the screen get somewhere in its track, so "at the echo's position" is a
 	// number a hand can be wrong about (a take at 0:00 would pass by accident)
 	await sleep(4000)
@@ -4648,28 +5274,12 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	//
 	// The bed is re-cast first, because `take` carried the music out of the room:
 	// these shots are about a picture, a note and a video **over** playing music.
-	const surface_hand = await open_page(ctx.browser)
-	await surface_hand.set_viewport({ width: 1200, height: 800, touch: true })
-	await be(surface_hand, { device: `hahad-${size.width > 1700 ? "dibup" : "dibok"}-${size.width}` })
 
-	/** **The layer has landed** — a presentation arrives on the 2 s fade (§7.3),
-	 *  so a shot read the instant the module appears is a blend of two things.
-	 *  Every §7.12 checkpoint waits for its own mode's layer to reach opacity 1
-	 *  before it reads a number or takes a picture. */
-	const top_landed = (mode) => `(() => {
-		const l = document.querySelector('.vidni .layer[data-vidni-layer="top"]')
-		return !!l && l.dataset.vidniMode === ${JSON.stringify(mode)} && Number(getComputedStyle(l).opacity) === 1
-	})()`
 
-	/** The nomination is **spent** by the press that used it (§7.12): the panel is
-	 *  the screen's now, and no record is waiting in it. */
-	const spent = (hand) =>
-		hand.eval(
-			`!document.querySelector("[data-cast-nomination]") && !!document.querySelector("[data-cast-strip]")`,
-		)
+	})
 
 	// ── a picture, from kurji's viewer ──────────────────────────────
-	mark("picture-on")
+	unit("picture-on", async () => { await ensure_palm(); await ensure_surface_hand() }, async () => {
 	await queue_hand.eval(QUEUE(`queue.begin_at(${JSON.stringify(album_queue(album))}, 0)`))
 	await pick_device(queue_hand, SCREEN)
 	await foreground(page)
@@ -4748,8 +5358,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`over a ${picture_on_stage.bed?.paused ? "PAUSED" : "playing"} bed, strip "${picture_on_strip?.over_said}"`,
 	)
 
+	})
+
 	// ── a video, from the same viewer: it takes the screen ──────────
-	mark("video-on")
+	unit("video-on", ensure_surface_attached, async () => {
 	const video_on = await present_from(surface_hand, `/app/kurji/k/${records.clip}`, "video", "video-on-viewer")
 	await foreground(page)
 	try {
@@ -4831,8 +5443,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`${video_on_resumed.bed?.paused ? "paused" : "playing"} at ${video_on_resumed.bed?.time?.toFixed(1)} s`,
 	)
 
+	})
+
 	// ── a note, from chunk's own page ───────────────────────────────
-	mark("note-on")
+	unit("note-on", ensure_surface_attached, async () => {
 	const note_on = await present_from(surface_hand, `/app/chunk/edit/${records.note.id}`, "note", "note-on-page")
 	await foreground(page)
 	try {
@@ -4901,8 +5515,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`over a ${note_on_stage.bed?.paused ? "PAUSED" : "playing"} bed`,
 	)
 
+	})
+
 	// ── a record the box cannot read: its id and one sentence ───────
-	mark("page-on")
+	unit("page-on", ensure_surface_attached, async () => {
 	const page_on = await present_from(surface_hand, `/app/kurji/k/${records.notebook}`, "notebook", "page-on-viewer")
 	await foreground(page)
 	try {
@@ -4973,8 +5589,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`with the bed ${page_on_stage.bed?.paused ? "paused" : "playing"}`,
 	)
 
+	})
+
 	// ── a sound, from the same viewer: it takes the music's place ───
-	mark("sound-on")
+	unit("sound-on", ensure_surface_attached, async () => {
 	const sound_on = await present_from(surface_hand, `/app/kurji/k/${records.voice}`, "sound", "sound-on-viewer")
 	await foreground(page)
 	try {
@@ -5040,6 +5658,8 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`strip present "${sound_on_strip?.over}"`,
 	)
 
+	})
+
 	// ── a sound written into a note's body ─────────────────────────
 	// **A record inside someone else's words** (§7.12): the note's own page dresses
 	// its body with the house's strip (`@utils/media_html`, handed `Player` and a
@@ -5047,7 +5667,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// place in the house where a sound has no chrome of its own but that strip.
 	// The preview pane is a device setting (`explicit_preview`, off by default), so
 	// the press that opens it is the pane's own door.
-	mark("sound-in-a-note")
+	unit("sound-in-a-note", ensure_surface_attached, async () => {
 	await spa_goto(surface_hand, `/app/chunk/edit/${records.sound_note.id}`)
 	try {
 		await wait_for(surface_hand, `!!document.querySelector(".preview-btn")`, "the note's preview door", 60000)
@@ -5130,8 +5750,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// while it is up, and a body taller than the room crawls. Each is its own
 	// checkpoint, driven from the same corner act as everything above.
 
+	})
+
 	// ── rendered: the preview's own policy, on the wall ─────────────
-	mark("rendered")
+	unit("rendered", ensure_surface_attached, async () => {
 	await present_from(surface_hand, `/app/chunk/edit/${records.rich_note.id}`, "note", "rendered-page")
 	await foreground(page)
 	try {
@@ -5174,8 +5796,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`${rendered?.li.length} li, ${rendered?.a.length} link(s), no '##' on the wall`,
 	)
 
+	})
+
 	// ── live: a write while it is up redraws the wall ────────────────
-	mark("live")
+	unit("live", present_rich_note, async () => {
 	const live_body =
 		"## The desk, after the power\n\n" +
 		"**The lamp came back** at 2:14, and the [hall door](/app/chunk) was shut for the night. " +
@@ -5223,8 +5847,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`with the echo still on ${live_echo?.over}`,
 	)
 
+	})
+
 	// ── scroll: a body taller than the room crawls, then holds ───────
-	mark("scroll")
+	unit("scroll", ensure_surface_attached, async () => {
 	const long_for_size = size.phone ? records.short_note : records.long_note
 	await present_from(surface_hand, `/app/chunk/edit/${long_for_size.id}`, "long note", "scroll-page")
 	await foreground(page)
@@ -5308,8 +5934,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`of ${scroll_end?.max} px and held`,
 	)
 
+	})
+
 	// ── the corner: one press, the screen you were on, no per-item button ──
-	mark("corner")
+	unit("corner", present_note_on_surface, async () => {
 	// the hand is on the screen it cast to above; a note's own page publishes the
 	// note, and one press on the corner act puts it up — no picker, no nomination
 	await spa_goto(surface_hand, `/app/chunk/edit/${records.note.id}`)
@@ -5406,6 +6034,8 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		throw new Error(`${e.message}\n--- the Stop press said: ${stop_said}\n${await where(page, surface_hand)}`)
 	}
 
+	})
+
 	// ── §7.10: the idle screen's own way back ───────────────────────
 	// **The owner's one-way door, closed on the device itself** (§7.10): the
 	// screen is at its gear (`take` left it there), a hold on that gear opens
@@ -5413,7 +6043,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// load that applies it — the shell comes back with its island and the gear
 	// is gone. **A browser tab is the honest test**: same origin, no app bridge,
 	// so the word is `localStorage`'s and nothing else's.
-	mark("pose-idle")
+	unit("pose-idle", ensure_gear, async () => {
 	// The lane's other pages share this origin's `localStorage`, and a hand's
 	// boot left `hand` there. This page is a screen, so its word is `screen`:
 	// written here so the checkpoint watches the *sheet* change it, not a
@@ -5483,13 +6113,15 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`the word went ${idle_word_before} → ${idle_back.word}; #island ${idle_back.island}, gear ${idle_back.gear}`,
 	)
 
+	})
+
 	// ── §7.10: from a hand, a `pose` cue turns a screen ──────────────
 	// **The road to a television you cannot reach** (§7.10): a *second* screen
 	// page echoes its own `stage`, the hand's picker lists its row with
 	// **Switch to hand** beside the pick, and a real press on that action sends
 	// one `pose` cue — the device answers by writing its own word. The spare's
 	// boot script is removed first, so the reload takes that word (§1).
-	mark("pose-cue")
+	unit("pose-cue", ensure_second_hand, async () => {
 	const POSE = `nunup-${size.width > 1700 ? "dubup" : "dubut"}-${size.width}`
 	const spare = await open_page(ctx.browser)
 	await spare.set_viewport(size)
@@ -5589,6 +6221,8 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// `requestAnimationFrame` never runs
 	await foreground(page)
 
+	})
+
 	// ── background: a screen nobody is looking at still obeys ──────────
 	// The owner's report (2026-11-21): a hand starts a track and its bar keeps
 	// saying the old one "until it randomly syncs when the window is focused",
@@ -5597,59 +6231,19 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// draws the screen's **echo** (with the request visibly in flight) rather
 	// than the hand's own queue, and the focus edge **refreshes — it never
 	// replays** a command.
-	mark("background")
+	unit("background", ensure_second_hand, async () => {
 	// **This tab was turned into a hand by `pose-idle`** (§7.10's own purpose: the
 	// word went screen → hand and the tab took the load that applies it). Every
 	// step from here is a screen's, so the device's boot word is re-armed and the
 	// tab loads again — the same door, backwards.
-	await be(page, { device: SCREEN, screen: true })
-	await page.goto(`${base}/app`)
-	await wait_for(page, `!!document.querySelector(".vidni")`, "the tab back as a screen", 30000)
-	await foreground(page)
-	const bg_hand = await open_page(ctx.browser)
-	await bg_hand.set_viewport({ width: 1200, height: 800, touch: true })
-	// a name of the size's own: the box keeps a device's two rows for the run's
-	// life, and both sizes walk the same box
-	const BG_HAND = `hahad-${size.width > 1700 ? "bagop" : "bagok"}-${size.width}-bg`
-	await be(bg_hand, { device: BG_HAND })
-	await bg_hand.goto(`${base}/app/rilti`)
-	await foreground(page)
-	await wait_for(bg_hand, `!!document.querySelector(".tabs .lens")`, "rilti's tabs")
-	// **a three-track session**, so "the item moved" and "it moved again" are two
-	// different numbers (the seeded album is two tracks, and a skip at its end is
-	// a no-op — which would make a replayed skip look innocent)
-	const three_album = {
-		...album,
-		tracks: [...album.tracks, { n: 3, title: OTHER.tracks[0].title, id: records.harbour }],
-	}
-	const three_queue = album_queue(three_album)
-	const THREE = JSON.stringify(three_queue)
-	await bg_hand.eval(QUEUE(`queue.queue$.set(${THREE}); queue.begin_at(${THREE}, 0)`))
-	await wait_for(bg_hand, `!!document.querySelector(".now")`, "the hand's own bar")
-	await foreground(page)
-	// This tab was reloaded above, and **a name does not survive its screen's own
-	// reload yet** (§7.4: the name is a hand's word on the *stage* row, and the
-	// row's writer re-echoes without it) — so the row is picked by its device id
-	// here. D owns making the name stick; this step is not the place to test it.
-	await pick_screen(bg_hand, SCREEN)
-	try {
-		await wait_for(
-			page,
-			`(() => { const v = document.querySelector("[data-sound]"); return !!v && !!v.currentSrc && v.currentSrc.includes(${JSON.stringify(three_album.tracks[0].id)}) })()`,
-			"the screen playing the session's first item",
-			60000,
-		)
-		await wait_for(bg_hand, `(${CAST_STRIP})?.place === "1 of 3"`, "the strip's 1 of 3", 30000)
-	} catch (e) {
-		throw new Error(`${e.message}\n${await where(page, bg_hand)}`)
-	}
+	await bg_scenario({ to: 0 })
 	// **nobody is looking at either page**: a third target takes the foreground,
 	// so the screen and the casting hand are background tabs from here
 	await foreground(hand2)
 	await sleep(600)
 	const bg_t0 = Date.now()
+	bg_obeyed = null
 	await bg_hand.eval(`document.querySelector("[data-cast-skip]")?.click()`)
-	let bg_obeyed = null
 	try {
 		await wait_for(bg_hand, `(${CAST_STRIP})?.place === "2 of 3"`, "the echo of the skip", 15000)
 		bg_obeyed = Date.now() - bg_t0
@@ -5692,7 +6286,6 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// first (`!paused && currentTime > 0.2`), which is the same fact the cells
 	// below are about; how long that took is printed, because it is the window
 	// the old cell was sampling blind.
-	let bg_start = null
 	const bg_start_t0 = Date.now()
 	try {
 		await wait_for(
@@ -5705,10 +6298,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	} catch (e) {
 		bg_start = null
 	}
-	const bg_a = await witness()
+	bg_a = await witness()
 	await sleep(2400)
-	const bg_b = await witness()
-	const bg_ran = Number(bg_b.el?.time ?? 0) - Number(bg_a.el?.time ?? 0)
+	bg_b = await witness()
+	bg_ran = Number(bg_b.el?.time ?? 0) - Number(bg_a.el?.time ?? 0)
 	add(
 		"the_background_clock_still_advances",
 		!!bg_a.el && !!bg_b.el && bg_a.el.paused === false && bg_b.el.paused === false && bg_ran > 1.5,
@@ -5722,7 +6315,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// enough that a throttled timer is still an answer. A strip that never moves
 	// while the element runs is a hand told a stale second forever; that is the
 	// failure left here, and it is not the cell above's.
-	let bg_beat = null
+	bg_beat = null
 	const bg_beat_t0 = Date.now()
 	const bg_from = seconds_of(bg_b.echo?.clock) ?? seconds_of(bg_a.echo?.clock) ?? 0
 	try {
@@ -5737,7 +6330,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	} catch (e) {
 		bg_beat = null
 	}
-	const bg_echo_c = await bg_hand.eval(CAST_STRIP)
+	bg_echo_c = await bg_hand.eval(CAST_STRIP)
 	add(
 		"the_background_echo_still_arrives",
 		bg_beat !== null,
@@ -5747,34 +6340,36 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	await foreground(page)
 	await shoot("background", size)
 
+	})
+
 	// ── the bar is the echo; the request is in flight beside it ────────
-	mark("background-pending")
+	unit("background-pending", () => bg_scenario({ to: 1 }), async () => {
 	// **freeze the screen's page**: the app's webview gives JS nothing back while
 	// its window is asleep, which is the state a hand's bar must tell the truth
 	// about. A frozen page cannot answer, so the bound here is on the *bar* (the
 	// echoed item, with the request visibly on its way) — the settle is the cell
 	// after it.
 	await page.cmd("Page.setWebLifecycleState", { state: "frozen" })
-	const before_freeze = await bg_hand.eval(CAST_AND_BAR)
-	const ask_t0 = Date.now()
+	before_freeze = await bg_hand.eval(CAST_AND_BAR)
+	ask_t0 = Date.now()
 	// the hand asks for **item 1 by name** — a different item from the echoed one
 	await bg_hand.eval(QUEUE(`queue.begin_at(${THREE}, 0)`))
 	await sleep(400)
-	const flight = await bg_hand.eval(CAST_AND_BAR)
+	flight = await bg_hand.eval(CAST_AND_BAR)
 	add(
 		"the_bar_names_the_echoed_item",
-		flight?.bar?.place === "2 of 3" && flight?.bar?.title === three_album.tracks[1].title,
+		flight?.bar?.place === "2 of 3" && flight?.bar?.title === THREE_ALBUM.tracks[1].title,
 		`the bar says "${flight?.bar?.place}" "${flight?.bar?.title}" while the screen is "2 of 3"`,
 	)
 	add(
 		"the_request_is_visible_in_flight",
-		flight?.bar?.pending === "load" && flight?.bar?.pendingTitle === three_album.tracks[0].title,
+		flight?.bar?.pending === "load" && flight?.bar?.pendingTitle === THREE_ALBUM.tracks[0].title,
 		`the bar's pending is "${flight?.bar?.pending}" "${flight?.bar?.pendingTitle}" ` +
 			`(${Date.now() - ask_t0} ms after the tap); the strip's is "${flight?.strip?.pending}"`,
 	)
 	add(
 		"the_bar_does_not_show_the_request_as_done",
-		flight?.bar?.title !== three_album.tracks[0].title,
+		flight?.bar?.title !== THREE_ALBUM.tracks[0].title,
 		`the bar's title is "${flight?.bar?.title}" — the request is not drawn as the truth`,
 	)
 	// the picture of the promise: the bar, the echoed item and the request on it
@@ -5785,7 +6380,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	await page.cmd("Page.setWebLifecycleState", { state: "active" })
 	await foreground(page)
 	const settle_t0 = Date.now()
-	let settled = null
+	settled = null
 	try {
 		await wait_for(bg_hand, `(${CAST_STRIP})?.place === "1 of 3"`, "the screen's answer after the edge", 15000)
 		settled = Date.now() - settle_t0
@@ -5804,12 +6399,14 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		`the bar's pending is "${after_settle?.bar?.pending}" once the echo reflects the load`,
 	)
 
+	})
+
 	// **the last cue executed is a `skip`** — from 1 of 3 to 2 of 3. `refresh()`
 	// is the app's own focus path (`on_resume → wake() → refresh()` on a carried
 	// socket): every open read is asked again, so the cue row comes back. That
 	// is state, never a second act (`cue.js::obeyed`), and without the guard a
 	// GTK window's focus skipped again — the owner's 2026-11-21 report.
-	mark("background-resume")
+	unit("background-resume", () => bg_scenario({ to: 0 }), async () => {
 	await bg_hand.eval(`document.querySelector("[data-cast-skip]")?.click()`)
 	await wait_for(bg_hand, `(${CAST_STRIP})?.place === "2 of 3"`, "the skip to 2 of 3", 15000)
 	const skip_index = (await bg_hand.eval(CAST_STRIP))?.index
@@ -5893,14 +6490,16 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`a new skip moved it to ${new_index}`,
 	)
 
+	})
+
 	// ── one bar, three surfaces: home's pill is the same echo ────────
 	// The owner (2026-11-21): *the older song is shown for anything that only
 	// shows the store values*. While a hand is attached its own element holds the
 	// last song it played locally, so a surface reading `$sound` names the older
 	// song; `@stores/bar` is the one derivation all three read, and its
 	// transport writes cues at the screen while attached.
-	mark("pill")
-	const pill_hand = await open_page(ctx.browser)
+	unit("pill", async () => {}, async () => {
+	pill_hand = await open_page(ctx.browser)
 	await pill_hand.set_viewport({ width: 1200, height: 800, touch: true })
 	const PILL_HAND = `hahad-${size.width > 1700 ? "pigop" : "pigok"}-${size.width}-pill`
 	await be(pill_hand, { device: PILL_HAND })
@@ -5910,7 +6509,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// **the palm holds an older song than the queue it will cast** — the owner's
 	// exact shape: Breakwater in the element, Night Ferry in the queue
 	await pill_hand.eval(QUEUE(`queue.queue$.set(${THREE}); queue.begin_at(${THREE}, 0)`))
-	await wait_for(pill_hand, `(${PILL})?.under === ${JSON.stringify(three_album.tracks[0].title)}`, "the detached pill on the hand's own song")
+	await wait_for(pill_hand, `(${PILL})?.under === ${JSON.stringify(THREE_ALBUM.tracks[0].title)}`, "the detached pill on the hand's own song")
 	await pill_hand.eval(PLAY({ id: records.harbour, src: `/kurji/kurji/${records.harbour}`, kind: "audio", title: OTHER.tracks[0].title }))
 	await wait_for(pill_hand, `(${PILL})?.under === ${JSON.stringify(OTHER.tracks[0].title)}`, "the palm on the older song")
 	await foreground(page)
@@ -5921,7 +6520,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	try {
 		await wait_for(
 			page,
-			`(() => { const v = document.querySelector("[data-sound]"); return !!v && !!v.currentSrc && v.currentSrc.includes(${JSON.stringify(three_album.tracks[0].id)}) })()`,
+			`(() => { const v = document.querySelector("[data-sound]"); return !!v && !!v.currentSrc && v.currentSrc.includes(${JSON.stringify(THREE_ALBUM.tracks[0].id)}) })()`,
 			"the screen playing the session's first item for the pill",
 			60000,
 		)
@@ -5935,9 +6534,9 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	const pill = await pill_hand.eval(PILL)
 	add(
 		"the_home_pill_is_the_screens_bar",
-		pill?.under === three_album.tracks[0].title && pill?.under !== OTHER.tracks[0].title,
+		pill?.under === THREE_ALBUM.tracks[0].title && pill?.under !== OTHER.tracks[0].title,
 		`home's pill says "${pill?.under}" (the palm holds "${OTHER.tracks[0].title}", the screen is on ` +
-			`"${three_album.tracks[0].title}")`,
+			`"${THREE_ALBUM.tracks[0].title}")`,
 	)
 	add(
 		"the_pill_clock_is_the_echo",
@@ -6001,38 +6600,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// The `stage` row as the box holds it — the screen's own echo, which is where a
 	// hand reads a screen's `home` and `present.until`, and where the name a hand
 	// gave it lives between one page and the next (§7.4).
-	//
-	// **A frames read is a snapshot, so this waits for one.** A hand's page holds
-	// every WebSocket frame it has been sent, so the row is usually already there —
-	// but a *live* claim's row is a push that arrives on the screen's own beat, and
-	// a read made a few milliseconds early used to fail a checkpoint for a reason
-	// that was the lane's clock and not the box's (`a_screens_name_survives_its_own
-	// _reload` red once at each size across this slice's runs). Polling is the
-	// honest repair: the row is state, and a beat is two seconds (§7.1).
-	const stage_of_row = async (page, device, tries = 30) => {
-		for (let n = 0; n < tries; n++) {
-			for (let i = page.frames.length - 1; i >= 0; i--) {
-				const f = page.frames[i]
-				if (f.json?.resource !== `stage/${device}`) continue
-				let v = f.json.value
-				if (typeof v === "string") {
-					try {
-						v = JSON.parse(v)
-					} catch {
-						continue
-					}
-				}
-				if (v && v.at) return v
-			}
-			await sleep(150)
-		}
-		return null
-	}
 
-	/** The strip's `home:` line — the echo's own words for where a release lands. */
-	const HOME_SAID = `(document.querySelector("[data-cast-home-said]")?.textContent ?? "").trim()`
+	})
 
-	mark("pin")
+	unit("pin", ensure_surface_hand, async () => {
 	// The picture is what the hand's surface publishes (§7.12's corner act), and
 	// the picker's **Pin** press spends it instead of casting it: a pin is what
 	// the screen does when nobody is casting.
@@ -6095,6 +6666,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	await wait_for(page, `${OPACITY_OF("image")} === 1`, "the pin's picture to land", 10000)
 	const pin_stage = await page.eval(STAGE)
 	const pin_cue = cue_row(surface_hand, SCREEN)
+	PIN_FROM = pin_cue?.from ?? PIN_FROM
 	const pin_echo = await stage_of_row(surface_hand, SCREEN)
 	await wait_for(surface_hand, `${HOME_SAID}.includes("vidni-picture.png")`, "the strip's home line", 20000)
 	const pin_home_said = await surface_hand.eval(HOME_SAID)
@@ -6151,6 +6723,8 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`the room draws ${pin_stage.mode} with transport "${pin_stage.transport}", strip "${pin_home_said}"`,
 	)
 
+	})
+
 	// ── a screen's name must outlive its own reload ───────────────────
 	// The owner's tablet reboots and comes back **nameless** today: the name is a
 	// hand's `name` intent carried on the `stage` row, that row's only writer is
@@ -6158,7 +6732,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// this checkpoint proves: the screen re-reads its own last row at boot and
 	// keeps the name it finds — and the home with it, so a fridge comes back on its
 	// list rather than on a blank gear.
-	mark("name-survives-reload")
+	unit("name-survives-reload", async () => { await ensure_named(); await ensure_pill_hand(); await ensure_pinned() }, async () => {
 	const named_before = (await surface_hand.eval(CAST_STRIP))?.name ?? ""
 	await page.goto(`${base}/app`)
 	await foreground(page)
@@ -6229,7 +6803,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// second hand is told so — `held by <who>` (§7.4)
 	add(
 		"a_second_hand_sees_who_holds_the_screen",
-		reloaded_row.held === `held by ${pin_cue?.from}`,
+		reloaded_row.held === `held by ${PIN_FROM}`,
 		`the row says "${reloaded_row.held}" (the pin was written by ${pin_cue?.from})`,
 	)
 	await crop(pill_hand, ".cast .picker", "name-survives-reload", size, ctx)
@@ -6244,13 +6818,15 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`still says "${reloaded_row.name}" (not ${SCREEN}), "${reloaded_row.home}", "${reloaded_row.held}"`,
 	)
 
+	})
+
 	// ── a cast's own end lands on the home, not on nothing ─────────────
 	// §7.5's second half: a cast **takes** the screen, and when it ends — a hand's
 	// dismiss, the same road as any cast's end since §7.3's lifetimes split — the
 	// screen fades back to its home. The second picture is presented from its own
 	// surface the way §7.12 presents anything, and the fridge's list — the pin — is
 	// what the room is left with.
-	mark("home-after-cast")
+	unit("home-after-cast", async () => { await ensure_pinned(); await ensure_pill_hand() }, async () => {
 	await present_from(pill_hand, `/app/kurji/k/${records.picture2}`, "picture", "home-after-cast-viewer")
 	await foreground(page)
 	try {
@@ -6265,7 +6841,26 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		throw new Error(`${e.message}\n${await where(page, pill_hand)}`)
 	}
 	const cast_over_pin = await page.eval(STAGE)
-	// the hand's own word ends the cast, and what is left is the **home** (§7.5)
+	// **The hand's own word ends the cast, and the `Dismiss` is conditional** (§7.13,
+	// `Cast.svelte`'s `{#if dismissable}`): `cue.js::dismissable_of` offers the press
+	// only while the echo says something is up. `present_from` waits for
+	// `[data-cast-strip]`, which the *previous* presentation already satisfied, so a
+	// press made the instant the top layer changes can land in the beat where the
+	// hand's row still names it and the button is not yet there — a click on nothing.
+	// So the press waits on **this presentation's own witness**: the strip naming
+	// the picture that was just cast, and the press it offers with it.
+	try {
+		await wait_for(
+			pill_hand,
+			`(() => { const s = document.querySelector("[data-cast-strip]"); ` +
+				`return !!s && s.getAttribute("data-cast-over") === ${JSON.stringify(records.picture2)} && ` +
+				`!!document.querySelector("[data-cast-dismiss]") })()`,
+			"the hand's echo to say the picture is up (and offer its Dismiss)",
+			30000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(pill_hand)}`)
+	}
 	await foreground(pill_hand)
 	await pill_hand.eval(`document.querySelector("[data-cast-dismiss]")?.click()`)
 	await foreground(page)
@@ -6302,11 +6897,13 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`its end left the room on its pin (${back_home.image?.src}) — not a gear`,
 	)
 
+	})
+
 	// ── release: a hand puts the screen back on its home on demand ────
 	// The same landing, asked for instead of waited for (§7.5): a cast is up (the
 	// hand's own queue, cast from the picker as slice B's `load`) and one press
 	// takes it off and fades the screen back to the pin.
-	mark("release")
+	unit("release", async () => { await ensure_pinned(); await ensure_pill_hand() }, async () => {
 	// a cast of a picture from the same surface again, and the press that takes it
 	// off: the home on demand rather than at a hand's dismiss
 	await foreground(pill_hand)
@@ -6373,6 +6970,8 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`is its pin again (home ${JSON.stringify(released_echo?.home?.record)})`,
 	)
 
+	})
+
 	// ── §7.6: a cue older than two minutes is not a cue ────────────────
 	// **The promise**: a screen that wakes goes to its **home** rather than
 	// starting a ten-minute-old video to an empty room. One screen of its own, a
@@ -6387,7 +6986,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// and the screen judges the row it is handed, exactly as it would a row that
 	// aged while its socket was down. It is also the honest shape of a hand whose
 	// clock is behind: its casts are ignored, visibly, and the repair is the clock.
-	mark("stale-cue")
+	unit("stale-cue", ensure_pill_hand, async () => {
 	const AGED = `nunup-${size.width > 1700 ? "dulob" : "dulok"}-${size.width}`
 	const stale_screen = await open_page(ctx.browser)
 	await stale_screen.set_viewport(size)
@@ -6515,12 +7114,14 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`(live ${JSON.stringify(woken_room.live)}) and the hand's strip said "${woken_strip?.what}" "${woken_strip?.clock}"`,
 	)
 
+	})
+
 	// ── §7.6: a record that will not play says so and fades home ───────
 	// **The second promise**: the box's stage row carries an `error` — a refusal's
 	// name, never a stack — the hand's strip says why, and the room fades home
 	// after the beat. The record is the cheapest honest one: an id the box has
 	// never had, in the hand's own queue (a `load`, the panel's own Play this).
-	mark("error")
+	unit("error", async () => { await ensure_pinned(); await ensure_pill_hand() }, async () => {
 	const GHOST_RECORD = "babab_zonok"
 	const GHOST = JSON.stringify({
 		key: "ghost:zonok",
@@ -6622,6 +7223,27 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		`[pixels]   vidni error ${size.name}: ${GHOST_RECORD} wrote error "${error_echo?.error}", the strip said ` +
 			`"${error_said}", and the room is its pin again with the word still on the echo ("${said_after}")`,
 	)
+
+	})
+
+	// ── run ────────────────────────────────────────────────────────────
+	// `--only` runs the units whose name holds one of its substrings, in
+	// this order, each from a cold page through its own setup; no flag is
+	// the whole walk, the same units, their setups no-ops.
+	const only = (ctx.only ?? []).filter(Boolean)
+	const runs = only.length
+		? units.filter((u) => only.some((part) => u.name.includes(part)))
+		: units
+	if (!runs.length)
+		throw new Error(
+			`vidni: --only matched no checkpoint (${only.join(", ")}); ` +
+				`this walk has ${units.map((u) => u.name).join(", ")}`,
+		)
+	for (const u of runs) {
+		mark(u.name)
+		await u.setup()
+		await u.body()
+	}
 
 	if (bad.length) throw new Error(`vidni, ${size.name}:\n  - ${bad.join("\n  - ")}`)
 }

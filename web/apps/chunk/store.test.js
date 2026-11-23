@@ -522,3 +522,48 @@ test("a save still in this device's queue is parked while the socket is down", (
 	assert.equal(parked(ID), false, "the drain has it: ask the box where the note is")
 	db.status = undefined
 })
+
+/**
+ * **A `null` answer is not a ping** — the store's half of `@stores/socket`'s
+ * one message rule, and the loop the owner's box actually ran (2026-11-25:
+ * *"chunk websocket is still going crazy"*).
+ *
+ * The shell asks for this device's **own** `cue/{device}` row on every page
+ * (`@stores/screens::watch` — a screen obeys it, a hand refuses it), and the
+ * box answers a row nobody has written with `null` (`slepau/chunk`'s
+ * `Chunk::Cue`: *"the row, or `null` for a screen nobody has spoken to"*). A
+ * ping is a different frame: `{resource}` with **no value at all**. This store
+ * judged both by `!m.value`, so the answer counted as news, and news is a
+ * re-ask — 5 087 asks and 5 087 answers in two idle minutes on the shell's
+ * home, 4 362 in two on a note's editor, measured on a lane with nothing
+ * happening at all.
+ */
+test("a `null` answer is an answer: the page does not ask itself again", (t) => {
+	quiet(t)
+	const stop = db.subscribeTo("cue/babab_dabab").subscribe(() => {})
+	t.after(() => {
+		stop()
+		db.detach()
+		clearTimeout(db.grace_timer)
+		clearTimeout(db.timeout)
+	})
+	// the subscription's own first ask is the only frame this page owes
+	db.messages = []
+	assert.equal(db.subs["cue/babab_dabab"].listening, true, "the read is watched")
+
+	// the box's answer to a row nobody has written: a value, and that value is
+	// `null` — the wire spells it `"null"`, and `on_message` parses it back
+	db.on_message(JSON.stringify({ resource: "cue/babab_dabab", value: "null" }))
+	assert.equal(db.messages.length, 0, "an answer is never news — nothing was asked back")
+
+	// A reply is not a ping either, even one that carries no value: an `id` and
+	// a `type` are the box answering a write, which is not "go and re-read"
+	db.on_message(JSON.stringify({ resource: "cue/babab_dabab", id: 7, type: "Ok" }))
+	assert.equal(db.messages.length, 0, "a reply carries no ping")
+
+	// …and a real ping — `{resource}` and nothing else — IS news, and is asked
+	// back at once. Without this the test above would pass on a store that had
+	// simply stopped listening to pings.
+	db.on_message(JSON.stringify({ resource: "cue/babab_dabab" }))
+	assert.equal(db.messages.length, 1, "a ping with no value is a reason to ask")
+})

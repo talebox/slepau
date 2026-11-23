@@ -164,6 +164,25 @@ type Subscription = {
 
 type Subscriptions = Record<string, Subscription>
 
+/**
+ * **A ping is a frame with no `value` at all** — `{resource}` and nothing else
+ * (`common/src/socket.rs`): the box saying a resource moved, not answering
+ * with it. A value of `null` is the *other* thing: an answer, the box holding
+ * nothing there — a `cue/{device}` no hand has written yet (`slepau/chunk`'s
+ * `Chunk::Cue`: "the row, or `null` for a screen nobody has spoken to"), a
+ * `views/mark` before the first read.
+ *
+ * The two are one character apart on the wire and worlds apart in meaning, and
+ * **the difference is the absence of the key, never the truthiness of its
+ * value**. Reading `null` as a ping makes the answer the next question: the
+ * page asked, heard `null`, asked again, and the box answered as fast as the
+ * wire allowed — 5 087 asks and 5 087 answers in two idle minutes on the
+ * shell's home, and again on a note's editor (measured 2026-11-25, the box's
+ * `cue/{device}` row). Every store that reacts to a ping decides with this,
+ * and no store may decide with `!m.value`.
+ */
+export const is_ping = (m: SocketMessage) =>
+	!!m.resource && !m.id && !m.type && typeof m.value === "undefined"
 
 /**
  * Create a RAM/Browser tiny state.
@@ -804,7 +823,7 @@ export class SocketDB {
 		// quiet later without touching this. `quiet_resources` is the app's
 		// say in it: a derived thumbnail landing is the box's homework, not
 		// somebody in another room.
-		if (m.resource && !m.id && !m.type && typeof m.value === 'undefined') {
+		if (is_ping(m)) {
 			const resource = m.resource
 			if (!this.quiet_resources.some((p) => resource.startsWith(p))) remote()
 		}

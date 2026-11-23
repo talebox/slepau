@@ -725,9 +725,13 @@ elements) and *off the hand's strip* (the echo's `present`):
   the top layer — the old 8 s hold would have taken it down twice over (§7.3's
   **cast** mode: nothing expires by itself, a photograph included). A hand's own
   **Dismiss** then takes it down and the cover returns. PNGs `image`, `still`,
-  `image-returned`. **Red proof:** put the 8 s timer back on a single picture —
-  `a_presented_picture_is_still_up_after_twenty_seconds` fails by name, with the
-  top layer `sound` at the read.
+  `image-returned`. **Red proof** (run 2026-11-23): put the 8 s timer back on a
+  single picture (`hold_of` returning a hold for a cast `raster`) —
+  `a_presented_picture_is_still_up_after_twenty_seconds` fails by name, *"20 s
+  later the top layer is sound (nothing)"*, and so do
+  `the_echo_still_says_the_picture_is_up` (*"the strip's present is \"\""*) and
+  the two sentence assertions — because a lifetime is a mode and the mode writes
+  the sentence (`shows for 8 s, then the reel moves on`, for a cast picture).
 - **`present-video`** — **a video is exclusive**: one live layer (no cover behind
   it, and the bed's layer is not in the stage at all), the bed's element
   **paused** while the clip plays, and **resumed at its own position** (`13.3 s`)
@@ -791,10 +795,12 @@ three findings, 2026-11-26). Each is its own checkpoint, and its own shot:
 - **`rendered`** — a note whose body holds a heading, bold, a list and a link is
   presented from its page; the wall's layer draws `<h2>`, `<strong>`, three
   `<li>` and an `<a>` with the link's `href`, and the literal `##` appears
-  **nowhere** in the layer's text. **Red proof:** draw the body's characters
-  instead of its rendering (`Note.svelte`'s `{@html html}` replaced by `{body}`)
-  — `a_note_is_drawn_rendered_not_as_markdown` fails by name, with `h2 []`,
-  `strong []` and the literal `##` in the text.
+  **nowhere** in the layer's text. **Red proof** (run 2026-11-23): draw the
+  body's characters instead of its rendering (`Note.svelte`'s `{@html html}`
+  replaced by `{body}`) — `a_note_is_drawn_rendered_not_as_markdown` fails by
+  name, *"the note drew h2 [], strong [], 0 li, 0 link(s)"*, and
+  `and_no_markdown_characters_are_left_on_the_wall` with *"the layer's text still
+  holds '##'"*.
 - **`live`** — while the note is still presented, a `PUT /chunk/chunks` writes a
   new body; with no reload and no re-cast the wall's own layer redraws with the
   new words (`shipping forecast`) and the old ones are gone, and the echo's
@@ -2151,7 +2157,10 @@ and one in the pocket.
   the picker only when there is no screen yet (§6). The two red proofs are by
   name: the 8 s timer put back on a single picture fails `still`'s
   `a_presented_picture_is_still_up_after_twenty_seconds`, and a note drawn from
-  its raw `body` fails `rendered`'s `a_note_is_drawn_rendered_not_as_markdown`.
+  its raw `body` fails `rendered`'s `a_note_is_drawn_rendered_not_as_markdown` —
+  **both run, both read off the lane's own line.** The walk is green at
+  `1600x1000`; `390x844`, `vidni-web` and `vidni-pair` were last run before this
+  half and are the merged verification's to re-take.
 
 ## 8. Unverified, and not built
 

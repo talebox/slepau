@@ -1317,8 +1317,13 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	if (!ctx.browser) throw new Error("vidni needs the browser (a hand is a second page)")
 	const evidence = ctx.evidence ?? (() => {})
 	const bad = []
+	// **a failing assertion says so when it fails**: the walk is one long
+	// function, so a `bad` list read only at the end is invisible to anyone
+	// whose run stopped thirty checkpoints later
 	const add = (what, ok, said) => {
-		if (!ok) bad.push(`${what} — ${said}`)
+		if (ok) return
+		bad.push(`${what} — ${said}`)
+		console.error(`[pixels] RED ${what} — ${said}`)
 	}
 
 	const records = await corpus({ base, token: ctx.token, out: ctx.out })
@@ -6328,8 +6333,13 @@ async function walk_web(flow, page, size, shoot, ctx = {}) {
 	if (!ctx.browser) throw new Error("vidni-web needs the browser (a hand is a second page)")
 	const evidence = ctx.evidence ?? (() => {})
 	const bad = []
+	// **a failing assertion says so when it fails**: the walk is one long
+	// function, so a `bad` list read only at the end is invisible to anyone
+	// whose run stopped thirty checkpoints later
 	const add = (what, ok, said) => {
-		if (!ok) bad.push(`${what} — ${said}`)
+		if (ok) return
+		bad.push(`${what} — ${said}`)
+		console.error(`[pixels] RED ${what} — ${said}`)
 	}
 
 	const records = await corpus({ base, token: ctx.token, out: ctx.out })

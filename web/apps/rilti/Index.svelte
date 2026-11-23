@@ -65,7 +65,11 @@
 	import Gate from "@comps/Gate.svelte";
 	import Notifications from "@comps/Notifications.svelte";
 	import { user_assert_logged_in, user_claims } from "@stores/user";
-	import { sound, toggle } from "@stores/sound";
+	import { sound, stop as sound_stop, toggle } from "@stores/sound";
+	/** **A record's own name** (`@stores/facts`): a caller's word for a sound can be
+	 *  its record's *id* (a note's fallback anchor, a chat's uploader word), and an
+	 *  id is never a name (`@comps/SoundPill` asks the same door the same way). */
+	import { as_named, facts_of } from "@stores/facts";
 	/** **The screen a hand is following** (`docs/vidni.md` §7.2): while a cast
 	 *  stands, this bar is the *screen's* bar — its item, its place and its clock —
 	 *  and the transport presses write intents at it rather than moving the
@@ -80,6 +84,7 @@
 	import {
 		begin,
 		begin_at,
+		finished,
 		last$,
 		next,
 		place_of,
@@ -89,7 +94,7 @@
 		stop,
 		track_of,
 	} from "@stores/queue";
-	import { POSTER_Q, duration_pretty, time_readout } from "@utils/media";
+	import { POSTER_Q, VIDEO_POSTER_Q, duration_pretty, time_readout } from "@utils/media";
 	import { media_url } from "@utils/origin";
 	import { fetchJson } from "@utils/network";
 	import { load_shelf } from "./shelf.js";
@@ -267,6 +272,21 @@
 	const go = (by) =>
 		remote ? (by > 0 ? remote_act("skip") : undefined) : step(by);
 
+	/** **Stop, whichever thing the bar is on.** The queue's stop writes the `stop`
+	 *  fact and puts the album down (`@stores/queue`), and the element then lets go
+	 *  of the item (`@stores/sound::stop`) — otherwise the track the album left
+	 *  would come straight back as a "record played on its own" and the bar would
+	 *  have stopped nothing. A sound streamed on its own has no queue to stop, so
+	 *  the element's own stop is the whole of it. */
+	function stop_bar() {
+		stop();
+		sound_stop();
+	}
+	/** What the ✕ stops: an album or a playlist while the bar is a queue's, and one
+	 *  sound when it is a record's — the button says which, to a screen reader
+	 *  first. */
+	$: stop_label = remote || on_queue ? "Stop the album" : "Stop the sound";
+
 	/** **Start the album at a tap's track**: the whole album is the queue and
 	 *  the tap chooses where it stands (`@stores/queue`'s `begin_at`), so the
 	 *  bar says `3 of 9` and the rest of the album follows. */
@@ -345,23 +365,85 @@
 			pending: null,
 		};
 	}
+	/** **Is the shell's one element really on the queue's track?** A queue is what
+	 *  this hand *loaded*; `@stores/sound`'s `id` is the record the one element is
+	 *  *holding* (`@stores/queue`'s `item_of` hands it the track's own id). While an
+	 *  album plays through they are one fact — and they are two the moment
+	 *  something else owns the element: a sound streamed from kurji, a voice note in
+	 *  chunk, a clip from anywhere. Every line of the bar below is drawn off this
+	 *  question, so the bar can never claim a queue that is not playing. */
+	$: on_queue = !!current && !!$sound.id && current.id === $sound.id;
 	/** The queue's place in the album — `2 of 9`, the *other* number the bar
 	 *  says, kept apart from the track's own clock (`@stores/queue`'s
-	 *  `place_of`). */
-	$: place = remote ? remote.place : place_of($queue$);
-	/** What the bar is on: the screen's item, or the hand's own queue's. */
+	 *  `place_of`) — and `""` when the bar is not on a queue's track: a record
+	 *  played on its own has no place in an album to claim. */
+	$: place = remote ? remote.place : on_queue ? place_of($queue$) : "";
+	/** **The record's own name, when the caller's word is only its id.** The
+	 *  facts door (`@stores/facts`) answers the stored filename — `null` is "no
+	 *  better word yet", never a wait — and the ask is one per record. */
+	let named = null;
+	let named_for = null;
+	$: if ($sound.id && $sound.id !== named_for && !as_named($sound.title, $sound.id)) {
+		named_for = $sound.id;
+		named = null;
+		facts_of($sound.id).then((f) => {
+			if (named_for === $sound.id) named = f?.name ?? null;
+		});
+	}
+	/** **The one record the element holds, when the queue is not it** — a sound
+	 *  streamed on its own with no album behind it. `null` once a body has played
+	 *  out (`@stores/queue`'s `finished`): a record at its end is nothing to hold,
+	 *  so the bar goes with it. */
+	$: streamed =
+		$sound.src && !finished($sound)
+			? { id: $sound.id, title: as_named($sound.title, $sound.id) || as_named(named, $sound.id) }
+			: undefined;
+	/** What the bar is on: the screen's item, or the hand's own queue's track, or
+	 *  the record the element is holding on its own. */
 	$: on_bar = remote
 		? { id: "", title: remote.title || remote.name }
-		: current;
-	/** The album line under the title: the screen's name while following. */
+		: on_queue
+			? current
+			: streamed;
+	/** The album line under the title: the screen's name while following, the
+	 *  album and artist while the queue plays, and a streamed record's own tags
+	 *  (`@stores/sound::play` keeps the caller's) when there is no album to name. */
 	$: album_line = remote
 		? remote.name
-		: `${$queue$?.title ?? ""}${$queue$?.artist ? ` · ${$queue$.artist}` : ""}`;
+		: on_queue
+			? `${$queue$?.title ?? ""}${$queue$?.artist ? ` · ${$queue$.artist}` : ""}`
+			: [$sound.album, $sound.artist].filter(Boolean).join(" · ");
+	/** As the bar's own hooks, in the words it says them: which item of how many,
+	 *  in which album. `0`/`""` is "no queue" — a record played on its own has no
+	 *  place, and `1 of 1` would be one invented. */
+	$: in_queue = remote ? remote.index + 1 : on_queue ? $queue$.index + 1 : 0;
+	$: of_queue = remote ? remote.of : on_queue ? $queue$.tracks.length : 0;
+	$: queue_key = remote ? remote.session : on_queue ? $queue$.key : "";
 	/** The cover is the hand's queue's, when the screen is on that same session. */
 	$: local_session = $queue$
 		? `${$queue$.kind === "playlist" ? "playlist" : $queue$.kind}:${$queue$.key}`
 		: "";
-	$: cover = $queue$ && (!remote || remote.session === local_session) ? $queue$.cover : null;
+	/** **Two sources, and they are two because a bar can be on two things.** An
+	 *  album's sleeve sits right there in the queue — one picture for nine tracks —
+	 *  so while the element holds the queue's track the bar wears that. A record
+	 *  played on its own has no queue to borrow one from, so it wears **its own**:
+	 *  `$sound.id` at the gallery's poster rung, which kurji answers with the
+	 *  file's picture or the waveform it drew for a sound with none (`POSTER_Q`).
+	 *  Never nothing: an empty sleeve beside a name is the owner's report — *"not
+	 *  just show an empty cover image and just the name of what's being streamed"*
+	 *  — and while a screen stands the only sleeve that is right is the hand's own
+	 *  session's. */
+	$: cover = remote
+		? remote.session === local_session
+			? ($queue$?.cover ?? null)
+			: null
+		: on_queue
+			? ($queue$?.cover ?? null)
+			: $sound.id || null;
+	/** …and which rung that record's picture lives at: a video's poster is asked a
+	 *  millisecond in and a sound's is not (`@utils/media`'s two keys — `500_2`
+	 *  alone is a key nothing builds for a video, and frame 0 is a black tile). */
+	$: cover_kind = remote || on_queue ? "" : $sound.kind;
 	/** **The clock is the screen's while following** (§7.2) — never the paused
 	 *  element's, which is why a cast hand's bar still moves. */
 	$: playing = remote ? remote.playing : $sound.playing;
@@ -417,7 +499,8 @@
 
 	/** A cover is kurji's to draw — the album's first track with a picture —
 	 *  at the gallery's poster rung, the key the policy pre-warms. */
-	const cover_src = (id) => media_url(`/kurji/kurji/${id}?${POSTER_Q}`);
+	const cover_src = (id, kind = "") =>
+		media_url(`/kurji/kurji/${id}?${kind === "video" ? VIDEO_POSTER_Q : POSTER_Q}`);
 
 	/** `3 tracks`, `1 track` — the one plural on the screen. */
 	const count_said = (n) => `${n} track${n === 1 ? "" : "s"}`;
@@ -809,7 +892,10 @@
 			     clock in whole seconds — rounded exactly as the words are
 			     (`@utils/media::duration_pretty`) — and `data-place` is the album's place
 			     (`2 of 9`): two different numbers, the whole of the owner's report.
-			     While a cast stands these are the **echo's** numbers, not the element's. -->
+			     While a cast stands these are the **echo's** numbers, not the element's,
+			     and a record played on its own has no queue to number — so
+			     `data-index`/`data-tracks` are `0`, `data-album` and `data-place` are
+			     `""`, and `data-track` is that record's own id. -->
 			<div
 				class="now"
 				class:remote
@@ -818,9 +904,9 @@
 				data-track={on_bar.id}
 				data-pending={pending?.verb ?? ""}
 				data-pending-title={pending?.title ?? ""}
-				data-index={(remote ? remote.index : $queue$.index) + 1}
-				data-tracks={remote ? remote.of : $queue$.tracks.length}
-				data-album={remote ? remote.session : $queue$.key}
+				data-index={in_queue}
+				data-tracks={of_queue}
+				data-album={queue_key}
 				data-position={Math.round(remote ? remote.position : $sound.position)}
 				data-duration={Math.round(remote ? remote.duration : $sound.duration)}
 				data-place={place}
@@ -832,9 +918,12 @@
 				     act on (the owner's report). -->
 				<span class="progress" aria-hidden="true"><i style:width={`${played}%`} /></span>
 				<div class="strip">
+					<!-- **Two sources** (`cover` above): the queue's sleeve while the element
+					     holds the queue's track, the record's own when the bar is on a sound
+					     streamed on its own — never an empty sleeve beside a name. -->
 					<span class="cover">
 						{#if cover}
-							<img src={cover_src(cover)} alt="" />
+							<img src={cover_src(cover, cover_kind)} alt="" />
 						{:else}
 							<span class="blank" aria-hidden="true">
 								<svg viewBox="0 0 16 16" fill="currentColor"><path d={DISC_OUT} /><path d={DISC_HOLE} /></svg>
@@ -861,7 +950,7 @@
 					<span class="acts">
 						<button
 							on:click={() => go(-1)}
-							disabled={remote ? true : !previous($queue$)}
+							disabled={remote ? true : !on_queue || !previous($queue$)}
 							aria-label="Previous track"
 							title="Previous track"
 						>
@@ -881,7 +970,7 @@
 						</button>
 						<button
 							on:click={() => go(1)}
-							disabled={remote ? !!remote.of && remote.index >= remote.of - 1 : !next($queue$)}
+							disabled={remote ? !!remote.of && remote.index >= remote.of - 1 : !on_queue || !next($queue$)}
 							aria-label="Next track"
 							title="Next track"
 						>
@@ -890,9 +979,9 @@
 							>
 						</button>
 						<button
-							on:click={() => (remote ? remote_act("stop") : stop())}
-							aria-label="Stop the album"
-							title="Stop the album"
+							on:click={() => (remote ? remote_act("stop") : stop_bar())}
+							aria-label={stop_label}
+							title={stop_label}
 						>
 							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
 								><path d={STOP} /></svg

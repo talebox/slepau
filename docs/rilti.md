@@ -275,6 +275,16 @@ the ▶ on an album's sleeve puts that album in the queue *as the album* and sta
 and replicates to nobody.
 
 Tabs: **Play** (the first screen: the rail of reasons), **Artists** (the drill above), **Playlists**.
+
+**The strip at the bottom plays more than the queue** (2026-11-25). The element is the
+shell's, so a sound that never went through a queue is still there: a record opened in kurji, a
+note's clip, anything streamed on its own. The strip draws *that record* while there is no queue
+to draw — its own sleeve (the record at the gallery's poster rung: the file's picture, or the
+waveform kurji drew for a sound with none), its own name (the caller's word, else `facts.name`,
+because a caller's fallback is often the id and an id is not a name), its clock, and a ✕ that
+stops it. The album's sleeve, its `2 of 9` and its ⏮/⏭ belong to a queue **that is playing**, so
+they are drawn only while the element holds the queue's track: a bar never claims a place in an
+album it is not on.
 **All music** — the tracks with no album tag, which the shelf leaves off — is still planned and
 absent; *Artists* was planned as a tab of its own and is the Artists tab's first level now.
 

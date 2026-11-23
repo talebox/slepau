@@ -140,6 +140,21 @@
  *             in filename order; a ↓ reorder is the new order in
  *             `GET /rilti/playlists` *and* in the DOM after a real
  *             `location.reload()`; a tap on the name plays the reordered list
+ *   stream    **a record played on its own**, with no queue behind it — the
+ *             owner's report (*"make it actually work when streaming and not
+ *             just show an empty cover image and just the name of what's being
+ *             streamed"*). The sound is started where such a sound really
+ *             starts, kurji's own audio stage (`@comps/Player`'s strip, the
+ *             shell's one element), on a page session that has loaded no
+ *             queue at all; the walk then crosses to rilti *without* a reload,
+ *             so the element and its record outlive the island. The bar must
+ *             wear **that record's own sleeve** (its id at the gallery's
+ *             poster rung, decoded, 200 `image/*`), name it, carry its clock,
+ *             toggle the element with its play/pause, and claim **no place**
+ *             in an album (`0` of `0`, no album key, no `2 of 9`) with ⏮/⏭
+ *             dead — and its ✕ must really stop the sound and take the bar
+ *             down. The red proof is the queue-only `cover`: put it back and
+ *             this checkpoint fails by name ("the sleeve has no src")
  *
  * **`--flow rilti-library` is the same drill over the box's own library** —
  * ten albums, each under the artist tag the shelf folded it into, with the
@@ -176,6 +191,12 @@ export const RILTI_FLOWS = ["rilti-albums", "rilti-library"]
 
 /** The app's own route: the shell island's prefix (`island_prefix("rilti")`). */
 const APP = "/app/rilti"
+
+/** **Where a record is played on its own** — kurji's room, whose audio stage is
+ *  the family player (`@comps/Player`'s strip) over the shell's one element.
+ *  A sound started here has no queue behind it, which is the state the `stream`
+ *  checkpoint is about. */
+const KURJI = "/app/kurji"
 
 /** The one program this walk generates its corpus with. Named, not searched
  *  for: a lane that silently found no ffmpeg would seed no tags, and the
@@ -1030,6 +1051,115 @@ function red_proof(tile, want) {
 				"so every cover claim here is vacuous"
 		)
 	return threw.message
+}
+
+/**
+ * **The bar on a record played on its own** — the `stream` checkpoint's read:
+ * the item the bar names (`data-track`), the queue's numbers it *does not*
+ * have (`data-index`/`data-tracks`/`data-album`/`data-place`), the words it
+ * says, its transports (label and whether they are dead), its sleeve and its
+ * own box — beside the shell's one element, which is what the transport
+ * presses are judged against.
+ */
+const STREAM = `(() => {
+	const now = document.querySelector(".now")
+	if (!now) return null
+	const cover = now.querySelector(".cover")
+	const im = cover?.querySelector("img")
+	const progress = now.querySelector(".progress")
+	const el = document.querySelector("[data-sound]")
+	const box = (e) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height } }
+	return {
+		track: now.dataset.track,
+		index: Number(now.dataset.index),
+		tracks: Number(now.dataset.tracks),
+		album: now.dataset.album,
+		place: now.dataset.place,
+		playing: now.dataset.playing,
+		position: Number(now.dataset.position),
+		duration: Number(now.dataset.duration),
+		title: (now.querySelector(".what strong")?.textContent || "").trim(),
+		line: (now.querySelector(".what span")?.textContent || "").trim(),
+		clock: (now.querySelector(".at .clock")?.textContent || "").trim(),
+		place_text: (now.querySelector(".at .place")?.textContent || "").trim(),
+		acts: [...now.querySelectorAll(".acts button")].map((b) => ({
+			label: b.getAttribute("aria-label"),
+			dead: !!b.disabled,
+		})),
+		picture: !!im,
+		blank: !!cover?.querySelector(".blank"),
+		cover: cover ? box(cover) : null,
+		img: im && {
+			src: im.getAttribute("src"),
+			currentSrc: im.currentSrc,
+			complete: im.complete,
+			naturalW: im.naturalWidth,
+			naturalH: im.naturalHeight,
+			box: box(im),
+		},
+		progress: progress && {
+			box: box(progress),
+			fill: progress.querySelector("i") ? box(progress.querySelector("i")) : null,
+		},
+		bar: box(now),
+		viewport: { w: innerWidth, h: innerHeight },
+		element: el && {
+			src: el.currentSrc || el.getAttribute("src") || "",
+			paused: el.paused,
+			time: el.currentTime,
+			duration: el.duration,
+		},
+	}
+})()`
+
+/**
+ * **The streamed bar's sleeve** — the claim the owner's report is about: a
+ * record played on its own wears *its own* picture, asked at the gallery's
+ * poster rung (`POSTER_Q`: the file's cover, or the waveform kurji drew for a
+ * sound with none), decoded and painted into the bar's sleeve — never the bare
+ * disc a queue-only cover leaves beside the name.
+ *
+ * `want` is `{id, title}`: the record the walk started in kurji's own player.
+ * The failure says what the page drew, in the bar's own words — *"the sleeve
+ * has no src"* is exactly what a person sees.
+ */
+function stream_sleeve(bar, want) {
+	const where = `“${want.title}”, played on its own`
+	if (!bar) throw new Error(`no bar at all — ${where} draws nothing at the island's bottom`)
+	if (!bar.picture)
+		throw new Error(
+			`the sleeve has no src: ${where} draws ` +
+				`${bar.blank ? "the bare sleeve (the record mark)" : "nothing"} in .now .cover, ` +
+				`and the bar names “${bar.title}” (data-track “${bar.track}”)`
+		)
+	const url = bar.img?.currentSrc || bar.img?.src || ""
+	if (!url.includes(`/kurji/kurji/${want.id}`))
+		throw new Error(`the sleeve is not the streamed record's: “${url}”, the record is ${want.id}`)
+	if (!url.includes("type=image/webp") || !url.includes("max=500_2"))
+		throw new Error(`the sleeve is not asked at the poster rung: “${url}”`)
+	if (!bar.img.complete || !(bar.img.naturalW > 0 && bar.img.naturalH > 0))
+		throw new Error(
+			`the sleeve decoded to nothing: ${bar.img.naturalW}×${bar.img.naturalH} (“${url}”)`
+		)
+	if (!(bar.cover?.w > 0 && bar.cover?.h > 0))
+		throw new Error(`the bar's .cover has no room: ${JSON.stringify(bar.cover)}`)
+	if (!(bar.img.box?.w > 0 && bar.img.box?.h > 0))
+		throw new Error(`the sleeve is painted into nothing: ${JSON.stringify(bar.img.box)}`)
+	const landed = bar.response
+	if (!landed) throw new Error(`no arrival in the browser's log for “${url}”`)
+	if (landed.status !== 200) throw new Error(`the box answered ${landed.status} for “${url}”`)
+	const type = landed.contentType ?? landed.mimeType ?? ""
+	if (!/^image\//.test(type))
+		throw new Error(`the box answered “${type || "no type"}” for “${url}”, not an image`)
+	return {
+		where,
+		record: want.id,
+		src: url,
+		natural: { w: bar.img.naturalW, h: bar.img.naturalH },
+		frame: bar.cover,
+		painted: bar.img.box,
+		response: { status: landed.status, contentType: type, fromDiskCache: !!landed.fromDiskCache },
+	}
 }
 
 // ── the notch discipline, as a rule to hold the screen to ───────────────
@@ -3840,6 +3970,248 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 		await page.settle(200)
 	} catch (e) {
 		add("playlist", false, e.message.split("\n")[0])
+	}
+
+	// ── stream ────────────────────────────────────────────────────
+	//
+	// **A record played on its own, with no queue behind it** — the owner's
+	// report: *"sure lets keep rilti's player… but make it actually work when
+	// streaming and not just show an empty cover image and just the name of
+	// what's being streamed."* The sound is started where such a sound really
+	// starts — kurji's own audio stage, the family player over the shell's one
+	// element — on a page session where `@stores/queue` has loaded **nothing**,
+	// and the walk then crosses to rilti with a history move: the element and
+	// its record outlive the island (`@stores/sound`'s header), which is exactly
+	// the state a bar that reads only the queue cannot draw.
+	try {
+		// A track whose *file* carries the sleeve, and not the album's own cover
+		// record — so the picture in the bar can only be this record's.
+		const track = night.tracks.find((t, i) => i > 0 && t.has_cover) ?? night.tracks[0]
+		const cell = `(() => [...document.querySelectorAll(".main .flow [title]")].find((c) => (c.getAttribute("title") || "").includes(${JSON.stringify(track.name)})) ?? null)()`
+		await page.set_viewport(size)
+		await page.goto(`${base}${KURJI}`)
+		await wait_for(page, `!!document.querySelector(".main .flow")`, "kurji's library")
+		await page.settle()
+		if (!(await page.eval(`!!(${cell})`))) {
+			// The newest record is not in the home view's window: `added` orders by
+			// the record's own clock, so a body that just landed is its first row
+			// (`audio.mjs`'s road).
+			await page.click_expr(
+				`[...document.querySelectorAll(".tabs .lens")].find((t) => (t.textContent || "").trim() === "added")`
+			)
+			await wait_for(page, `!!document.querySelector(".main .flow")`, "the added view", 15000)
+			await page.settle(400)
+		}
+		await page.click_expr(cell)
+		const transport = `document.querySelector(".lightbox .stage-media .audio [data-play=player] button.go")`
+		await wait_for(page, `!!(${transport})`, "the record's own player")
+		await page.settle(200)
+		await page.click_expr(transport)
+		await wait_for(
+			page,
+			`(() => { const el = document.querySelector("[data-sound]"); return !!el && !el.paused && (el.currentSrc || el.getAttribute("src") || "").includes(${JSON.stringify(track.id)}) })()`,
+			"the record streaming in the shell's one element",
+			20000
+		)
+		// **Held at its head.** These are two-second tones and the claim is about
+		// the bar of a stream that is *still on*, so the element is paused — its own
+		// `pause` event, which the store follows (`@stores/sound`) — before the
+		// crossing. That also leaves the bar's play button something to prove.
+		await page.eval(
+			`(() => { const el = document.querySelector("[data-sound]"); el.currentTime = 0; el.pause() })()`
+		)
+		await page.settle(150)
+
+		// ── the crossing: rilti, no queue, the record still held ──
+		await page.eval(cross_to(APP))
+		await wait_for(
+			page,
+			`document.body.dataset.island === "rilti" && !!document.querySelector(".now")`,
+			"rilti's bar on the streamed record",
+			20000
+		)
+		await wait_for(
+			page,
+			`document.querySelector(".now")?.dataset.track === ${JSON.stringify(track.id)}`,
+			"the bar on the streamed record's own id",
+			15000
+		)
+		// The sleeve is a fetch, not a click: the poster rung may be a cold derive
+		// behind a `202` (`@utils/media::POSTER_Q`), so it is given a moment — and a
+		// page that never draws one still reaches the assertion below, which is
+		// where the failure is named in the bar's own words (the red proof).
+		await wait_for(
+			page,
+			`(() => { const im = document.querySelector(".now .cover img"); return !!im && im.complete && im.naturalWidth > 0 })()`,
+			"the streamed record's own sleeve in the bar",
+			60000
+		).catch(() => {})
+		const arrival_of = (url) => (page.responses ?? []).filter((r) => r.url === url).pop() ?? null
+		const read = async () => {
+			const facts = await page.eval(STREAM)
+			if (facts?.img?.currentSrc) facts.response = arrival_of(facts.img.currentSrc)
+			return facts
+		}
+		/** An assertion that throws, collected here: a pass answers what it read
+		 *  (the numbers go to `keep`), a failure is one more reason. */
+		const claim = (what, fn) => {
+			try {
+				return fn()
+			} catch (e) {
+				add(what, false, e.message)
+				return null
+			}
+		}
+		const bar = await read()
+		const sleeve = claim(`stream: “${track.title}”'s own sleeve is in the bar`, () =>
+			stream_sleeve(bar, { id: track.id, title: track.title })
+		)
+		await rest()
+		await page.settle(200)
+		const m = await shoot("stream", size)
+		no_overflow("stream", m)
+
+		// **The bar's words, held to the state it is in**: the record's own name,
+		// the record's own tags under it, its clock — and no queue's place, because
+		// there is no queue (`0` of `0`, no album key, no `2 of 9`).
+		add(
+			"stream: the bar names the record and claims no album's place",
+			bar?.title === track.title &&
+				bar?.track === track.id &&
+				bar?.place_text === "" &&
+				bar?.place === "" &&
+				bar?.index === 0 &&
+				bar?.tracks === 0 &&
+				bar?.album === "",
+			`the bar says “${bar?.title}” (data-track “${bar?.track}”), place “${bar?.place_text}” ` +
+				`(data-place “${bar?.place}”), and its queue hooks say ${bar?.index} of ` +
+				`${bar?.tracks} of “${bar?.album}”`
+		)
+		add(
+			"stream: the line under the name is the record's own album and artist",
+			bar?.line === `${night.title} · ${ARTIST}`,
+			`the bar's second line is “${bar?.line}”, the record's tags “${night.title} · ${ARTIST}”`
+		)
+		add(
+			"stream: the clock is the record's own",
+			/^\d+:\d{2} \/ \d+:\d{2}$/.test(bar?.clock ?? "") &&
+				bar?.duration === Math.round(bar?.element?.duration ?? -1) &&
+				bar?.duration > 0 &&
+				Math.abs((bar?.position ?? -99) - (bar?.element?.time ?? 0)) <= 1.5,
+			`the clock reads “${bar?.clock}” (hooks ${bar?.position}s of ${bar?.duration}s), ` +
+				`the element is at ${bar?.element?.time}s of ${bar?.element?.duration}s`
+		)
+		add(
+			"stream: ⏮/⏭ are dead, and the ✕ says what it stops",
+			bar?.acts.length === 4 &&
+				bar.acts[0].dead &&
+				bar.acts[2].dead &&
+				bar.acts[3].label === "Stop the sound",
+			`the bar's transports are ${JSON.stringify(bar?.acts)}`
+		)
+
+		// **Play and pause really press the element** — `@stores/sound`'s one
+		// toggle, with no queue anywhere in it. The clock is read either side of a
+		// beat: the element's own seconds and the bar's hook, which is the number
+		// the words are made of.
+		const main_button = `document.querySelector(".now .acts button.main")`
+		await page.click_expr(main_button)
+		await wait_for(
+			page,
+			`document.querySelector(".now")?.dataset.playing === "true"`,
+			"the bar's play to start the sound",
+			10000
+		)
+		const on_0 = await read()
+		await sleep(900)
+		const on_1 = await read()
+		add(
+			"stream: play starts the element and the clock moves",
+			on_0?.element?.paused === false &&
+				on_1?.element?.paused === false &&
+				on_1?.element?.time > on_0?.element?.time + 0.3 &&
+				on_1?.position > on_0?.position &&
+				Math.abs((on_1?.position ?? -99) - (on_1?.element?.time ?? 0)) <= 1.5,
+			`the element went ${on_0?.element?.time?.toFixed(2)}s → ${on_1?.element?.time?.toFixed(2)}s ` +
+				`and the bar's hook ${on_0?.position}s → ${on_1?.position}s (paused ` +
+				`${on_0?.element?.paused} → ${on_1?.element?.paused}, bar “${on_0?.playing}” → ` +
+				`“${on_1?.playing}”)`
+		)
+		await page.click_expr(main_button)
+		await wait_for(
+			page,
+			`document.querySelector(".now")?.dataset.playing === "false"`,
+			"the bar's pause to stop the sound",
+			10000
+		)
+		const off = await read()
+		add(
+			"stream: pause stops the element",
+			off?.element?.paused === true && off?.playing === "false",
+			`the element is paused ${off?.element?.paused} and the bar says “${off?.playing}”`
+		)
+
+		// **The ✕ stops the sound, not an album that is not there** — and the bar
+		// goes with the item (`@stores/sound::stop`), rather than staying on as a
+		// record nobody is holding.
+		await page.click_expr(act("Stop the sound"))
+		await wait_for(page, `!document.querySelector(".now")`, "the stop to take the bar down", 10000)
+		// **The element lets go of the body too** (`@stores/sound::stop`): the `src`
+		// attribute goes and `load()` is the element's own resource selection, so
+		// `networkState` is `NETWORK_EMPTY` — while `currentSrc` can keep the last
+		// URL's spelling, which is why the claim is the two words the element really
+		// says about itself.
+		await wait_for(
+			page,
+			`(() => { const el = document.querySelector("[data-sound]"); return !!el && !el.getAttribute("src") && el.paused && el.networkState === 0 })()`,
+			"the shell's one element to let go of the record",
+			5000
+		).catch(() => {})
+		const gone = await page.eval(
+			`(() => { const el = document.querySelector("[data-sound]"); return {
+				there: !!el,
+				src: el ? el.getAttribute("src") || "" : "",
+				paused: el ? el.paused : null,
+				network: el ? el.networkState : null,
+				currentSrc: el ? el.currentSrc || "" : "",
+			} })()`
+		)
+		add(
+			"stream: ✕ stops the sound and takes the bar down",
+			!!gone?.there && gone.src === "" && gone.paused === true && gone.network === 0,
+			`the element ${gone?.there ? "is still there" : "is gone"} with src “${gone?.src}”, ` +
+				`paused ${gone?.paused}, networkState ${gone?.network} (its last currentSrc ` +
+				`“${gone?.currentSrc}”)`
+		)
+		keep("stream", {
+			record: { id: track.id, name: track.name, title: track.title },
+			queue: { loaded: false },
+			sleeve,
+			bar: {
+				title: bar?.title,
+				line: bar?.line,
+				clock: bar?.clock,
+				place: bar?.place,
+				index: bar?.index,
+				tracks: bar?.tracks,
+				album: bar?.album,
+				acts: bar?.acts,
+				box: bar?.bar,
+				viewport: bar?.viewport,
+				element: bar?.element,
+			},
+			toggle: {
+				before: { paused: bar?.element?.paused, playing: bar?.playing, hook: bar?.position },
+				on: { at: on_0?.element?.time, hook: on_0?.position },
+				running: { at: on_1?.element?.time, hook: on_1?.position },
+				off: { paused: off?.element?.paused, playing: off?.playing, hook: off?.position },
+				stopped: gone,
+			},
+			shots: { bar: m.named[".now"], cover: m.named[".now .cover"] },
+			overflowX: m.doc.overflowX,
+		})
+	} catch (e) {
+		add("stream", false, e.message.split("\n")[0])
 	}
 
 	if (bad.length) throw new Error(`rilti-albums, ${size.name}:\n  - ${bad.join("\n  - ")}`)

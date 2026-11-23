@@ -675,6 +675,12 @@ fn dispatch(
 				return Err("A stage is family state; this socket is nobody's.".into());
 			}
 			let stage = crate::db::cue::Stage::parse(&raw)?;
+			// **A clock far ahead of the box's is a refusal, not a row** (§7.6):
+			// `stage_set` keeps the newest `at`, so a row from the future could
+			// never be superseded and the screen would stand frozen behind it.
+			if let Some(why) = crate::db::cue::ahead_of_the_box(stage.at, common::utils::get_ms()) {
+				return Err(why);
+			}
 			let applied = db::write(db).stage_set(device, stage);
 			if applied {
 				for resource in [format!("stage/{device}"), "stage".into()] {
@@ -687,10 +693,10 @@ fn dispatch(
 		},
 
 		// **One hand's intent** (`docs/vidni.md` §7.1, §7.2): the one word a hand
-		// says and the screen obeys — `load | play | pause | skip | stop | seek |
-		// name | refused`, later wins by `(at, from)`. A `load` carries a session
-		// (§7.2) and a `seek` the position a drifting hand corrects to. Any member
-		// may hold the pen
+		// says and the screen obeys — the closed list is [`crate::db::cue::VERBS`],
+		// which is its one spelling — later wins by `(at, from)`. A `load` carries a
+		// session (§7.2) and a `seek` the position a drifting hand corrects to. Any
+		// member may hold the pen
 		// (the row is family state, and its own `from` is who did), so the
 		// ping names no audience: it goes to whoever holds this box's socket.
 		// It wakes nobody either — a wake wants a user list
@@ -705,6 +711,12 @@ fn dispatch(
 				return Err("A cue is family state; this socket is nobody's.".into());
 			}
 			let cue = crate::db::cue::Cue::parse(&raw)?;
+			// **The same skew law as the echo** (§7.6): a row from the future can
+			// never lose to `later_than`, so every later press would answer `Ok` with
+			// the row that stands. The hand is told which clock is wrong instead.
+			if let Some(why) = crate::db::cue::ahead_of_the_box(cue.at, common::utils::get_ms()) {
+				return Err(why);
+			}
 			let applied = db::write(db).cue_apply(device, cue);
 			if applied {
 				// The ping carries no value: a screen re-reads its row, which is
@@ -4903,13 +4915,91 @@ mod tests {
 		assert_eq!(read.counts(), (1, 1));
 	}
 
+	/// **A device whose clock runs far ahead is refused by name** (`docs/vidni.md`
+	/// §7.6): a row from the future can never be superseded by the row it stands
+	/// against, so both write arms judge `at` against the box's clock and answer a
+	/// sentence naming the skew — silence there is a device frozen for as long as
+	/// its clock is wrong. A couple of seconds ahead is jitter, and stands.
+	#[test]
+	fn a_clock_far_ahead_of_the_box_is_refused_on_both_write_arms() {
+		let (db, ctx, _rx) = test_setup();
+		let now = common::utils::get_ms();
+		let hour = now + 3_600_000;
+
+		let mut echo = msg("stage/nunup_batum");
+		echo.value = Some(stage_value(hour, 0.0, false));
+		let why = dispatch(echo, &ctx, &db, &user("john"), test_ip()).unwrap_err();
+		assert!(why.contains("s ahead of the box"), "the echo names the skew: {why}");
+		assert!(db::read(&db).stage("nunup_batum").is_none(), "nothing was stored");
+
+		let mut intent = msg("cue/nunup_batum");
+		intent.value = Some(json!({"verb":"play","at":hour,"from":"hahad_bodok"}).to_string());
+		let why = dispatch(intent, &ctx, &db, &user("john"), test_ip()).unwrap_err();
+		assert!(why.contains("s ahead of the box"), "the hand's row too: {why}");
+		assert!(db::read(&db).cue("nunup_batum").is_none(), "nothing was stored");
+
+		// a couple of seconds ahead is jitter, and both arms take it
+		let soon = now + 2_000;
+		let mut echo = msg("stage/nunup_batum");
+		echo.value = Some(stage_value(soon, 0.0, false));
+		dispatch(echo, &ctx, &db, &user("john"), test_ip()).unwrap();
+		let mut intent = msg("cue/nunup_batum");
+		intent.value = Some(json!({"verb":"play","at":soon,"from":"hahad_bodok"}).to_string());
+		dispatch(intent, &ctx, &db, &user("john"), test_ip()).unwrap();
+		let read = db::read(&db);
+		assert_eq!(read.stage("nunup_batum").unwrap().at, soon);
+		assert_eq!(read.cue("nunup_batum").unwrap().at, soon);
+	}
+
+	/// **A new echo without `present` clears the one that was up** (`docs/vidni.md`
+	/// §7.3): the box holds one stage row per screen and takes the newest whole, so
+	/// a screen that answered a new bed by echoing no `present` has cleared it — the
+	/// box does not remember the old one. (Deciding to write that echo is the
+	/// screen's: `web/common/stores/screens.js::end_presentation`.)
+	#[test]
+	fn a_later_echo_without_a_present_clears_the_one_before_it() {
+		let (db, ctx, _rx) = test_setup();
+		let now = common::utils::get_ms();
+
+		let up = json!({"at": now, "session": "album:k", "index": 0, "position": 0.0,
+			"duration": 242.0, "playing": true,
+			"present": {"record": "babab_daccc", "kind": "note", "at": now}});
+		let mut echo = msg("stage/nunup_batum");
+		echo.value = Some(up.to_string());
+		dispatch(echo, &ctx, &db, &user("john"), test_ip()).unwrap();
+		{
+			let read = db::read(&db);
+			let stage = read.stage("nunup_batum").unwrap();
+			assert_eq!(stage.present.as_ref().unwrap().record, "babab_daccc", "a note is up");
+		}
+
+		// the new bed's echo: the same bed, and no `present` key at all
+		let down = json!({"at": now + 2_000, "session": "album:k", "index": 0,
+			"position": 0.0, "duration": 242.0, "playing": true});
+		let mut echo = msg("stage/nunup_batum");
+		echo.value = Some(down.to_string());
+		dispatch(echo, &ctx, &db, &user("john"), test_ip()).unwrap();
+		let read = db::read(&db);
+		let stage = read.stage("nunup_batum").unwrap();
+		assert!(stage.present.is_none(), "the box does not remember what the echo left off");
+		assert_eq!(
+			(stage.session.as_deref(), stage.index, stage.position, stage.playing),
+			(Some("album:k"), 0, 0.0, true),
+			"the bed survived the clearing"
+		);
+		assert!(
+			!stage.to_json().to_string().contains("\"present\""),
+			"and the wire says it by absence"
+		);
+	}
+
 	/// **B's verbs arrive on a real chunk** (`docs/vidni.md` §7.2, §7.3, §7.4): a
 	/// `load`'s session round-trips as it was written, a later `load` replaces it
 	/// **whole** (no merging of items), a `seek` carries its position and a `name`
-	/// its name — C's `present` its target, and D's verbs are still refused, the
-	/// list still closed.
+	/// its name, C's `present` its target, and D's `pin`/`release` their home — the
+	/// closed list is `db::cue::VERBS`, and a word outside it is still refused.
 	#[test]
-	fn a_load_carries_a_session_and_the_future_verbs_stay_refused() {
+	fn a_load_carries_a_session_and_the_word_list_stays_closed() {
 		let (db, ctx, _rx) = test_setup();
 		let now = common::utils::get_ms();
 		let first = json!({
@@ -5122,13 +5212,29 @@ mod tests {
 
 		// the stale screen is gone from the directory; its cue still stands
 		let read = db::read(&db);
-		assert!(read.stage("nunup_bunup").is_some(), "the row is still held");
+		assert!(read.stage("nunup_bunup").is_some(), "the row is held for its window");
 		assert_eq!(
 			read.cue("nunup_bunup").unwrap().verb,
 			"play",
 			"a screen that went quiet does not take the hand's word with it"
 		);
 		assert_eq!(read.cue("hahad_bodok").unwrap().verb, "play", "a cue is not a screen");
+		drop(read);
+
+		// **held for a window, not forever** (§7.1): the next echo — from another
+		// screen whose own clock is the skew allowance ahead — prunes a row the
+		// picker would no longer list, and leaves the hand's row alone
+		let mut later = msg("stage/nunup_batum");
+		later.value = Some(stage_value(now + 119_100, 0.0, false));
+		dispatch(later, &ctx, &db, &user("john"), test_ip()).unwrap();
+		let read = db::read(&db);
+		assert!(read.stage("nunup_bunup").is_none(), "the stale row is pruned by the next write");
+		assert_eq!(
+			read.cue("nunup_bunup").unwrap().verb,
+			"play",
+			"…and pruning a screen never takes the hand's word"
+		);
+		assert_eq!(read.counts(), (1, 2), "one fresh stage, and both hands' rows");
 	}
 
 }

@@ -221,8 +221,10 @@ pub async fn post_approve(
 		));
 	}
 
-	db.rlock()
-		.enroll_device(&claims.user, &facts.device_pub, None)?;
+	// **The claim on the code comes first** (§7.9, and this file's own promise):
+	// the row's expiry and its single use are the race this door has to lose
+	// cleanly, so `hold` runs before anything is enrolled or recorded — a refusal
+	// here leaves the row pending, the roster untouched and no session written.
 	let minted = crate::ends::mint_for(
 		&record,
 		&user,
@@ -232,13 +234,6 @@ pub async fn post_approve(
 		Some(&facts.device_pub),
 	)?;
 	let screen = client::secret::device_id(&facts.device_pub).unwrap_or_else(|| "?".into());
-	db.rlock().record_session(
-		&user.user,
-		minted.at,
-		minted.exp,
-		&ip.0.to_string(),
-		&format!("paired screen {screen}"),
-	);
 	pair
 		.hold(&code, Held {
 			token: minted.token,
@@ -247,6 +242,16 @@ pub async fn post_approve(
 			exp: minted.exp,
 		})
 		.map_err(DbError::Refused)?;
+
+	db.rlock()
+		.enroll_device(&claims.user, &facts.device_pub, None)?;
+	db.rlock().record_session(
+		&user.user,
+		minted.at,
+		minted.exp,
+		&ip.0.to_string(),
+		&format!("paired screen {screen}"),
+	);
 
 	auth::serve::conf().notify_saved();
 	info!(

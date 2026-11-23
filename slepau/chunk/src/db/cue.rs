@@ -32,8 +32,10 @@
 //! word on the cue, and **D's** `pin`/`release` with the `home` both rows now
 //! carry (§7.5). **E's expiry** is the law both ends share ([`CUE_STALE_MS`],
 //! [`Cue::stale`], [`Cues::fresh`]) — judged on the screen at obey-time, because
-//! that is where an act happens; the box carries the number and the edge and
-//! does not hide the row, which is also a hand's authority (§7.4).
+//! that is where an act happens; the box carries the number and the edge, keeps
+//! the row while it is still a hand's authority (§7.4), prunes it once nothing
+//! can read it, and refuses a row whose clock runs far ahead rather than letting
+//! one device freeze its own row ([`ahead_of_the_box`]).
 
 use std::collections::BTreeMap;
 
@@ -94,9 +96,12 @@ pub const IDLE_BEAT_MS: u64 = 15_000;
 /// because that is the only moment an act could happen and the only end that can
 /// tell a redelivered row from a fresh one (§7.2.1); the box carries the same
 /// number and the same edge ([`Cues::fresh`]), so a window is never spelled
-/// twice. The box does **not** drop a stale row from what it holds: the same row
-/// is *authority* (§7.4), and a hand that paused a screen five minutes ago still
-/// holds it — a picker reads `held by` off exactly this row.
+/// twice. The box keeps a stale row while it can still be *authority* (§7.4): a
+/// hand that paused a screen five minutes ago still holds it, and a picker reads
+/// `held by` off exactly this row. Past both windows together ([`AUTHORITY_MS`])
+/// nothing can obey it or hold by it, and [`Cues::apply`] prunes it — two maps
+/// that only ever grew would be a box a private-mode browser could fill with a
+/// device id a reload.
 pub const CUE_STALE_MS: u64 = 2 * 60 * 1000;
 
 /// **The closed set of words a stage row's `error` may carry** (`docs/vidni.md`
@@ -124,9 +129,31 @@ pub const ERRORS: [&str; 2] = ["media", "unknown"];
 /// with.
 pub const AUTHORITY_MS: u64 = 30 * 60 * 1000;
 
+/// **A clock more than [`CUE_STALE_MS`] ahead of the box is a refusal** — the
+/// box's own end of the skew both readers already clamp ([`Cue::stale`],
+/// [`Cue::held_at`]): a row from the future can never be superseded by
+/// [`Cue::later_than`], so accepting one would freeze a device's row for as long
+/// as its clock runs fast and answer every later press with the row that stands
+/// — silently, because a losing write is not a refusal. Both write arms (a
+/// `stage/{device}` echo and a `cue/{device}` intent) ask this before storing
+/// one; an `at` a couple of seconds ahead is ordinary jitter and stands. The
+/// sentence names the skew, because fixing the clock is the repair.
+pub fn ahead_of_the_box(at: u64, now: u64) -> Option<String> {
+	let ahead = at.saturating_sub(now);
+	(ahead > CUE_STALE_MS).then(|| {
+		format!(
+			"This device's clock is {} s ahead of the box; a row may stand at most {} s ahead. Fix its clock and send again.",
+			ahead.div_ceil(1000),
+			CUE_STALE_MS / 1000
+		)
+	})
+}
+
 /// **What is up over the bed** (`docs/vidni.md` §7.3): the presentation's
-/// record, the kind the screen drew it as, when it went up, and — for an
-/// image's 8 s hold — when it ends by itself.
+/// record, the kind the screen drew it as, when it went up, and — a **reel's own
+/// clock** — when the item it shows is due to move on. A **cast** has no clock,
+/// for any kind: it ends only when a hand dismisses or replaces it, and the old
+/// 8 s image hold is gone.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Present {
 	pub record: String,
@@ -167,8 +194,10 @@ pub struct Stage {
 	/// The item's length, seconds. `0` when nothing is loaded.
 	#[serde(default)]
 	pub duration: f64,
-	/// `playing`, not "a record is named": a paused screen says so.
-	#[serde(default)]
+	/// `playing`, not "a record is named": a paused screen says so. **Required**
+	/// on the wire: the field is what tells a stage row from a cue row
+	/// (`web/apps/talebox/cue.js::stage_of` refuses a row without it), so a row
+	/// that left it off is not an echo and must not be stored as one.
 	pub playing: bool,
 	/// **What is up over the bed** (§7.3) — the presentation channel, drawn over
 	/// or instead of the bed. `None` is nothing up, and a cleared presentation is
@@ -659,6 +688,14 @@ impl Cues {
 		match self.stages.get(device) {
 			Some(held) if stage.at < held.at => false,
 			_ => {
+				// **A row no picker could list is not kept** (§7.1): judged against
+				// this write's own clock, plus the skew the write arm already allows
+				// ([`ahead_of_the_box`]), so a fast screen cannot prune a row
+				// `up(now)` would still list. A browser minting a fresh device id a
+				// load therefore grows the map by a few minutes' reloads, not by
+				// every reload ever.
+				let window = STAGE_FRESH_MS + CUE_STALE_MS;
+				self.stages.retain(|_, held| stage.at.saturating_sub(held.at) <= window);
 				self.stages.insert(device.to_owned(), stage);
 				true
 			},
@@ -685,6 +722,12 @@ impl Cues {
 		match self.cues.get(device) {
 			Some(held) if !cue.later_than(held) => false,
 			_ => {
+				// **A row neither obeyed nor held is not kept** (§7.6, §7.4): the
+				// window is [`Cue::stale`]'s edge plus [`Cue::held_at`]'s, plus the
+				// skew [`ahead_of_the_box`] allows a hand's clock, so a row any
+				// reader could still want is never pruned.
+				let window = CUE_STALE_MS + AUTHORITY_MS;
+				self.cues.retain(|_, held| cue.at.saturating_sub(held.at) <= window);
 				self.cues.insert(device.to_owned(), cue);
 				true
 			},
@@ -1035,12 +1078,13 @@ mod tests {
 		assert_eq!(row.position, 12.5);
 		assert!(row.playing, "a note keeps the bed playing");
 
-		// an image's 8 s hold is the presentation's own end
+		// a reel's own clock is the presentation's end — the item it shows moves on
+		// at `until`; a cast has no clock at all
 		let held = Stage::parse(
 			r#"{"at":5,"session":"album:k","index":2,"position":12.5,"duration":242,"playing":true,"present":{"record":"babab_dabab","kind":"image","at":5,"until":13005}}"#,
 		)
 		.unwrap();
-		assert_eq!(held.present.as_ref().unwrap().until, Some(13_005), "the hold round-trips");
+		assert_eq!(held.present.as_ref().unwrap().until, Some(13_005), "the item's end round-trips");
 		assert_eq!((held.index, held.position, held.playing), (2, 12.5, true), "and the bed is still the bed");
 
 		// a cleared presentation is said by absence: no `present` key at all
@@ -1099,7 +1143,6 @@ mod tests {
 		let mut down = up.clone();
 		down.present = None;
 		down.at = 132;
-		assert_eq!(down.present, None);
 		assert_eq!(down.session, up.session, "the bed's session is exactly as it stood");
 		assert_eq!((down.index, down.position, down.playing), (up.index, up.position, up.playing));
 		assert!(
@@ -1108,24 +1151,17 @@ mod tests {
 		);
 	}
 
-	/// **A new bed clears the presentation it does not carry** (`docs/vidni.md`
-	/// §7.3): asking for a song is asking for the song — a `load` names a session and
-	/// no target, and the echo that answers it is the stage with no `present` at
-	/// all. The clearing is the field's absence, not a verb of its own.
-	#[test]
-	fn a_bed_load_clears_the_presentation_it_does_not_carry() {
-		let one = session("album:k", vec![item("babab_dabad", "First")], 0);
-		let loaded = Cue::parse(&load(20, "phone", one).to_json().to_string()).unwrap();
-		assert_eq!(loaded.verb, "load");
-		assert_eq!(loaded.present, None, "a load names a session, never a presentation");
-
-		let mut echo = stage(22, 0.0, true);
-		echo.session = Some("album:k".into());
-		let json = echo.to_json().to_string();
-		assert!(!json.contains("\"present\""), "the new bed says nothing is up: {json}");
-		assert_eq!(echo.session.as_deref(), Some("album:k"), "and it says which session the bed plays");
-		assert_eq!(echo.to_json()["index"], json!(0));
-	}
+	// **A new bed clears the presentation it does not carry** (`docs/vidni.md`
+	// §7.3) — and the clearing is not code this crate has: the box stores the
+	// screen's echo whole, so the absence of `present` on the new echo is the
+	// clear, and the screen is what decides to write that echo
+	// (`web/common/stores/screens.js::end_presentation`). The cell that used to
+	// live here built `present: None` with a helper and then asserted the JSON had
+	// no `present` key — true whatever the box did, since the helper had already
+	// set the field to `None`. The box's half is pinned where it can fail instead:
+	// `socket.rs`'s `a_later_echo_without_a_present_clears_the_one_before_it`
+	// drives a real `stage/{device}` write from a row that *had* a `present` and
+	// reads the cleared echo back.
 
 	#[test]
 	fn a_stage_is_an_echo_and_a_bad_clock_is_refused() {
@@ -1148,6 +1184,13 @@ mod tests {
 		] {
 			assert!(Stage::parse(bad).is_err(), "'{bad}' is no stage");
 		}
+
+		// **A row that does not say `playing` is not an echo** (§7.1): the field
+		// is what tells a stage row from a cue row (`web/apps/talebox/cue.js::stage_of`
+		// refuses the same row, "without it this is not an echo"), so it may not
+		// default — a hand draws nothing for a row that is neither.
+		let silent = Stage::parse(r#"{"at":5,"position":1,"duration":2}"#).unwrap_err();
+		assert!(silent.contains("playing"), "the refusal names the missing word: {silent}");
 	}
 
 	#[test]
@@ -1438,5 +1481,65 @@ mod tests {
 		// absent is the ordinary screen: an echoing screen with nothing wrong
 		let quiet = Stage::parse(&json!({"at": 5, "position": 0.0, "duration": 0.0, "playing": false}).to_string()).unwrap();
 		assert!(quiet.error.is_none());
+	}
+
+	/// **A row from the future is a device whose clock is wrong, and the box says
+	/// so** (`docs/vidni.md` §7.6): the same two-minute window the stale edge uses,
+	/// because a row ahead of the box's clock can never be superseded by
+	/// [`Cue::later_than`] — accepting one would freeze the device's row and answer
+	/// every later press with the standing one, silently.
+	#[test]
+	fn a_row_more_than_two_minutes_ahead_is_refused_by_name() {
+		let now = 1_000_000;
+		assert!(ahead_of_the_box(now, now).is_none(), "now is not ahead");
+		assert!(ahead_of_the_box(now + 2_000, now).is_none(), "a couple of seconds is jitter");
+		assert!(ahead_of_the_box(now + CUE_STALE_MS, now).is_none(), "the edge itself stands");
+		let why = ahead_of_the_box(now + CUE_STALE_MS + 1, now)
+			.expect("a millisecond past the edge is a device whose clock is wrong");
+		assert!(why.contains("ahead of the box"), "{why}");
+		let why = ahead_of_the_box(now + 3_600_000, now).expect("an hour is an hour");
+		assert!(why.contains("3600 s ahead"), "the sentence names the skew: {why}");
+		assert!(why.contains("at most 120 s"), "and the window: {why}");
+	}
+
+	/// **Neither map is an archive** (§7.1): a `stage` row the picker could no
+	/// longer list, and a `cue` row nothing can obey or hold by, are dropped by the
+	/// next write — a private-mode browser minting a device id a load cannot grow
+	/// the box forever. Both windows carry the skew a write arm allows, so pruning
+	/// never takes a row a reader could still want.
+	#[test]
+	fn neither_map_keeps_a_row_nothing_reads() {
+		let t = 10_000_000;
+		let mut stages = Cues::default();
+		for (i, device) in ["a", "b", "c"].iter().enumerate() {
+			assert!(stages.stage_set(device, stage(t + i as u64, 0.0, false)));
+		}
+		// a newer screen — one a reload minted — drops the three the picker would
+		// no longer list (past the fresh window plus the skew a write may carry)
+		let newer = t + STAGE_FRESH_MS + CUE_STALE_MS + 10;
+		assert!(stages.stage_set("d", stage(newer, 0.0, false)));
+		assert_eq!(stages.counts(), (1, 0), "one fresh screen and none of the old ones");
+		assert!(stages.stage("d").is_some());
+		assert!(stages.up(newer).iter().all(|(device, _)| *device == "d"));
+
+		// a row the picker would still list survives a screen whose own clock is
+		// the whole skew allowance ahead: the window is fresh plus that skew
+		let mut stages = Cues::default();
+		assert!(stages.stage_set("slow", stage(t, 0.0, false)));
+		assert!(stages.stage_set("fast", stage(t + CUE_STALE_MS, 0.0, false)));
+		assert!(stages.stage("slow").is_some(), "a fast echo must not prune a row up(now) lists");
+
+		// cues: kept while obeyable or authority, dropped past both windows
+		let mut cues = Cues::default();
+		assert!(cues.apply("a", cue("play", t, "phone")));
+		assert!(cues.apply("b", cue("play", t + AUTHORITY_MS + 60_000, "phone")));
+		assert!(
+			cues.get("a").is_some(),
+			"a row 31 minutes old to this write may still be authority on the box's clock"
+		);
+		assert!(cues.apply("c", cue("play", t + CUE_STALE_MS + AUTHORITY_MS + 1, "phone")));
+		assert!(cues.get("a").is_none(), "past both windows nothing reads it");
+		assert!(cues.get("b").is_some());
+		assert_eq!(cues.counts(), (0, 2), "the two a reader may still want, and no more");
 	}
 }

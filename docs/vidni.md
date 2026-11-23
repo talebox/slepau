@@ -963,7 +963,7 @@ a session standing outside its items — each refused in a sentence),
 home the box cannot read is refused on the echo too) and
 `authority_expires_after_thirty_minutes` (`AUTHORITY_MS` is 1 800 000, and the
 edge: held one millisecond before, nobody's at exactly thirty minutes).
-`socket.rs`'s `a_load_carries_a_session_and_the_future_verbs_stay_refused` now
+`socket.rs`'s `a_load_carries_a_session_and_the_word_list_stays_closed` now
 witnesses the other half — a `pin` with its home and a `release` alone both
 reach the box over a real socket and leave **one** cue row, while a word this
 build does not know is still refused and stores nothing. `cue.test.js` holds the
@@ -1193,11 +1193,12 @@ that the ten closed words still refuse the four that are not built
 `dismiss` none (`the_presentation_verbs_carry_their_target`), that a presentation
 rides the echo and leaves the bed's session and index alone
 (`a_presentation_rides_the_echo_and_leaves_the_bed_alone`,
-`a_dismiss_leaves_the_beds_session_and_index_alone`), that a bed `load` clears the
-presentation it does not carry, and that a reel carries each item's `kind`
-(`a_reel_carries_each_items_kind`); `socket.rs`'s
-`a_load_carries_a_session_and_the_future_verbs_stay_refused` witnesses the same
-on a real chunk, with `pin`/`release`/`takeover` still refused.
+`a_dismiss_leaves_the_beds_session_and_index_alone`), that a later echo carrying
+no `present` clears the one that was up
+(`a_later_echo_without_a_present_clears_the_one_before_it`), and that a reel
+carries each item's `kind` (`a_reel_carries_each_items_kind`); `socket.rs`'s
+`a_load_carries_a_session_and_the_word_list_stays_closed` witnesses the same on a
+real chunk, with a word outside `db::cue::VERBS` still refused.
 
 **What the lane had to be told** (each a harness fact, not a design change, and
 each found by this checkpoint failing first): a **cast is the gesture**, so the
@@ -1224,7 +1225,7 @@ fresh `stage` rows only, and that a stale stage drops out while its cue survives
 merging of items), and a session is bounded at 100 items with an index of its
 own; the socket cells
 (`a_stage_write_cannot_clear_a_cue_and_no_note_appears_either`,
-`a_load_carries_a_session_and_the_future_verbs_stay_refused`,
+`a_load_carries_a_session_and_the_word_list_stays_closed`,
 `the_directory_lists_fresh_stage_rows_only`) witness the same on a real chunk,
 with `read.counts() == (1, 1)` per device and `read.get_chunks("john").len() == 1`
 — two more rows and still no note, no history step. The lane's first red proof
@@ -1654,12 +1655,15 @@ crash, and not sit mute.
   **Skew, said plainly.** Both ends compare the row's `at` (the *hand's* clock)
   with the *reader's* clock, which is the same assumption `AUTHORITY_MS` (§7.4)
   and `STAGE_FRESH_MS` (§7.1) already make: one house, one clock within seconds.
-  The comparison is clamped at zero (`saturating_sub` / `now − at >= 0`), so a
-  row whose clock is **ahead** of the reader's is skew and never age. A hand or
-  a screen more than two minutes out is a device whose clock is wrong, and what
-  that costs is *speed*: its casts are ignored, visibly (the room stays home,
-  the strip says the screen is at its gear), and the repair is the clock — not a
-  second law that would let an old video start.
+  The read comparisons are clamped at zero (`saturating_sub` / `now − at >= 0`),
+  so a row whose clock is **ahead** of the reader's is skew and never age. But a
+  clock much further ahead cannot be *read* away: `later_than` compares `at`, so
+  a row from the future could never be superseded and one device an hour fast
+  would freeze its own row while every later press answered `Ok` with the row
+  that stood — silence. So **the box refuses a write more than two minutes ahead
+  of its own clock**, on both arms, in a sentence naming the skew ("this
+  device's clock is 3600 s ahead of the box"), and the repair is the clock. A
+  couple of seconds ahead is jitter and stands.
 
 - **What a waking screen does with a stale cue: nothing, and then its home.**
   The row is **ignored** — it is not a cue at all, so it is not obeyed, not

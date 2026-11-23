@@ -806,3 +806,56 @@ async fn an_approval_is_spent_by_the_code_it_names() {
 	.await;
 	assert!(why.contains("already been approved"), "{why}");
 }
+
+/// **A refusal at the claim leaves nothing behind** (`docs/vidni.md` §7.9, and
+/// `post_approve`'s own promise): the code's expiry and its single use are what
+/// `hold` decides, so that call comes before the roster entry and the session
+/// row. An approval that loses the race answers "expired" with the screen's key
+/// *not* enrolled and no session written.
+#[tokio::test]
+async fn an_approval_that_loses_the_expiry_race_enrols_nothing() {
+	let _unrevoked = crate::test_env::unrevoked_guard();
+	let _devices = crate::test_env::devices_guard();
+	let (db, pair, now) = household();
+	let app = app(&db, &pair);
+	let cookie = login_as(
+		&db,
+		&Arc::new(crate::fed::Ceremony::unfederated()),
+		"grandma",
+		"grandma's pass",
+	)
+	.await;
+	let phone = hand(&db, "grandma");
+	let screen = DeviceKey::mint();
+	let minted = mint(&app, screen.public(), "").await;
+	let code = minted["code"].as_str().unwrap();
+	let held = body_json(facts(&app, &cookie, code).await).await;
+	let sessions = db
+		.rlock()
+		.users
+		.get("grandma")
+		.map(|user| user.rlock().sessions.len())
+		.unwrap_or(0);
+
+	// The code ages out, but the signature is made at the box's *new* moment, so
+	// only the row's own expiry can refuse the approval.
+	now.fetch_add(auth::pair::PAIR_TTL_MS, Ordering::SeqCst);
+	let at = now.load(Ordering::SeqCst);
+	let sig = sign(&phone, &held, at);
+	let why = sentence(approve(&app, &cookie, code, &phone, at, &sig).await).await;
+	assert!(why.contains("expired"), "{why}");
+
+	assert!(
+		!db.rlock().devices().contains_key(screen.public()),
+		"the screen's key never entered the roster"
+	);
+	assert_eq!(
+		db.rlock()
+			.users
+			.get("grandma")
+			.map(|user| user.rlock().sessions.len())
+			.unwrap_or(0),
+		sessions,
+		"and no session row was written"
+	);
+}

@@ -147,10 +147,11 @@ common::resources! {
 		/// `stage/{device}` rows — the hand's picker, and the only device
 		/// directory there is (`stage/{device}` is what makes a screen say so).
 		Stages = "stage" (Read),
-		/// **One screen's echo** — `{at, name?, home, session?, index,
-		/// position, duration, playing, present?, error?}`, written **only by
-		/// the screen** (`docs/vidni.md` §7.1). Read without a value, written
-		/// with one; the newest `at` wins.
+		/// **One screen's echo** — `{at, name?, home, record?, kind?, session?,
+		/// index, position, duration, playing, present?, error?}`, written **only
+		/// by the screen** (`docs/vidni.md` §7.1). `record`/`kind` are the bed's
+		/// own body, for a screen on a single record. Read without a value,
+		/// written with one; the newest `at` wins.
 		Stage = "stage/{device}" (ReadWrite),
 		/// **One hand's intent at a screen** — `{at, from, verb, session?,
 		/// position?, name?, …}`, later wins by `(at, from)` (`docs/vidni.md`

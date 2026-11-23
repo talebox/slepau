@@ -285,6 +285,14 @@ because a caller's fallback is often the id and an id is not a name), its clock,
 stops it. The album's sleeve, its `2 of 9` and its ⏮/⏭ belong to a queue **that is playing**, so
 they are drawn only while the element holds the queue's track: a bar never claims a place in an
 album it is not on.
+
+**A cast record is the same bar, on the screen's side** (2026-11-27). The strip while a hand follows a
+screen is the *screen's*: its clock, and — when the screen is on a single record, with no session to
+name it by — **the record the screen's echo is holding**. The echo carries `record`/`kind` (the id is
+the one fact a hand cannot reconstruct), so the strip wears that record's own sleeve at the gallery's
+poster rung, asks `facts.name` for its name (never the record's id and never the screen's name: the
+screen's name is *where* it plays, and that is the line under the title), and claims no place again —
+the owner's report, *“Rilti's player still don't show cover for cast music.”*
 **All music** — the tracks with no album tag, which the shelf leaves off — is still planned and
 absent; *Artists* was planned as a tab of its own and is the Artists tab's first level now.
 

@@ -155,6 +155,21 @@
  *             dead — and its ✕ must really stop the sound and take the bar
  *             down. The red proof is the queue-only `cover`: put it back and
  *             this checkpoint fails by name ("the sleeve has no src")
+ *   cast      **a record played on a screen**, not on this device (run it alone:
+ *             `--only cast`). A hand opens a record in kurji, starts it on the
+ *             shell's one element, and casts it to a real screen page from the
+ *             shell's corner disc and its card; then crosses to rilti without a
+ *             reload. The screen's echo names the record (`record`/`kind`), and
+ *             the bar must wear that record's own sleeve, name it from the
+ *             facts door (never the record's id, never the screen's name for a
+ *             title), and claim no place — with the clock the echo's, and the
+ *             red proof named "the sleeve has no src". The two cast presses are
+ *             the control a sibling is moving tonight (corner disc → per-page
+ *             Present buttons); when it lands, re-point those two lines only.
+ *
+ * **`--only <unit>`** runs one unit from a cold page (repeatable; a substring of
+ * the unit's name). Today the only selectable unit is `cast`; an unknown word is
+ * an error, never a silent full walk.
  *
  * **`--flow rilti-library` is the same drill over the box's own library** —
  * ten albums, each under the artist tag the shelf folded it into, with the
@@ -184,6 +199,7 @@ import { spawnSync } from "node:child_process"
 import { mkdirSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { brotliDecompressSync } from "node:zlib"
+import { open_page } from "./cdp.mjs"
 import { json_at, upload } from "./seed.mjs"
 
 /** The flows this module drives; `shoot.mjs` dispatches on the name. */
@@ -1124,7 +1140,7 @@ const STREAM = `(() => {
  * has no src"* is exactly what a person sees.
  */
 function stream_sleeve(bar, want) {
-	const where = `“${want.title}”, played on its own`
+	const where = want.where || `“${want.title}”, played on its own`
 	if (!bar) throw new Error(`no bar at all — ${where} draws nothing at the island's bottom`)
 	if (!bar.picture)
 		throw new Error(
@@ -2217,6 +2233,388 @@ async function drive_library(flow, page, size, shoot, ctx = {}) {
 }
 
 /**
+ * **The bar on a record *cast* to a screen** — the `cast` unit (`--only cast`).
+ *
+ * The owner, 2026-11-27: *“Rilti's player still don't show cover for cast
+ * music.”* The `stream` checkpoint proves a record the element holds **on this
+ * device**; this one proves the other half — a single record **played on a
+ * screen** from a hand. The screen's echo names the record it is holding
+ * (`stage_row::record`), so the hand's bar can wear that record exactly as it
+ * wears one streamed locally: its own id at the gallery's poster rung, its own
+ * name from `@stores/facts` (never the record's id, never the screen's name
+ * standing in for a title), and no place in an album it is not on.
+ *
+ * The road is a real one: the record is opened in kurji's own viewer and
+ * started in the shell's one element, then **cast from the shell's corner disc
+ * and its card** (`apps/talebox/Cast.svelte`) to a real screen page — the pose
+ * `vidni.mjs` drives (`talebox:pose = "screen"` and a device name, written
+ * before the bundle boots). The screen's own transport then holds the bed at its
+ * head (the corpus' tones are two seconds), so the record is still the screen's
+ * while the hand crosses to rilti **without a reload** — the attachment survives
+ * the island swap, and the bar reads the echo's paused clock.
+ *
+ * **A control on the move.** Tonight a sibling is deleting the shell's corner
+ * disc and moving the cast acts to each page's own Present button, keeping a
+ * card in the sound slot. This unit presses the corner disc (`.cast .act`) and
+ * then the picker's row (`.cast .screen-row .screen`), because that is the road
+ * a hand has today; when the disc goes, the two presses below are the lines to
+ * re-point, and nothing else in this file is the cast surface's.
+ *
+ * **The red proof is the echo's `record`.** Without it `publish` has no id, the
+ * bar's `cover` is `null`, and the sleeve assertion fails by its own name —
+ * *“the sleeve has no src”*. The proof below runs that assertion on a bar whose
+ * sleeve is blank, so a green line shows the sentence that would have failed.
+ */
+async function drive_cast(page, size, shoot, ctx = {}) {
+	const { base, token, corpus, browser } = ctx
+	if (!base || !token) throw new Error("rilti-albums needs the stack's base and the lane's token")
+	if (!browser) throw new Error("the cast unit needs the browser (a screen is a second page)")
+	const night = corpus?.albums?.[0]
+	if (!night || !Array.isArray(night.tracks) || !night.tracks.length)
+		throw new Error("the cast unit needs its seeded corpus — shoot.mjs seeds it")
+	const evidence = ctx.evidence ?? (() => {})
+	const bad = []
+	const add = (what, ok, said) => {
+		if (ok) return
+		bad.push(`${what} — ${said}`)
+		console.log(`[pixels] FAIL ${what} — ${said}`)
+	}
+	const keep = (checkpoint, numbers) => evidence(`${checkpoint}-${size.name}`, numbers)
+	const no_overflow = (checkpoint, m) =>
+		add(
+			`${checkpoint}: no_overflow`,
+			m.doc.overflowX <= 1,
+			`documentElement scrollWidth ${m.doc.scrollW} vs clientWidth ${m.doc.clientW} ` +
+				`(overflow ${m.doc.overflowX})`
+		)
+
+	/** The screen this unit casts to: a device id of its own per size, so the
+	 *  two sizes' rows never stand for each other in the box's `stage` list. */
+	const SCREEN = `nunup-cast-${size.width}`
+	/** A track whose *file* carries the sleeve (not the album's own cover
+	 *  record), so the picture in the bar can only be this record's. */
+	const track = night.tracks.find((t, i) => i > 0 && t.has_cover) ?? night.tracks[0]
+
+	/** A page as a device of its own — the *screen* writes nothing to the
+	 *  origin's keys (a hand page of the same origin must stay a hand): its
+	 *  `getItem` answers the pose word and the name, and keeps nothing. */
+	const boot_as = (p, { device, screen = false }) =>
+		p.cmd("Page.addScriptToEvaluateOnNewDocument", {
+			source: `(() => {
+				const from = Storage.prototype.getItem
+				Storage.prototype.getItem = function (key) {
+					if (key === "talebox:pose") return ${JSON.stringify(screen ? "screen" : "hand")}
+					if (key === "talebox:device") return ${JSON.stringify(device)}
+					return from.call(this, key)
+				}
+			})()`,
+		})
+	const foreground = (p) => p.cmd("Page.bringToFront")
+
+	/** Wait for the hand's own socket to carry a stage row for `SCREEN` that
+	 *  satisfies `pred` — the box's push, read where the hand read it. Returns the
+	 *  last row seen (naming the record or not) on a timeout, so the assertion
+	 *  says what the row actually was. */
+	const echo_where = async (pred, timeout = 20000) => {
+		const until = Date.now() + timeout
+		let row = null
+		for (;;) {
+			row = page.ws_view(`stage/${SCREEN}`) ?? row
+			if (row && pred(row)) return row
+			if (Date.now() > until) return row
+			await sleep(200)
+		}
+	}
+	/** The screen's own bed, drawing `record`'s cover: the screen really plays
+	 *  what the hand cast, not only that a row was written. */
+	const bed_draws = (id) => `(() => {
+		const cs = [...document.querySelectorAll('.vidni .layer .cover')]
+		const c = cs[cs.length - 1]
+		return !!c && c.currentSrc.includes(${JSON.stringify(id)}) && c.naturalWidth > 0
+	})()`
+
+	try {
+		await page.set_viewport(size)
+
+		// ── the screen, up and echoing, before a hand casts to it ──
+		const screen = await open_page(browser)
+		await screen.set_viewport({ width: 1200, height: 800, touch: true })
+		await boot_as(screen, { device: SCREEN, screen: true })
+		await screen.goto(`${base}/app`)
+		await wait_for(screen, `!!document.querySelector(".vidni svg.gear")`, "the screen pose's gear", 45000)
+		await foreground(page)
+
+		// ── the record, opened in kurji and started on the shell's one element ──
+		// **A hand of its own, named before the bundle boots** (§1's spelling):
+		// the name a cue is addressed to and the pose word, so this page is never
+		// inherited as the screen of the size before it.
+		const HAND = `hahad-cast-${size.width}`
+		await page.cmd("Page.addScriptToEvaluateOnNewDocument", {
+			source: `try {
+				localStorage.setItem("talebox:pose", "hand");
+				localStorage.setItem("talebox:device", ${JSON.stringify(HAND)});
+			} catch (e) {}`,
+		})
+		await page.goto(`${base}${KURJI}`)
+		await wait_for(page, `!!document.querySelector(".main .flow")`, "kurji's library")
+		await page.settle()
+		const cell = `(() => [...document.querySelectorAll(".main .flow [title]")].find((c) => (c.getAttribute("title") || "").includes(${JSON.stringify(track.name)})) ?? null)()`
+		if (!(await page.eval(`!!(${cell})`))) {
+			await page.click_expr(
+				`[...document.querySelectorAll(".tabs .lens")].find((t) => (t.textContent || "").trim() === "added")`
+			)
+			await wait_for(page, `!!document.querySelector(".main .flow")`, "the added view", 15000)
+			await page.settle(400)
+		}
+		await page.click_expr(cell)
+		const transport = `document.querySelector(".lightbox .stage-media .audio [data-play=player] button.go")`
+		await wait_for(page, `!!(${transport})`, "the record's own player")
+		await page.settle(200)
+		await page.click_expr(transport)
+		await wait_for(
+			page,
+			`(() => { const el = document.querySelector("[data-sound]"); return !!el && !el.paused && (el.currentSrc || el.getAttribute("src") || "").includes(${JSON.stringify(track.id)}) })()`,
+			"the record streaming in the shell's one element",
+			20000
+		)
+
+		// ── the cast: the corner disc, then the picker's row ──
+		// The kurji viewer publishes the record as the hand's subject while it is
+		// on show (`@stores/subject`), so the disc's press nominates *this* record
+		// and opens the picker (`Cast.svelte::act_press`); the row's press is the
+		// real cast (`pick` → `send_current`/`send_named`) and the attachment.
+		const pressed = await page.eval(`(() => {
+			const b = document.querySelector(".cast .act")
+			if (!b) return document.querySelector(".cast")?.innerText ?? "(no cast on the page)"
+			b.click()
+			return true
+		})()`)
+		if (pressed !== true) throw new Error(`no corner cast act — the page says: ${pressed}`)
+		const row = `[data-cast-screen=${JSON.stringify(SCREEN)}] .screen`
+		await wait_for(page, `!!document.querySelector(${JSON.stringify(row)})`, `the picker's row for ${SCREEN}`)
+		await page.eval(`document.querySelector(${JSON.stringify(row)}).click()`)
+		await sleep(300)
+		// **The cue as the page wrote it** — the intent the screen obeys; a red run
+		// prints it, so a cast that never left the hand is told from one the screen
+		// would not draw.
+		console.log(
+			`[pixels]   cast: cue ${JSON.stringify(page.ws_view(`cue/${SCREEN}`))}, ` +
+				`hand says “${await page.eval(`(document.querySelector("[data-cast-status]")?.textContent || "").trim()`)}”`
+		)
+		// **The screen draws while it is in front** (a background tab's frames are
+		// throttled); the hand comes back before the crossing and the shot.
+		await foreground(screen)
+		// **Held at its head.** The corpus' tracks are two-second tones, and this
+		// checkpoint is about the *bar*, not about hearing one out: the screen's own
+		// transport (a control a person at the screen has) pauses the bed once it
+		// has started, so the bed — and the record the echo names — stays for the
+		// crossings below. A cast paused at 0:00 is still a cast.
+		await wait_for(
+			screen,
+			`(() => { const el = document.querySelector("[data-sound]"); return !!el && !el.paused })()`,
+			"the screen to start the cast record",
+			20000
+		).catch(() => {})
+		await screen.eval(`(() => {
+			const b = document.querySelector(".vidni .transport .go")
+			if (b) b.click()
+			return !!b
+		})()`)
+
+		// **The cast really happened**: the screen draws the record, and the echo
+		// the hand reads names it — the one fact no hand can reconstruct.
+		try {
+			await wait_for(screen, bed_draws(track.id), "the screen playing the cast record", 25000)
+		} catch (e) {
+			const seen = await screen
+				.eval(`({
+					island: document.body.dataset.island,
+					words: document.body.innerText.slice(0, 300),
+					layers: [...document.querySelectorAll(".vidni .layer")].map((l) => ({
+						channel: l.dataset.vidniChannel || "",
+						mode: l.dataset.vidniMode || "",
+						cover: l.querySelector(".cover")?.currentSrc || "",
+					})),
+				})`)
+				.catch((why) => ({ eval: String(why) }))
+			throw new Error(
+				`${e.message}; cue ${JSON.stringify(page.ws_view(`cue/${SCREEN}`))}; ` +
+					`echo ${JSON.stringify(page.ws_view(`stage/${SCREEN}`))}; screen ${JSON.stringify(seen)}`
+			)
+		}
+		const echo = await echo_where((row) => row.record === track.id && row.playing === false)
+		const layers = await screen
+			.eval(`[...document.querySelectorAll(".vidni .layer")].map((l) => ({
+				channel: l.dataset.vidniChannel || "",
+				mode: l.dataset.vidniMode || "",
+				cover: l.querySelector(".cover")?.currentSrc || "",
+			}))`)
+			.catch((why) => String(why))
+		const errors = await screen.eval("window.__errors").catch((why) => String(why))
+		const hidden = await screen.eval("document.hidden").catch(() => "?")
+		console.log(
+			`[pixels]   cast: on screen ${JSON.stringify(layers)}, errors ${JSON.stringify(errors)}, ` +
+				`hidden ${hidden}; echo ${JSON.stringify(echo)}`
+		)
+		add(
+			"cast: the screen's echo names the record it is holding",
+			!!echo &&
+				echo.record === track.id &&
+				echo.kind === "audio" &&
+				!echo.session &&
+				echo.playing === false &&
+				Number(echo.duration) > 0,
+			`the echo row is ${JSON.stringify(echo)}; the cast record is ${track.id} (${track.name})`
+		)
+
+		// ── the crossing: rilti, no reload, the hand still attached ──
+		await foreground(page)
+		await page.eval(cross_to(APP))
+		await wait_for(
+			page,
+			`document.body.dataset.island === "rilti" && !!document.querySelector(".now")`,
+			"rilti's bar on the cast record",
+			20000
+		)
+		await wait_for(
+			page,
+			`document.querySelector(".now")?.dataset.track === ${JSON.stringify(track.id)}`,
+			"the cast record's own id in the bar",
+			15000
+		).catch(() => {})
+		// The sleeve is a fetch, not a click: the poster rung may be a cold derive
+		// behind a `202` (`@utils/media::POSTER_Q`), so it gets a moment — and a
+		// bar that never draws one still reaches the assertion below, where the
+		// failure is named in the bar's own words (the red proof).
+		await wait_for(
+			page,
+			`(() => { const im = document.querySelector(".now .cover img"); return !!im && im.complete && im.naturalWidth > 0 })()`,
+			"the cast record's own sleeve in the bar",
+			30000
+		).catch(() => {})
+
+		const arrival_of = (url) => (page.responses ?? []).filter((r) => r.url === url).pop() ?? null
+		const read = async () => {
+			const facts = await page.eval(STREAM)
+			if (facts?.img?.currentSrc) facts.response = arrival_of(facts.img.currentSrc)
+			return facts
+		}
+		const bar = await read()
+		const where = `“${track.name}”, cast to ${SCREEN}`
+		/** An assertion that throws, collected here: a pass answers what it read.
+		 *  `stream_sleeve` is the stream checkpoint's own sleeve rule — the owner's
+		 *  report is the same picture in the same bar. */
+		const claim = (what, fn) => {
+			try {
+				return fn()
+			} catch (e) {
+				add(what, false, e.message)
+				return null
+			}
+		}
+		const sleeve = claim(`cast: ${where}'s own sleeve is in the bar`, () =>
+			stream_sleeve(bar, { id: track.id, title: track.name, where })
+		)
+		const m = await shoot("cast", size)
+		no_overflow("cast", m)
+
+		// **The name is the facts door's**, never the record's id and never the
+		// screen's name standing in for a title (`SoundPill`'s rule).
+		const facts = await json_at(base, token, `/kurji/kurji/${track.id}/facts`).catch(() => null)
+		add(
+			"cast: the bar names the record from the facts door, not the screen",
+			!!facts?.name &&
+				bar?.title === facts.name &&
+				bar?.title !== track.id &&
+				bar?.title !== SCREEN,
+			`the bar's title is “${bar?.title}”, the facts door's name “${facts?.name}”, ` +
+				`the record ${track.id}, the screen ${SCREEN}`
+		)
+		// **No queue, no claim**: the place is empty, the numbers are `0`, and the
+		// line under the title still says *where* it plays (the screen), which is
+		// the one honest word the echo holds about place.
+		add(
+			"cast: the bar claims no album's place, and its line says where it plays",
+			bar?.track === track.id &&
+				bar?.place_text === "" &&
+				bar?.place === "" &&
+				bar?.index === 0 &&
+				bar?.tracks === 0 &&
+				bar?.album === "" &&
+				bar?.line === SCREEN,
+			`the bar says “${bar?.title}” (data-track “${bar?.track}”), place “${bar?.place_text}” ` +
+				`(data-place “${bar?.place}”), queue hooks ${bar?.index} of ${bar?.tracks} of ` +
+				`“${bar?.album}”, and its second line “${bar?.line}” (the screen is ${SCREEN})`
+		)
+		// **The clock is the echo's**, not the paused hand element's: the screen's
+		// row is the one the bar reads, and the paused cast keeps the record on it.
+		add(
+			"cast: the clock is the screen's echo, not the hand's paused element",
+			/^\d+:\d{2} \/ \d+:\d{2}$/.test(bar?.clock ?? "") &&
+				bar?.duration === Math.round(Number(echo?.duration)) &&
+				bar?.duration > 0 &&
+				Math.abs((bar?.position ?? -99) - Number(echo?.position)) <= 3 &&
+				bar?.playing === String(echo?.playing),
+			`the bar's clock reads “${bar?.clock}” (hooks ${bar?.position}s of ${bar?.duration}s, ` +
+				`playing “${bar?.playing}”), the echo ${echo?.position}s of ${echo?.duration}s ` +
+				`(playing ${echo?.playing}), the hand's own element is paused ${bar?.element?.paused}`
+		)
+
+		// **The red proof**: drop the echo's record and the bar has no id — so no
+		// sleeve — and the assertion above fails by name. The blank bar below is
+		// that state, run through the same rule.
+		let red = null
+		try {
+			stream_sleeve({ ...bar, track: "", picture: false, img: null, blank: true }, {
+				id: track.id,
+				title: track.name,
+				where,
+			})
+		} catch (e) {
+			red = e.message
+		}
+		add(
+			"cast: red proof — without the echo's record the sleeve has no src",
+			(red ?? "").includes("the sleeve has no src"),
+			`the blank bar's sleeve assertion said “${red}”`
+		)
+
+		keep("cast", {
+			screen: SCREEN,
+			record: { id: track.id, name: track.name, title: track.title },
+			echo: echo && {
+				record: echo.record,
+				session: echo.session ?? "",
+				index: echo.index,
+				position: echo.position,
+				duration: echo.duration,
+				playing: echo.playing,
+				at: echo.at,
+			},
+			sleeve,
+			name: { title: bar?.title, facts: facts?.name ?? null, screen: SCREEN },
+			bar: {
+				clock: bar?.clock,
+				line: bar?.line,
+				place: bar?.place,
+				index: bar?.index,
+				tracks: bar?.tracks,
+				album: bar?.album,
+				box: bar?.bar,
+				viewport: bar?.viewport,
+			},
+			red_proof: red,
+			shots: { bar: m.named[".now"], cover: m.named[".now .cover"] },
+			overflowX: m.doc.overflowX,
+		})
+	} catch (e) {
+		add("cast", false, e.message.split("\n")[0])
+	}
+
+	if (bad.length) throw new Error(`rilti-albums cast, ${size.name}:\n  - ${bad.join("\n  - ")}`)
+}
+
+/**
  * Drive `rilti-albums` for one size. `ctx` is `shoot.mjs`'s own: the stack's
  * base, the lane's login token (the history and the playlist fold are read with
  * the same session the app writes them as), the seeded corpus, and the sink
@@ -2235,6 +2633,21 @@ async function drive_library(flow, page, size, shoot, ctx = {}) {
 export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 	if (flow === "rilti-library") return drive_library(flow, page, size, shoot, ctx)
 	if (flow !== "rilti-albums") throw new Error(`no listening walk named ${flow}`)
+	// **One unit, from a cold page** (`--only cast`, repeatable): the vidni walk's
+	// own `--only` semantics, matched as a substring of the checkpoint's name.
+	// A word this walk has no unit for is a thrown error, never a silent full
+	// walk — a lane that walked everything because it mistyped would hide the
+	// unit it meant to run.
+	const only = ctx.only ?? []
+	if (only.length) {
+		if (!only.some((want) => "cast".includes(want))) {
+			throw new Error(
+				`rilti-albums has no checkpoint for --only ${only.map((s) => `“${s}”`).join(", ")}; ` +
+					`its one selectable unit is “cast”`
+			)
+		}
+		return drive_cast(page, size, shoot, ctx)
+	}
 	const { base, token, corpus } = ctx
 	const evidence = ctx.evidence ?? (() => {})
 	if (!base || !token) throw new Error("rilti-albums needs the stack's base and the lane's token")

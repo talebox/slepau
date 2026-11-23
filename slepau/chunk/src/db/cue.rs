@@ -138,8 +138,12 @@ pub struct Present {
 }
 
 /// **One screen's echo**, exactly as it rides the wire (`docs/vidni.md` §7.1):
-/// `{at, name?, home, session?, index, position, duration, playing, present?,
-/// error?}`. `position`/`duration` are seconds, the element's real clock.
+/// `{at, name?, home, record?, kind?, session?, index, position, duration,
+/// playing, present?, error?}`. `position`/`duration` are seconds, the
+/// element's real clock. `record`/`kind` are the **bed's own body** — a screen
+/// on a single record (A's act) has no session to name it with, and the record
+/// it is holding is the one fact a hand cannot reconstruct (the owner's report,
+/// *“Rilti's player still don't show cover for cast music”*).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Stage {
 	/// The screen's own clock, ms since the epoch — what freshness is judged by.
@@ -153,6 +157,14 @@ pub struct Stage {
 	/// a screen reports what it goes back to, validated by [`Home::parse`].
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub home: Option<Value>,
+	/// **The bed's own record** — the id of the body the screen is holding, so a
+	/// hand's bar can wear its picture and ask its name where a session would have
+	/// carried them. Absent when the bed is empty (a screen at its gear).
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub record: String,
+	/// The bed record's own kind (`audio`) — the word a picture rung is asked by.
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub kind: String,
 	/// The **session id** the screen is playing (§7.2) — the cue's session
 	/// carries the items; the echo carries which session and which item. `None`
 	/// for a screen on a single record.
@@ -188,7 +200,9 @@ impl Stage {
 	/// screen that said nothing.
 	pub fn parse(raw: &str) -> Result<Self, String> {
 		let stage: Stage = serde_json::from_str(raw).map_err(|err| {
-			format!("A stage is {{at, home?, session?, index, position, duration, playing, present?}}: {err}")
+			format!(
+				"A stage is {{at, home?, record?, kind?, session?, index, position, duration, playing, present?}}: {err}"
+			)
 		})?;
 		if stage.at == 0 {
 			return Err("A stage carries the screen's clock ('at'), and it is not zero.".into());
@@ -1125,6 +1139,34 @@ mod tests {
 		assert!(!json.contains("\"present\""), "the new bed says nothing is up: {json}");
 		assert_eq!(echo.session.as_deref(), Some("album:k"), "and it says which session the bed plays");
 		assert_eq!(echo.to_json()["index"], json!(0));
+	}
+
+	/// **The echo names the bed's own record** (`docs/vidni.md` §7.1; the owner's
+	/// report, *“Rilti's player still don't show cover for cast music”*): a screen
+	/// on a single record has no session to name it with, so the row carries the
+	/// record and its kind — and the box keeps both, because a field this struct
+	/// does not know is a field the box would drop on the way to a hand.
+	#[test]
+	fn the_echo_names_the_record_the_bed_is_holding() {
+		let raw = r#"{"at":5,"home":"gear","record":"babab_dabab","kind":"audio","index":0,"position":1.5,"duration":40,"playing":true}"#;
+		let row = Stage::parse(raw).unwrap();
+		assert_eq!(row.record, "babab_dabab");
+		assert_eq!(row.kind, "audio");
+		assert_eq!(row.session, None, "a single record names no session");
+		// the wire back out still names it: the box stores what it parsed, so a
+		// field the struct forgot would be a field every hand loses
+		let said = row.to_json();
+		assert_eq!(said["record"], json!("babab_dabab"));
+		assert_eq!(said["kind"], json!("audio"));
+		assert_eq!(Stage::parse(&said.to_string()).unwrap(), row);
+		// …and a screen at its gear says neither (absent, never empty)
+		let gear = Stage::parse(
+			&json!({"at":5,"position":0,"duration":0,"playing":false}).to_string(),
+		)
+		.unwrap();
+		let json = gear.to_json().to_string();
+		assert!(!json.contains("\"record\""), "no bed, no record: {json}");
+		assert!(!json.contains("\"kind\""), "…and no kind: {json}");
 	}
 
 	#[test]

@@ -1577,6 +1577,13 @@ try {
 				// landed" is the author's own answer and not somebody else's.
 				token,
 				corpus: measurements.corpus,
+				// **The cast unit's screen is a second page** (`rilti.mjs`'s `cast`):
+				// a hand casts one record to a real screen, and the bar it reads must
+				// be the screen's echo — a browser page that says it is one.
+				browser,
+				// One checkpoint, from a cold page: `--only cast` runs the unit alone,
+				// the way the vidni walk's `--only` does.
+				only: opts.only,
 				// What a picture cannot carry: the queue's index, the element's clock,
 				// every fact the history folded, the ranker's sentences and the
 				// reorder the fold kept — one entry per checkpoint per size.

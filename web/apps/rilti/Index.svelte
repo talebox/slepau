@@ -390,6 +390,21 @@
 			if (named_for === $sound.id) named = f?.name ?? null;
 		});
 	}
+	/** **A *cast* record's own name, asked the same door.** The screen's echo
+	 *  carries the record's id and kind and no title (the row's closed shape), so
+	 *  the bar asks `@stores/facts` once per id — never the record's id, never the
+	 *  screen's name standing in for a title (the screen's name is *where* it
+	 *  plays, `album_line` below). While the answer is out the title is empty,
+	 *  which is the honest word until the box says one. */
+	let remote_named = null;
+	let remote_named_for = null;
+	$: if (remote?.id && remote.id !== remote_named_for) {
+		remote_named_for = remote.id;
+		remote_named = null;
+		facts_of(remote.id).then((f) => {
+			if (remote_named_for === remote.id) remote_named = f?.name ?? null;
+		});
+	}
 	/** **The one record the element holds, when the queue is not it** — a sound
 	 *  streamed on its own with no album behind it. `null` once a body has played
 	 *  out (`@stores/queue`'s `finished`): a record at its end is nothing to hold,
@@ -398,16 +413,28 @@
 		$sound.src && !finished($sound)
 			? { id: $sound.id, title: as_named($sound.title, $sound.id) || as_named(named, $sound.id) }
 			: undefined;
-	/** What the bar is on: the screen's item, or the hand's own queue's track, or
-	 *  the record the element is holding on its own. */
+	/** What the bar is on: the screen's item, the hand's own queue's track, or
+	 *  the record the element is holding on its own. **A screen on a single
+	 *  record has an id and no title** (`@stores/screens`'s `remote$.id` is the
+	 *  echo's own `record`), so the bar asks the facts door for its name and says
+	 *  the screen's name only when there is no record at all (a blank screen). */
 	$: on_bar = remote
-		? { id: "", title: remote.title || remote.name }
+		? remote.id
+			? {
+					id: remote.id,
+					title: as_named(remote.title, remote.id) || as_named(remote_named, remote.id),
+				}
+			: { id: "", title: remote.title || remote.name }
 		: on_queue
 			? current
 			: streamed;
 	/** The album line under the title: the screen's name while following, the
 	 *  album and artist while the queue plays, and a streamed record's own tags
-	 *  (`@stores/sound::play` keeps the caller's) when there is no album to name. */
+	 *  (`@stores/sound::play` keeps the caller's) when there is no album to name.
+	 *  **The screen's name is kept even for a bare cast**, and it is the honest
+	 *  word there: the echo carries the record's id and kind, not its tags, so an
+	 *  album · artist line would be invented — while `name` really does answer
+	 *  *where* the record is playing, which is what this line means. */
 	$: album_line = remote
 		? remote.name
 		: on_queue
@@ -415,8 +442,16 @@
 			: [$sound.album, $sound.artist].filter(Boolean).join(" · ");
 	/** As the bar's own hooks, in the words it says them: which item of how many,
 	 *  in which album. `0`/`""` is "no queue" — a record played on its own has no
-	 *  place, and `1 of 1` would be one invented. */
-	$: in_queue = remote ? remote.index + 1 : on_queue ? $queue$.index + 1 : 0;
+	 *  place, and `1 of 1` would be one invented. A **screen on a single record**
+	 *  has no session at all, so it is the same `0`/`""`, even though its echo's
+	 *  `index` is an honest zero of nothing. */
+	$: in_queue = remote
+		? remote.session
+			? remote.index + 1
+			: 0
+		: on_queue
+			? $queue$.index + 1
+			: 0;
 	$: of_queue = remote ? remote.of : on_queue ? $queue$.tracks.length : 0;
 	$: queue_key = remote ? remote.session : on_queue ? $queue$.key : "";
 	/** The cover is the hand's queue's, when the screen is on that same session. */
@@ -429,21 +464,25 @@
 	 *  played on its own has no queue to borrow one from, so it wears **its own**:
 	 *  `$sound.id` at the gallery's poster rung, which kurji answers with the
 	 *  file's picture or the waveform it drew for a sound with none (`POSTER_Q`).
-	 *  Never nothing: an empty sleeve beside a name is the owner's report — *"not
-	 *  just show an empty cover image and just the name of what's being streamed"*
-	 *  — and while a screen stands the only sleeve that is right is the hand's own
-	 *  session's. */
+	 *  **And a screen's record is the same picture**: while a cast stands and the
+	 *  screen is not on the hand's own queue, the echo's `remote.id` is the record
+	 *  the bar wears — a cast single record included (the owner's report:
+	 *  *“Rilti's player still don't show cover for cast music”*). The queue's
+	 *  sleeve is only the right one when there really is a session both ends know
+	 *  — `local_session` alone is not enough, because a hand with no queue and a
+	 *  screen with no session are both `""`, and `null` is not a picture. */
 	$: cover = remote
-		? remote.session === local_session
+		? local_session && remote.session === local_session
 			? ($queue$?.cover ?? null)
-			: null
+			: remote.id || null
 		: on_queue
 			? ($queue$?.cover ?? null)
 			: $sound.id || null;
 	/** …and which rung that record's picture lives at: a video's poster is asked a
 	 *  millisecond in and a sound's is not (`@utils/media`'s two keys — `500_2`
-	 *  alone is a key nothing builds for a video, and frame 0 is a black tile). */
-	$: cover_kind = remote || on_queue ? "" : $sound.kind;
+	 *  alone is a key nothing builds for a video, and frame 0 is a black tile).
+	 *  A cast record's kind is the echo's own (`remote.kind`). */
+	$: cover_kind = remote ? remote.kind || "" : on_queue ? "" : $sound.kind;
 	/** **The clock is the screen's while following** (§7.2) — never the paused
 	 *  element's, which is why a cast hand's bar still moves. */
 	$: playing = remote ? remote.playing : $sound.playing;
@@ -970,7 +1009,9 @@
 						</button>
 						<button
 							on:click={() => go(1)}
-							disabled={remote ? !!remote.of && remote.index >= remote.of - 1 : !on_queue || !next($queue$)}
+							disabled={remote
+								? !remote.session || (!!remote.of && remote.index >= remote.of - 1)
+								: !on_queue || !next($queue$)}
 							aria-label="Next track"
 							title="Next track"
 						>

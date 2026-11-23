@@ -25,9 +25,9 @@
 	import { media_html } from "@utils/media_html";
 	import Resolve from "@comps/Resolve.svelte";
 	import Player from "@comps/Player.svelte";
-	import CastSubject from "../../talebox/CastSubject.svelte";
-	import { drop_subject, publish_subject } from "@stores/subject";
 	import { NOTE } from "../../talebox/cue.js";
+	import { cast_of } from "../../talebox/stage.js";
+	import { ask_cast } from "../../talebox/cast.js";
 	import {
 		applyDiff,
 		fnv1a,
@@ -66,10 +66,12 @@
 
 	$: _id = id || $editing_id$;
 
-	// **The hand's subject while this page is open** (`docs/vidni.md` §7.12): the
-	// page *is* the note, so the shell's corner act presents the note — the
-	// owner's answer 4 (*"yes definitely"*) deleted every per-item button.
-	$: publish_subject("chunk-note", { record: _id, kind: NOTE, title: preview_title ?? "" });
+	// **The note's own cast press** (`docs/vidni.md` §7.12, §7.13): the editor's
+	// action column carries one button that binds *this* note — `{record, kind,
+	// title}` — and hands it to the shell (`ask_cast`). The verb and its sentence
+	// are `stage.js::cast_of`'s, never a second wording. A note body's strip is
+	// not a cast surface (the owner: *a note body gets no act*).
+	$: note_deed = cast_of(NOTE);
 
 	/**
 	 * **Which editor** (`docs/notes.md`, "The touch editor"). The field
@@ -258,8 +260,6 @@
 	// Closing or leaving the note spends the read now rather than losing it.
 	onDestroy(() => {
 		marks.flush();
-		// …and the page stops being what the corner act knows
-		drop_subject("chunk-note");
 	});
 
 	// Heal editor desync: if a diff got lost (lag, reconnect), the hash of
@@ -1084,12 +1084,37 @@
 						</svg>
 					</button>
 				{/if}
-				<!-- **The note puts itself on a screen** (`docs/vidni.md` §7.12): this
-				     page *is* the note's surface, so it publishes the note as the hand's
-				     subject while it is open — and the shell's corner act presents it.
-				     There is no per-item Present button any more (the owner's answer 4:
-				     *"yes definitely"*): the corner act knows what the hand is looking at.
-				     -->
+				<!-- **The note's own cast press** (`docs/vidni.md` §7.12, §7.13): one
+				     square door among the others, binding *this* note — record, its own
+				     kind, and the title a wall draws. The owner's note about the white
+				     pill among square icons is why it is an `.action.icon` and not a
+				     word. -->
+				{#if _id}
+					<button
+						class="action icon"
+						title={`Cast the note on the screen — it ${note_deed.said}`}
+						data-cast-page
+						data-cast-record={_id}
+						data-cast-kind={NOTE}
+						data-cast-title={preview_title ?? seed?.title ?? ""}
+						data-cast-act={note_deed.act}
+						data-cast-said={note_deed.said}
+						on:click={() =>
+							ask_cast({ record: _id, kind: NOTE, title: preview_title ?? seed?.title ?? "" })}
+					>
+						<svg
+							fill="none"
+							stroke="currentColor"
+							stroke-width="1.8"
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							viewBox="0 0 24 24"
+						>
+							<path d="M3 5h18v12H3zM8 21h8" />
+							<path d="M9 9.5 12 12l-3 2.5" />
+						</svg>
+					</button>
+				{/if}
 				<!-- **Not the raw door's, and not a route.** The note's steps back,
 				     opened as a panel over this column (`open_history`): a button
 				     here may never take the writer out of the note. -->
@@ -1109,16 +1134,16 @@
 
 		<div class="preview-c" class:showing_preview>
 			<div class="preview">
-				<!-- **A picture or a sound in this body is the record's own subject**
-				     (`docs/vidni.md` §7.12): the house's strip is the only chrome a body's
-				     media has, so a `CastSubject` rides beside it and publishes the record
-				     it plays. Handed in, never imported (`@utils/media_html`'s own rule) —
-				     the served guest page dresses the same body with no subject at all. -->
+				<!-- **A picture or a sound in this body is drawn by the house's strip,
+				     and nothing more** (`docs/vidni.md` §7.12): a note body gets no act
+				     of its own — the note's editor carries the one press, and the strip is
+				     a transport. Handed in, never imported (`@utils/media_html`'s rule) —
+				     the served guest page dresses the same body the same way. -->
 				<div
 					class="page"
 					use:diagrams
 					use:resolve_links={Resolve}
-					use:media_html={{ Player, Subject: CastSubject }}
+					use:media_html={Player}
 				>
 					<!-- The heading is the title *field* in both doors — line 1's
 					     words, set as prose rather than read out of the text. -->

@@ -48,6 +48,7 @@
 	import Vidni from "./Vidni.svelte";
 	import Pair from "./Pair.svelte";
 	import Cast from "./Cast.svelte";
+	import { toggle_card } from "./cast.js";
 	import { pose$ } from "@stores/pose";
 	import { watch as watch_screen } from "@stores/screens";
 	import { DIALECTS } from "@utils/atoms";
@@ -114,6 +115,10 @@
 		$bar.remote
 			? cast_at($bar.device, "seek", { position: detail }).catch(() => {})
 			: sound_seek(detail, true);
+	/** **Skip** is the session's next item (§7.3), and a session exists only while
+	 *  the hand is attached to one — a detached palm has no next. */
+	const bar_skip = () =>
+		$bar.remote ? cast_at($bar.device, "skip").catch(() => {}) : Promise.resolve();
 	$: finished =
 		!$bar.remote &&
 		held &&
@@ -488,8 +493,6 @@
 		<Vidni />
 	{/if}
 {:else}
-	<!-- A hand: the one act its held sound has — send it to a screen (§2). -->
-	<Cast />
 {#if home}
 	<!-- Home is the machine: the hero fills this layer, the island's strips
 	     begin underneath it (`--machine-h`, shared by both), and the page
@@ -569,24 +572,22 @@
 		on:dived={() => (diving = false)}
 	/>
 
-	{#if !home && open}
-		<!-- The launcher's corner: who you are. Identity is one card — home's
-		     first strip, a standalone door's drawer, and here — and its second
-		     door is the chrome's search, so **the launcher's top corner and the
-		     search are the same tap** (docs/ui/chrome.md, "The overlay"). Sign
-		     out is not here any more: it kept the card when that card was the
-		     only thing every island wore, and it lives on the account page now
-		     (`Account.svelte`) — one door, in the room all of yours is in.
-
-		     **…and the sound under it.** The launcher's corner is one column: who
-		     you are, and what is playing. The pill is `@comps/SoundPill` — the very
-		     one a chat's strip draws — so there is no second shape to learn, and it
-		     hangs off the card's own height rather than a guessed offset. Home
-		     carries the same pill as a strip of its own under its identity strip
-		     (`Home.svelte`); this is the launcher's mount, not home's. -->
-		<div class="corner-stack">
+	<!-- **The machine's corner: who you are, what is playing, and the cast card.**
+	     The stack is drawn whether the launcher is up or not, because the card has
+	     two doors — the launcher's sound slot and a record's own button — and a
+	     card that vanished with the launcher would be a page press that opened
+	     nothing. The identity card and the pill are the launcher's, so they render
+	     only while it is open; the card renders itself (`Cast.svelte`) and hangs
+	     under them (§7.12, §7.13). -->
+	<div class="corner-stack">
+		{#if !home && open}
 			<div class="identity"><Identity /></div>
 			{#if held}
+				<!-- **The sound slot is the card's door** (§7.13): a press anywhere but
+				     the wave and the play button opens the cast card right under it —
+				     no cast mark bolted onto the pill, and no second control. While
+				     attached the slot also says which screen and where in it, and
+				     offers the one transport a session has beyond play: skip. -->
 				<div class="sound">
 					<SoundPill
 						src={$bar.src}
@@ -596,13 +597,21 @@
 						position={$bar.position}
 						length={$bar.duration}
 						refused={$bar.refused}
+						screen={$bar.remote ? $bar.name || $bar.device : ""}
+						place={$bar.remote ? $bar.place : ""}
+						skip={$bar.remote && !!$bar.place}
+						open="Cast on a screen"
 						on:toggle={bar_toggle}
 						on:seek={(e) => bar_seek(e.detail)}
+						on:skip={bar_skip}
+						on:open={toggle_card}
 					/>
 				</div>
 			{/if}
-		</div>
-	{/if}
+		{/if}
+		<!-- the cast card — the questions a page's own press cannot answer -->
+		<Cast />
+	</div>
 
 	<!-- The search, over the island and under the cover. Sources are read when
 	     it opens, so it sees whichever islands this box turned out to carry;
@@ -694,11 +703,11 @@
 	.takeover {
 		/* a static box with only fixed children: nothing to declare */
 	}
-	/* The launcher's corner: the identity card, where the search field used to
-	   stand (docs/ui/chrome.md, "The overlay"). Over the veil, above the
+	/* The machine's corner: the identity card, the sound under it, and the cast
+	   card below that (docs/ui/chrome.md, "The overlay"). Over the veil, above the
 	   machine's raised layer, and after `Machine` in the DOM so it wins a tie.
 	   `pointer-events: auto` is load-bearing: #chrome is transparent to the
-	   pointer by decree (shell.scss) and this card is a div, so without it a tap
+	   pointer by decree (shell.scss) and the card is a div, so without it a tap
 	   on the card's own surface would fall through to the veil and close the
 	   launcher. The runner-up rack side (`localStorage.machine_side = "right"`)
 	   is the one pose this corner does not clear; it is a reload away and judged

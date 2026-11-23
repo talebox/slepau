@@ -18,7 +18,6 @@ import {
 	STAGE_FRESH_MS,
 	VERBS,
 	cast,
-	chip_of,
 	clock,
 	clock_of,
 	contested,
@@ -43,6 +42,7 @@ import {
 	stage_of,
 	stage_row,
 	strip_of,
+	strip_of_bar,
 	up,
 	want_of,
 } from "./cue.js"
@@ -214,6 +214,45 @@ test("the echo's clock is m:ss / m:ss, and never a dash", () => {
 	assert.equal(strip_of("kitchen", play()), null, "a cue row is no strip")
 })
 
+test("the card reads the bar, and only while the bar is the screen's", () => {
+	// **§7.13**: the card's own strip is a fold of `@stores/bar`, the same
+	// derivation the sound slot draws — attached, the echo; detached, nothing
+	// (a hand's own element is not a screen's bed)
+	const bar = {
+		remote: true,
+		device: "kitchen",
+		name: "Kitchen",
+		playing: true,
+		position: 161,
+		duration: 252,
+		place: "2 of 9",
+		title: "Night Ferry",
+		home: "gear",
+		error: "",
+		present: { record: "rec", kind: "note", at },
+	}
+	const view = strip_of_bar(bar)
+	assert.equal(view.name, "Kitchen")
+	assert.equal(view.clock, "2:41 / 4:12")
+	assert.equal(view.said, "playing")
+	assert.equal(view.place, "2 of 9")
+	assert.equal(view.title, "Night Ferry")
+	assert.equal(view.home_said, "home: the gear")
+	assert.equal(view.over, "rec")
+	assert.equal(view.over_said, "a note over the music")
+	assert.equal(view.error_said, "")
+	// **a detached hand has no screen's bed to describe**: the card says nothing
+	assert.equal(strip_of_bar({ ...bar, remote: false }), null)
+	assert.equal(strip_of_bar(null), null)
+	// …and the echo's own `home` and `error` ride the same fold
+	assert.equal(
+		strip_of_bar({ ...bar, home: { record: "babab_danot", title: "Shopping list" }, error: "unknown" })
+			.home_said,
+		"home: Shopping list",
+	)
+	assert.match(strip_of_bar({ ...bar, error: "unknown" }).error_said, /won't play/)
+})
+
 test("a hand reads what is up over the bed off the echo, not off its own request", () => {
 	// **§7.12**: the strip's `over` is the screen's `stage.present.record` — the
 	// row the screen writes — and its phrase is the kind's own word placed by
@@ -316,34 +355,6 @@ test("a strip with a session says the item's title and the session's place", () 
 	assert.equal(plain.title, "")
 	assert.equal(plain.place, "")
 	assert.equal(plain.of, 0)
-})
-
-test("a detached chip names the screen, what it is doing and the item", () => {
-	const session = {
-		id: "album:k",
-		kind: "album",
-		key: "k",
-		title: "Night Ferry",
-		items: [
-			{ id: "babab_dabad", title: "Slack Tide", artist: "Mira Vane" },
-			{ id: "babab_dabab", title: "Windward", artist: "Mira Vane" },
-		],
-		index: 0,
-	}
-	const cue = cast("load", { from: "phone", at, session })
-	const row = stage_of({ ...echo(at, 12), session: "album:k", index: 1, name: "Kitchen" })
-	assert.deepEqual(chip_of("kitchen", row, cue), {
-		name: "Kitchen",
-		doing: "playing",
-		title: "Windward",
-		act: "Attach",
-	})
-	// a paused screen says so, and its item is still the item
-	assert.equal(chip_of("kitchen", { ...row, playing: false }, cue).doing, "paused")
-	// **no session, no chip**: a screen at its home has nothing to attach to
-	assert.equal(chip_of("kitchen", echo(at, 12)), null)
-	assert.equal(chip_of("kitchen", play()), null, "a cue row is no echo")
-	assert.equal(chip_of("", null), null)
 })
 
 test("a note is drawn from its fields, and unknown draws the id and a sentence", () => {

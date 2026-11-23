@@ -26,7 +26,6 @@
 	import Takeover from "@comps/Takeover.svelte"
 	import Media from "./Media.svelte"
 	import Inspector from "./Inspector.svelte"
-	import { drop_subject, publish_subject } from "@stores/subject"
 	import { zoomable } from "./lens"
 	import { editing_id$, db, actions, view_list$ } from "./store"
 	import { Walker, off_picture, place_name } from "./viewer"
@@ -175,18 +174,10 @@
 	const relook = () => walker.relook()
 	$: if (view) live(view)
 
-	// **The viewer's subject while it is on show** (`docs/vidni.md` §7.12): kurji's
-	// one stage is what the hand is looking at, so the shell's corner act presents
-	// *this* picture — a video, a sound, a document, or a file the box cannot
-	// read. A closed viewer withdraws its claim, and the page under it is the
-	// subject again.
-	$: if (shown)
-		publish_subject("kurji-view", {
-			record: media?.id ?? shown.id,
-			kind,
-			title: media?.name ?? shown.name ?? "",
-		})
-	$: if (!shown) drop_subject("kurji-view")
+	// **The inspector's own cast press** (`docs/vidni.md` §7.12, §7.13): the
+	// record's action row carries one quiet button (`Inspector.svelte`), and it
+	// binds *this* record — what kurji is showing is what a person is looking at.
+	// There is no subject store and no floating act any more.
 
 	// Walk without going back to the grid: a hosted `list` (a chat's album) is
 	// the surface's own order, and its walk is told back to it; with no list
@@ -374,8 +365,6 @@
 	onDestroy(() => {
 		clearTimeout(ask_timer)
 		clearTimeout(hold_timer)
-		// the stage is closed; it is not what the corner act knows any more
-		drop_subject("kurji-view")
 	})
 	$: ask(zoom.scale)
 	// A new picture starts the climb again: the last one's high-water mark is
@@ -751,10 +740,11 @@
 				<span class="applying">Applying…</span>
 			{/if}
 
-			<!-- **The record's own subject** (`docs/vidni.md` §7.12): this viewer *is*
-			     the record's surface, so it publishes what it shows while it is up and
-			     the shell's corner act presents it. There is no per-item button any
-			     more — the owner's answer 4 (*"yes definitely"*). -->
+			<!-- **The inspector's own cast press** (`docs/vidni.md` §7.12, §7.13):
+			     the record's action row carries one quiet button, and it binds what
+			     the viewer is showing. Nothing is published for a floating act to
+			     read any more; the owner's answer 4 (*"yes definitely"*) is the
+			     record's own press, not a subject store. -->
 
 			<!-- Last, so it paints over the picture — and it outlives the phone's
 			     sheet, which rides up over the stage after it -->
@@ -932,8 +922,8 @@
 		font-size: 1.2em;
 		line-height: 1;
 	}
-	/* **The record's own subject** is `@stores/subject`'s, not a button here:
-	   the corner act presents what the viewer shows (`docs/vidni.md` §7.12). */
+	/* The record's own cast press is the inspector's (`Inspector.svelte`'s action
+	   row), not a floating act on the stage (`docs/vidni.md` §7.12). */
 
 	.walk {
 		top: 50%;

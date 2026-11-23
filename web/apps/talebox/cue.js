@@ -579,24 +579,37 @@ export function strip_of(device, stage, cue = null) {
 }
 
 /**
- * **What a detached hand's quiet chip says** (`docs/vidni.md` §7.2): the
- * screen's name, what it is doing, and the item it is on — then one word,
- * `Attach`, that makes the hand's bar the screen's again. `null` when there is
- * no screen to name, or none echoes a **session**: a screen at its home has
- * nothing to attach to, so there is no chip (and no press to make).
+ * **The screen's state, as the cast card reads it** (`docs/vidni.md` §7.13) —
+ * the same `@stores/bar` facts the sound slot draws (`bar$`): attached, the
+ * screen's echo (its name, the session's place, the item, the clock, playing);
+ * detached, nothing, because a detached hand's bar is its own element and the
+ * card has no bed to describe.
  *
- * The chip is `strip_of`'s fold, not a second reader: the same echo, the same
- * session, the same title. What it leaves out is the clock — a bar asks
- * "where in it", a chip only "what".
+ * It is a fold of `strip_of`, not a second reader: the same words, the same
+ * phrase helpers (`word_of`, `bed_under`, `home_said_of`, `error_said_of`,
+ * `clock_of`) — only the source is the one derivation rather than the `stage`
+ * row again. The drift counter and the request in flight are the claim's
+ * (`@stores/screens`), and are not a bar's to say.
  */
-export function chip_of(device, stage, cue = null) {
-	const strip = strip_of(device, stage, cue)
-	if (!strip || !strip.session) return null
+export function strip_of_bar(bar) {
+	if (!bar?.remote) return null
+	const present = present_row(bar.present)
 	return {
-		name: strip.name,
-		doing: strip.playing ? "playing" : "paused",
-		title: strip.title,
-		act: "Attach",
+		name: bar.name || String(bar.device || ""),
+		clock: clock_of(bar.position, bar.duration),
+		playing: !!bar.playing,
+		said: bar.playing ? "playing" : "paused",
+		title: String(bar.title ?? ""),
+		place: String(bar.place ?? ""),
+		home: bar.home ?? "gear",
+		home_said: home_said_of(bar.home),
+		over: present?.record ?? "",
+		over_kind: present?.kind ?? "",
+		over_said: present
+			? `${word_of(present.kind)} ${bed_under(present.kind) === "paused" ? "on the screen" : "over the music"}`
+			: "",
+		error: bar.error ?? "",
+		error_said: error_said_of(bar.error),
 	}
 }
 

@@ -52,12 +52,11 @@ export const PAIR_NAMED = [
 	"[data-pair-qr] svg",
 	"[data-pair-hint]",
 	"[data-pair-said]",
-	".cast .picker",
-	"[data-cast-pair]",
-	"[data-cast-pair-input]",
-	"[data-cast-pair-approve]",
-	"[data-cast-pair-said]",
-	"[data-cast-forget]",
+	"[data-fed-pair-input]",
+	"[data-fed-pair-approve]",
+	"[data-fed-pair-said]",
+	"[data-fed-screen]",
+	"[data-fed-forget]",
 ]
 
 const CODE = /^[BCDFGHJKLMNPQRSTVWXZ]{6}$/
@@ -132,15 +131,16 @@ const PAIR = `(() => {
 	}
 })()`
 
-/** The hand's pairing sentence / input, as a checkpoint reads them. */
+/** The hand's pairing sentence / input, as a checkpoint reads them — the family
+ *  page now owns the one-time act (`docs/vidni.md` §7.9, §7.13). */
 const HAND = `(() => {
-	const input = document.querySelector("[data-cast-pair-input]")
-	const said = document.querySelector("[data-cast-pair-said]")
+	const input = document.querySelector("[data-fed-pair-input]")
+	const said = document.querySelector("[data-fed-pair-said]")
 	return {
-		open: !!document.querySelector(".cast .picker"),
+		open: !!input,
 		input: input ? input.value : null,
 		said: said?.textContent.trim() ?? "",
-		rows: [...document.querySelectorAll("[data-cast-screen]")].map((r) => r.dataset.castScreen),
+		rows: [...document.querySelectorAll("[data-fed-screen]")].map((r) => r.dataset.fedScreen),
 	}
 })()`
 
@@ -176,21 +176,20 @@ function refusal(answer) {
 	return text
 }
 
-/** Open the hand's cast panel, and the Pair a screen field. */
-async function open_pairing(hand) {
-	const open = await hand.eval(`!!document.querySelector(".cast .picker")`)
-	if (!open) await hand.click(".cast .act")
-	await wait_for(hand, `!!document.querySelector(".cast .picker")`, "the hand's cast panel")
-	if (!(await hand.eval(`!!document.querySelector("[data-cast-pair-input]")`))) {
-		await hand.click("[data-cast-pair]")
-		await wait_for(hand, `!!document.querySelector("[data-cast-pair-input]")`, "the pairing field")
+/** **Open the family page**, and the six-character field** — the one-time act
+ *  lives beside the invite link and the family record now (`Federation.svelte`),
+ *  not on the hand's cast card. */
+async function open_pairing(hand, base) {
+	if (!(await hand.eval(`location.href.startsWith(${JSON.stringify(`${base}/app/auth/fed`)})`))) {
+		await hand.goto(`${base}/app/auth/fed`)
 	}
+	await wait_for(hand, `!!document.querySelector("[data-fed-pair-input]")`, "the family page's pair field")
 }
 
 /** Type a code into the hand's field, as a person would (input event and all). */
 async function type_code(hand, code) {
 	await hand.eval(`(() => {
-		const el = document.querySelector("[data-cast-pair-input]")
+		const el = document.querySelector("[data-fed-pair-input]")
 		el.focus()
 		el.value = ${JSON.stringify(code)}
 		el.dispatchEvent(new Event("input", { bubbles: true }))
@@ -200,20 +199,20 @@ async function type_code(hand, code) {
 
 /** Approve, and wait for the box's sentence to change (a fresh answer). */
 async function approve(hand, code) {
-	const before = await hand.eval(`document.querySelector("[data-cast-pair-said]")?.textContent.trim() ?? ""`)
+	const before = await hand.eval(`document.querySelector("[data-fed-pair-said]")?.textContent.trim() ?? ""`)
 	await type_code(hand, code)
-	await hand.click("[data-cast-pair-approve]")
+	await hand.click("[data-fed-pair-approve]")
 	await wait_for(
 		hand,
 		`(() => {
-			const el = document.querySelector("[data-cast-pair-said]")
+			const el = document.querySelector("[data-fed-pair-said]")
 			const said = el?.textContent.trim() ?? ""
 			return !!said && said !== ${JSON.stringify(before)}
 		})()`,
 		`an answer to pairing ${code}`,
 		40000,
 	)
-	return hand.eval(`document.querySelector("[data-cast-pair-said]")?.textContent.trim() ?? ""`)
+	return hand.eval(`document.querySelector("[data-fed-pair-said]")?.textContent.trim() ?? ""`)
 }
 
 /** A PNG of the hand — the surface a refusal sentence lives on. */
@@ -344,9 +343,10 @@ export async function drive_pair(flow, page, size, shoot, ctx = {}) {
 	await hand.cmd("Network.setCacheDisabled", { cacheDisabled: true })
 	const hboot = await be(hand, { device: HAND_DEVICE })
 	await hand_cookie()
-	await hand.goto(`${base}/app`)
-	await wait_for(hand, `!!document.querySelector(".cast .act")`, "the hand's cast button")
-	await open_pairing(hand)
+	// **the family page owns the one-time act** (`docs/vidni.md` §7.9, §7.13)
+	await hand.goto(`${base}/app/auth/fed`)
+	await wait_for(hand, `!!document.querySelector("[data-fed-pair-input]")`, "the family page's pair field")
+	await open_pairing(hand, base)
 
 	// **The expired refusal, and its red proof.** The old code is really dead.
 	const expired_ui = await approve(hand, old)
@@ -428,24 +428,31 @@ export async function drive_pair(flow, page, size, shoot, ctx = {}) {
 	evidence(`paired-${size.name}`, { user: paired.user, gear: stage.gear, pair: stage.up })
 	console.log(`[pixels]   vidni-pair paired ${size.name}: session "${paired.user}", the gear is back`)
 
-	// A screen's stage row is how a hand's picker finds it; give it the beat
-	// its echo needs (`STAGE_BEAT_MS`), then the row and its Forget.
+	// **The roster** is the hand's own record of what it admitted (§7.9), listed
+	// beside the invite link: the screen's name, its key's short form, when it was
+	// admitted — and *Forget*.
 	await wait_for(
 		hand,
-		`!!document.querySelector("[data-cast-forget]")`,
-		"the paired screen's row in the hand's picker",
+		`!!document.querySelector("[data-fed-forget]")`,
+		"the paired screen's row in the family page's roster",
 		20_000,
 	)
-	const row = await hand.eval(`document.querySelector("[data-cast-forget]").closest("[data-cast-screen]").dataset.castScreen`)
+	const row = await hand.eval(`document.querySelector("[data-fed-forget]").closest("[data-fed-screen]").dataset.fedScreen`)
 	await hand_shot(hand, page, ctx.out, "forget-door", size)
-	await hand.click("[data-cast-forget]")
+	await hand.click("[data-fed-forget]")
 	await wait_for(
 		hand,
-		`/forgotten/i.test(document.querySelector("[data-cast-pair-said]")?.textContent ?? "")`,
+		`/forgotten/i.test(document.querySelector("[data-fed-pair-said]")?.textContent ?? "")`,
 		"the forget's answer",
 		20_000,
 	)
-	const forgot_said = await hand.eval(`document.querySelector("[data-cast-pair-said]").textContent.trim()`)
+	const forgot_said = await hand.eval(`document.querySelector("[data-fed-pair-said]").textContent.trim()`)
+	const roster_after = await hand.eval(`document.querySelectorAll("[data-fed-screen]").length`)
+	add(
+		"the_roster_forgets_the_screen_it_admitted",
+		roster_after === 0,
+		`the roster holds ${roster_after} row(s) after Forget`,
+	)
 
 	// **The screen's next request is nobody's.** A reload is that request made
 	// visible: it lands on the pairing pose, and the hand that pressed Forget

@@ -88,6 +88,7 @@
 	import SoundPill from "@comps/SoundPill.svelte";
 	import { bar$ as bar } from "@stores/bar";
 	import { cast as cast_at } from "@stores/screens";
+	import { toggle_card } from "./cast.js";
 	import UserImg from "@comps/UserImg.svelte";
 	import Safety from "./Safety.svelte";
 	import { sound, toggle as sound_toggle, seek as sound_seek, stop as sound_stop } from "@stores/sound";
@@ -171,10 +172,11 @@
 	 * only while an item is **held — playing or paused**: a pause is an
 	 * interruption, not a dismissal, and hiding it would strand the position.
 	 *
-	 * `open` is deliberately not handed over. In the launcher the pill is a
-	 * transport with nowhere to go — the record it plays is not a place the
-	 * launcher can be — and home is the same: there is no record room here to
-	 * grow into, so the pill is the transport and nothing else.
+	 * **The pill is the cast card's door** (`docs/vidni.md` §7.13): a press
+	 * anywhere but the wave and the play button opens the card in the machine's
+	 * corner (`Shell.svelte`'s `.corner-stack`), under the identity card the
+	 * launcher mounts. Home's strip and the launcher's slot are the same door
+	 * because they are the same component with the same props (`sound_pill.test.js`).
 	 */
 	$: held = !!$bar.remote || !!$bar.src;
 	/** **A transport press goes where the bar's truth is** (§7.2): the screen's
@@ -188,6 +190,10 @@
 		$bar.remote
 			? cast_at($bar.device, "seek", { position: detail }).catch(() => {})
 			: sound_seek(detail, true);
+	/** **Skip is the session's next item** (§7.3) — a session exists only while
+	 *  the hand is attached to one, so a detached palm has no next. */
+	const bar_skip = () =>
+		$bar.remote ? cast_at($bar.device, "skip").catch(() => {}) : Promise.resolve();
 	/**
 	 * **…and a finished item retires itself**, six seconds after the end — the
 	 * shell's own rule, copied here as a local (`Shell.svelte`'s block, and the
@@ -306,8 +312,8 @@
 			<!-- The sound, directly under *you* — the same order and the same
 			     component as the launcher's corner, mounted here as an island
 			     strip because home is a screen the sound is still on while you
-			     stand here. No `open`: the pill is a transport, and home has no
-			     record room for it to grow into. -->
+			     stand here. The slot is the cast card's door: `open` is the one
+			     press anywhere but the wave and the play button (§7.13). -->
 			{#if held}
 				<div class="strip sound">
 					<SoundPill
@@ -318,8 +324,14 @@
 						position={$bar.position}
 						length={$bar.duration}
 						refused={$bar.refused}
+						screen={$bar.remote ? $bar.name || $bar.device : ""}
+						place={$bar.remote ? $bar.place : ""}
+						skip={$bar.remote && !!$bar.place}
+						open="Cast on a screen"
 						on:toggle={bar_toggle}
 						on:seek={(e) => bar_seek(e.detail)}
+						on:skip={bar_skip}
+						on:open={toggle_card}
 					/>
 				</div>
 			{/if}

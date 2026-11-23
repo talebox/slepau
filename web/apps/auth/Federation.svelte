@@ -22,6 +22,9 @@
 	import { pair_link } from "@utils/pair";
 	import { qr_svg } from "@utils/qr";
 	import { actions, refusal } from "./store";
+	import { clean_code, code_from_search, device_name, pair_payload } from "../talebox/pair.js";
+	import { hand_key, sign_with } from "../talebox/keys.js";
+	import { admit, forget as forget_row, roster_of } from "./roster.js";
 	import NodeInvites from "./NodeInvites.svelte";
 	import Flip from "./Flip.svelte";
 	import Pins from "./Pins.svelte";
@@ -153,6 +156,114 @@
 			.catch(() => (wake_failed = true));
 	}
 	load_wake();
+
+	/**
+	 * **Screens** (`docs/vidni.md` §7.9, §7.13) — a television cannot type, so a
+	 * device with no session draws six characters and a hand here approves them.
+	 * The act is a *one-time* one, so it lives where the one-time things do
+	 * (`NodeInvites`, the root key, the pins), beside the invite link: same six
+	 * characters, same 60 s, same binding to the screen's own key, same hand's
+	 * signature — `slepau/auth/src/ends/pair.rs` is untouched.
+	 *
+	 * **The roster** is what this hand admitted (`./roster.js`): its name, its
+	 * key's short form, when it was admitted, and *Forget* — the door resolves
+	 * the short form to the key and revokes it on every slepau at once.
+	 */
+	let screens = roster_of();
+	let pair_code = code_from_search();
+	let pair_said = "";
+	let busy = false;
+
+	/** One JSON answer, refusal and all — a door's sentence is the body, so it
+	 *  is read before anything is decided. */
+	async function post(path, body, method = "POST") {
+		const r = await fetch(path, {
+			method,
+			credentials: "same-origin",
+			headers: body === null ? {} : { "content-type": "application/json" },
+			body: body === null ? undefined : JSON.stringify(body),
+		});
+		const text = await r.text();
+		let parsed = text;
+		try {
+			parsed = text ? JSON.parse(text) : null;
+		} catch {
+			// a refusal is a plain sentence, and it stays one
+		}
+		return { status: r.status, ok: r.ok, body: parsed };
+	}
+
+	const sentence_of = (answer) => {
+		if (typeof answer.body === "string" && answer.body) return answer.body;
+		if (answer.body && typeof answer.body.why === "string") return answer.body.why;
+		return `The box answered ${answer.status}.`;
+	};
+
+	/**
+	 * **Pair a screen** (§7.9) — the hand's half, and the whole reason a
+	 * television never needs a keyboard. The code is read from the wall, the box
+	 * says which key it is bound to, and the hand signs `{device_pub, name, at}`
+	 * with its own key. That key enrols through the door a login already uses, so
+	 * `only a family member's signature approves` is a fact about the roster and
+	 * not about a cookie.
+	 */
+	async function approve_screen() {
+		const code = clean_code(pair_code);
+		if (!code) {
+			pair_said = "Six characters, from the screen.";
+			return;
+		}
+		busy = true;
+		pair_said = "";
+		try {
+			const facts = await post(`/auth/pair/${code}`, null, "GET");
+			if (!facts.ok) throw new Error(sentence_of(facts));
+			const key = await hand_key();
+			const enrolled = await post("/auth/user/device", { key: key.public });
+			if (!enrolled.ok) throw new Error(sentence_of(enrolled));
+			const at = Date.now();
+			const payload = pair_payload(facts.body.device_pub, facts.body.name ?? "", at);
+			const sig = await sign_with(key, payload);
+			const approved = await post(`/auth/pair/${code}/approve`, {
+				at,
+				by: key.public,
+				sig,
+			});
+			if (!approved.ok) throw new Error(sentence_of(approved));
+			const name = facts.body.name || device_name(facts.body.device_pub);
+			// **the roster's row** — the same short form the cue addresses and the
+			// forget door resolves, the name the screen suggested, and when
+			screens = admit({ pub: facts.body.device_pub, name, at });
+			pair_said = `Paired${name ? ` ${name}` : ""}. The screen will join your screens in a moment.`;
+			pair_code = "";
+		} catch (e) {
+			pair_said = e?.message ?? "The box wouldn't take that.";
+		} finally {
+			busy = false;
+		}
+	}
+
+	/** **Forget this screen** (§7.9, §7.10 item 3): the roster forgets the key
+	 *  the screen's session names, and the screen is nobody at its next request —
+	 *  on every slepau at once, while this hand stays signed in. */
+	async function forget_screen(target) {
+		if (!target) return;
+		busy = true;
+		try {
+			const answer = await post("/auth/user/device/forget", { device: target });
+			if (!answer.ok) throw new Error(sentence_of(answer));
+			screens = forget_row(target);
+			pair_said = `${target} forgotten. It will ask for a code again.`;
+		} catch (e) {
+			pair_said = e?.message ?? "The box wouldn't forget that screen.";
+		} finally {
+			busy = false;
+		}
+	}
+
+	function pair_key(e) {
+		if (e.key === "Enter") approve_screen();
+	}
 
 	refresh();
 </script>
@@ -393,6 +504,74 @@
 		</div>
 	{/if}
 
+	<!-- **Screens** (`docs/vidni.md` §7.9, §7.13). A one-time act, where the
+	     one-time things live: a screen with no session draws six characters, a
+	     hand here approves them, and the roster under it is what this hand has
+	     admitted — each with its key's short form, when it was admitted, and
+	     *Forget*. Admission is the box's (`ends/pair.rs`); this page is the
+	     door that used to sit on the cast card, moved off it. -->
+	<details class="slice" open>
+		<summary>
+			<b>Pair a screen</b>
+			<span class="hint">
+				{screens.length === 0
+					? "none yet"
+					: plural(screens.length, "screen", "screens")}
+			</span>
+		</summary>
+
+		{#if screens.length}
+			<div class="roster">
+				{#each screens as row (row.device)}
+					<div class="row" data-fed-screen={row.device}>
+						<span class="sname">{row.name}</span>
+						<code class="hint">{row.device}</code>
+						<div style="flex-grow:1" />
+						{#if row.at}
+							<span class="hint">
+								admitted <PassedSince epoch_seconds={row.at / 1000} /> ago
+							</span>
+						{/if}
+						<button
+							class="forget"
+							data-fed-forget
+							title="Forget this screen — it will ask for a code again"
+							disabled={busy}
+							on:click={() => forget_screen(row.device)}>Forget</button
+						>
+					</div>
+				{/each}
+			</div>
+		{:else}
+			<p class="hint">No screen has been paired from this hand yet.</p>
+		{/if}
+
+		<p class="hint">
+			A television with no session draws six characters and a QR. Type the
+			six here (or open the link the QR carries) to approve it: the box
+			binds the code to that screen's own key, and this hand's signature
+			is what admits it. Nothing is typed on the screen.
+		</p>
+		<div class="pairing">
+			<input
+				class="code"
+				data-fed-pair-input
+				bind:value={pair_code}
+				on:keydown={pair_key}
+				maxlength="9"
+				autocapitalize="characters"
+				autocomplete="off"
+				spellcheck="false"
+				aria-label="The six characters on the screen"
+				placeholder="Six characters"
+			/>
+			<button data-fed-pair-approve on:click={approve_screen} disabled={busy}>Approve</button>
+		</div>
+		{#if pair_said}
+			<p class="hint" data-fed-pair-said>{pair_said}</p>
+		{/if}
+	</details>
+
 	<!-- Which phones this box can ring. A row says *who*, never where: the
 	     endpoint a wake dials is a capability URL and rides auth's own home
 	     (`slepau/auth/src/push.rs`), so no address reaches this page. -->
@@ -451,6 +630,50 @@
 	.hint {
 		font-size: 0.85em;
 		opacity: 0.75;
+	}
+	/* **The screens' roster** (§7.9): a name, its key's short form, when it was
+	   admitted, and the one act. The row's words may wrap; the Forget stays at
+	   the end on its own line when they do, like every other roster here. */
+	.roster {
+		display: flex;
+		flex-flow: column;
+		gap: 0.4em;
+		margin: 0.4em 0;
+	}
+	.roster .row {
+		padding: 0.3em 0;
+		border-top: 1px solid var(--border);
+	}
+	.roster .sname {
+		font-weight: bold;
+	}
+	.forget {
+		font: inherit;
+		font-size: 0.8em;
+		margin: 0;
+		padding: 0.2em 0.6em;
+		white-space: nowrap;
+	}
+	/* the six characters and their one press: the field is the room's own type,
+	   sized so a code read across a room is typed without leaning in */
+	.pairing {
+		display: flex;
+		gap: 0.5em;
+		align-items: stretch;
+		margin: 0.4em 0;
+	}
+	.pairing .code {
+		flex: 1;
+		min-width: 0;
+		max-width: 16em;
+		font-family: ui-monospace, monospace;
+		font-size: 1.1em;
+		letter-spacing: 0.18em;
+		text-transform: uppercase;
+	}
+	.pairing button {
+		font: inherit;
+		white-space: nowrap;
 	}
 	.row {
 		display: flex;

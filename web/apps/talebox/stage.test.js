@@ -31,8 +31,6 @@ import {
 	left_of,
 	mode_of,
 	present_row,
-	subject_act,
-	subject_of,
 	transport_shown,
 	word_of,
 } from "./stage.js"
@@ -299,43 +297,4 @@ test("left is this song's beginning after ten seconds, and the previous item bef
 	// …and the threshold is a parameter, because the number is `LEFT_MS`'s, once
 	assert.equal(left_of(4, 4), "prev")
 	assert.equal(left_of(4.5, 4), "start")
-})
-
-/**
- * **The corner act knows its subject** (`docs/vidni.md` §7.12): a surface
- * publishes what it is showing, and the newest claim with something in it wins.
- * Pure, so the resolution is a cell rather than a component's hope.
- */
-test("the newest claim with a record is what the corner act presents", () => {
-	const note = { record: "a", kind: "note", title: "a list", at: 10 }
-	const picture = { record: "b", kind: "raster", title: "the wall", at: 20 }
-	const album = {
-		record: "",
-		session: { id: "reel:the-wall", kind: "reel", items: [{ id: "b" }], index: 0 },
-		at: 30,
-	}
-	assert.deepEqual(subject_of([note]), {
-		record: "a",
-		kind: "note",
-		title: "a list",
-		session: null,
-		at: 10,
-	})
-	// the newest wins — a second surface's claim is newer news
-	assert.equal(subject_of([note, picture]).record, "b")
-	assert.equal(subject_of([picture, note]).record, "b", "the clock, not the array's order")
-	// a tie is the claim published last (Map order: the newest insertion)
-	assert.equal(subject_of([{ ...note, at: 50 }, { ...picture, at: 50 }]).record, "b")
-	// a claim with neither a record nor a session is not a subject
-	assert.equal(subject_of([{ title: "nothing", at: 99 }]), null)
-	assert.equal(subject_of([]), null)
-	assert.equal(subject_of(null), null)
-	// a reel is a subject with no record and a session: the verb is `load`
-	assert.equal(subject_of([note, album]).session.kind, "reel")
-	assert.equal(subject_act(album), "load")
-	// …and a record's verb is its kind's own (a sound is a `play`, §7.3)
-	assert.equal(subject_act(note), "present")
-	assert.equal(subject_act({ record: "s", kind: "audio" }), "play")
-	assert.equal(subject_act({ record: "v", kind: "video" }), "present")
-	assert.equal(subject_act(null), "present")
 })

@@ -679,3 +679,21 @@ test("a derivative is what moves the edge where the level stands still", () => {
 	// at twice the grain are half the rate
 	assert.ok(slopes(step, 0.25)[20] > slopes(step, 0.5)[20], "a coarser tooth spans more time");
 });
+
+test("the store is named the way this file imported it", () => {
+	// **`bar$` is imported *as* `bar`**, so `$bar` and `get(bar)` are the two
+	// ways this component may read it — a bare `get(bar$)` is a ReferenceError
+	// at the first frame of the bend, in the play room, where it reads as
+	// "bar$ is not defined in play" and nothing draws (owner, 2026-11-25).
+	// The script is plain JS to Svelte's compiler, so nothing else catches it.
+	const src = readFileSync(new URL("../comps/Serration.svelte", import.meta.url), "utf8");
+	const rx = /\bbar\$/;
+	const offenders = src
+		.split("\n")
+		.filter((line) => rx.test(line) && !/^\s*import\s/.test(line))
+		.map((line) => line.trim());
+	assert.deepEqual(offenders, [], "only the import names `bar$`; the script says `bar`");
+	// …and it is read, not merely imported: both readers go through the alias
+	assert.match(src, /get\(bar\)/, "the frame's clock reads the bar");
+	assert.doesNotMatch(src, /get\(bar\$\)/);
+});

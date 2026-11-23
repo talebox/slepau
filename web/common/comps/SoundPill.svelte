@@ -18,8 +18,15 @@
 	 * **The pill is the door where it has one.** A press anywhere but the wave
 	 * and the play button dispatches `open` with the pill's own element — a
 	 * caller that grows the pill into a stage marks that one (`@utils/expand`).
-	 * With no `open` there is no door: the launcher's pill is a transport, and
-	 * the record it plays is not a place the launcher can go.
+	 * With no `open` there is no door: a record's inline embed is a transport,
+	 * and the record it plays is not a place that strip can go.
+	 *
+	 * **While a hand is attached to a screen, the slot says so** (`docs/vidni.md`
+	 * §7.13): `screen` is which one it is playing on, `place` where in a session
+	 * it is, and `skip` adds the one transport a session has beyond play — the
+	 * next item (§7.3). All three are the caller's (`@stores/bar`, one
+	 * derivation), and all three are "" / false on a hand's own sound, so the
+	 * slot stays a transport and a state rather than growing a second row.
 	 *
 	 * **The face is asked for here.** `@stores/peaks` is one ask per record for
 	 * the whole session, so a pill beside a pill costs nothing — and the numbers
@@ -56,6 +63,13 @@
 	export let refused = null;
 	/** the door's words — `""` for a sound with nowhere to go */
 	export let open = "";
+	/** **which screen this hand is attached to** — its name, or `""` for the
+	 *  hand's own sound (§7.13) */
+	export let screen = "";
+	/** where in the screen's session it is (`2 of 9`), or `""` */
+	export let place = "";
+	/** show the one transport a session has beyond play — its next item (§7.3) */
+	export let skip = false;
 	/** the download's filename; `""` draws none */
 	export let name = "";
 	/** the capsule's size, in em — `1` is the shell's pill, and a body in a
@@ -105,8 +119,11 @@
 	$: total = length > 0 ? length : face?.secs || facts?.duration || 0;
 	/** **The name in the wave**: the caller's word, then the record's own, then
 	 *  today's id — and an id is never a name (`as_named`), because that is
-	 *  exactly what a note's fallback anchor carries. */
+	 *  exactly what a note's fallback anchor carries. While a hand is attached,
+	 *  the screen it is playing on and the session's place lead the faint line:
+	 *  the slot says *which screen and where in it*, not only *what* (§7.13). */
 	$: titled = as_named(under, rid) || as_named(facts?.name, rid) || rid;
+	$: on_wall = [screen, place, titled].filter(Boolean).join(" · ");
 	/** …and the name a save lands as: the caller's own filename, else the
 	 *  record's. **`""` when that is only the id** — `Download` passes nothing
 	 *  then, so the door's own `Content-Disposition` names the file, where an id
@@ -129,7 +146,7 @@
 	};
 </script>
 
-<div class="pill" bind:this={root} style={`--strip-scale:${scale}`} data-play="pill" aria-label={titled || "audio"}>
+<div class="pill" bind:this={root} style={`--strip-scale:${scale}`} data-play="pill" aria-label={on_wall || titled || "audio"}>
 	{#if open}
 		<!-- **The pill is the door**: one transparent button under the row, and the
 		     wave and the play button painted above it with their own handlers — so
@@ -156,6 +173,19 @@
 				aria-hidden="true"
 			></span>{/if}
 	</button>
+	{#if skip}
+		<!-- **the session's next item** (§7.3): one glyph, only while a screen's
+		     session is what the bar is (§7.13) — a palm has no next. -->
+		<button
+			class="next"
+			type="button"
+			on:click={() => dispatch("skip")}
+			aria-label="skip"
+			title="skip"
+		>
+			<span class="skip" aria-hidden="true"></span>
+		</button>
+	{/if}
 	<div class="wavebox">
 		<Waveform
 			pose="strip"
@@ -170,7 +200,7 @@
 			}}
 		/>
 		{#if titled}
-			<div class="under" title={titled}>{titled}</div>
+			<div class="under" title={on_wall}>{on_wall}</div>
 		{/if}
 	</div>
 	<span class="clock" class:refused data-play="clock" title={refused?.message ?? ""}
@@ -257,6 +287,7 @@
 	   wave and the play button *falls through* to it, so the clock, the name and
 	   the quiet between them are the way into the record (the sketch's rule). */
 	.go,
+	.next,
 	.wavebox,
 	.clock,
 	.get {
@@ -299,6 +330,46 @@
 	.go:focus-visible {
 		outline: 2px solid currentColor;
 		outline-offset: 1px;
+	}
+	/* **The session's next item** (§7.3): the same bare glyph as the play button,
+	   drawn rather than typed, and only while the caller says a screen's session
+	   is what the bar is (§7.13): a palm has no next. */
+	.next {
+		flex: 0 0 auto;
+		display: grid;
+		place-items: center;
+		width: 1.75em;
+		height: 1.75em;
+		padding: 0;
+		margin: 0;
+		border: 0;
+		border-radius: 50%;
+		background: none;
+		color: inherit;
+		cursor: pointer;
+	}
+	.next:focus-visible {
+		outline: 2px solid currentColor;
+		outline-offset: 1px;
+	}
+	/* a triangle against the bar it skips to — `▷|` read left to right */
+	.skip {
+		position: relative;
+		width: 0;
+		height: 0;
+		border-left: 0.5em solid currentColor;
+		border-top: 0.34em solid transparent;
+		border-bottom: 0.34em solid transparent;
+		margin-right: 0.36em;
+	}
+	.skip::after {
+		content: "";
+		position: absolute;
+		right: -0.3em;
+		top: -0.34em;
+		width: 0.13em;
+		height: 0.68em;
+		background: currentColor;
 	}
 	/* the two glyphs, drawn rather than typed: one ink, no font to drift */
 	.play {

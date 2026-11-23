@@ -34,6 +34,7 @@ export const remote$ = writable(null)
 export const empty_bar = () => ({
 	remote: false,
 	device: "",
+	name: "",
 	id: "",
 	src: "",
 	title: "",
@@ -45,6 +46,8 @@ export const empty_bar = () => ({
 	pending: null,
 	refused: null,
 	present: null,
+	home: "gear",
+	error: "",
 })
 
 /**
@@ -70,6 +73,9 @@ export const bar$ = derived([remote$, sound], ([$remote, $sound]) => {
 		return {
 			remote: true,
 			device: $remote.device ?? "",
+			// **which screen it is** (§7.13): the slot says it while attached, the
+			// same fact rilti's bar and home's strip draw
+			name: $remote.name || $remote.device || "",
 			id,
 			src: id ? `/kurji/kurji/${id}` : "",
 			title: present || unnamed ? "" : $remote.title || $remote.name || "",
@@ -81,11 +87,16 @@ export const bar$ = derived([remote$, sound], ([$remote, $sound]) => {
 			pending: $remote.pending ?? null,
 			refused: null,
 			present: $remote.present ?? null,
+			// **the home and the echo's refusal** (§7.5, §7.6): the card's own
+			// lines, read off this one derivation rather than off `stage` again
+			home: $remote.home ?? "gear",
+			error: $remote.error ?? "",
 		}
 	}
 	return {
 		remote: false,
 		device: "",
+		name: "",
 		id: $sound.id || "",
 		src: $sound.src || "",
 		title: $sound.title || "",
@@ -97,5 +108,7 @@ export const bar$ = derived([remote$, sound], ([$remote, $sound]) => {
 		pending: null,
 		refused: $sound.error ?? null,
 		present: null,
+		home: "gear",
+		error: "",
 	}
 })

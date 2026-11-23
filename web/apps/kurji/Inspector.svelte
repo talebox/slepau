@@ -38,6 +38,9 @@ gone). Text that may be any length is a Clamped, never a wall.
 	import Download from "@comps/Download.svelte"
 	import { actions, make_query, snap$ } from "./store"
 	import { at } from "./base"
+	import { kind_of } from "@utils/media"
+	import { cast_of } from "../talebox/stage.js"
+	import { ask_cast } from "../talebox/cast.js"
 	import { places_label, spot_path, spot_label } from "./refs"
 	import { facts_of, builds_of } from "./facts"
 	import {
@@ -77,6 +80,12 @@ gone). Text that may be any length is a Clamped, never a wall.
 	const dispatch = createEventDispatcher()
 	const close = () => dispatch("close")
 	$: media = item.media
+	$: kind = kind_of(media)
+	/** **The record's own cast verb and sentence** (`docs/vidni.md` §7.12):
+	 *  `stage.js::cast_of` decides — a `play` for a sound (the bed), a `present`
+	 *  for anything the stage draws over it — so the button and the screen can
+	 *  never disagree about what a press means. */
+	$: deed = cast_of(kind)
 	$: look = item.look
 	$: spots = item.spots ?? []
 	$: used_by = item.used_by
@@ -596,6 +605,23 @@ gone). Text that may be any length is a Clamped, never a wall.
 				download={media.name || media.id}
 				title="The original file, exactly as uploaded">Download</a
 			>
+			<!-- **The record's own cast press** (`docs/vidni.md` §7.12, §7.13):
+			     the action row's one quiet button, binding *this* record — a picture,
+			     a film, a document, a sound — and the sentence is `cast_of`'s. It is
+			     the same act for every kind because the kind decides the verb. -->
+			<button
+				class="cast"
+				title={`Cast on the screen — it ${deed.said}`}
+				data-cast-page
+				data-cast-record={media?.id ?? ""}
+				data-cast-kind={kind}
+				data-cast-title={media?.name ?? ""}
+				data-cast-act={deed.act}
+				data-cast-said={deed.said}
+				disabled={!ready || !media?.id}
+				on:click={() => ask_cast({ record: media.id, kind, title: media.name ?? "" })}
+				>Cast</button
+			>
 		</div>
 	</div>
 </aside>
@@ -784,12 +810,12 @@ gone). Text that may be any length is a Clamped, never a wall.
 		margin-top: 0;
 	}
 
-	/* One row, three of the same glass button; the state chip goes
-	   --tone-ok when eyes are on it, the same green the whole selection
-	   story uses. */
+	/* Two rows of the same glass button — the state chip, the two ways out, and
+	   the record's own cast press. A fourth column would squeeze `Link is live`
+	   into an ellipsis on the desk's own width. */
 	.bar {
 		display: grid;
-		grid-template-columns: repeat(3, minmax(0, 1fr));
+		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: 6px;
 		margin: 1.2em 0 0.2em;
 	}

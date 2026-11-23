@@ -232,7 +232,7 @@
 	 *  the way the element actually plays. */
 	let anchor = { pos: 0, at: 0 };
 	function position_at(ms) {
-		const s = get(bar$);
+		const s = get(bar);
 		if (s.position !== anchor.pos) anchor = { pos: s.position, at: ms };
 		const pos = anchor.pos + (s.playing ? (ms - anchor.at) / 1000 : 0);
 		const secs = s.duration || 0;
@@ -250,7 +250,7 @@
 			const read = reader(face?.peaks, secs);
 			return read ? { read, from: head - lead * w } : null;
 		}
-		const s = get(bar$);
+		const s = get(bar);
 		if (!s.playing || !s.src) return null;
 		const secs = peaks?.secs || s.duration;
 		const read = reader(peaks?.peaks, secs);

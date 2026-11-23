@@ -542,13 +542,18 @@ export function claim(device) {
 				playing: !!echo?.playing,
 				at: echo?.at ?? 0,
 				pending: want,
-				// the item's own id (the pill's wave and the facts ask) and what is
+				// **the item's own id (the pill's wave and the facts ask) and what is
 				// up over the bed (§7.3) — a presented record is what the bar names.
 				// With no item, the echo's own record is the bed's id, and its kind
 				// is what its picture rung is asked by.
 				id: String(item?.id ?? bare),
 				kind: String(item?.kind || echo?.kind || ""),
 				present: echo?.present ?? null,
+				// **where a released screen lands, and why nothing played** (§7.5,
+				// §7.6): the echo's own `home` and `error`, so the card says them off
+				// the same derivation the slot draws (§7.13)
+				home: echo?.home ?? "gear",
+				error: echo?.error ?? "",
 			})
 		} else remote$.set(null)
 	}

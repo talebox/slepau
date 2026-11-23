@@ -104,9 +104,18 @@ test("home's pill is the store's held item, with the shell's props and its finis
 			.replace(/\s+/g, " ")
 			.trim();
 	assert.equal(mount(home), mount(shell), "home mounts the launcher's pill, prop for prop");
-	// **and no `open`**: the launcher's pill is a transport (the record it plays
-	// is not a place the launcher can go), and home has no record room either.
-	assert.doesNotMatch(mount(home), /\bopen=/, "home's pill is a transport, not a door");
+	// **and the door is on it** (`docs/vidni.md` §7.13): a press anywhere but the
+	// wave and the play button opens the cast card in the machine's corner, so
+	// both mounts hand `open` to the one component rather than one growing a
+	// second control.
+	assert.match(mount(home), /\bopen="Cast on a screen"/, "the slot is the cast card's door");
+	assert.match(mount(home), /\bon:open=\{toggle_card\}/, "…and both mounts open it the same way");
+	// **the slot is a transport and a state**: while attached it names the screen
+	// and the place in its session, and offers the one transport a session has
+	// beyond play — skip — all of it the caller's (`@stores/bar`, one derivation)
+	assert.match(mount(home), /\bscreen=\{\$bar\.remote \? \$bar\.name \|\| \$bar\.device : ""\}/);
+	assert.match(mount(home), /\bplace=\{\$bar\.remote \? \$bar\.place : ""\}/);
+	assert.match(mount(home), /\bskip=\{\$bar\.remote && !!\$bar\.place\}/);
 
 	// **The finish rule, copied on purpose.** A finished item is nobody's six
 	// seconds later; home draws the same pill, so it retires it the same way.

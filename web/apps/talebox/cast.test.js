@@ -1,18 +1,20 @@
 /**
- * **The corner act knows what the hand is looking at** (`docs/vidni.md` §7.12) —
- * the owner's third finding, and the deletion the fourth answer asked for:
+ * **A page owns its press** (`docs/vidni.md` §7.12, §7.13) — the owner's third
+ * finding, resettled:
  *
- * > Couldn't the corner icon itself once u hit present just 'know' what the user
- * > is looking at and present it instead of scattering buttos in every screen to
- * > present their item?
+ * > why are there 2 buttons doing the same thing … can't possibly have this
+ * > screencast button on the bottom right all the time its hiding a lot of other
+ * > actually useful UI on every slepau, like send button in Tavla
  *
- * So there is no per-item *Present on…* any more. Each surface that **is** a
- * record publishes it while it is mounted (`@stores/subject`), and the shell's
- * corner act presents that — one press to the screen the hand was last on, or
- * the picker on the subject when there is no screen yet. A long-press or the
- * small chevron opens the full panel for the questions a press did not answer.
+ * So the floating disc is gone, and **a page that is a record presses for
+ * itself**: kurji's inspector (a picture, a film, a document, a sound) and
+ * chunk's editor (the note) each carry one quiet button in their own action row
+ * that binds `{record, kind, title}` and hands it to the shell (`cast.js`). The
+ * card that remains is the questions a page's press cannot answer, and it lives
+ * in the machine's corner, opened by the sound slot — not fixed over every
+ * island.
  *
- * The pure rules are `stage.js`'s cells (`subject_of`, `subject_act`); these are
+ * The pure rules are `stage.js::cast_of` and `cue.js::strip_of_bar`; these are
  * the *reachability* ones, and a component's source is the seam this tree
  * already uses for that (`tavla/voices.test.js`): a `.svelte` has no unit-test
  * host here, and a button that only exists in a note about the design is the
@@ -25,129 +27,169 @@ import { existsSync, readFileSync } from "node:fs"
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8")
 
 const CAST = read("./Cast.svelte")
-const SUBJECT = read("../../common/stores/subject.js")
+const DOOR = read("./cast.js")
+const STAGE = read("./stage.js")
+const CUE = read("./cue.js")
 const SCREENS = read("../../common/stores/screens.js")
+const BAR = read("../../common/stores/bar.js")
+const SHELL = read("./Shell.svelte")
+const HOME = read("./Home.svelte")
+const PILL = read("../../common/comps/SoundPill.svelte")
 const CURRI = read("../kurji/Details.svelte")
-const ALBUMS = read("../kurji/Albums.svelte")
+const INSPECTOR = read("../kurji/Inspector.svelte")
 const NOTE_PAGE = read("../chunk/pages/Edit.svelte")
-const MEDIA_HTML = read("../../common/utils/media_html.js")
-const STRIP = read("./CastSubject.svelte")
+const ALBUMS = read("../kurji/Albums.svelte")
+const STAGE_TEST = read("./stage.test.js")
+const FED = read("../auth/Federation.svelte")
 
-test("the corner act presents the subject, not a scroll through a panel", () => {
-	// it reads the one store door beside `nomination$`
-	assert.match(CAST, /import \{ subject\$ \} from "@stores\/subject"/)
-	assert.match(CAST, /\$: subject = \$subject\$/)
-	// **one press**: to the screen this hand was last on (`device`), else the
-	// picker *on the subject* — a press with no subject is the panel, as before
-	assert.match(CAST, /function act_press\(\)/)
-	assert.match(CAST, /if \(device\) \{\s*send_subject\(subject\)/)
-	assert.match(CAST, /nominate\(subject\)/)
-	// the witness the pixel lane reads: what it knows, and the verb it would be
-	for (const attr of ["data-cast-subject", "data-cast-subject-record", "data-cast-subject-kind", "data-cast-subject-title", "data-cast-subject-act"]) {
-		assert.match(CAST, new RegExp(attr), attr)
-	}
-	// **a long-press** (a phone has no hover) is the panel's door — and the same
-	// disc puts the card away: the owner met the chevron beside it as *"why are
-	// there 2 buttons doing the same thing"*, and the hold already opens the panel,
-	// so the second door is gone (`#165`'s chevron, removed 2026-11-25).
-	assert.match(CAST, /on:pointerdown=\{act_down\}/)
-	assert.match(CAST, /setTimeout\(\(\) => \{\s*pressed_long = true;\s*panel\(\);/, "the long-press opens the panel")
-	assert.doesNotMatch(CAST, /class="more"/, "one disc, not a disc and a chevron")
-	assert.match(CAST, /if \(open\) \{\s*open = false;/, "the disc closes what it opened")
-	// the verb a subject is sent with is `stage.js::subject_act`'s — a `load` for a
-	// reel, the kind's own play/present for a record
-	assert.match(CAST, /import \{ cast_of, subject_act, word_of \} from "\.\/stage\.js"/)
-	assert.match(CAST, /function send_subject\(want\)/)
-	assert.match(CAST, /if \(want\.session\) return send\("load", \{ session: want\.session \}\)/)
-	// a pin pins what the hand is looking at (§7.5) — the subject first
-	assert.match(CAST, /\$: pin_home = \(\(\) => \{\s*if \(subject\)/)
-})
-
-test("the subject is one store door, and a surface leaving withdraws only its own", () => {
-	assert.match(SUBJECT, /export const subject\$ = writable\(null\)/)
-	assert.match(SUBJECT, /export function publish_subject\(owner, claim = \{\}\)/)
-	assert.match(SUBJECT, /export function drop_subject\(owner\)/)
-	// page-session, like the nomination: never a wire field
-	assert.doesNotMatch(SUBJECT, /JSON\.stringify|db\.|subscribeTo/)
-	// nothing here is a socket or a component's hope: the resolution is `stage.js`'s
-	assert.match(SUBJECT, /import \{ subject_of \} from "\.\.\/\.\.\/apps\/talebox\/stage\.js"/)
-	// the nomination now carries a session too — an album is a reel, not a record
-	assert.match(SCREENS, /export function nominate\(\{ record = "", kind = "", title = "", session = null \} = \{\}\)/)
-	assert.match(SCREENS, /if \(!record && !session\) return null/)
-})
-
-test("each record's own surface publishes it while it is open", () => {
-	// the note page: the note it *is*, and chunk's own word for a note
-	assert.match(NOTE_PAGE, /import \{ drop_subject, publish_subject \} from "@stores\/subject"/)
-	assert.match(NOTE_PAGE, /publish_subject\("chunk-note", \{ record: _id, kind: NOTE, title: preview_title \?\? "" \}\)/)
-	assert.match(NOTE_PAGE, /drop_subject\("chunk-note"\)/)
-	// kurji's one stage: whatever it is showing — picture, video, sound, page
-	assert.match(CURRI, /import \{ drop_subject, publish_subject \} from "@stores\/subject"/)
-	assert.match(CURRI, /publish_subject\("kurji-view", \{\s*record: media\?\.id \?\? shown\.id,/)
-	assert.match(CURRI, /if \(!shown\) drop_subject\("kurji-view"\)/)
-	// an open album is a **reel** (the owner's answer 2), not a still
-	assert.match(ALBUMS, /import \{ drop_subject, publish_subject \} from "@stores\/subject"/)
-	assert.match(ALBUMS, /publish_subject\("kurji-album", \{ session: reel_of\(album\) \}\)/)
-	// a note body's own strip publishes the record it plays, only while it plays
-	assert.match(STRIP, /\$sound\.id === record/)
-	assert.match(STRIP, /publish_subject\(owner, \{ record, kind, title \}\)/)
-	assert.match(STRIP, /onDestroy\(\(\) => drop_subject\(owner\)\)/)
-})
-
-test("no surface carries a per-item cast button any more — the owner's 'yes definitely'", () => {
-	// the component that was on every record is gone, not dead in the tree
-	assert.equal(existsSync(new URL("./Present.svelte", import.meta.url)), false, "Present.svelte is deleted")
+test("no page presses on the hand's behalf any more — the disc and its mechanics are gone", () => {
+	// the bottom-right act, its long-press, its witnesses and its two-store
+	// machinery: every one of them is deleted, not dead in the tree
+	// the card is a box in the machine's corner, not a fixed disc over every island
+	assert.doesNotMatch(CAST, /position:\s*fixed/, "the card is not pinned over the page")
+	assert.doesNotMatch(CAST, /act_down|act_up|act_press|pressed_long|data-cast-subject/, "no disc, no hold")
+	assert.doesNotMatch(CAST, /class="act"/, "the disc itself is gone")
+	assert.doesNotMatch(CAST, /data-cast-subject/, "the corner's subject witnesses are gone")
+	assert.doesNotMatch(CAST, /position:\s*fixed[\s\S]*?bottom:/, "the card is not pinned bottom-right")
+	assert.equal(existsSync(new URL("../../common/stores/subject.js", import.meta.url)), false)
+	assert.equal(existsSync(new URL("./CastSubject.svelte", import.meta.url)), false)
+	// …and the pure cells that existed only for it
+	assert.doesNotMatch(STAGE, /subject_of|subject_act/)
+	assert.doesNotMatch(STAGE_TEST, /subject_of|subject_act/)
+	// no surface publishes a claim for a floating act to read
 	for (const [name, source] of [
 		["kurji's viewer", CURRI],
+		["kurji's albums", ALBUMS],
 		["chunk's note page", NOTE_PAGE],
-		["media_html's strip", MEDIA_HTML],
 	]) {
-		assert.doesNotMatch(source, /data-present-on|Present\.svelte/, `${name} must carry no per-item act`)
-	}
-	// the body's strip is handed a **Subject**, never an act: it publishes what it
-	// plays, it does not grow a second picker
-	assert.doesNotMatch(MEDIA_HTML, /Act: spec\?\.Act|new Act\(/, "media_html mounts no act")
-	assert.match(MEDIA_HTML, /Subject: spec\?\.Subject \?\? null/)
-	assert.match(MEDIA_HTML, /new Subject\(/)
-	assert.match(NOTE_PAGE, /use:media_html=\{\{ Player, Subject: CastSubject \}\}/)
-	// the guest door and the well's card keep dressing with no subject at all
-	const GUEST = read("../chunk/pages/Preview.svelte")
-	assert.match(GUEST, /use:media_html=\{Player\}/)
-	// …and no surface anywhere still names the deleted act
-	for (const path of [
-		"../kurji/Room.svelte",
-		"../kurji/Albums.svelte",
-		"../tavla/Gallery.svelte",
-		"../chunk/pages/Edit.svelte",
-		"../kurji/Details.svelte",
-	]) {
-		assert.doesNotMatch(read(path), /Present\.svelte/, path)
+		assert.doesNotMatch(source, /stores\/subject|publish_subject|drop_subject/, name)
 	}
 })
 
-test("the picker says what a press will do, and opens on a nomination", () => {
-	// one line, out of `stage.js`, for the record the shell's element holds
-	// one line, out of `stage.js`, for the record the shell's element holds —
-	// and since §7.13 the panel says it as the press's own `title`, never a third
-	// sentence under a strip that already says where the hand is (`#165`'s trim)
-	assert.match(CAST, /title=\{cast_line\}/)
-	assert.match(CAST, /held_line/)
-	// the nomination opens the same picker, names the record (or the reel), and
-	// says its deed — `cast_of`'s sentence, never a second wording
-	assert.match(CAST, /\$: nom = \$nomination\$/)
-	assert.match(CAST, /data-cast-nomination/)
-	assert.match(CAST, /it \{deed\.said\}/)
-	assert.match(CAST, /nom\.session \? "a slideshow" : word_of\(nom\.kind\)/)
-	// the verb is the kind's (`cast_of(...).act`, or a `load` for a reel), and the
-	// wire is C's own two verbs
+test("each record's own page carries one pressed button, and it binds its own record", () => {
+	// **kurji's inspector** — a picture, a film, a document, a sound: the
+	// action row's one button names the record the viewer is showing
+	assert.match(INSPECTOR, /import \{ ask_cast \} from "\.\.\/talebox\/cast\.js"/)
+	assert.match(INSPECTOR, /import \{ cast_of \} from "\.\.\/talebox\/stage\.js"/)
+	assert.match(INSPECTOR, /data-cast-page/)
+	assert.match(INSPECTOR, /data-cast-record=\{media\?\.id \?\? ""\}/)
+	assert.match(INSPECTOR, /data-cast-act=\{deed\.act\}/)
+	assert.match(INSPECTOR, /data-cast-said=\{deed\.said\}/)
+	assert.match(INSPECTOR, /ask_cast\(\{ record: media\.id, kind, title: media\.name \?\? "" \}\)/)
+	// the verb and the sentence are `stage.js`'s, never a second wording
+	assert.match(INSPECTOR, /\$: kind = kind_of\(media\)/)
+	assert.match(INSPECTOR, /\$: deed = cast_of\(kind\)/)
+
+	// **chunk's editor** — a note, in the column of square icon doors: the
+	// owner's earlier note about the white pill among square icons
+	assert.match(NOTE_PAGE, /import \{ ask_cast \} from "\.\.\/\.\.\/talebox\/cast\.js"/)
+	assert.match(NOTE_PAGE, /import \{ cast_of \} from "\.\.\/\.\.\/talebox\/stage\.js"/)
+	assert.match(NOTE_PAGE, /data-cast-page/)
+	assert.match(NOTE_PAGE, /data-cast-record=\{_id\}/)
+	assert.match(NOTE_PAGE, /data-cast-kind=\{NOTE\}/)
+	assert.match(
+		NOTE_PAGE,
+		/class="action icon"[\s\S]{0,600}?data-cast-page/,
+		"the note's press is one of the editor's square doors",
+	)
+	assert.match(NOTE_PAGE, /\$: note_deed = cast_of\(NOTE\)/)
+
+	// **the ask is the one door** (§7.12): a record with no id and no session
+	// asks for nothing, and nothing here decides the verb
+	assert.match(DOOR, /export const ask\$ = writable\(null\)/)
+	assert.match(DOOR, /export function ask_cast\(\{ record = "", kind = "", title = "", session = null \} = \{\}\)/)
+	assert.match(DOOR, /if \(!record && !session\) return null/)
+	assert.doesNotMatch(DOOR, /\bcast\(|db\.|subscribeTo/, "the ask is local until the shell sends it")
+})
+
+test("the shell sends the page's record — to the screen this hand used last, else the picker on it", () => {
+	assert.match(CAST, /import \{ ask\$, card\$, close_card, open_card, toggle_card \} from "\.\/cast\.js"/)
+	assert.match(CAST, /if \(\$ask\$ && \$ask\$ !== seen_ask\)/)
+	assert.match(CAST, /async function cast_asked\(want\)/)
+	// one press, no question when the hand has a screen; the picker on the record
+	// when it does not — the same rule §7.12 gave the corner act
+	assert.match(CAST, /if \(device\) \{\s*attach\(device\);\s*const ok = await send_named\(want\)/)
+	assert.match(CAST, /open_card\(\);\s*nominate\(want\);\s*refresh_screens\(\)/)
+	// the verb is `cast_of`'s / a `load` for a session — never a second decision
 	assert.match(CAST, /function send_named\(want\)/)
-	assert.match(CAST, /act === "play"[\s\S]*?send\("play"/)
+	assert.match(CAST, /if \(want\.session\) return send\("load", \{ session: want\.session \}\)/)
+	assert.match(CAST, /const act = cast_of\(want\.kind\)\.act/)
 	assert.match(CAST, /send\("present", \{ present: want\.record, kind: want\.kind \}\)/)
-	// a press spends it, and a picker closed over it spends nothing
+	// the nomination is spent by the press that used it
 	assert.match(CAST, /send_named\(want\)\.then\(\(ok\) => ok && drop_nomination\(\)\)/)
-	assert.match(CAST, /open = false;\s*\/\/ a nomination is spent by a press or not at all/)
-	// the strip says what is up, off the echo
-	assert.match(CAST, /data-cast-over-said/)
+	assert.match(CAST, /data-cast-nomination/)
+})
+
+test("the card lives in the machine's corner, and the sound slot is its door", () => {
+	// **in `Shell.svelte`'s `.corner-stack`**, under the identity card
+	const stack = SHELL.slice(
+		SHELL.indexOf('class="corner-stack"'),
+		SHELL.indexOf("</div>", SHELL.indexOf("<Cast />", SHELL.indexOf('class="corner-stack"'))),
+	)
+	assert.match(stack, /<Identity \/>/)
+	assert.match(stack, /<Cast \/>/)
+	assert.ok(
+		stack.indexOf("<Identity />") < stack.indexOf("<Cast />"),
+		"the card hangs under the identity card",
+	)
+	// **opened by the sound slot** — `@comps/SoundPill`'s body dispatches `open`,
+	// and both mounts of it are the same door (`sound_pill.test.js` pins that they
+	// stay prop-identical)
+	assert.match(PILL, /export let open = ""/)
+	assert.match(PILL, /on:click=\{\(\) => dispatch\("open", \{ el: root \}\)\}/)
+	assert.match(SHELL, /on:open=\{toggle_card\}/)
+	assert.match(HOME, /on:open=\{toggle_card\}/)
+	// The slot stays a transport and a state: while attached it says which screen
+	// and where in it, and adds the one transport a session has beyond play.
+	assert.match(PILL, /export let screen = ""/)
+	assert.match(PILL, /export let place = ""/)
+	assert.match(PILL, /export let skip = false/)
+	assert.match(SHELL, /screen=\{\$bar\.remote \? \$bar\.name \|\| \$bar\.device : ""\}/)
+	assert.match(SHELL, /place=\{\$bar\.remote \? \$bar\.place : ""\}/)
+	assert.match(SHELL, /skip=\{\$bar\.remote && !!\$bar\.place\}/)
+	// **no cast mark bolted onto it**: the pill grows no second control of its own
+	assert.doesNotMatch(PILL, /data-cast/, "the slot names no cast witness")
+})
+
+test("the card reads the bar's facts, not a third copy of the echo", () => {
+	// the same derivation the sound slot draws — attached the echo, detached the
+	// element — and the card's own strip is a fold of it (`cue.js::strip_of_bar`)
+	assert.match(CAST, /import \{ bar\$ as bar \} from "@stores\/bar"/)
+	assert.match(CAST, /\$: strip = strip_of_bar\(\$bar\)/)
+	assert.match(CAST, /import \{ dismissable_of, home_said_of, strip_of_bar \} from "\.\/cue\.js"/)
+	assert.match(CUE, /export function strip_of_bar\(bar\)/)
+	assert.match(CUE, /if \(!bar\?\.remote\) return null/)
+	// the bar carries the two facts the card's own lines need, off the echo
+	assert.match(BAR, /name: \$remote\.name \|\| \$remote\.device \|\| ""/)
+	assert.match(BAR, /home: \$remote\.home \?\? "gear"/)
+	assert.match(BAR, /error: \$remote\.error \?\? ""/)
+	assert.match(SCREENS, /home: echo\?\.home \?\? "gear"/)
+	assert.match(SCREENS, /error: echo\?\.error \?\? ""/)
+	// what only the card knows stays the claim's (drift, the request in flight)
+	assert.match(CAST, /\$: drift = \$claimed\$\?\.drift/)
+	assert.match(CAST, /data-cast-drift=/)
+})
+
+test("pairing left the card for the family page, roster and all", () => {
+	// **the card hands nothing to a television any more**
+	assert.doesNotMatch(CAST, /data-cast-pair|data-cast-forget|approve_screen|forget_screen/)
+	assert.doesNotMatch(CAST, /pair\.js|keys\.js/)
+	// **the fed screen owns it**: the six-character field, the approve, the roster
+	// and *Forget*, beside the invite link and the family record (§7.9)
+	assert.match(FED, /import \{ clean_code, code_from_search, device_name, pair_payload \} from "\.\.\/talebox\/pair\.js"/)
+	assert.match(FED, /import \{ hand_key, sign_with \} from "\.\.\/talebox\/keys\.js"/)
+	assert.match(FED, /data-fed-pair-input/)
+	assert.match(FED, /data-fed-pair-approve/)
+	assert.match(FED, /data-fed-pair-said/)
+	assert.match(FED, /async function approve_screen\(\)/)
+	assert.match(FED, /pair_payload\(facts\.body\.device_pub, facts\.body\.name \?\? "", at\)/)
+	assert.match(FED, /post\("\/auth\/user\/device\/forget", \{ device: target \}\)/)
+	assert.match(FED, /async function forget_screen\(target\)/)
+	// the roster: each paired screen's name, short form and admission
+	assert.match(FED, /data-fed-screen=\{row\.device\}/)
+	assert.match(FED, /data-fed-forget/)
+	assert.match(FED, /\{row\.name\}/)
+	assert.match(FED, /PassedSince epoch_seconds=\{row\.at \/ 1000\}/)
 })
 
 test("the machine and the home grow no cast chrome", () => {
@@ -158,9 +200,8 @@ test("the machine and the home grow no cast chrome", () => {
 		assert.doesNotMatch(source, /Present\.svelte|nomination\$|subject\$/, path)
 		assert.doesNotMatch(source, /data-cast-pin|data-cast-release|home_said_of/, path)
 	}
-	// and the verb list is **the closed list, and only D's two words joined it** —
-	// a slice that wants a verb argues with this line
-	const CUE = read("./cue.js")
+	// and the verb list is **the closed list** — a slice that wants a verb argues
+	// with this line
 	const list = CUE.match(/export const VERBS = \[([^\]]*)\]/)
 	assert.ok(list, "cue.js spells one closed verb list")
 	const verbs = [...list[1].matchAll(/"([a-z]+)"/g)].map((m) => m[1])

@@ -293,42 +293,6 @@ export function cast_of(kind, { reel = false } = {}) {
 }
 
 /**
- * **What a hand's surface is looking at** (`docs/vidni.md` §7.12) — the corner
- * act's subject, resolved from the claims mounted surfaces have published
- * (`@stores/subject`). Pure, so "the newest claim with a record wins" is a cell
- * rather than a component's hope.
- *
- * A claim is `{record, kind, title, session?, at}`: a session is an album
- * published as a **reel** (a slideshow), and a record is anything else. A claim
- * with neither is not a subject; a surface that leaves withdraws its own claim,
- * so the one under it is the subject again.
- */
-export function subject_of(claims) {
-	let best = null
-	for (const claim of claims ?? []) {
-		if (!claim) continue
-		const record = String(claim.record ?? "")
-		const session = claim.session ?? null
-		if (!record && !session) continue
-		if (!best || Number(claim.at) >= Number(best.at)) best = claim
-	}
-	if (!best) return null
-	return {
-		record: String(best.record ?? ""),
-		kind: String(best.kind ?? ""),
-		title: String(best.title ?? ""),
-		session: best.session ?? null,
-		at: Number(best.at) || 0,
-	}
-}
-
-/** **What a press on the corner act becomes**, for the subject it knows: a
- *  `load` when the subject is a reel (a session), else the kind's own verb
- *  ([`cast_of`]). One decision, so the button and the picker cannot disagree. */
-export const subject_act = (subject) =>
-	(subject?.session ? "load" : cast_of(subject?.kind ?? "").act)
-
-/**
  * **What the stage actually draws**, given the two channels: whether the cover
  * is behind a presentation at all (§7.3's "no cover behind it" for a video) and
  * which transport the room wears — `"video"` (the video's own), `"hairline"`

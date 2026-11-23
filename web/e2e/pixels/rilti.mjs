@@ -116,10 +116,11 @@
  *             track 1 of 9 — and, because this bar is the room's only player,
  *             its own layout is held: the album · artist line ends before
  *             `1 / 9` (and a long line cuts with its own ellipsis, a red
- *             proof), and a hand's cast act — the shell's fixed disc in the
- *             corner — draws its mark and stands off the bar's words and
- *             transports. `HIT` records who paints at the two points a
- *             phone/desk shot raised a pale disc over.
+ *             proof), and **nothing of the shell's floats over it** — the
+ *             cast disc that used to stand in the bottom-right corner is gone
+ *             (`docs/vidni.md` §7.13: a page owns its press; the card lives in
+ *             the machine's corner). `HIT` records who paints at the two points
+ *             a phone/desk shot raised a pale disc over.
  *   skip      ⏭ lands track 2 **and** the first track's play fact says
  *             `ended: "skip"`, read back from `GET /rilti/history` with this
  *             walk's own session (the same author the app wrote it as); the
@@ -1368,21 +1369,19 @@ const BAR_FIT = `(() => {
 	const at = now.querySelector(".at")
 	const atBox = at ? box(at) : null
 	const sub = line(what?.querySelector("span"))
-	// **The shell's other furniture in this picture**: a hand with a sound held
-	// draws the cast act fixed in the corner ('apps/talebox/Cast.svelte'), and
-	// the first phone shot had it as a blank pale disc standing on the bar. Its
-	// box and its glyph's box are read here so the walk can say both things:
-	// that the act draws its mark, and that it stands clear of the bar's words
-	// and transports.
+	// **Nothing of the shell's floats over this bar any more** (docs/vidni.md
+	// §7.13): the cast disc that used to stand fixed in the bottom-right is
+	// deleted, and the cast card lives in the machine's own corner. The walk reads
+	// the old selector so this checkpoint can say *the disc is gone* rather than
+	// quietly stop looking.
 	const cast = document.querySelector(".cast .act")
-	const cast_svg = cast?.querySelector("svg")
 	return {
 		what: what ? box(what) : null,
 		strong: line(what?.querySelector("strong")),
 		sub,
 		at: { text: (at?.textContent || "").trim(), box: atBox },
 		acts: [...now.querySelectorAll(".acts button")].map(box),
-		cast: cast ? { box: box(cast), svg: cast_svg ? box(cast_svg) : null } : null,
+		cast: cast ? { box: box(cast) } : null,
 		gap: atBox && sub ? +(atBox.x - sub.box.right).toFixed(1) : null,
 	}
 })()`
@@ -1403,26 +1402,18 @@ function bar_fit_holds(fit) {
 }
 
 /**
- * **The hand's act, drawn and out of the bar's way** — the other half of the
- * phone bar's crowding. A hand with a sound held draws the cast disc
- * (`apps/talebox/Cast.svelte`, fixed 1.2rem from the bottom-right corner, 3rem
- * across) over the strip's own right end; with water.css's button padding
- * never reset it was a 62×51 empty pale disc that covered the album · artist
- * line (the merged library run's blob). So: it draws its glyph (an `<svg>` with
- * a box — the same padding had left it 0px wide), it is a disc and not an
- * ellipse, and none of the bar's own boxes — title, album line, the number, a
- * transport — shares a pixel with it. A pose with no act (a screen) has
- * nothing to hold, and the assertion is honestly vacuous there.
+ * **The hand's act is gone, and the bar has its corner back** (`docs/vidni.md`
+ * §7.13). A hand with a sound held used to draw the cast disc fixed 1.2rem from
+ * the bottom-right, over the bar's own right end — the merged library run's
+ * pale blob, and the owner's *"can't possibly have this screencast button on
+ * the bottom right all the time"*. The disc is deleted (a page owns its press;
+ * the card lives in the machine's corner), so the claim is now the absence: no
+ * `.cast .act` stands over the bar at all.
+ *
+ * A pose with no act (a screen) is honestly vacuous here too.
  */
 function cast_holds(fit) {
-	if (!fit?.cast) return true
-	const c = fit.cast.box
-	if (!fit.cast.svg || fit.cast.svg.w < 1 || fit.cast.svg.h < 1) return false
-	if (Math.abs(c.w - c.h) > 2) return false
-	const boxes = [fit.strong.box, fit.sub.box, fit.at.box, ...(fit.acts ?? [])]
-	return boxes.every(
-		(b) => b.right <= c.x || c.right <= b.x || b.y + b.h <= c.y || c.y + c.h <= b.y
-	)
+	return !fit?.cast
 }
 
 /**
@@ -1446,15 +1437,15 @@ async function bar_holds(page, size, add) {
 		`the album line is ${JSON.stringify(fit?.sub)} and the number ${JSON.stringify(fit?.at)}`
 	)
 	add(
-		"playing: the hand's cast act draws its mark and stands clear of the bar",
+		"playing: nothing of the shell's floats over the bar",
 		cast_holds(fit),
-		`the cast act is ${JSON.stringify(fit?.cast)}, the bar's boxes are ` +
-			`${JSON.stringify([fit?.strong?.box, fit?.sub?.box, fit?.at?.box, ...(fit?.acts ?? [])])}`
+		`the deleted cast disc ${fit?.cast ? `is still there at ${JSON.stringify(fit.cast.box)}` : "is gone"}; ` +
+			`the bar's boxes are ${JSON.stringify([fit?.strong?.box, fit?.sub?.box, fit?.at?.box, ...(fit?.acts ?? [])])}`
 	)
 	// **Where the incident's blob was** — two points, the phone's and the desk's,
 	// asked of the DOM rather than of the picture: who paints there, and with
-	// what. Evidence, not asserted: the hand's act may legitimately stand over the
-	// bar's own ground; what it must not cover is `cast_holds`' claim.
+	// what. Evidence, not asserted: the bar's own ground is the bar's; what must
+	// not be there is a second cast control of the shell's.
 	const [hit_x, hit_y] = size.width <= 600 ? [340, 790] : [1540, 960]
 	const hit = await page.eval(HIT(hit_x, hit_y))
 	console.log(

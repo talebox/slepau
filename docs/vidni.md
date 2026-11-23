@@ -272,7 +272,8 @@ attached**: the hand's element pauses on a `load`, and starting something else
 in rilti while attached is another `load` — not a local play, because there is
 one player, not two. **There is no mirror** (the owner's correction, 2026-11-21):
 an **explicit detach** hands the bar back to the hand's own sound while the
-screen plays on behind a quiet `Kitchen · playing X · Attach` chip, and **take it
+screen plays on — the cast card (§7.13), opened from the sound slot, is where
+`Attach` is — and **take it
 with me** adopts the session at the echo's position and sends the screen home.
 The relationship is the hand's own state, never a wire field (`attached$`, one
 store value, page-session: a reload loses it and a hand re-attaches with one
@@ -639,7 +640,7 @@ assertions throw (the lane's habit since `tavla-chat`'s `drop-middle`):
   forced **4 s** off its echoed position; the hand's `data-cast-drift` hook must
   come back inside **1.5 s** and its correction counter must have moved by
   **exactly one** (`data-cast-corrections`). PNG `session-drift-<w>x<h>.png`.
-- **`hand-pick`** — **the pair field takes the pointer** (§7.13): the owner's
+- **`hand-pick`** — **a field takes the pointer** (§7.13): the owner's
   report of 2026-11-25 (*i can't type on the pair text input or on the name
   input..?*) is a class the lane was blind to, because every run typed with the
   focus handed over. The cell reads the hit test at the field's own centre
@@ -647,9 +648,14 @@ assertions throw (the lane's habit since `tavla-chat`'s `drop-middle`):
   there (`cdp.mjs`'s `click`, which hit-tests like a person's finger), asserts
   `document.activeElement` is the field, and types **character events** into
   whatever has the focus (`cdp.mjs`'s `type`) — never a `focus()` from the lane's
-  side. Red: drop `input` from `shell.scss`'s `#chrome` opt-in list and the cell
-  says `the pointer at the field's centre finds div.…; the field took no focus`.
-  PNG `pair-field-<w>x<h>.png`.
+  side. Since pairing moved to the family page (§7.9), the field it walks to is
+  `[data-fed-pair-input]` on `/app/auth/fed` — an *island's* field, not the
+  chrome's, so the cell now proves the ordinary road. PNG
+  `pair-field-<w>x<h>.png`. **The red proof of a `#chrome` field moved with it**:
+  `named`'s cell (`the_name_field_takes_the_pointer`) is the one that now proves
+  the card's name field pressable — delete the card's own
+  `pointer-events: auto` (`.picker`, §7.13) and the pointer at that field's
+  centre finds the chrome behind it.
 - **`named`** — §7.4's first half: the first cast opens a one-time prompt
   prefilled with the device id; a hand names the screen, and the strip reads the
   name off the screen's `stage` echo (the screen writes it; the hand only asked).
@@ -671,11 +677,13 @@ assertions throw (the lane's habit since `tavla-chat`'s `drop-middle`):
   screen is still on its item. PNGs: `one-off-<w>x<h>.png` and
   `one-off-hand-<w>x<h>.png` (the hand's panel).
 - **`detach`** — one press: the hand's bar is **its own** again (not `.remote`),
-  the screen's clock keeps moving (two samples), and the quiet chip names the
-  screen and its item — `Kitchen · playing Breakwater · Attach`. PNGs:
+  the screen's clock keeps moving (two samples), and the card says so —
+  `Detached — the screen keeps playing.`, its bed's rows gone and `Attach` in the
+  `⋯` (`data-cast-detached`). Before the press the card's strip is read for the
+  screen's name and its item, because a detached card has no strip to read. PNGs:
   `detached-<w>x<h>.png` (the screen, still playing) and
-  `detached-chip-<w>x<h>.png` (the chip).
-- **`reattach`** — one press on the chip: the bar is the screen's again
+  `detached-card-<w>x<h>.png` (the card).
+- **`reattach`** — one press on `Attach`: the bar is the screen's again
   (`.remote`, playing) and the palm is silent. PNGs `reattached-<w>x<h>.png` and
   `reattached-bar-<w>x<h>.png`.
 - **`take`** — detaching's sibling (§7.2): the hand adopts the session at the
@@ -768,7 +776,7 @@ elements) and *off the hand's strip* (the echo's `present`):
   playing 1 of 2` — the dead button, and nothing else.
 - **`present-note`** — a **note over a playing bed**: the note's own page is
   walked to through the shell's seam (the hand is already attached, so **one
-  press on the corner act** puts it up), and the top layer is the note while the
+  press on the page's own button** puts it up), and the top layer is the note while the
   bed's layer is still under it; the bed's element and the echo's clock
   both keep moving (~2 s apart, so the music did not stop for the words); the
   room's transport is a **hairline** — its middle control **42 px** against the
@@ -832,32 +840,34 @@ elements) and *off the hand's strip* (the echo's `present`):
   Skip then draws item 3 as **sound** on the bed (`3 of 3`). PNGs `reel-item`,
   `reel-next`, `reel-track`.
 
-**§7.12's checkpoints — the record's own surface, and the corner act that knows
-it.** The old per-item *Present on…* is gone (the owner's answer 4: *"yes
-definitely"*): each checkpoint below walks the hand's page to the record where it
-lives — through the shell's own seam, **without a reload**, so the screen this
-hand was last on survives — reads what the **corner act** says it knows, presses
-it **once**, and answers the picker only when there is no screen yet. The
-surface's witnesses are `data-cast-subject-record` / `-kind` / `-title` / `-act` /
-`-said` on the act, and the sentence they carry is `cast_of`'s own:
+**§7.12's checkpoints — the record's own page presses.** The old per-item
+*Present on…* is gone (the owner's answer 4: *"yes definitely"*), and so is the
+floating corner act that replaced it (resettled 2026-11-26, §7.12): each
+checkpoint below walks the hand's page to the record where it lives — through the
+shell's own seam, **without a reload**, so the screen this hand was last on
+survives — reads what the **record's own button** binds (`[data-cast-page]`),
+presses it **once**, and answers the card only when there is no screen yet. The
+button's witnesses are `data-cast-record` / `-kind` / `-title` / `-act` / `-said`,
+and the sentence they carry is `cast_of`'s own:
 
 - **`picture-on`** — the hand **opens the picture in kurji's own viewer**
   (`/app/kurji/k/{id}`: the landing a search hit, a notice or a chat's picture
-  opens — `apps/kurji/Record.svelte`), and the corner act knows that picture
-  (`raster`, its name). One press sends it to the screen the hand was on. The
-  screen draws it full-bleed (`image/webp`, the viewport's box) over a **playing**
-  bed with the hairline, the echo names it, and the strip says `a picture over
-  the music`.
+  opens — `apps/kurji/Record.svelte`), and the inspector's `Cast` binds that
+  picture (`raster`, its name). One press sends it to the screen the hand was on.
+  The screen draws it full-bleed (`image/webp`, the viewport's box) over a
+  **playing** bed with the hairline, the echo names it, and the strip says `a
+  picture over the music`.
 - **`video-on`** — the same road for a video: **exclusive** (one live layer, the
   bed paused) and the bed **resumed** where it was when the clip ends.
-- **`note-on`** — the note's **own page** (`/app/chunk/edit/{id}`): the corner act
-  knows `{id, note, title}` and one press puts it on the screen. The note is drawn
-  as line 1 and the body over a playing bed, with no props block, and the strip
-  says `a note over the music`.
-- **`sound-on`** — a sound opened in the viewer is a **bed** record: the picker
-  says *it takes the music's place on the screen* (`cast_of("audio").act` is
-  `play`, not `present`), and the screen's bed becomes that record — the bed's
-  element's src is the sound's own, which is the assertion.
+- **`note-on`** — the note's **own page** (`/app/chunk/edit/{id}`): the editor's
+  square icon door binds `{id, note, title}` and one press puts it on the screen.
+  The note is drawn as line 1 and the body over a playing bed, with no props
+  block, and the strip says `a note over the music`.
+- **`sound-on`** — a sound opened in the viewer is a **bed** record: the button's
+  sentence says *it takes the music's place on the screen*
+  (`cast_of("audio").act` is `play`, not `present`), and the screen's bed becomes
+  that record — the bed's element's src is the sound's own, which is the
+  assertion.
 - **`page-on`** — a record the box cannot read (`text/markdown`: `kind_of` is
   `unknown`) is presented too, and the screen draws **no element at all** — its
   id and one sentence — while the bed keeps playing (§4's drawer). This is the
@@ -865,15 +875,16 @@ surface's witnesses are `data-cast-subject-record` / `-kind` / `-title` / `-act`
 - **`sound-in-a-note`** — **a sound written into someone else's words**: a note
   whose body embeds a record (`(audio/{id})`, the twins' own markup) is opened on
   chunk's page and its preview pane asked for (a device setting, off by default).
-  The corner act knows the **note** until the body's strip plays; the strip's own
-  play button is pressed, and the act now knows the **sound** (a `CastSubject`
-  rides with the house's strip). One press makes the screen's bed that record.
+  The body's strip is the house's and **carries no act of its own** (a note body
+  gets no act); the strip's play button starts the sound, and the page's press
+  **stays on the note** — the record the page is. One press then makes the wall
+  draw the note.
 
 Each of these is reached by a real navigation (through the shell's seam, not a
-reload) and a real press, so a picture that no surface published would fail here
-rather than pass on a store seeded behind the panel.
+reload) and a real press, so a record whose own page bound nothing would fail
+here rather than pass on a store seeded behind the panel.
 
-**The second half — the note's own promises, and the corner act's** (the owner's
+**The second half — the note's own promises, and the page's press** (the owner's
 three findings, 2026-11-26). Each is its own checkpoint, and its own shot:
 
 - **`rendered`** — a note whose body holds a heading, bold, a list and a link is
@@ -897,12 +908,13 @@ three findings, 2026-11-26). Each is its own checkpoint, and its own shot:
   `scroll`.
 - **`still`** — above.
 - **`reel`** — an **album** (a note with the `album: v1` marker and three
-  pictures) is opened in kurji's album view; its subject is a **reel**, so the
-  corner act's `data-cast-subject-act` is `load`. One press slideshows the three:
-  item 1's picture is on the wall, and **without any hand pressing anything**
-  item 2's arrives **8 s** later (`REEL_MS`), the second picture's own src.
+  pictures) is opened in kurji's album view, and a reel is a **session**: it is
+  the card's *Play this* that sends the `load` (`cast_of` has no verb for a
+  session, §7.12). One press slideshows the three: item 1's picture is on the
+  wall, and **without any hand pressing anything** item 2's arrives **8 s**
+  later (`REEL_MS`), the second picture's own src.
 - **`corner`** — from the note's page, with a screen **already used** (the hand
-  is attached), one press on the corner act puts the note on that screen: the
+  is attached), one press on the page's own button puts the note on that screen: the
   echo's `present.record` becomes the note with **no nomination** before or
   after the press (`data-cast-nomination` absent — nothing was asked), and the
   page holds **zero** `[data-present-on]` buttons: the per-item act is gone.
@@ -1167,12 +1179,14 @@ and device id cannot overwrite the screen's kept ones. Per size:
   key and holds a member session; the screen's next poll collects it (the
   `Set-Cookie` is a login's), the page reloads into the gear, and `/auth/user`
   says `alice` while `[data-pair]` is gone. PNG `paired-…`.
-- **`forgotten`** — the hand's picker row grows **Forget** (PNG
-  `forget-door-…`); the press answers `hasok_lumig forgotten. It will ask for a
-  code again.`, the screen's next load is nobody's — it draws the pairing pose
-  again, with a fresh code — and the hand that pressed it is still signed in.
-  PNG `forgotten-…`, and `measurements.json` keeps the device, the sentence and
-  the session the reload read.
+- **`forgotten`** — **Forget** lives on the family page's roster (§7.9): the
+  screen the hand admitted has a row — its name, its key's short form, when it
+  was admitted — and one press forgets it (PNG `forget-door-…`). The box answers
+  `hasok_lumig forgotten. It will ask for a code again.`, the row leaves the
+  roster, the screen's next load is nobody's — it draws the pairing pose again,
+  with a fresh code — and the hand that pressed it is still signed in. PNG
+  `forgotten-…`, and `measurements.json` keeps the device, the sentence and the
+  session the reload read.
 
 **§7.9's two red proofs**, run and restored at `1600x1000`:
 
@@ -1352,7 +1366,7 @@ What exists instead is **one relationship, two states** — *attached* and
 | state | the hand's bar | the screen |
 |---|---|---|
 | **attached** (a cast starts here) | the screen's bar: its item, place, clock, transport → intents. **Its music does not play in the palm** — starting one is a `load`, not a local act. A request the echo has not answered yet is drawn beside it as `sending …` | obeys the hand |
-| **detached** (explicit) | its own sound again, and a quiet `Kitchen · playing X · Attach` chip | keeps playing what it was; nothing changes |
+| **detached** (explicit) | its own sound again; the cast card says `Detached — the screen keeps playing.` and one press on `Attach` takes it back | keeps playing what it was; nothing changes |
 
 Re-attaching is one press: the hand's bar becomes the screen's again and its own
 sound goes quiet. **Detaching is explicit only** — and it has a sibling worth
@@ -1770,7 +1784,8 @@ crash, and not sit mute.
    keyboard; the *address* road is still open and is discovery's** (§7.9). The
    doors are `slepau/auth/src/ends/pair.rs` (mint, facts,
    approve, collect, and *Forget this screen*), the rules `src/pair.rs`, the
-   pose `apps/talebox/Pair.svelte`, the hand's field in `Cast.svelte`. The
+   pose `apps/talebox/Pair.svelte`, the hand's field on the family page
+   (`apps/auth/Federation.svelte`, §7.9). The
    **address** step is discovery (§7.9.1, built the same day): a box answers
    one UDP probe with its family's name, its root key, its LAN addresses and
    its port (`slepau/talebox/src/discover.rs`), and the app's first-run page
@@ -1836,10 +1851,12 @@ pasting an invite link — impossible on a television.
    pose**: it mints its own keypair, writes `pair/{code}` with the box, and draws
    **six characters, big, plus a QR** (the QR carries the code and the box's
    origin). That is the whole screen.
-2. A hand already in the family opens **Screens → Pair a screen**, types the six
-   characters (or scans the QR), and approves. The approval is the hand's
-   **signature** over `{device_pub, name?, at}` under its member key, and the box
-   enrols the device through the path auth already has (`slepau/auth/src/device.rs::enroll`).
+2. A hand already in the family opens **the family page's *Pair a screen***
+   (`/app/auth/fed`, `apps/auth/Federation.svelte`) — the one-time acts live
+   together, beside the invite link and the roster — types the six characters (or
+   scans the QR), and approves. The approval is the hand's **signature** over
+   `{device_pub, name?, at}` under its member key, and the box enrols the device
+   through the path auth already has (`slepau/auth/src/device.rs::enroll`).
 3. The screen lands in the screen pose (`auto` → no touchscreen → screen), unnamed
    until a hand names it (7.4), and is an ordinary screen in the picker.
 
@@ -1847,8 +1864,19 @@ pasting an invite link — impossible on a television.
 from an unambiguous alphabet; approval can only come from a family member, so
 someone who reads the code off the wall cannot approve themselves; the enrolment
 is bound to the **screen's own public key**, so a stolen code cannot be replayed
-on another device; the door is rate-limited like `/auth/fed`; and **"Forget this
-screen"** on a hand revokes it (auth's existing revocation).
+on another device; the door is rate-limited like `/auth/fed`; and **Forget**
+revokes it (auth's existing revocation) — pressed on the **roster row** of the
+screen the approving hand admitted.
+
+**The roster is the hand's own record of what it admitted** (`apps/auth/roster.js`,
+`talebox:screens` in the page's storage, capped at 32 rows): the screen's name,
+its key's short form (the address every cue row names), when it was admitted, and
+*Forget*. It is the hand's because no auth door lists a member's devices — the
+box knows the enrolment it made, not which hand made it — so a family's other
+hands see their own rows, and the box's `/auth/user/device/forget` is what
+actually revokes. Moving pairing here also moved the six-character field **out of
+`#chrome`**: it is an island's field now, reached by the pointer the ordinary way
+(§7.13).
 
 **Not a television-only road.** Pairing by code is how *any* device that cannot
 type joins — a headless box, a wall tablet, a browser tab on a TV — and once 7.8
@@ -2086,9 +2114,9 @@ owner's.
 > `apps/talebox/hold.js`), and `pose` — the eleventh closed word — on the box
 > (`slepau/chunk/src/db/cue.rs::VERBS`) and in the picker (`Cast.svelte`).
 > The pixel lane's `pose-hold`, `pose-idle` and `pose-cue` checkpoints prove
-> them, and both red proofs were run (§6). *Forget this screen* was G's and is
-> now built there (§7.9): the picker's row carries it beside the pose, and the
-> screen drops back to pairing at its next request.
+> them, and both red proofs were run (§6). *Forget* was G's and is
+> now built there (§7.9): the family page's roster row carries it beside the
+> screen's name and key, and the screen drops back to pairing at its next request.
 > The words below are unchanged; what was built is a 2000 ms hold with a 12 px
 > drift budget, Enter/Space as the remote's OK, a 10 s idle dismissal, and a
 > browser's sheet taking the load its kept word waits for.
@@ -2113,8 +2141,9 @@ way back short of clearing the app's data.
    one cue intent (`pose`, a closed verb, addressed to that device); the device
    writes its own word when it hears it, so the pose never stops being the
    device's own truth. This is how a television you cannot reach is changed.
-3. **Forget this screen** — revocation (7.9): the device drops back to pairing,
-   which is how it stops being a screen at all.
+3. **Forget** — revocation (7.9): pressed on the screen's row in the family
+   page's roster, it drops the device back to pairing, which is how it stops
+   being a screen at all.
 
 **What this is not.** Not a settings row on the screen itself (a screen is touch
 and go), and not a browser-only path: the hold works in a tab exactly as it does
@@ -2129,40 +2158,50 @@ Talebox's UX"*. He is right: five slices each **added** a verb and none removed
 one. These are the decisions, and each one is mostly a deletion.
 
 1. **The cast is the pill.** While a hand is attached, the shell's one sound pill
-   *is* the screen's: its clock in the clock slot, and `on Kitchen · Boys Boys
-   Boys` in the faint line under the wave. Play/pause and the wave act on the
-   screen, because the pill acts on what is playing. No second player, no second
-   strip. *(Deletes the panel's Pause and Skip rows.)*
-2. **The card is behind the name.** Tapping the screen's name in the pill opens
-   one card: the screen's **editable title**, the session's items (jump straight
-   to track 7), and **one `⋯`**. *(Deletes "Play this", "Another screen…" as rows,
-   and the name field + Name button.)*
-3. **The `⋯` holds exactly four things** — Rename screen, Detach, Take it with
-   me, Stop the screen. Nothing may be added to it without removing one.
+   *is* the screen's: its clock in the clock slot, `on Kitchen · Boys Boys Boys`
+   in the faint line under the wave, and the **one** transport a session has
+   beyond play — a skip. Play/pause and the wave act on the screen, because the
+   pill acts on what is playing. No second player, no second strip. *(Deletes the
+   panel's Pause and Skip rows.)*
+2. **The card is behind the sound slot.** A press on the pill anywhere but the
+   wave and the play button opens one card, and a second press puts it away: the
+   screen's echo (`@stores/bar`), the one press for the record the hand holds,
+   and **one `⋯`**. *(Deletes "Play this", "Another screen…" as rows, and the
+   name field + Name button — a name is asked once, by a prompt, §7.4.)*
+3. **The `⋯` holds exactly four things** — `Detach`/`Attach`, Take it with me,
+   Release to its home, Another screen…. Nothing may be added to it without
+   removing one.
 4. **`Present` and `Dismiss` move to the item.** Showing a note or a picture is
    the *item's* own cast control — the same act a sound already has — and "take
    it down" is that control pressed again. A panel may not offer to present
    something the person never chose. *(Deletes both rows.)*
 
-   **Superseded, 2026-11-26 — the corner act.** The item's cast control turned
-   into a *button on every item*: a *Present on…* on the note page, in kurji's
-   viewer, beside every sound in a note's body — a dozen little buttons, each
-   answering a question a person had already answered by opening the record. The
-   owner's correction is the better version of the same decision: *"Couldn't the
-   corner icon itself once u hit present just 'know' what the user is looking at
-   and present it instead of scattering buttos in every screen to present their
-   item?"* So the *item* still owns the cast — the item **is the subject** — but
-   the act lives in **one** place, the shell's corner (`Cast.svelte`), and it
-   reads what the mounted surface publishes (`@stores/subject`) instead of every
-   surface growing a copy of it. §7.12 has the shape. The per-item buttons are
-   deleted, and so is the `Present.svelte` component they shared.
-5. **The picker is the entry point, not a row.** The item's cast act opens it when
-   nothing is attached; the card's `⋯` switches screens. *(Deletes the permanent
-   picker row and the standalone cast button's duel with it.)*
-6. **Naming is inline, and has one writer.** The card's title is an input while it
-   is being edited and the screen's name otherwise; it is seeded **once** from the
-   `stage` row and never re-seeded while it has focus. *(Fixes: the field that
-   wiped typing every two seconds because the echo re-seeded it.)*
+   **Superseded, 2026-11-26 — the corner act, and then the page's own press.**
+   The item's cast control turned first into a *button on every item*: a
+   *Present on…* on the note page, in kurji's viewer, beside every sound in a
+   note's body — a dozen little buttons, each answering a question a person had
+   already answered by opening the record. The owner's answer was one act that
+   knows what the person is looking at: *"Couldn't the corner icon itself once u
+   hit present just 'know' what the user is looking at and present it instead of
+   scattering buttos in every screen to present their item?"* So the act moved to
+   the shell's corner and read a subject each surface published
+   (`@stores/subject`). **Resettled the same day, by that principle read more
+   strictly**: a page that **is** a record presses for itself — one quiet button
+   on kurji's inspector and one on chunk's editor, binding the record they are —
+   so the subject store, its resolution (`subject_of`) and the component that fed
+   it (`CastSubject.svelte`) are deleted, and so is the floating disc, its
+   long-press and its chevron. §7.12 has the shape: the page owns its press, the
+   card owns the questions a page cannot answer, and the per-item buttons and
+   `Present.svelte` stay deleted.
+5. **The card is the entry point, not a row.** A record's own page sends when
+   this hand has a screen; with no screen yet it opens the card *on the record*,
+   and the card's `⋯` switches screens. *(Deletes the permanent picker row and
+   the standalone cast button's duel with it.)*
+6. **Naming is inline, and has one writer.** The card asks once, in a prompt
+   prefilled with the device id, when a hand first casts at an unnamed screen
+   (§7.4); the name the screen writes is the name the strip reads back off the
+   `stage` echo, so a hand never holds a second copy of it. *(Fixes: the field
+   that wiped typing every two seconds because the echo re-seeded it.)*
 7. **The echo is the only authority.** A request shows as *pending* (the item
    dimmed, "sending"), and every number on the pill and the card is the screen's
    echo; an echo older than the request it does not reflect is dropped.
@@ -2208,7 +2247,7 @@ one-record fact that is **not** the element. It is
 nomination = {record, kind, title, at}   // or null
 ```
 
-— written by `nominate()` from the record's own surface, read by the picker, and
+— written by `nominate()` from the record's own page, read by the card, and
 spent by the press that writes the cue. Beside `queue$` and `attached$` for the
 reason both of those are where they are: those are the two other half-facts a
 hand holds about what it *might* cast (an album, a screen), this is the third,
@@ -2217,10 +2256,10 @@ and none of the three is a wire field.
 | question | the answer, and why |
 |---|---|
 | **what is nominated** | `{record, kind, title, at}` — the id a cue names, the kind the surface believes (the same hint §4 gates against the record's probe), and the words the picker says back (`Present *the wall* on the screen…`). `at` is when, and it is the only reason the store holds a clock: the sentence and the picker are about *this* press |
-| **who writes it now** | **the corner act**, when it has a subject and **no screen yet**: a press with nowhere to send opens the picker on the record (or the reel) instead of asking a question first. An open album is a **session**, and `nominate` carries it too (`{session}`), because a reel is not a record |
-| **who clears it** | the press that uses it (a nomination is an act, not a mode); **a different nomination** (there is one — a second picture replaces the first); and **the record's surface leaving** (its own claim's teardown, and only its own: a newer surface's nomination is newer news). A picker closed over it clears it too — the person had the choice and did not press |
+| **who writes it now** | **the record's own page**, through `cast.js::ask_cast`, when it has **no screen yet**: a press with nowhere to send opens the card on the record (or the reel) instead of asking a question first. An open album is a **session**, and `nominate` carries it too (`{session}`), because a reel is not a record |
+| **who clears it** | the press that uses it (a nomination is an act, not a mode); **a different nomination** (there is one — a second picture replaces the first); and **the page that wrote it leaving** (`cast.js`'s `ask$` is spent or dropped, and only its own: a newer page's nomination is newer news). A card closed over it clears it too — the person had the choice and did not press |
 | **who does *not* clear it** | **the screen dismissing the presentation.** By then it is spent: the cue was written, the screen answered, and what a screen does next is the screen's (§7.3's `until`, a hand's `dismiss`, or a new bed). A hand whose record was taken down reads that off the echo, not off its own local hope |
-| **page-session?** | yes, exactly as `attached$` and `queue$` are (§7.2): it replicates to nobody, it is not in a cue row, and a reload loses it. A reloaded hand opens the record's surface and presses again — and it still sees the screen, because the screen is still echoing `stage` |
+| **page-session?** | yes, exactly as `attached$` and `queue$` are (§7.2): it replicates to nobody, it is not in a cue row, and a reload loses it. A reloaded hand opens the record's page and presses again — and it still sees the screen, because the screen is still echoing `stage` |
 
 The alternative — putting the picture into `@stores/sound` so the existing
 `Present` could send it — was rejected for the reason §3 gives the element its
@@ -2230,25 +2269,45 @@ record, listing screens — was rejected because there would then be **two**
 pickers: §7.10.1's fifth decision already settled that the picker is the entry
 point.
 
-#### The subject, and why it is a second store
+#### The page owns its press, and why there is no subject store
 
-Beside the nomination there is **`@stores/subject`** — not a command and not a
-nomination, but the answer to *what is the hand looking at*:
+The corner act's answer needed every surface that **is** a record to publish what
+it was showing: a store of its own (`@stores/subject`), a resolution rule
+(`stage.js::subject_of`), a component riding the house's strip
+(`CastSubject.svelte`), and a claim withdrawn when the surface left. It bought
+nothing a page cannot say itself: a page already knows which record it is
+drawing, and it is the page a person is standing on.
 
-```
-claim = {record, kind, title, session?, at}   // one per mounted surface
-subject = the newest claim with a record or a session   // or null
-```
+**Resettled, 2026-11-26 — the page owns its press.** A page that **is** a record
+carries **one** quiet button in its own action row, and the button binds the
+record it is: `{record, kind, title}`, handed to the shell through
+`apps/talebox/cast.js::ask_cast`. Two pages have one, and only two, because they
+are the two records a hand opens **with** an action row:
 
-A surface that **is** a record publishes its claim while it is mounted and
-withdraws it when it leaves, so the surface under it is the subject again (a
-note's page publishes the note; the body's own strip publishes the record it is
-playing *over* the note while it plays — a later `at` wins). The pure
-resolution is `stage.js::subject_of`; the store is one `Map` of claims. It is a
-store of its own rather than a field of `@stores/screens` because kurji, chunk
-and the talebox shell all name it, and `screens.js` would drag chunk's socket
-into every island that reads it. Page-session, like the nomination: nothing
-here replicates, and a reloaded hand opens the surface again.
+| the page | the button | what it binds |
+|---|---|---|
+| **kurji's inspector** (`apps/kurji/Inspector.svelte`) — one picture, video, sound or unreadable file | `Cast`, in the action row beside the record's own acts | `{media.id, kind_of(media), media.name}`, and the verb and sentence `cast_of` gives its kind |
+| **chunk's editor** (`apps/chunk/pages/Edit.svelte`) — one note, `/app/chunk/edit/:id` | one square icon door, in the column of square doors the editor already draws | `{id, NOTE, title}` — chunk's own word for a note, never a media probe's |
+
+The button's witnesses are `data-cast-record` / `-kind` / `-title` / `-act` /
+`-said`, and the last two are `stage.js::cast_of`'s — so the promise on the
+button's tooltip and the thing the room does cannot drift apart. **A page's
+button is the page's**: it is disabled while the page is still loading its record,
+and it exists only while the page does — a drawer, a list row, a picture embedded
+in someone's words has no button of its own, and none needs one: the reader taps
+the record, the page opens, the page presses.
+
+**What a press does.** With a screen this hand was last on (`device`, the bar's
+own), the press **sends**: the record goes to that screen in `cast_of`'s verb, no
+question and no picker, the nomination is never written, and the hand **attaches**
+— a press that sends is a cast, and §7.12's one consequence holds on every road
+(presenting attaches the hand, because the strip that says what is up is the
+bar's). With **no screen
+yet**, the press writes the nomination and opens the card **on the record**, so
+the one question left is *which* screen. There is no third case, and no act that
+answers "nothing": a hand holding nothing presses the sound slot, which opens
+the same card for the questions a page cannot answer (*this* queue, *which*
+screen, a pin, a reel, the bed's transport — §7.13).
 
 #### One act, one verb per kind
 
@@ -2271,44 +2330,34 @@ A's, and which of the two a press becomes is `cast_of(...).act` — the channel'
 answer, not a second closed list. `db/cue.rs::VERBS` is untouched, and so are
 the two lists that have to move together.
 
-#### Where the act lives: the corner, and what each surface publishes
+#### What each surface can say, and what it cannot
 
-The owner, 2026-11-26: *"Couldn't the corner icon itself once u hit present just
-'know' what the user is looking at and present it instead of scattering buttos
-in every screen to present their item?"* So **one control**, the shell's corner
-act (`apps/talebox/Cast.svelte`), and **no per-item button anywhere**. A surface
-publishes what it is showing (`@stores/subject`), and the act presents that:
+Why the *item* act is not scattered across screens (the owner's complaint that
+killed the first version of it) is not a central rule — it is that only a **page
+that is a record** has an action row to put a button in. Everything else says
+what it is by being opened:
 
-| surface | what it publishes | the cue | the screen |
-|---|---|---|---|
-| **kurji's viewer** (`Details.svelte`) — a picture, a video, a document, a file it cannot read, a sound's ring | `{media.id, kind_of(media), media.name}` | `present` (`play` for a sound) | §7.3's table |
-| **a picture or a video inside a chat** (tavla) | the same: a tap on the picture opens that same viewer (`lib/open_pictures.js`), and the viewer is the surface | as above | as above |
-| **kurji's album view** (`Albums.svelte`) — one album open | the album as a **reel**: `{session}` with every id in its order (`albums.js::reel_of`) | `load` | a slideshow, `REEL_MS` per picture, no loop |
-| **a note** (a chunk record), on its own page (`pages/Edit.svelte`, `/app/chunk/edit/:id`) | `{id, NOTE, title}` — chunk's own word for a note, never a media probe's | `present` | the note rendered over the music |
-| **a sound written into a note's body** | the record its strip is **playing** (`apps/talebox/CastSubject.svelte`, mounted by `@utils/media_html` beside the house's strip) — while it plays; the page's note is the subject until then | `play` for a sound, `present` for a video | the bed replaced, or the video's screen |
-| **music from rilti** | its own cast path, **unchanged**: the panel's *Play this* carries the queue as a `load`, and a start while attached is a `load` too (§7.2) | the queue — a **session** | the session, item by item |
-| **tavla's chat** | **nothing.** A conversation has no single subject: there is no record the room is *showing*, and a band of pictures is a walk, not a still. The pictures in it are the viewer's when one is opened — which is the row above | — | — |
-| **a chunk's *page*** — the served preview door, a pasted URL, the guest read | **nothing.** A page is not a record: there is no id a cue could name, the guest door has no core and no session, and a stranger reading a shared note is not the hand that owns the room | — | — |
-| **the machine, the home, the gear** | **nothing**, and nothing may be added (§7.10.1's freeze) | — | — |
+| surface | what it can cast | how |
+|---|---|---|
+| **kurji's viewer and inspector** (`Details.svelte`, `Inspector.svelte`) — a picture, a video, a document, a file it cannot read, a sound | that record | its action row's `Cast` |
+| **a picture or a video inside a chat** (tavla) | the same record | the tap opens that same viewer (`lib/open_pictures.js`), and the viewer's row is the button |
+| **kurji's album view** (`Albums.svelte`) — one album open | the album as a **reel**: `{session}` with every id in its order (`albums.js::reel_of`) | **not a page press**: an album is a session, and a session is the card's *Play this* (`load`) — a reel's button would have to promise *item 1 of 3*, which is the card's sentence, not a record's |
+| **a note** on its own page (`pages/Edit.svelte`) | `{id, NOTE, title}` | the editor's icon door |
+| **a sound written into a note's body** | the record the body's strip is playing | **not by a press there.** The body is someone else's words and the strip is the house's; the reader taps the sound, its own page opens, and that page's `Cast` is the press (§6's `sound-in-a-note` walks exactly that) |
+| **music from rilti** | its own cast path, unchanged: the card's *Play this* carries the queue as a `load`, and a start while attached is a `load` too (§7.2) | the card |
+| **tavla's chat** | **nothing.** A conversation has no single record the room is *showing*: a band of pictures is a walk, not a still | — |
+| **a chunk's *page*** — the served preview door, a pasted URL, the guest read | **nothing.** A page is not a record: there is no id a cue could name, and a stranger reading a shared note is not the hand that owns the room | — |
+| **the machine, the home, the gear** | **nothing**, and nothing may be added (§7.10.1's freeze) | — |
 
-**What a press does.** With a **subject** and a screen this hand was last on
-(`device`, the bar's own), one press casts the subject to that screen — no
-question, no picker, no per-item button. With a subject and **no screen yet**,
-the press opens the picker *on the subject*, so the one question left is which
-screen. With **no subject** it opens the full panel, which is the old road and
-still the only thing a hand holding nothing needs. **A long-press** (a phone has
-no hover, so half a second is the gesture) or the **small chevron** beside the
-disc opens the full panel for the questions a press did not answer: *which*
-screen, *how* (once / pin / slideshow), and the bed's transport. The act's own
-`title`/`data-cast-subject-said` carry `cast_of`'s sentence, so the promise and
-the picker cannot disagree. **The item's own act is not lost; it is the
-subject** — which is what §7.10.1's fourth decision was reaching for.
-
-**Deleted by this** (`docs/vidni.md` §7.10.1's fourth decision, superseded):
-`apps/talebox/Present.svelte` and its five mount points — chunk's note page,
-kurji's viewer, and `@utils/media_html`'s per-sound act. Nothing is left needing
-it: every surface that is a record publishes a subject instead, and the two that
-are not (a chat, a served page) genuinely have none.
+**Deleted by this, in the end** (§7.10.1's fourth decision, twice superseded):
+`apps/talebox/Present.svelte` and its five mount points (the first settlement),
+and then the corner act itself — `apps/talebox/CastSubject.svelte`,
+`@stores/subject`, `stage.js::subject_of` / `subject_act`, the
+`@utils/media_html` mount beside the house's strip, the chip's derivation
+(`cue.js::chip_of`), and the floating disc with its long-press and chevron (the
+second). What is left is a button on the two
+pages that are records, and the card for everything else; a chat and a served
+page have no record to press, which is the honest half.
 
 **rilti's road and this one are two acts, not two spellings of one.** A queue is
 a *session* — an album that plays through, with an index the screen follows
@@ -2319,7 +2368,8 @@ means nothing. They meet where it matters: the same picker, the same screens
 list, the same echo, and one strip that says which of the two is on. **An open
 album is the case the owner named himself**: *"id say the album if the user is in
 an album (kurji view) if he's on a single image on the inspector then a single
-still"* — which is exactly the two subjects above.
+still"* — which is exactly the two roads above: the album is the card's press,
+the still is the page's own.
 
 #### What the picker says, for every kind
 
@@ -2331,7 +2381,7 @@ Four things, and the fourth is the new one.
    the kind's own word (`stage.js::word_of`, so a hand says *a picture* about
    the thing the stage draws full-bleed), and what will happen;
 3. **what a press will do — one sentence**, `cast_of(kind).said`, the same
-   words the corner act's tooltip carries: *it takes the screen, and the music
+   words the page's own button carries: *it takes the screen, and the music
    pauses until it ends* (a video), *it shows over the music until you take it
    down* (a note, and a picture — a cast has no clock), *it shows for 8 s, then
    the reel moves on* (an item of a slideshow), *it shows as its name and one
@@ -2346,8 +2396,8 @@ Four things, and the fourth is the new one.
 **And it is one question, not two.** A hand already driving a screen presents to
 *that* screen and nothing is asked; a hand driving nothing gets the screens list
 and one press. That is §7.10.1's fifth decision read strictly — the picker is
-the entry point when there is a choice to make — and it is why the corner act on
-a record never opens a second list of screens.
+the entry point when there is a choice to make — and it is why a page's press
+with a screen never opens a second list of screens.
 
 #### What each kind does, and how it comes down
 
@@ -2433,27 +2483,24 @@ and one in the pocket.
 
 #### What it costs, and what is deliberately not here
 
-- **Nothing joined the cast surface.** No verb, no row, no button on the panel
-  (§7.10.1's freeze): the picker gained two **sentences** and the corner act is
-  the way in. The panel's `Dismiss` stays because it acts on the record the echo
+- **Nothing joined the cast surface.** No verb, no row, no button on the card
+  (§7.10.1's freeze): the picker gained two **sentences**, and an entry point
+  *left* it (the page presses itself). The panel's `Dismiss` stays because it acts on the record the echo
   says is up.
 - **No popover, no per-record screen picker, no second cast surface.** One
   component, one store door, the shell's one picker.
-- **Not built: a body's strip as a cast surface anywhere but a note.**
-  `@comps/Player.svelte` is five apps' and the served page's strip, so a subject
-  published from inside it would be a cast subject on every sound in the house —
-  including a page with no core. The note's body is the one place a record has
-  no chrome but that strip, so the *action* mounts a `CastSubject` with it and
-  hands it in (`@utils/media_html`'s own doctrine); everywhere else the record's
-  own surface is one tap away.
-- **Not built: pinning the subject from the corner act's press.** A pin is
-  §7.5's `pin`, and it is the panel's row, where the hand has already been asked
-  which screen: the act's own press is "show this now", and a long-press opens
-  the panel for the rest.
+- **Not built: a press inside a record's body, or beside the house's strip.**
+  `@comps/Player.svelte` is five apps' and the served page's strip, so an act
+  mounted with it would be a second press on every sound in the house —
+  including pages with no core. A body is not a page: the record's own page is
+  one tap away, and that page's button is the press.
+- **Not built: pinning a record from the page's press.** A pin is §7.5's `pin`,
+  and it is the card's row, where the hand has already been asked which screen:
+  the page's press is "show this now", and the card is where the rest lives.
 - **Proved by the pixel lane through the surfaces a person uses**: `picture-on`,
   `video-on`, `note-on`, `sound-on`, `page-on`, `sound-in-a-note`, and — the
   second half of this slice — `rendered`, `live`, `scroll`, `still`, `reel` and
-  `corner` open the record where it lives, press **the corner act**, and answer
+  `corner` open the record where it lives, press **the page's own button**, and answer
   the picker only when there is no screen yet (§6). The two red proofs are by
   name: the 8 s timer put back on a single picture fails `still`'s
   `a_presented_picture_is_still_up_after_twenty_seconds`, and a note drawn from
@@ -2469,6 +2516,22 @@ and one in the pocket.
 > attached state (the screenshot he sent: `Play this`, `Present`, `Dismiss` /
 > `Pause`, `Skip`, `Stop` / `Detach`, `Take it with me`, `Release to its home`,
 > and `Another screen…`), and two of the nine could not do anything at all.
+>
+> **Resettled, 2026-11-26 — where the card lives, and what opens it.** It is not
+> a disc and never stands over an app's own UI: it crops up in `Shell.svelte`'s
+> **`.corner-stack`**, under the identity card, and it is **down** unless asked
+> for. Two doors open it — the **sound slot** (`@comps/SoundPill`'s `open`, a
+> press anywhere but the wave and the play button: home's strip and the shell's
+> both), and **a page's own press with no screen to send to** (§7.12). `✕`,
+> `Escape` and a second press on the slot put it away. Pairing left the card for
+> the family page (§7.9), and so did the floating disc, its long-press and its
+> chevron.
+>
+> **A hand holding nothing has no slot, and so no card.** The pill renders only
+> while the bar has a record (`held`, `Shell.svelte`), and the card is the pill's
+> door: a hand with nothing playing and no page press has nothing to cast and no
+> card to ask with — the launcher is that road. Said plainly because it is the
+> one place the disc was always there and the card is not.
 
 The shape, and the rule it is made of:
 
@@ -2478,14 +2541,30 @@ The shape, and the rule it is made of:
 | 2 | **one record, one press**: the queue's session when the hand's element is carrying the queue's own item (`Play this`, which sends the `load`), else the record the element holds in the verb `cast_of` decides (`Play this` for the bed, `Present` for anything the stage draws) — plus `Dismiss` when something *is* up | `stage.js::cast_of` already decides the verb from the kind, so `Play this` and `Present` standing side by side was the same offer written twice (§7.12). A hand can hold a queue *and* a record at once (an album queued behind the voice note in the palm), so the row says which one it means: the queue when the element is on the queue's own item — the id the queue handed `play`, which is `@stores/queue`'s own `departure` equality — else the element's record. `Dismiss` is a *different* act, so it stands beside the record's press, not in its place |
 | 3 | behind one `⋯`: `Detach`/`Attach`, `Take it with me`, `Release to its home`, `Another screen…` | rare acts, one quiet press. The disclosure is an `HTMLDetailsElement` and its witnesses are inside it |
 
+**A page's record is not row 2.** Row 2 is what the *hand* is holding; a record a
+page bound goes to the screen the hand was on without ever appearing here
+(§7.12), and it appears in the card only as the *nomination*, when there is no
+screen yet and the one question left is which one.
+
+**The card reads the bar, and keeps no third copy.** Every screen fact it draws —
+attached, which screen, its place in the item, its clock, playing or paused, what
+is over the bed, the name a hand gave it, the home it lands on, and why nothing
+played — is `@stores/bar`'s (`strip_of_bar`, the same derivation the sound slot
+draws). What only the card knows stays on `@stores/screens`' claim: the cue row
+it wrote (`$claimed$.row`), the drift counter, the request in flight, and the
+screen's own `stage` row for the one question the bar does not ask — is there a
+presentation a `dismiss` may take down. Nothing is copied into the card and
+nothing is remembered twice.
+
 **No press that cannot do anything right now.** This is the row that bit:
 
 - **`Dismiss` exists only when the echo says something is up** — and not when
   what is up *is the screen's home*: a hand's `dismiss` cannot take a pin down
   (§7.5: *to take a screen off its pin a hand pins the gear*), so a frame's
   picture would have worn a dead `Dismiss` all day. `cue.js::dismissable_of` is
-  the whole rule (a pure cell), and the panel draws the press off it. A corner,
-  said rather than hidden: a *cast* of exactly the record a screen is pinned to
+  the whole rule (a pure cell), and the panel draws the press off it. An edge
+  case, said rather than hidden: a *cast* of exactly the record a screen is
+  pinned to
   reads as the pin and loses its Dismiss, because the echo's `present` carries
   no `pinned` field (`db/cue.rs::Present`) and a hand cannot tell the two apart —
   a missing press is the honest half of that guess.
@@ -2497,7 +2576,7 @@ The shape, and the rule it is made of:
   acts are true and one otherwise. Had `Dismiss` *taken the place* of the
   record's verb, presenting over anything already up would have needed the
   record's own surface — a real loss for the sake of one button.
-- `Take it with me` stays **disabled without a session to carry** (a chip to
+- `Take it with me` stays **disabled without a session to carry** (a session to
   leave behind), which is a press that says "not now" rather than a press that
   cannot work.
 
@@ -2535,34 +2614,45 @@ search field was dead to a click for the same cause, arriving alive only because
 takes the focus when its row opens (`use:focus_here`), which is what a person
 expects from a press that exists only to be typed into.
 
-**The sheet is not a surface, deliberately.** A press on the panel's own padding
-still falls through to the page behind it — fixing that by arming `.picker` would
-fix this panel's gaps and **hide the rule**: the only text controls inside
-`#chrome` today are these two fields, so a cell that proved them reachable
-through the sheet's own CSS would prove nothing about the next panel's field.
+**The card arms itself, and it is the one sheet that does.** The card became
+`#chrome`'s own surface (2026-11-26): it hangs in the machine's corner and never
+stands over an island, so arming `.picker` (`pointer-events: auto`) hides
+nothing — there is no app's UI under a corner card. Its own padding is the
+card's, its field takes the focus (`use:focus_here`), and its `⋯` opens to a
+press. The layer's
+`:is(a[href], button, input, textarea, select, summary)` list remains the rule
+for the rest of `#chrome` — the Ctrl-K search field above all, which arrives
+alive only because `Search.svelte` focuses it itself.
+
+**One of the two fields left this layer** (2026-11-26): pairing moved to the
+family page (§7.9), which is an *island's* page and takes the pointer the
+ordinary way. The card's one field is the **name**.
+
 Whether chrome *surfaces* answer the pointer as surfaces (the search takeover
-already does, per-surface) is chrome's question, not a panel's — it is in §8.
+already does, per-surface) is chrome's question, and it is in §8 — but the cast
+card is no longer the example: it opted in, because nothing is under it.
 
 **The lane was blind to this class**: every run typed with the focus handed over
 (a driver library's `page.type(selector)` focuses its subject), so no cell had
 ever asked whether the *pointer* reaches a field. `cdp.mjs` gained `type()` —
 character events into whatever has the focus, naming no element — and the cells
-(`hand-pick` for the pair field, `named` for the name field) hit-test the field's
-own centre, make a **real** press there, assert `document.activeElement`, and
-then type. §6 names them and their red proof.
+(`hand-pick` for the family page's pair field, `named` for the card's name field)
+hit-test the field's own centre, make a **real** press there, assert
+`document.activeElement`, and then type. §6 names them and their red proof — `named`'s is deleting the card's
+own opt-in, and the pointer at the field's centre then finds the chrome behind
+it.
 
 ## 8. Unverified, and not built
 
 - **Whether chrome *surfaces* should answer the pointer as surfaces.** `#chrome`
-  is transparent by decree and arms a list of controls (`shell.scss`); a panel's
-  own padding is therefore a hole (the cast picker's is, today — a press on it
-  lands on the page behind). The search takeover opts back in per-surface and is
-  the precedent for doing it everywhere the layer draws a sheet; but the cast
-  panel's two fields are the only text controls in the layer, so arming the
-  picker as a surface would remove the lane's only click-to-type subject for the
-  *general* rule. Built the smaller thing (the list), and the question is this
-  line: which chrome surfaces answer the pointer, and is that one rule or one
-  opt-in per surface?
+  is transparent by decree and arms a list of controls (`shell.scss`); the cast
+  card now opts in as a surface of its own (`.picker { pointer-events: auto }`,
+  §7.13) because it never stands over an island. What is not settled is the
+  general rule — the search takeover opts back in per-surface too, and is the
+  precedent for doing it everywhere the layer draws a sheet. The question is
+  this line: which chrome surfaces answer the pointer, and is that one rule or
+  one opt-in per surface? Built the smaller thing (the list plus the card's own
+  opt-in).
 
 - **What a real television and a real tabletop report** (`UiModeManager`'s answers,
   and whether `FEATURE_TOUCHSCREEN` is false on either): the desk can read only

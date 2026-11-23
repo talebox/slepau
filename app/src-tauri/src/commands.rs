@@ -46,6 +46,17 @@ pub async fn family_set<R: Runtime>(
 #[tauri::command]
 pub fn families(shell: State<'_, Arc<Shell>>) -> Vec<FamilyEntry> { shell.families() }
 
+/// **The boxes in this house** (`docs/vidni.md` §7.9) — what an install that
+/// knows no family asks the network before it asks a person to paste.
+///
+/// One probe out, answers collected for a second and a bit, and a list shaped
+/// for the first-run screen ([`core::discover`]). It **grants nothing**: the
+/// caller still hands the picked row to `family_set` as `{root, at}`, exactly
+/// as a pasted invite link would, and admission is a pairing code and a hand's
+/// signature after that. Empty is an honest answer, not a failure.
+#[tauri::command]
+pub async fn nearby() -> Vec<core::Nearby> { core::discover::nearby().await }
+
 /// Moves to another family this install already holds. The same boot ladder
 /// as `family_set`, from the key alone: the cached record is the road, so a
 /// switch works offline. A failure leaves the old family running as if we

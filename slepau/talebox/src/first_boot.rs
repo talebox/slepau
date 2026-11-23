@@ -461,6 +461,26 @@ pub fn my_addrs() -> Vec<String> {
 	addrs_from(addr.as_deref(), &socket, web_on)
 }
 
+/// **The front door's own port** — what a discoverer that has just learned
+/// this box's address dials (`crate::discover`, `docs/vidni.md` §7.9). The
+/// operator's `TALEBOX_WEB_SOCKET`, else the table's ([`default_ports`]); a
+/// spelling this build cannot read is the table's, because a box that
+/// answers a probe with a port nobody can dial is worse than one that never
+/// answered.
+pub fn web_port() -> u16 {
+	let table = default_ports::WEB_SOCKET;
+	let spelled = env_or("TALEBOX_WEB_SOCKET", table);
+	spelled
+		.parse::<std::net::SocketAddr>()
+		.map(|addr| addr.port())
+		.or_else(|_| {
+			table
+				.parse::<std::net::SocketAddr>()
+				.map(|addr| addr.port())
+		})
+		.unwrap_or(4000)
+}
+
 /// Whether the box serves its own front door (`TALEBOX_WEB`).
 fn web_on() -> bool {
 	!matches!(

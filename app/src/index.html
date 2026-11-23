@@ -26,6 +26,21 @@
 		     the link (or the blob) is what carries the address. -->
 		<section id="step-node" hidden>
 			<p class="lead">Which Talebox is yours?</p>
+
+			<!-- **Boxes in this house** (`docs/vidni.md` §7.9). A television has
+			     no keyboard, so before the app asks a person to paste, it asks the
+			     network: one UDP probe, and every box of this house on it answers.
+			     Filled by `shell.js` from the core's `nearby`; hidden where no host
+			     offers that seam — a browser can send no UDP, and a tab's road is
+			     the paste below. Discovery grants nothing: a picked row is a
+			     `family_set` like any paste, and the code and a hand's signature
+			     are still the door. -->
+			<div id="nearby" hidden>
+				<p class="nearby-lead">Boxes in this house</p>
+				<div id="boxes" class="boxes"></div>
+				<p id="nearby-said" class="hint"></p>
+			</div>
+
 			<form id="form-node" autocomplete="off">
 				<label for="node">Family key or invite</label>
 				<input id="node" name="node" type="text" spellcheck="false"

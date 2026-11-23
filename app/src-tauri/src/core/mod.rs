@@ -10,6 +10,8 @@
 //! - [`family`] — the key, the store, the boot ladder and the active cell
 //!   every connection is built over (`docs/family_client.md`, F5).
 //! - [`paths`] — where a family's leaves live, all spelling the store owns.
+//! - [`discover`] — the boxes in this house, for an install that knows no
+//!   family and so has no address to pair against (`docs/vidni.md` §7.9).
 //! - this file — the shell itself: the caches and views the screen reads,
 //!   the core's lifecycle, and the pump that forwards events.
 
@@ -40,11 +42,13 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{blob_cache::BlobCache, http::ShellUploader};
 
+pub mod discover;
 mod family;
 mod paths;
 mod tavla_mirror;
 pub mod vidni;
 
+pub use discover::Nearby;
 pub(crate) use family::link_verdict;
 pub use family::{FamilyEntry, FamilyInfo, LinkVerdict};
 use tavla_mirror::TavlaMirror;

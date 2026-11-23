@@ -28,6 +28,7 @@
 //! | [`union`] | entry union: a carrier's journal, offered to the pen that owns it |
 //! | [`directory`] | the family directory: `/f/<key>`, the record this box holds |
 //! | [`canon`] | what the owner holds, read off the newest head it signed |
+//! | [`discover`] | the UDP answer a fresh install finds this box by (`/pair`'s neighbour in `docs/vidni.md` §7.9) |
 //! | [`doc`] | the record's CLI — show, sign, push, checkout |
 //! | [`first_boot`] | the terminal ceremony that turns a binary into a box |
 //! | [`heal`] | the pool's maintenance pass |
@@ -41,6 +42,7 @@
 pub mod blob;
 pub mod canon;
 pub mod directory;
+pub mod discover;
 pub mod doc;
 pub mod fed;
 pub mod first_boot;

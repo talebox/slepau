@@ -124,6 +124,11 @@ name = "updates"
 title = "Updates"
 
 [[group]]
+name = "network"
+title = "On the network"
+sentence = "What this box says about itself."
+
+[[group]]
 name = "household"
 title = "This house"
 sentence = "When the family's days turn."
@@ -410,6 +415,30 @@ options = [
 	{ name = "stable", sentence = "Releases, once they have settled." },
 	{ name = "canary", sentence = "Every release the moment it is cut — the box that finds the bugs first." },
 ]
+
+# ── This network ──────────────────────────────────────────────────────
+
+# **Does this box say who it is on the wifi?** (`slepau/talebox/src/
+# discover.rs`.) A fresh install that knows no family has no address to pair
+# against, so an app asks the house with one UDP datagram and a box that is
+# on answers with its family's name, its root key, its LAN addresses and its
+# front door's port — the same facts the record hands out, and nothing else.
+#
+# **On, because the owner said so** (2026-11-25: *"yes announce by default"*):
+# a television that cannot find the house is the bug this exists to end. What
+# it costs is stated plainly: a stranger on the same wifi learns the family's
+# name, its root key and a LAN address from that answer — and can do nothing
+# with it. Admission is still a pairing code and the signature of a hand
+# already in the family; the family key, the invite secret and a password are
+# not in the reply and never were. Turn it off on a box that must not be
+# seen, and the socket is never bound at all.
+[[knob]]
+name = "network.discover"
+group = "network"
+title = "Say who this box is"
+kind = "bool"
+default = true
+sentence = "Answers the one datagram a new install in this house sends: this family's name, its root key, this box's addresses and its port. It grants nothing — joining still takes a pairing code and a hand's approval — but anyone on the wifi can read that much."
 
 # ── This house ──────────────────────────────────────────────────────────────
 

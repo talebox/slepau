@@ -20,6 +20,14 @@
 	 * `Set-Cookie` `/login` writes, so the page reloads into the ordinary
 	 * screen pose — the gear — with the browser holding a real session. There
 	 * is no second session shape for a paired screen.
+	 *
+	 * **Not the address step.** Discovery — *boxes in this house*, the UDP
+	 * probe a fresh install finds its box with (`docs/vidni.md` §7.9.1) — is
+	 * deliberately not here: a screen reaches this pose only when it is
+	 * already in a family and has lost its session (*Forget this screen*), so
+	 * it always has an address to mint against. A fresh install lands on the
+	 * app's own first-run page (`app/src/shell.js`), and that is where the list
+	 * of discovered boxes is drawn.
 	 */
 	import { onDestroy, onMount } from "svelte";
 	import { get } from "svelte/store";

@@ -863,6 +863,18 @@ function boot_read(device, ready = () => {}) {
 async function act(raw) {
 	const row = row_of(raw)
 	if (!row) return
+	// **A device never owes itself a reply** (2026-11-25: the owner's socket log,
+	// 8 351 frames in a minute on `cue/<device>`, writes and pings every ~20 ms).
+	// `watch()` subscribes to **this device's own cue row**, and `refuse` writes a
+	// hand's `refused` answer *to that same row* (`from: me`) — so a hand that
+	// heard one cue it could not obey read its own answer, refused that, and went
+	// round at network speed: the box pinged the write, the write was the ping.
+	// A row this device wrote is its own act, never a cue addressed to it, and a
+	// `refused` row is an answer wherever it comes from — refusing an answer is
+	// how the loop began, so neither is obeyed. (A screen's answers ride
+	// `stage/{device}`, so this can never hide a real cast for a screen.)
+	if (row.from && row.from === me()) return
+	if (row.verb === "refused") return
 	const request = request_of(row)
 	if (request.action === "none") return
 	if (obeyed(obeyed_at, row)) return

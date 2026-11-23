@@ -1,9 +1,9 @@
 /**
  * **The stage has two channels** (`docs/vidni.md` §7.3, §7.7 C) — the rules
- * that make a screen draw a note *over* the music it is playing, hold a picture
- * for eight seconds, and hand the room to a video. Pure, so every one of them
- * is a cell with no browser and no box in the room (`stage.test.js`); the
- * store is `@stores/screens`, the pixels are `Vidni.svelte`.
+ * that make a screen draw a note *over* the music it is playing, advance a
+ * slideshow on its own clock, and hand the room to a video. Pure, so every one
+ * of them is a cell with no browser and no box in the room (`stage.test.js`);
+ * the store is `@stores/screens`, the pixels are `Vidni.svelte`.
  *
  * The owner's words, and what they became:
  *
@@ -19,8 +19,9 @@
  *   own — `play` and `present` differ in *what they are allowed to replace*,
  *   never in which channel a note lands on.
  * - **a note or an image keeps the bed playing** ([`bed_under`]): the music
- *   does not stop because somebody said something, and the image's own end
- *   ([`hold_of`], 8 s) is not a session change — the bed's clock never moved.
+ *   does not stop because somebody said something, and a picture's own end (a
+ *   *reel's* clock, [`hold_of`]) is not a session change — the bed's clock
+ *   never moved.
  * - **a video is exclusive**: it pauses the bed and hides the cover (no cover
  *   behind it), and it owns the screen until it ends or a hand stops it.
  * - **a bed action never dismisses a note** ([`clears_presentation`]): skip
@@ -39,13 +40,41 @@
  *   picture or a reel, drawn by `channel_of`/`exclusive_of`/`hold_of` like any
  *   cast — and the one difference is that it does not end ([`hold_of`]'s `pin`,
  *   [`after_of`]'s loop).
+ *
+ * **A lifetime is a mode, never a kind** (the owner, 2026-11-26: *images show
+ * for a certain # of secs then disappear; chunks stay indefinitely… But what if
+ * I want to pin an image or show a slideshow of images?*). One rule, three
+ * modes ([`mode_of`]):
+ *
+ * - **cast** — one thing, presented because a person pressed: it lasts until
+ *   something replaces it or a hand dismisses it. **Nothing expires by itself,
+ *   for any kind.** A photograph included; the old 8 s image hold is gone.
+ * - **reel** — a slideshow (a session of pictures): it advances on its own
+ *   clock, [`REEL_MS`] per item, which is where the 8 s rule lives now. A
+ *   video still ends at its own end.
+ * - **pin** — a cast that survives a dismiss and the hand walking away (§7.5).
  */
 
-/** **How long an image is held**, ms (§7.3) — then the presentation ends by
- *  itself and the cover returns. The one clock a photo frame and a cast's
- *  picture share: a *pinned* single picture has no hold at all, and a *pinned*
- *  reel holds each item for exactly this long (§7.5). */
-export const HOLD_MS = 8_000
+/** **How long a reel holds one item**, ms (§7.3) — the slideshow's own clock,
+ *  and the one place the 8 s rule lives since the modes were split: a **cast**
+ *  has no clock at all (a photograph lasts until it is replaced or dismissed),
+ *  and a **pin** of one record has none either. A pinned *reel* advances on
+ *  exactly this clock (§7.5), so a photo frame and a cast show pictures at the
+ *  same pace. */
+export const REEL_MS = 8_000
+
+/** **The three lifetimes**, as words (§7.3): a cast, a reel, a pin. */
+export const MODES = ["cast", "reel", "pin"]
+
+/** **Which lifetime a presentation is living.** A reel is asked first: a
+ *  pinned reel still advances on the reel's clock (and loops, [`after_of`]),
+ *  while a pin of one record never ends. A cast of one record has no clock. */
+export const mode_of = ({ reel = false, pin = false } = {}) =>
+	reel ? "reel" : pin ? "pin" : "cast"
+
+/** **Does this mode end by itself?** Only a reel's clock does: a cast waits for
+ *  a hand or a replacement, and a pin waits forever — the whole correction. */
+export const lasts_by_itself = (mode) => String(mode) === "reel"
 
 /** **How long a video's transport stays after a gesture**, ms (§7.3) — three
  *  seconds of nothing and it is gone. A film is looked at, and the transport
@@ -83,7 +112,7 @@ export const left_of = (position, secs = LEFT_MS / 1000) =>
  *  strip, and written again by the next beat while the sentence is still up — a
  *  window one beat wide could be missed by a throttled screen, and a hand would
  *  then see the room go home for a reason it never got to read. Four is half of
- *  an image's 8 s hold ([`HOLD_MS`]) because a refusal is *news*, not content:
+ *  a reel's 8 s beat ([`REEL_MS`]) because a refusal is *news*, not content:
  *  the room should not be held hostage by a card that says nothing plays. */
 export const ERROR_MS = 4_000
 
@@ -92,7 +121,7 @@ export const ERROR_MS = 4_000
  *  own probe's answer, never the cue's hint (§4). */
 export const BED_KINDS = ["audio"]
 
-/** The picture kinds — `kind_of`'s three, and the one the 8 s hold is for. */
+/** The picture kinds — `kind_of`'s three, and the ones a reel can show. */
 export const IMAGE_KINDS = ["raster", "raw", "vector"]
 
 /** The kinds this stage draws a presentation for — the whole `kind_of` table
@@ -125,23 +154,24 @@ export const bed_under = (kind) => (exclusive_of(kind) ? "paused" : "plays")
 
 /**
  * **When a presentation ends by itself** — `{at, until}` in ms, or `null` when
- * only a hand (or the video's own end) takes it down. An image is held
- * [`HOLD_MS`]; inside a **reel**, a note is held the same way, because a reel
- * that waits for a hand is a stopped reel (§7.3: a reel plays through by kind).
- *
- * **A pin has no end at all** (§7.5): a frame showing one picture is the
- * screen's *home*, so it stays until a hand changes it — the one difference
- * between a pin and a cast, said here. A pinned **reel** does hold each item (a
- * slideshow, one every 8 s), which is why `reel` is asked before `pin`.
+ * only a hand (or the video's own end) takes it down. **Only a reel has a
+ * clock** (§7.3's three modes): a cast of any kind — a picture included — lasts
+ * until it is replaced or dismissed, and a pin lasts even longer. A reel shows
+ * each presented item for [`REEL_MS`], because a reel that waits for a hand is
+ * a stopped reel; a film in a reel still ends at its own end, and a track in a
+ * reel is advanced by its element, not by this clock.
  */
 export function hold_of(kind, at = Date.now(), { reel = false, pin = false } = {}) {
 	const k = String(kind)
-	if (pin && !reel) return null
-	// an image is always held; **a note is not** — outside a reel a note stays
-	// until a hand takes it down, which is the owner's rule above
-	if (!IMAGE_KINDS.includes(k) && !(reel && k === "note")) return null
+	// a film is held by nothing: it ends when it ends, in every mode
+	if (exclusive_of(k)) return null
+	// **a cast has no clock, and a pin's one record has none either** — the
+	// photograph that used to disappear after 8 s is the bug this says is gone
+	if (mode_of({ reel, pin }) !== "reel") return null
+	// a bed record in a reel is a track: the session moves on at its element's end
+	if (channel_of(k) === "bed") return null
 	const from = Number(at) || Date.now()
-	return { at: from, until: from + HOLD_MS }
+	return { at: from, until: from + REEL_MS }
 }
 
 /**
@@ -235,12 +265,13 @@ export const word_of = (kind) => KIND_WORDS[String(kind)] ?? "something"
  * - a **bed** kind is a `play`, not a `present`: music is the bed, and §7.3 has
  *   one channel for it — the new record replaces what the screen is playing;
  * - a **video** takes the screen and pauses the music until it ends;
- * - an **image** shows over the music and the cover comes back after the hold;
- * - a **note** shows over the music until a hand takes it down;
+ * - an **image** or a **note** shows over the music until a hand takes it down
+ *   (a cast has no clock, §7.3); inside a **reel** each is held [`REEL_MS`];
  * - anything else (a `document`, an `unknown`) is its name and one sentence,
  *   and the music keeps playing ([`bed_under`]).
  *
- * `reel` is a session's item, where a note is held like an image (§7.3).
+ * `reel` is a session's item, where everything a reel presents is held
+ * [`REEL_MS`] (§7.3's slideshow).
  */
 export function cast_of(kind, { reel = false } = {}) {
 	const k = String(kind)
@@ -250,15 +281,52 @@ export function cast_of(kind, { reel = false } = {}) {
 	if (exclusive_of(k)) {
 		return { act: "present", said: "takes the screen, and the music pauses until it ends" }
 	}
-	// the hold's own arithmetic, so the sentence cannot drift from the clock
+	// the reel's own arithmetic, so the sentence cannot drift from the clock
 	const held = hold_of(k, 1, { reel })
 	if (held) {
 		const secs = (Number(held.until) - Number(held.at)) / 1000
-		return { act: "present", said: `shows over the music, and the cover comes back after ${secs} s` }
+		return { act: "present", said: `shows for ${secs} s, then the reel moves on` }
 	}
-	if (k === "note") return { act: "present", said: "shows over the music until you take it down" }
+	if (k === "note" || IMAGE_KINDS.includes(k))
+		return { act: "present", said: "shows over the music until you take it down" }
 	return { act: "present", said: "shows as its name and one sentence, and the music keeps playing" }
 }
+
+/**
+ * **What a hand's surface is looking at** (`docs/vidni.md` §7.12) — the corner
+ * act's subject, resolved from the claims mounted surfaces have published
+ * (`@stores/subject`). Pure, so "the newest claim with a record wins" is a cell
+ * rather than a component's hope.
+ *
+ * A claim is `{record, kind, title, session?, at}`: a session is an album
+ * published as a **reel** (a slideshow), and a record is anything else. A claim
+ * with neither is not a subject; a surface that leaves withdraws its own claim,
+ * so the one under it is the subject again.
+ */
+export function subject_of(claims) {
+	let best = null
+	for (const claim of claims ?? []) {
+		if (!claim) continue
+		const record = String(claim.record ?? "")
+		const session = claim.session ?? null
+		if (!record && !session) continue
+		if (!best || Number(claim.at) >= Number(best.at)) best = claim
+	}
+	if (!best) return null
+	return {
+		record: String(best.record ?? ""),
+		kind: String(best.kind ?? ""),
+		title: String(best.title ?? ""),
+		session: best.session ?? null,
+		at: Number(best.at) || 0,
+	}
+}
+
+/** **What a press on the corner act becomes**, for the subject it knows: a
+ *  `load` when the subject is a reel (a session), else the kind's own verb
+ *  ([`cast_of`]). One decision, so the button and the picker cannot disagree. */
+export const subject_act = (subject) =>
+	(subject?.session ? "load" : cast_of(subject?.kind ?? "").act)
 
 /**
  * **What the stage actually draws**, given the two channels: whether the cover

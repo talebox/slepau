@@ -10,6 +10,7 @@ import {
 	is_album,
 	build_album,
 	mint_id,
+	reel_of,
 } from "./albums.js"
 
 // Known-good proquint ids (consonant-vowel alternation, underscore-joined)
@@ -91,4 +92,28 @@ test("a fresh id speaks proquint, underscore and all", () => {
 test("every album link walks through the one path", () => {
 	assert.equal(album_path(A), `/albums/${A}`)
 	assert.ok(album_path(A).startsWith(ALBUMS_PATH))
+})
+
+/**
+ * **An open album is a reel** (`docs/vidni.md` §7.12) — the corner act's subject
+ * while a person is in one: the album's pictures, in its order, played one after
+ * another. Ids only: the record's own probe decides each kind (§4).
+ */
+test("an album becomes the reel the corner act presents", () => {
+	const album = { id: A, title: "Summer at the lake", ids: [B, C] }
+	const reel = reel_of(album)
+	assert.equal(reel.kind, "reel")
+	assert.equal(reel.id, `reel:${A}`)
+	assert.equal(reel.key, `album:${A}`, "the album's own key, so a hand marks its card")
+	assert.equal(reel.title, album.title)
+	assert.deepEqual(reel.items, [{ id: B }, { id: C }])
+	assert.equal(reel.index, 0)
+	// the shapes the box validates (`db/cue.rs::Session::validate`): an id, a
+	// kind of `album | playlist | reel`, at least one item, an index inside it
+	assert.ok(reel.id.trim() && reel.items.length)
+	assert.ok(reel.index < reel.items.length)
+	// a shelf, an empty album, or an album that lost its ids is not a subject
+	assert.equal(reel_of(null), null)
+	assert.equal(reel_of({ id: A, ids: [] }), null)
+	assert.equal(reel_of({ title: "no id", ids: [B] }), null)
 })

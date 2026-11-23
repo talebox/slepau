@@ -25,7 +25,8 @@
 	import { media_html } from "@utils/media_html";
 	import Resolve from "@comps/Resolve.svelte";
 	import Player from "@comps/Player.svelte";
-	import Present from "../../talebox/Present.svelte";
+	import CastSubject from "../../talebox/CastSubject.svelte";
+	import { drop_subject, publish_subject } from "@stores/subject";
 	import { NOTE } from "../../talebox/cue.js";
 	import {
 		applyDiff,
@@ -64,6 +65,11 @@
 	let editor;
 
 	$: _id = id || $editing_id$;
+
+	// **The hand's subject while this page is open** (`docs/vidni.md` §7.12): the
+	// page *is* the note, so the shell's corner act presents the note — the
+	// owner's answer 4 (*"yes definitely"*) deleted every per-item button.
+	$: publish_subject("chunk-note", { record: _id, kind: NOTE, title: preview_title ?? "" });
 
 	/**
 	 * **Which editor** (`docs/notes.md`, "The touch editor"). The field
@@ -250,7 +256,11 @@
 
 	onMount(sync_front);
 	// Closing or leaving the note spends the read now rather than losing it.
-	onDestroy(() => marks.flush());
+	onDestroy(() => {
+		marks.flush();
+		// …and the page stops being what the corner act knows
+		drop_subject("chunk-note");
+	});
 
 	// Heal editor desync: if a diff got lost (lag, reconnect), the hash of
 	// our value won't match the server's. Only trust this when the editor
@@ -1074,12 +1084,12 @@
 						</svg>
 					</button>
 				{/if}
-				<!-- **The note puts itself on a screen** (`docs/vidni.md` §7.12): a
-				     chunk record is the house's note, and this page is its own surface —
-				     so the act is here, beside the other doors this column keeps. A
-				     note's kind is chunk's own word (`cue.js::NOTE`), never a media
-				     probe's: the screen draws line 1 and the body, not a file. -->
-				<Present record={_id} kind={NOTE} title={preview_title ?? ""} icon />
+				<!-- **The note puts itself on a screen** (`docs/vidni.md` §7.12): this
+				     page *is* the note's surface, so it publishes the note as the hand's
+				     subject while it is open — and the shell's corner act presents it.
+				     There is no per-item Present button any more (the owner's answer 4:
+				     *"yes definitely"*): the corner act knows what the hand is looking at.
+				     -->
 				<!-- **Not the raw door's, and not a route.** The note's steps back,
 				     opened as a panel over this column (`open_history`): a button
 				     here may never take the writer out of the note. -->
@@ -1099,16 +1109,16 @@
 
 		<div class="preview-c" class:showing_preview>
 			<div class="preview">
-				<!-- **A picture or a sound in this body is the record's own surface**
+				<!-- **A picture or a sound in this body is the record's own subject**
 				     (`docs/vidni.md` §7.12): the house's strip is the only chrome a body's
-				     media has, so the action mounts the record's cast act beside it.
-				     Handed in, never imported (`@utils/media_html`'s own rule) — the
-				     served guest page dresses the same body with no act at all. -->
+				     media has, so a `CastSubject` rides beside it and publishes the record
+				     it plays. Handed in, never imported (`@utils/media_html`'s own rule) —
+				     the served guest page dresses the same body with no subject at all. -->
 				<div
 					class="page"
 					use:diagrams
 					use:resolve_links={Resolve}
-					use:media_html={{ Player, Act: Present }}
+					use:media_html={{ Player, Subject: CastSubject }}
 				>
 					<!-- The heading is the title *field* in both doors — line 1's
 					     words, set as prose rather than read out of the text. -->

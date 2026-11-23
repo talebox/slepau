@@ -113,30 +113,30 @@ test("every candidate the twins' picture offers is off the ladder", () => {
 
 test("a body is dressed live, or dressed to be looked at", () => {
 	const Player = function player() {}
-	const Act = function act() {}
+	const Subject = function subject() {}
 	// the old spelling — a component, nothing else — still dresses it live
-	assert.deepEqual(dress_spec_of(Player), { Player, inert: false, Act: null })
+	assert.deepEqual(dress_spec_of(Player), { Player, inert: false, Subject: null })
 	// …and a well card says so, because its sound is a picture of the note's
 	// body until the note is opened
-	assert.deepEqual(dress_spec_of({ Player, inert: true }), { Player, inert: true, Act: null })
-	// **a record's own cast act is a third component, handed in the same way**
+	assert.deepEqual(dress_spec_of({ Player, inert: true }), { Player, inert: true, Subject: null })
+	// **a body's strip publishes the record it plays as the hand's subject**
 	// (`docs/vidni.md` §7.12): a note's page hands one in, a card and a served
-	// page hand in none — so the act is a body's strip only where a surface
+	// page hand in none — so the subject is a body's strip only where a surface
 	// offers it, never a rule this file makes for every sound in the house
-	assert.deepEqual(dress_spec_of({ Player, Act }), { Player, inert: false, Act })
+	assert.deepEqual(dress_spec_of({ Player, Subject }), { Player, inert: false, Subject })
 	// nothing handed in is not an inert dress, it is no dress
-	assert.deepEqual(dress_spec_of(undefined), { Player: undefined, inert: false, Act: null })
+	assert.deepEqual(dress_spec_of(undefined), { Player: undefined, inert: false, Subject: null })
 })
 
-test("the act is mounted beside the strip, and never on a body that only offers the note", () => {
+test("the subject is mounted beside the strip, and never on a body that only offers the note", () => {
 	// the DOM half is the sweep, so the cell reads what it writes: an inert body
-	// takes no act (a card is the door), and an element with no record behind it
-	// has no id a cue could name
+	// takes no subject (a card is the door), and an element with no record behind
+	// it has no id a cue could name
 	const source = readFileSync(new URL("./media_html.js", import.meta.url), "utf8")
 	// the whole road, not its halves: the component handed in reaches the mount
-	assert.match(source, /const view = mount_sound\(el, src, kind, Player, inert, Act\)/)
-	assert.match(source, /const id = Act && !inert \? record_id\(src\) : ""/)
-	assert.match(source, /props: \{ record: id, kind, title: name, icon: true \}/)
+	assert.match(source, /const view = mount_sound\(el, src, kind, Player, inert, Subject\)/)
+	assert.match(source, /const id = Subject && !inert \? record_id\(src\) : ""/)
+	assert.match(source, /props: \{ record: id, kind, title: name \}/)
 })
 
 test("the picture this action writes is an element's ask, so it wears the media origin", () => {

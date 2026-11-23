@@ -51,13 +51,15 @@
 		drop_nomination,
 		holders$,
 		me,
+		nominate,
 		nomination$,
 		refresh_screens,
 		screens$,
 		take_with_me,
 		watch_holders,
 	} from "@stores/screens";
-	import { cast_of, word_of } from "./stage.js";
+	import { cast_of, subject_act, word_of } from "./stage.js";
+	import { subject$ } from "@stores/subject";
 	import { chip_of, dismissable_of, home_said_of, strip_of } from "./cue.js";
 	import { session_of } from "./session.js";
 	import { clean_code, code_from_search, device_name, pair_payload } from "./pair.js";
@@ -89,7 +91,20 @@
 	// press on a screen casts *that* record — the person chose it where it lives,
 	// and a panel may not offer to present something nobody chose (§7.10.1).
 	$: nom = $nomination$;
-	$: deed = nom ? cast_of(nom.kind) : null;
+	$: deed = nom ? (nom.session ? { act: "load", said: "plays the album's pictures, one after another" } : cast_of(nom.kind)) : null;
+	// **What the surface under this act is showing** (§7.12): the subject its
+	// mounted surface published — the note page's note, kurji's viewer's picture,
+	// an open album as a reel, a note body's strip's record. The corner act
+	// presents *this*; the per-item buttons are gone.
+	$: subject = $subject$;
+	$: subject_deed = subject ? subject_act(subject) : null;
+	// the sentence the press promises, out of the same function the picker's line
+	// uses: a reel "plays the album's pictures", a record its kind's own deed
+	$: subject_said = subject
+		? subject.session
+			? "plays the album's pictures, one after another"
+			: cast_of(subject.kind).said
+		: "";
 	// …and the record the shell's one element is holding, whose Present acts on
 	// it: its own sentence, out of the same function the record's surface used.
 	$: held_deed = cast_of($sound.kind || "audio");
@@ -113,11 +128,16 @@
 	$: in_queue = held && !!queue_item && String($sound.id) === String(queue_item.id);
 	$: cast_act = in_queue || (!held && session) ? "play" : held ? held_deed.act : null;
 	$: cast_line = held && !in_queue ? held_line : "Play this: it plays the hand's queue on the screen.";
-	// **what a pin would pin this screen to** (§7.5): the record a surface
-	// nominated, else the reel the hand's queue is holding (a photo frame's
-	// slideshow), else the record the shell's one element holds — and *the gear*
-	// when nothing is held, which is the one-press way back to "no pin"
+	// **what a pin would pin this screen to** (§7.5): the record the surface under
+	// the hand is showing, else the record a surface nominated, else the reel the
+	// hand's queue is holding (a photo frame's slideshow), else the record the
+	// shell's one element holds — and *the gear* when nothing is held, which is
+	// the one-press way back to "no pin"
 	$: pin_home = (() => {
+		if (subject)
+			return subject.session
+				? { session: subject.session }
+				: { record: subject.record, kind: subject.kind, title: subject.title || subject.record };
 		if (nom) return { record: nom.record, kind: nom.kind, title: nom.title || nom.record };
 		const reel = $queue$?.kind === "reel" ? session_of($queue$) : null;
 		if (reel) return { session: reel };
@@ -170,6 +190,65 @@
 		}
 		refresh_screens();
 		open = true;
+	}
+
+	/** **The corner act, and what it knows** (§7.12). One press sends the subject
+	 *  the surface published to the screen this hand was last on — the bar is
+	 *  already that screen's (`device`) — or, with no screen yet, opens the
+	 *  picker *on the subject* so the one question left is which screen. A press
+	 *  with no subject falls back to the panel, which is the old road and still
+	 *  the only thing a hand holding nothing needs.
+	 */
+	function act_press() {
+		if (pressed_long) {
+			pressed_long = false;
+			return;
+		}
+		if (!subject) {
+			panel();
+			return;
+		}
+		if (device) {
+			send_subject(subject);
+			return;
+		}
+		nominate(subject);
+		refresh_screens();
+		open = true;
+	}
+
+	/** **The full panel** — the questions a press did not answer: which screen,
+	 *  how (once / pin / slideshow), and the bed's transport. A long-press on the
+	 *  act (a phone has no hover) or the small chevron beside it opens it. */
+	function panel() {
+		if (open) return;
+		said = "";
+		refresh_screens();
+		open = true;
+	}
+
+	/** The act's press can become a **hold** (§7.12): half a second and the
+	 *  panel opens; the click that follows is the press's own and is swallowed. */
+	let hold_timer = 0;
+	let pressed_long = false;
+	function act_down() {
+		clearTimeout(hold_timer);
+		pressed_long = false;
+		hold_timer = setTimeout(() => {
+			pressed_long = true;
+			panel();
+		}, 500);
+	}
+	function act_up() {
+		clearTimeout(hold_timer);
+	}
+
+	/** One subject sent to this hand's screen — the verb
+	 *  `stage.js::subject_act` says its shape is: a `load` for a reel, else the
+	 *  kind's own `play`/`present`. */
+	function send_subject(want) {
+		if (want.session) return send("load", { session: want.session });
+		return send_named(want);
 	}
 
 	/** The line under the picker: the screen's own answer first, then who has it.
@@ -234,6 +313,7 @@
 	 *  for everything the stage draws over it. The wire is unchanged: these are
 	 *  C's own two verbs, and the record is the field each already carries. */
 	function send_named(want) {
+		if (want.session) return send("load", { session: want.session });
 		const act = cast_of(want.kind).act;
 		return act === "play"
 			? send("play", { record: want.record, kind: want.kind })
@@ -526,15 +606,38 @@
 	<div class="cast" class:open>
 		<button
 			class="act"
-			aria-label="Play on the screen"
-			title="Play on the screen"
-			on:click={toggle}
+			aria-label="Present what you are looking at"
+			title={subject
+				? `Present ${subject.title || "this"} on the screen — it ${subject_said}`
+				: "Play on the screen"}
+			data-cast-subject
+			data-cast-subject-record={subject?.record ?? ""}
+			data-cast-subject-kind={subject?.kind ?? ""}
+			data-cast-subject-title={subject?.title ?? ""}
+			data-cast-subject-act={subject_deed ?? ""}
+			data-cast-subject-said={subject_said}
+			on:pointerdown={act_down}
+			on:pointerup={act_up}
+			on:pointercancel={act_up}
+			on:pointerleave={act_up}
+			on:click={act_press}
 		>
 			<!-- one screen, one arrow going into it -->
 			<svg viewBox="0 0 24 24" aria-hidden="true">
 				<path d="M3 5h18v12H3zM8 21h8" />
 				<path class="in" d="M9 9.5 12 12l-3 2.5" />
 			</svg>
+		</button>
+		<!-- **The panel's own door** (§7.12): a phone has no hover and a
+		     long-press is not a discoverable thing, so a small chevron says the
+		     questions the press did not answer are behind it. -->
+		<button
+			class="more"
+			aria-label="Cast options"
+			title="Cast options — which screen, and how"
+			on:click={panel}
+		>
+			<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
 		</button>
 		<!-- **The detached hand's quiet chip** (§7.2): the screen is still
 		     playing and its bar is not the hand's, so the chip says who and what,
@@ -701,7 +804,7 @@
 						<p class="line" data-cast-nomination>
 							Present <span class="title" data-cast-nomination-title
 								>{nom.title || nom.record}</span
-							> (<span data-cast-nomination-kind>{word_of(nom.kind)}</span>) on the
+							> (<span data-cast-nomination-kind>{nom.session ? "a slideshow" : word_of(nom.kind)}</span>) on the
 							screen… it {deed.said}.
 						</p>
 					{:else}
@@ -849,6 +952,33 @@
 
 	.act svg .in {
 		stroke-width: 2;
+	}
+
+	/* **The panel's own door** (§7.12): small, beside the act, and quiet — a
+	   chevron is the one affordance a phone can find without a hover. */
+	.more {
+		width: 2.2rem;
+		height: 2.2rem;
+		padding: 0;
+		margin: 0;
+		display: grid;
+		place-items: center;
+		border-radius: 999px;
+		border: 1px solid var(--border, rgba(127, 127, 127, 0.4));
+		background: var(--background-body, #fff);
+		color: var(--text-main, #111);
+		box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
+		cursor: pointer;
+	}
+
+	.more svg {
+		width: 55%;
+		height: 55%;
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 2;
+		stroke-linecap: round;
+		stroke-linejoin: round;
 	}
 
 	.picker {

@@ -1,6 +1,7 @@
 /**
  * **The two channels of the stage, without a browser** (`docs/vidni.md` §7.3,
- * §7.7 C): the kind → channel table, the 8 s image hold's arithmetic, what a
+ * §7.7 C): the kind → channel table, the three lifetimes' arithmetic (a cast
+ * never expires, a reel ticks every `REEL_MS`, a pin stays), what a
  * presentation does to the bed (a note keeps it playing, a video pauses it),
  * and the one rule a bed action must never break — **skip advances the bed and
  * the note stays**. `@stores/screens` is the store; `Vidni.svelte` is the
@@ -11,10 +12,11 @@ import assert from "node:assert/strict"
 
 import {
 	BED_KINDS,
-	HOLD_MS,
 	IMAGE_KINDS,
 	LEFT_MS,
+	MODES,
 	PRESENT_KINDS,
+	REEL_MS,
 	STRIP_MS,
 	after_of,
 	bed_under,
@@ -25,8 +27,12 @@ import {
 	exclusive_of,
 	expired,
 	hold_of,
+	lasts_by_itself,
 	left_of,
+	mode_of,
 	present_row,
+	subject_act,
+	subject_of,
 	transport_shown,
 	word_of,
 } from "./stage.js"
@@ -55,26 +61,41 @@ test("a note and a picture keep the bed playing; a video pauses it", () => {
 	for (const kind of ["note", "raster", "audio", "unknown"]) assert.equal(exclusive_of(kind), false, kind)
 })
 
-test("an image is held eight seconds, and a note is not", () => {
+test("a lifetime is a mode: a cast never expires, a reel ticks, a pin stays", () => {
 	const at = 1_700_000_000_000
-	assert.deepEqual(hold_of("raster", at), { at, until: at + HOLD_MS })
-	assert.deepEqual(hold_of("raw", at), { at, until: at + HOLD_MS })
-	assert.deepEqual(hold_of("vector", at), { at, until: at + HOLD_MS })
-	assert.equal(HOLD_MS, 8_000)
-	// **a note is a hand's to take down** (§7.3): only a reel's own note is held,
-	// because a reel that waits for a hand is a stopped reel
-	assert.equal(hold_of("note", at), null)
-	assert.deepEqual(hold_of("note", at, { reel: true }), { at, until: at + HOLD_MS })
-	// a video ends when it ends; a sentence has nothing to time
-	assert.equal(hold_of("video", at), null)
-	assert.equal(hold_of("unknown", at), null)
+	// §7.3's three modes, and only one of them has a clock
+	assert.deepEqual(MODES, ["cast", "reel", "pin"])
+	assert.equal(mode_of({}), "cast")
+	assert.equal(mode_of({ reel: true }), "reel")
+	assert.equal(mode_of({ pin: true }), "pin")
+	assert.equal(mode_of({ reel: true, pin: true }), "reel", "a pinned reel is a reel's clock")
+	assert.equal(lasts_by_itself("cast"), false)
+	assert.equal(lasts_by_itself("reel"), true)
+	assert.equal(lasts_by_itself("pin"), false)
+
+	// **a cast lasts until something replaces it or a hand dismisses it** — a
+	// photograph included, which is the owner's correction: no 8 s hold outside a
+	// reel, for any kind
+	for (const kind of [...IMAGE_KINDS, "note", "document", "unknown", "audio", "video"]) {
+		assert.equal(hold_of(kind, at), null, kind)
+	}
+
+	// **a reel's own clock** is where the 8 s rule lives: each presented item is
+	// held `REEL_MS`, then the reel moves on
+	assert.equal(REEL_MS, 8_000)
+	for (const kind of [...IMAGE_KINDS, "note", "document", "unknown"]) {
+		assert.deepEqual(hold_of(kind, at, { reel: true }), { at, until: at + REEL_MS }, kind)
+	}
+	// a film ends at its own end, and a reel's track is moved by its element
+	assert.equal(hold_of("video", at, { reel: true }), null)
+	assert.equal(hold_of("audio", at, { reel: true }), null)
 
 	// …and the hold's arithmetic reads: nothing has elapsed, then it has
-	const held = hold_of("raster", at)
+	const held = hold_of("raster", at, { reel: true })
 	assert.equal(expired(held, at), false)
-	assert.equal(expired(held, at + HOLD_MS - 1), false)
-	assert.equal(expired(held, at + HOLD_MS), true)
-	assert.equal(expired({ at, until: 0 }, at + HOLD_MS * 100), false, "a hand's to end")
+	assert.equal(expired(held, at + REEL_MS - 1), false)
+	assert.equal(expired(held, at + REEL_MS), true)
+	assert.equal(expired({ at, until: 0 }, at + REEL_MS * 100), false, "a hand's to end")
 	assert.equal(expired(null, at), false)
 })
 
@@ -178,14 +199,15 @@ test("what a cast of one kind is: its verb, and the one sentence the picker says
 	for (const kind of ["note", "raster", "raw", "vector", "video", "document", "unknown", ""]) {
 		assert.equal(cast_of(kind).act, "present", kind)
 	}
-	// a video takes the screen and the music waits; a note shows and waits for a
-	// hand; a picture is the hold's own number, worded from `HOLD_MS` itself
+	// a video takes the screen and the music waits; a note and a picture wait for
+	// a hand, because a cast has no clock (§7.3's three modes)
 	assert.equal(cast_of("video").said, "takes the screen, and the music pauses until it ends")
 	assert.equal(cast_of("note").said, "shows over the music until you take it down")
-	assert.match(cast_of("raster").said, /shows over the music, and the cover comes back after 8 s/)
-	assert.equal(cast_of("raster").said, `shows over the music, and the cover comes back after ${HOLD_MS / 1000} s`)
-	// a reel's note is held like an image (§7.3), and says so
-	assert.match(cast_of("note", { reel: true }).said, /comes back after 8 s/)
+	assert.equal(cast_of("raster").said, "shows over the music until you take it down")
+	assert.equal(cast_of("raw").said, cast_of("raster").said, "a picture is a picture")
+	// a reel's item is held `REEL_MS`, and the sentence says so
+	assert.equal(cast_of("raster", { reel: true }).said, `shows for ${REEL_MS / 1000} s, then the reel moves on`)
+	assert.equal(cast_of("note", { reel: true }).said, cast_of("raster", { reel: true }).said)
 	// a record the stage has no drawer for is a sentence, and the music plays on
 	assert.equal(cast_of("unknown").said, "shows as its name and one sentence, and the music keeps playing")
 	assert.equal(cast_of("document").said, cast_of("unknown").said)
@@ -219,16 +241,19 @@ test("a hand says what a kind is with the drawer's own words", () => {
  * must not be lost.
  */
 test("a pinned picture is held for ever, and a pinned reel keeps going", () => {
-	// a cast's picture is held `HOLD_MS`; a pin's is the screen's home and stays
-	assert.deepEqual(hold_of("raster", 1_000), { at: 1_000, until: 1_000 + HOLD_MS })
+	// a cast's picture has no clock at all — it waits for a hand, or for a pin
+	assert.equal(hold_of("raster", 1_000), null)
 	assert.equal(hold_of("raster", 1_000, { pin: true }), null, "a frame's one picture has no end")
 	assert.equal(hold_of("video", 1_000, { pin: true }), null, "a pinned film is not held either")
 	// **a pinned reel does hold each item** — a slideshow, one every 8 s
 	assert.deepEqual(hold_of("raster", 1_000, { reel: true, pin: true }), {
 		at: 1_000,
-		until: 1_000 + HOLD_MS,
+		until: 1_000 + REEL_MS,
 	})
-	assert.deepEqual(hold_of("note", 1_000, { reel: true, pin: true }), { at: 1_000, until: 1_000 + HOLD_MS })
+	assert.deepEqual(hold_of("note", 1_000, { reel: true, pin: true }), {
+		at: 1_000,
+		until: 1_000 + REEL_MS,
+	})
 	// and a note that is nobody's frame still waits for a hand
 	assert.equal(hold_of("note", 1_000), null)
 
@@ -274,4 +299,43 @@ test("left is this song's beginning after ten seconds, and the previous item bef
 	// …and the threshold is a parameter, because the number is `LEFT_MS`'s, once
 	assert.equal(left_of(4, 4), "prev")
 	assert.equal(left_of(4.5, 4), "start")
+})
+
+/**
+ * **The corner act knows its subject** (`docs/vidni.md` §7.12): a surface
+ * publishes what it is showing, and the newest claim with something in it wins.
+ * Pure, so the resolution is a cell rather than a component's hope.
+ */
+test("the newest claim with a record is what the corner act presents", () => {
+	const note = { record: "a", kind: "note", title: "a list", at: 10 }
+	const picture = { record: "b", kind: "raster", title: "the wall", at: 20 }
+	const album = {
+		record: "",
+		session: { id: "reel:the-wall", kind: "reel", items: [{ id: "b" }], index: 0 },
+		at: 30,
+	}
+	assert.deepEqual(subject_of([note]), {
+		record: "a",
+		kind: "note",
+		title: "a list",
+		session: null,
+		at: 10,
+	})
+	// the newest wins — a second surface's claim is newer news
+	assert.equal(subject_of([note, picture]).record, "b")
+	assert.equal(subject_of([picture, note]).record, "b", "the clock, not the array's order")
+	// a tie is the claim published last (Map order: the newest insertion)
+	assert.equal(subject_of([{ ...note, at: 50 }, { ...picture, at: 50 }]).record, "b")
+	// a claim with neither a record nor a session is not a subject
+	assert.equal(subject_of([{ title: "nothing", at: 99 }]), null)
+	assert.equal(subject_of([]), null)
+	assert.equal(subject_of(null), null)
+	// a reel is a subject with no record and a session: the verb is `load`
+	assert.equal(subject_of([note, album]).session.kind, "reel")
+	assert.equal(subject_act(album), "load")
+	// …and a record's verb is its kind's own (a sound is a `play`, §7.3)
+	assert.equal(subject_act(note), "present")
+	assert.equal(subject_act({ record: "s", kind: "audio" }), "play")
+	assert.equal(subject_act({ record: "v", kind: "video" }), "present")
+	assert.equal(subject_act(null), "present")
 })

@@ -103,6 +103,23 @@
  *                palm is silent.
  *   take         the hand adopts the session at the echo's position and the
  *                screen goes back to its gear.
+ *
+ * **The cast surface's second half (2026-11-26)** — the per-item buttons are
+ * gone; the corner act knows what the hand is looking at, a note is rendered and
+ * live, and a reel is a slideshow:
+ *
+ *   rendered     a note's heading, bold, list and link draw as <h2>/<strong>/<li>/<a>,
+ *                and the literal `##` appears nowhere on the wall.
+ *   live         a body written while the note is presented redraws the wall —
+ *                no reload, no re-cast.
+ *   scroll       a long note's body crawls down at the reading rate and holds at
+ *                its last line.
+ *   still        a presented picture is still up after 20 s (the old 8 s hold is
+ *                gone; only a reel has a clock).
+ *   reel         an album — published as a reel — advances at REEL_MS without a
+ *                hand pressing anything.
+ *   corner       from the note's page, with a screen already used, one press on
+ *                the corner act puts the note on it; no per-item button exists.
  */
 import { spawnSync } from "node:child_process"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -170,7 +187,23 @@ async function wait_for(page, expression, what, timeout = 30000) {
  */
 async function open_cast(hand) {
 	await hand.eval(`(() => {
-		if (!document.querySelector(".cast .picker")) document.querySelector(".cast .act").click()
+		if (!document.querySelector(".cast .picker")) document.querySelector(".cast .more").click()
+		return true
+	})()`)
+}
+
+/**
+ * **Move the hand's page without a reload** (`@stores/islands`' seam). The URL
+ * goes through history and the `popstate` the shell listens for, so the shell
+ * swaps its island while the cast panel — and the screen this hand was last on —
+ * stays the page's own state (`device` is a page-session fact, §7.2). That is
+ * what lets a hand already casting walk to a record's surface and press the
+ * corner act once (§7.12).
+ */
+async function spa_goto(hand, path) {
+	await hand.eval(`(() => {
+		history.pushState({ key: Date.now() + "" }, "", ${JSON.stringify(path)})
+		window.dispatchEvent(new PopStateEvent("popstate"))
 		return true
 	})()`)
 }
@@ -190,6 +223,25 @@ async function open_more(hand) {
 	const now = await hand.eval(`document.querySelector("[data-cast-more]")?.open ?? null`)
 	if (now !== true) throw new Error("the panel's ⋯ took no press")
 	return true
+}
+
+/** **What the corner act knows** (§7.12) — its own witnesses, read as values. */
+const SUBJECT = `(() => {
+	const b = document.querySelector(".cast .act")
+	if (!b) return null
+	return {
+		record: b.getAttribute("data-cast-subject-record") ?? "",
+		kind: b.getAttribute("data-cast-subject-kind") ?? "",
+		title: b.getAttribute("data-cast-subject-title") ?? "",
+		act: b.getAttribute("data-cast-subject-act") ?? "",
+		said: b.getAttribute("data-cast-subject-said") ?? "",
+		tooltip: b.getAttribute("title") ?? "",
+	}
+})()`
+
+/** **The corner act pressed**, as a person presses it: one tap on the disc. */
+async function press_corner(hand) {
+	await hand.eval(`document.querySelector(".cast .act").click()`)
 }
 
 /** **A real tap that starts an album in rilti** — the Artists tab, the artist's
@@ -899,6 +951,16 @@ function media_files(dir) {
 			"-frames:v",
 			"1",
 		]),
+		// **a third picture for the reel** (§7.3, §7.12): a slideshow is three at
+		// least, so the `reel` checkpoint can see it advance twice
+		picture3: write("vidni-picture3.png", [
+			"-f",
+			"lavfi",
+			"-i",
+			"mandelbrot=size=1600x1000:rate=1:start_scale=0.05",
+			"-frames:v",
+			"1",
+		]),
 		// **A record the box cannot read** (`docs/vidni.md` §4, §7.12's `page-on`):
 		// `text/markdown` is `unknown` to the probe (`SourceKind::from_mime`), so the
 		// screen draws its id and one sentence and no element at all — the one kind
@@ -949,39 +1011,99 @@ export async function corpus({ base, token, out }) {
 	}
 	// **A chunk note** through chunk's own door: line 1 is the title, the block
 	// names the note's own id (`docs/notes.md`), and the web never parses the
-	// text — the screen reads `props.title` and `body`.
-	const note = { id: mint_id(), title: "The room, after the power", body: "The power went at 2 a.m.\n\nSomething on the desk had been humming all evening." }
-	const r = await fetch(`${base}/chunk/chunks`, {
-		method: "PUT",
-		headers: { cookie: `auth=${token}`, "content-type": "application/json" },
-		body: JSON.stringify({
-			value: `# ${note.title}\n\n${note.body}\n\nid: ${note.id}\n`,
-		}),
-	})
-	const said = await r.text()
-	if (!r.ok) throw new Error(`landing the note: ${r.status} ${said.slice(0, 300)}`)
+	// text — the screen reads `props.title` and `body`. The `id` rides the
+	// request as well as the block (`apps/kurji/albums.js`'s door): with an id
+	// the box knows this is an *edit* of a note that exists, and only then does
+	// it broadcast `chunks/<id>` to the screens watching it (`ends.rs::chunks_put`).
+	const put_note = async (note, what) => {
+		const r = await fetch(`${base}/chunk/chunks`, {
+			method: "PUT",
+			headers: { cookie: `auth=${token}`, "content-type": "application/json" },
+			body: JSON.stringify({ id: note.id, value: `# ${note.title}\n\n${note.body}\n\nid: ${note.id}\n` }),
+		})
+		const said = await r.text()
+		if (!r.ok) throw new Error(`landing ${what}: ${r.status} ${said.slice(0, 300)}`)
+		return note
+	}
+	const note = await put_note(
+		{
+			id: mint_id(),
+			title: "The room, after the power",
+			body: "The power went at 2 a.m.\n\nSomething on the desk had been humming all evening.",
+		},
+		"the note",
+	)
+	// **A note with markdown in it** (§7.12's `rendered`): a heading, bold, a list
+	// and a link — the four shapes the preview used to draw, and therefore the four
+	// the wall must draw instead of the characters that write them.
+	const rich_note = await put_note(
+		{
+			id: mint_id(),
+			title: "What the room kept",
+			body:
+				"## The desk, after the power\n\n" +
+				"**The lamp came back** at 2:14, and the [hall door](/app/chunk) was still open.\n\n" +
+				"- the kettle\n- the radio\n- the list on the fridge\n",
+		},
+		"the note with markdown",
+	)
+	// **A note taller than any room** (§7.12's `scroll`): long enough to overflow
+	// 1600x1000 and a phone alike, so the crawl has a distance to travel.
+	const long_note = await put_note(
+		{
+			id: mint_id(),
+			title: "A long list for the wall",
+			body: Array.from(
+				{ length: 24 },
+				(_, i) => `Line ${i + 1}: the room kept its own record of the night, one line at a time.`,
+			).join("\n\n"),
+		},
+		"the long note",
+	)
+	// …and a shorter one for a phone, whose measure is narrower: the crawl is a
+	// distance at the room's reading rate, so a phone's note is its own length
+	const short_note = await put_note(
+		{
+			id: mint_id(),
+			title: "A short list for a small room",
+			body: Array.from(
+				{ length: 9 },
+				(_, i) => `Line ${i + 1}: the room kept its own record of the night, one line at a time.`,
+			).join("\n\n"),
+		},
+		"the short note",
+	)
+	// **An album: a reel of three pictures** (§7.12's `reel`) — a note the
+	// `album: v1` marker makes (`apps/kurji/albums.js`), so the album's own page
+	// publishes it as a session of pictures.
+	const album_note = await put_note(
+		{
+			id: mint_id(),
+			title: "Three pictures",
+			body: `album: v1\n\n(image/${landed.picture})\n(image/${landed.picture2})\n(image/${landed.picture3})\n`,
+		},
+		"the album note",
+	)
 	// **A note with a sound written into its body** (§7.12): the twins' markup for
 	// an embedded record is the bare `(audio/<id>)` (`utils/regex.js`), which
 	// `formatting.js` renders into `<audio controls>` and `@utils/media_html`
 	// dresses with the house's strip — the one place a record has no chrome of its
-	// own but that strip, and so the one place the action mounts the cast act.
-	const sound_note = {
-		id: mint_id(),
-		title: "The room, with the tape",
-		body: `The line that mattered:\n\n(audio/${landed.voice})\n`,
-	}
-	const rs = await fetch(`${base}/chunk/chunks`, {
-		method: "PUT",
-		headers: { cookie: `auth=${token}`, "content-type": "application/json" },
-		body: JSON.stringify({
-			value: `# ${sound_note.title}\n\n${sound_note.body}\n\nid: ${sound_note.id}\n`,
-		}),
-	})
-	const sound_said = await rs.text()
-	if (!rs.ok) throw new Error(`landing the note with a tape: ${rs.status} ${sound_said.slice(0, 300)}`)
+	// own but that strip, and so the one place a `CastSubject` rides with it.
+	const sound_note = await put_note(
+		{
+			id: mint_id(),
+			title: "The room, with the tape",
+			body: `The line that mattered:\n\n(audio/${landed.voice})\n`,
+		},
+		"the note with a tape",
+	)
 	media = {
 		...landed,
 		note,
+		rich_note,
+		long_note,
+		short_note,
+		album_note,
 		sound_note,
 		// the album as the shelf will draw it: the filename order, with the ids
 		// the upload door minted (the lane's waits are by record, not by title)
@@ -1218,6 +1340,9 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	if (!ctx.browser) throw new Error("vidni needs the browser (a hand is a second page)")
 	const evidence = ctx.evidence ?? (() => {})
 	const bad = []
+	// **a failing assertion says so when it fails**: the walk is one long
+	// function, so a `bad` list read only at the end is invisible to anyone
+	// whose run stopped thirty checkpoints later
 	const add = (what, ok, said) => {
 		if (ok) return
 		bad.push(`${what} — ${said}`)
@@ -1226,6 +1351,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		// leave the cells it failed in the log, or the failure a red proof quotes
 		// would be a timeout instead of the name it belongs to
 		console.log(`[pixels] FAIL ${what} — ${said}`)
+		console.error(`[pixels] RED ${what} — ${said}`)
 	}
 
 	/** **A text field a person can press, and then type into** (`docs/vidni.md`
@@ -3359,6 +3485,127 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`${re_hand?.src ? (re_hand.paused ? "paused" : "playing") : "empty"}`,
 	)
 
+	/** **The picker's row for a screen, by device** — the row carries
+	 *  `data-cast-screen` (its device id) whatever name a hand has given it, so
+	 *  this press is not hostage to the `named` checkpoint's title. */
+	const pick_device = async (hand, device) => {
+		await open_cast(hand)
+		await wait_for(
+			hand,
+			`!!document.querySelector('[data-cast-screen="${device}"]')`,
+			`the picker's row for ${device}`,
+			20000,
+		)
+		await hand.eval(`document.querySelector('[data-cast-screen="${device}"] .screen').click()`)
+	}
+
+	/** **A record, presented from its own surface** — walk the hand's page to the
+	 *  record's own address (`@stores/islands`' seam, no reload: the screen this
+	 *  hand was last on survives), read what the **corner act** says it knows, press
+	 *  it once, and answer the picker only when there is no screen yet. Every
+	 *  checkpoint below is the owner's answer 3: *the corner icon itself once u hit
+	 *  present just 'know' what the user is looking at and present it*.
+	 *
+	 *  Answers the act's witnesses and the picker's sentence, so a checkpoint can
+	 *  hold both.
+	 */
+	const present_from = async (hand, path, what, shot = "") => {
+		// a page that is not already the shell's cannot pushState across origins — the
+		// first record opens the hand's shell, and every later surface is the seam's
+		const here = await hand.eval(`location.href`).catch(() => "")
+		if (!here.startsWith(`${base}/app`)) {
+			await hand.goto(`${base}/app`)
+			await wait_for(hand, `!!document.querySelector(".cast .act")`, "the shell's cast act", 60000)
+		}
+		await spa_goto(hand, path)
+		try {
+			await wait_for(
+				hand,
+				`(() => { const b = document.querySelector(".cast .act"); return !!b && !!b.getAttribute("data-cast-subject-act") })()`,
+				`the corner act to know the ${what}`,
+				60000,
+			)
+		} catch (e) {
+			const said = await hand.eval(`document.body.innerText.slice(0, 400)`).catch(() => "(no page)")
+			throw new Error(`${e.message}\n--- the ${what}'s page says: ${said}`)
+		}
+		const surface = await hand.eval(SUBJECT)
+		// **The act's own disc, and the sentence it promises**, as pictures: the two
+		// things this slice is about, taken where a person sees them.
+		if (shot) await crop(hand, ".cast .act", `${shot}-button`, size, ctx)
+		await press_corner(hand)
+		// **One press to the screen the hand was last on**; with no screen yet the
+		// picker opens on the subject, and that is the one question a press could
+		// not answer.
+		let nom = { said: "", title: "", kind: "" }
+		if (!(await hand.eval(`!!document.querySelector("[data-cast-strip]")`))) {
+			// the panel may simply be closed — the chevron is its door, not a second question
+			await open_cast(hand)
+			try {
+				await wait_for(
+					hand,
+					`!!document.querySelector("[data-cast-strip]") || !!document.querySelector("[data-cast-screen]")`,
+					`the corner act's answer for the ${what}`,
+					20000,
+				)
+			} catch (e) {
+				const panel = await hand.eval(`document.querySelector(".cast")?.innerText ?? "(no cast panel)"`)
+				throw new Error(`${e.message}\n--- the panel: ${panel}`)
+			}
+		}
+		if (!(await hand.eval(`!!document.querySelector("[data-cast-strip]")`))) {
+			await wait_for(
+				hand,
+				`!!document.querySelector("[data-cast-nomination]")`,
+				`the picker opening on the ${what}`,
+				20000,
+			)
+			nom = await hand.eval(`(() => {
+				const p = document.querySelector("[data-cast-nomination]")
+				return {
+					said: (p?.textContent ?? "").replace(/\\s+/g, " ").trim(),
+					title: p?.querySelector("[data-cast-nomination-title]")?.textContent.trim() ?? "",
+					kind: p?.querySelector("[data-cast-nomination-kind]")?.textContent.trim() ?? "",
+				}
+			})()`)
+			if (shot) await crop(hand, ".cast .picker", `${shot}-picker`, size, ctx)
+			await pick_device(hand, SCREEN)
+		}
+		// **The panel is the screen's once the press lands** (§7.12): the record is
+		// spent, the strip is the echo's. A panel that never got there says so here,
+		// with its own words, instead of as three failed assertions later.
+		try {
+			await wait_for(
+				hand,
+				`!!document.querySelector("[data-cast-strip]") || !!document.querySelector("[data-cast-name-input]")`,
+				`the panel to become the screen's after presenting the ${what}`,
+				25000,
+			)
+		} catch (e) {
+			const panel = await hand.eval(
+				`(() => ({ text: document.querySelector(".cast")?.innerText ?? "(no cast panel)", status: document.querySelector("[data-cast-status]")?.textContent ?? "", said: document.querySelector(".cast .said")?.textContent ?? "" }))()`,
+			)
+			throw new Error(`${e.message}\n--- the panel: ${JSON.stringify(panel)}`)
+		}
+		return { surface, nom }
+	}
+
+	/** **The sentence a press promises** (`cast_of(kind).said`, §7.12): the
+	 *  picker's own line when the press had to ask which screen, and the act's own
+	 *  tooltip when it did not — the same words in the same place a person reads
+	 *  them. */
+	const said_of = (from) => from?.nom?.said || from?.surface?.said || ""
+
+	/** **The note whose own title is on the wall** — the layer's title, not just
+	 *  "a note is up": a note replacing a note must not be read while the one it
+	 *  replaces is still the top layer. */
+	const note_up = (title) => `(() => {
+		const l = document.querySelector('.vidni .layer[data-vidni-layer="top"] .note')
+		if (!l) return false
+		const t = l.querySelector('[data-note-title]')?.textContent.trim() ?? ""
+		return t === ${JSON.stringify(title)}
+	})()`
+
 	// ── C: the two-channel stage (§7.3, §7.7 C) ──────────────────────
 	// A **bed** (the music) and a **presentation** over it. Every number below
 	// is read off the screen itself (`STAGE`) and off the hand's strip, which
@@ -3439,14 +3686,21 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	})
 	await sleep(300)
 	const FULL_GO = sound.go?.h ?? 0
-	await hold(queue_hand, { id: records.note.id, kind: "note", title: records.note.title })
-	const presented = await queue_hand.eval(`(() => {
-		const b = document.querySelector("[data-cast-present]")
-		if (!b) return "no Present button on the hand's panel"
-		b.click()
-		return true
-	})()`)
-	if (presented !== true) throw new Error(`the hand's panel: ${presented}`)
+	// **The note's own page is its surface** (§7.12): the hand is already on a
+	// screen (the bed above was cast from the picker), so one press on the corner
+	// act puts the note on it — no reload, no picker, no per-item button.
+	await spa_goto(queue_hand, `/app/chunk/edit/${records.note.id}`)
+	try {
+		await wait_for(
+			queue_hand,
+			`(${SUBJECT})?.record === ${JSON.stringify(records.note.id)}`,
+			"the corner act to know the note",
+			60000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n--- the corner act: ${JSON.stringify(await queue_hand.eval(SUBJECT))}`)
+	}
+	await press_corner(queue_hand)
 	await foreground(page)
 	try {
 		await wait_for(
@@ -3705,10 +3959,12 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`still ${back_strip?.place === "2 of 2" ? "right" : "WRONG"}, present "${back_strip?.over}"`,
 	)
 
-	// ── an image: full-bleed, held eight seconds, then gone ───────────
-	mark("present-image")
-	await hold(queue_hand, { id: records.picture, kind: "raster", title: "the wall" })
-	await queue_hand.eval(`document.querySelector("[data-cast-present]")?.click()`)
+	// ── an image: full-bleed, and **still there after 20 s** ────────
+	// The owner's correction: a presented photograph is a **cast**, and a cast lasts
+	// until something replaces it or a hand dismisses it (§7.3's three modes).
+	// The old 8 s image hold would have taken this down twice over.
+	mark("still")
+	await present_from(queue_hand, `/app/kurji/k/${records.picture}`, "picture", "still-viewer")
 	await foreground(page)
 	await wait_for(
 		page,
@@ -3769,32 +4025,42 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// through it is a blend of the picture and the cover behind it
 	await wait_for(page, `${OPACITY_OF("image")} === 1`, "the picture's layer to land", 8000)
 	await shoot("image", size)
-	// **the 8 s hold** (§7.3): it ends by itself and the cover returns
+	// **a cast has no clock** (§7.3): twenty seconds later the picture is still
+	// the room. The red proof is the old 8 s timer put back on a single picture —
+	// it fails `a_presented_picture_is_still_up_after_twenty_seconds` by name.
+	await sleep(20_000)
+	const still_after = await page.eval(STAGE)
+	const still_strip = await queue_hand.eval(CAST_STRIP)
+	add(
+		"a_presented_picture_is_still_up_after_twenty_seconds",
+		still_after.mode === "image" && (still_after.image?.src ?? "").includes(records.picture),
+		`20 s later the top layer is ${still_after.mode} (${still_after.image?.src ?? "nothing"})`,
+	)
+	add(
+		"the_echo_still_says_the_picture_is_up",
+		still_strip?.over === records.picture,
+		`the strip's present is "${still_strip?.over}" at ${still_strip?.clock}`,
+	)
+	await shoot("still", size)
+	// …and a hand's own word takes it down, like any cast
+	await foreground(page)
+	await queue_hand.eval(`document.querySelector("[data-cast-dismiss]")?.click()`)
+	await foreground(page)
 	await wait_for(
 		page,
 		`!document.querySelector('.vidni .layer[data-vidni-layer="top"] .image')`,
-		"the picture to be taken down by itself",
-		16000,
+		"the picture, taken down by the hand's dismiss",
+		20000,
 	)
-	const held_for = Date.now() - appeared
 	const after_image = await page.eval(STAGE)
-	// **the echo is a row, and a row is a round trip behind the screen's own
-	// DOM**: a strip read the instant the picture goes is still the row before it
 	await wait_for(queue_hand, `(${CAST_STRIP})?.over === ""`, "the echo to say the picture is down", 10000)
 	const image_back = await queue_hand.eval(CAST_STRIP)
 	add(
-		"the_picture_is_held_about_eight_seconds",
-		held_for >= 6500 && held_for <= 13000,
-		`the picture was up for ${(held_for / 1000).toFixed(1)} s (the hold is 8 s)`,
-	)
-	add(
-		"the_cover_returns_after_the_hold",
+		"a_dismiss_takes_a_cast_down_and_the_bed_returns",
 		after_image.mode === "sound" && after_image.transport === "full" && image_back?.over === "",
-		`after the hold the top layer is ${after_image.mode}, transport "${after_image.transport}", ` +
+		`after the dismiss the top layer is ${after_image.mode}, transport "${after_image.transport}", ` +
 			`present "${image_back?.over}"`,
-	)	// the picture's own layer is gone once its fade has landed (2.08 s,
-	// `Vidni.svelte::prune`) — the bed's layer never left, so it cannot be the
-	// clock this shot waits on
+	)
 	await wait_for(
 		page,
 		`!document.querySelector('.vidni .layer[data-vidni-mode="image"]')`,
@@ -3802,7 +4068,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		10000,
 	)
 	await shoot("image-returned", size)
-	evidence(`present-image-${size.name}`, {
+	evidence(`still-${size.name}`, {
 		mode: image.mode,
 		src: image.image?.src,
 		bytes: image_mime,
@@ -3814,19 +4080,18 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		box_px: box_pixels,
 		bed: image.bed,
 		echo_present: image_strip?.over,
-		held_ms: held_for,
+		still_after: { mode: still_after.mode, src: still_after.image?.src, present: still_strip?.over },
 		after: { mode: after_image.mode, transport: after_image.transport },
 	})
 	console.log(
-		`[pixels]   vidni present-image ${size.name}: ${image.image?.w?.toFixed(0)}x` +
+		`[pixels]   vidni still ${size.name}: ${image.image?.w?.toFixed(0)}x` +
 			`${image.image?.h?.toFixed(0)} '${image_mime}', bed ${image.bed?.paused ? "paused" : "playing"}, ` +
-			`held ${(held_for / 1000).toFixed(1)} s, then ${after_image.mode}`,
+			`still up 20 s later (${still_after.mode}), then the hand took it down`,
 	)
 
 	// ── a video: it owns the screen and pauses the bed ────────────────
 	mark("present-video")
-	await hold(queue_hand, { id: records.clip, kind: "video", title: "the walk's clip" })
-	await queue_hand.eval(`document.querySelector("[data-cast-present]")?.click()`)
+	await present_from(queue_hand, `/app/kurji/k/${records.clip}`, "video", "present-video-viewer")
 	await foreground(page)
 	await wait_for(
 		page,
@@ -3935,8 +4200,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// it (`stage.js::transport_shown`, §7.3) — and **away means unfocusable, not
 	// merely transparent**: `opacity: 0` alone still takes a tap and a D-pad's
 	// focus, which is the second half of the same bug.
-	await hold(queue_hand, { id: records.long, kind: "video", title: "the walk's long clip" })
-	await queue_hand.eval(`document.querySelector("[data-cast-present]")?.click()`)
+	await present_from(queue_hand, `/app/kurji/k/${records.long}`, "video", "video-controls-viewer")
 	await foreground(page)
 	await wait_for(
 		page,
@@ -4388,91 +4652,6 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	await surface_hand.set_viewport({ width: 1200, height: 800, touch: true })
 	await be(surface_hand, { device: `hahad-${size.width > 1700 ? "dibup" : "dibok"}-${size.width}` })
 
-	/** **The picker's row for a screen, by device** — the row carries
-	 *  `data-cast-screen` (its device id) whatever name a hand has given it, so
-	 *  this press is not hostage to the `named` checkpoint's title. */
-	const pick_device = async (hand, device) => {
-		await open_cast(hand)
-		await wait_for(
-			hand,
-			`!!document.querySelector('[data-cast-screen="${device}"]')`,
-			`the picker's row for ${device}`,
-			20000,
-		)
-		await hand.eval(`document.querySelector('[data-cast-screen="${device}"] .screen').click()`)
-	}
-
-	/** **A record, presented from its own surface** — navigate to the record's
-	 *  own address (the landing a search hit, a notice or a chat's picture opens,
-	 *  `apps/kurji/Record.svelte`; and chunk's own note page), press its
-	 *  `Present on…`, read what the surface and the picker say, then pick the
-	 *  screen. Answers both sentences, so a checkpoint can hold them. */
-	const present_from = async (hand, path, what, shot = "") => {
-		await hand.goto(`${base}${path}`)
-		try {
-			await wait_for(
-				hand,
-				`!!document.querySelector("[data-present-on]")`,
-				`the ${what}'s own Present on…`,
-				60000,
-			)
-		} catch (e) {
-			const said = await hand.eval(`document.body.innerText.slice(0, 400)`).catch(() => "(no page)")
-			throw new Error(`${e.message}\n--- the ${what}'s page says: ${said}`)
-		}
-		const surface = await hand.eval(`(() => {
-			const b = document.querySelector("[data-present-on]")
-			return {
-				record: b.getAttribute("data-present-record") ?? "",
-				kind: b.getAttribute("data-present-kind") ?? "",
-				title: b.getAttribute("title") ?? "",
-				text: b.textContent.trim(),
-			}
-		})()`)
-		// **The surface's own button, and the picker's sentence**, as pictures: the
-		// two things this slice is about, taken where a person sees them.
-		if (shot) await crop(hand, "[data-present-on]", `${shot}-button`, size, ctx)
-		await hand.eval(`document.querySelector("[data-present-on]").click()`)
-		try {
-			await wait_for(
-				hand,
-				`!!document.querySelector("[data-cast-nomination]")`,
-				`the picker opening on the ${what}`,
-				20000,
-			)
-		} catch (e) {
-			const panel = await hand.eval(`document.querySelector(".cast")?.innerText ?? "(no cast panel)"`)
-			throw new Error(`${e.message}\n--- the panel: ${panel}`)
-		}
-		const nom = await hand.eval(`(() => {
-			const p = document.querySelector("[data-cast-nomination]")
-			return {
-				said: (p?.textContent ?? "").replace(/\\s+/g, " ").trim(),
-				title: p?.querySelector("[data-cast-nomination-title]")?.textContent.trim() ?? "",
-				kind: p?.querySelector("[data-cast-nomination-kind]")?.textContent.trim() ?? "",
-			}
-		})()`)
-		if (shot) await crop(hand, ".cast .picker", `${shot}-picker`, size, ctx)
-		await pick_device(hand, SCREEN)
-		// **The panel is the screen's once the press lands** (§7.12): the record is
-		// spent, the strip is the echo's. A panel that never got there says so here,
-		// with its own words, instead of as three failed assertions later.
-		try {
-			await wait_for(
-				hand,
-				`!!document.querySelector("[data-cast-strip]") || !!document.querySelector("[data-cast-name-input]")`,
-				`the panel to become the screen's after presenting the ${what}`,
-				25000,
-			)
-		} catch (e) {
-			const panel = await hand.eval(
-				`(() => ({ text: document.querySelector(".cast")?.innerText ?? "(no cast panel)", status: document.querySelector("[data-cast-status]")?.textContent ?? "", said: document.querySelector(".cast .said")?.textContent ?? "" }))()`,
-			)
-			throw new Error(`${e.message}\n--- the panel: ${JSON.stringify(panel)}`)
-		}
-		return { surface, nom }
-	}
-
 	/** **The layer has landed** — a presentation arrives on the 2 s fade (§7.3),
 	 *  so a shot read the instant the module appears is a blend of two things.
 	 *  Every §7.12 checkpoint waits for its own mode's layer to reach opacity 1
@@ -4512,21 +4691,21 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	const picture_on_strip = await surface_hand.eval(CAST_STRIP)
 	const picture_on_spent = await spent(surface_hand)
 	add(
-		"the_viewer_offers_the_present_act",
+		"the_corner_act_knows_the_picture",
 		picture_on.surface.record === records.picture && picture_on.surface.kind === "raster",
-		`the viewer's button is "${picture_on.surface.text}" for ${picture_on.surface.record} ` +
+		`the corner act knows ${picture_on.surface.record} ` +
 			`(${picture_on.surface.kind}, "${picture_on.surface.title}")`,
 	)
 	add(
-		"the_surfaces_sentence_is_the_kinds_own",
-		/shows over the music, and the cover comes back after 8 s/.test(picture_on.surface.title),
-		`the button promises "${picture_on.surface.title}"`,
+		"the_corner_acts_sentence_is_the_kinds_own",
+		/shows over the music until you take it down/.test(picture_on.surface.said),
+		`the act promises "${picture_on.surface.said}"`,
 	)
 	add(
 		"the_picker_names_the_record_and_what_it_will_do",
 		picture_on.nom.title === "vidni-picture.png" &&
 			picture_on.nom.kind === "a picture" &&
-			/shows over the music, and the cover comes back after 8 s/.test(picture_on.nom.said),
+			/shows over the music until you take it down/.test(picture_on.nom.said),
 		`the picker says "${picture_on.nom.said}"`,
 	)
 	add(
@@ -4564,8 +4743,8 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		echo: { over: picture_on_strip?.over, said: picture_on_strip?.over_said },
 	})
 	console.log(
-		`[pixels]   vidni picture-on ${size.name}: the viewer's "${picture_on.surface.text}" nominated ` +
-			`${picture_on.nom.title} (${picture_on.nom.kind}); the screen draws ${picture_on_stage.mode} ` +
+		`[pixels]   vidni picture-on ${size.name}: the corner act knew ${picture_on.nom.title} ` +
+			`(${picture_on.nom.kind}); the screen draws ${picture_on_stage.mode} ` +
 			`over a ${picture_on_stage.bed?.paused ? "PAUSED" : "playing"} bed, strip "${picture_on_strip?.over_said}"`,
 	)
 
@@ -4587,14 +4766,14 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	const video_on_stage = await page.eval(STAGE)
 	const video_on_strip = await surface_hand.eval(CAST_STRIP)
 	add(
-		"the_viewer_offers_the_act_for_a_video",
+		"the_corner_act_knows_a_video",
 		video_on.surface.kind === "video" && video_on.surface.record === records.clip,
-		`the viewer's button is for ${video_on.surface.record} (${video_on.surface.kind})`,
+		`the corner act knows ${video_on.surface.record} (${video_on.surface.kind})`,
 	)
 	add(
 		"the_picker_says_a_video_takes_the_screen",
-		/takes the screen, and the music pauses until it ends/.test(video_on.nom.said),
-		`the picker says "${video_on.nom.said}"`,
+		/takes the screen, and the music pauses until it ends/.test(said_of(video_on)),
+		`the press promises "${said_of(video_on)}"`,
 	)
 	add(
 		"a_video_from_its_own_surface_owns_the_screen",
@@ -4673,14 +4852,14 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		`(() => { const l = document.querySelector('.vidni .layer[data-vidni-layer="top"]'); return l ? l.innerText : "" })()`,
 	)
 	add(
-		"the_note_page_offers_the_act_and_its_own_word",
+		"the_note_page_is_the_corner_acts_subject",
 		note_on.surface.record === records.note.id && note_on.surface.kind === "note",
-		`the note page's button is for ${note_on.surface.record} (${note_on.surface.kind})`,
+		`the corner act knows ${note_on.surface.record} (${note_on.surface.kind})`,
 	)
 	add(
 		"the_picker_says_a_note_shows_until_a_hand_takes_it_down",
-		/shows over the music until you take it down/.test(note_on.nom.said) && note_on.nom.kind === "a note",
-		`the picker says "${note_on.nom.said}"`,
+		/shows over the music until you take it down/.test(said_of(note_on)),
+		`the press promises "${said_of(note_on)}"`,
 	)
 	add(
 		"a_note_from_its_own_page_is_drawn_as_a_note",
@@ -4717,7 +4896,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		echo: { over: note_on_strip?.over, said: note_on_strip?.over_said },
 	})
 	console.log(
-		`[pixels]   vidni note-on ${size.name}: chunk's page nominated "${note_on.nom.title}" ` +
+		`[pixels]   vidni note-on ${size.name}: the corner act knew "${note_on.nom.title}" ` +
 			`(${note_on.nom.kind}); the screen draws ${note_on_stage.mode} "${note_on_stage.note?.title}" ` +
 			`over a ${note_on_stage.bed?.paused ? "PAUSED" : "playing"} bed`,
 	)
@@ -4743,14 +4922,14 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		`(() => { const l = document.querySelector('.vidni .layer[data-vidni-layer="top"]'); return l ? l.innerText : "" })()`,
 	)
 	add(
-		"the_viewer_offers_the_act_for_a_record_it_cannot_read",
+		"the_corner_act_knows_a_record_it_cannot_read",
 		page_on.surface.record === records.notebook && page_on.surface.kind === "unknown",
-		`the viewer's button is for ${page_on.surface.record} (${page_on.surface.kind})`,
+		`the corner act knows ${page_on.surface.record} (${page_on.surface.kind})`,
 	)
 	add(
 		"the_picker_says_a_sentence_and_the_music_plays_on",
-		/shows as its name and one sentence, and the music keeps playing/.test(page_on.nom.said),
-		`the picker says "${page_on.nom.said}"`,
+		/shows as its name and one sentence, and the music keeps playing/.test(said_of(page_on)),
+		`the press promises "${said_of(page_on)}"`,
 	)
 	add(
 		"an_unreadable_record_draws_no_element_at_all",
@@ -4822,16 +5001,16 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	const sound_on_stage = await page.eval(STAGE)
 	const sound_on_strip = await surface_hand.eval(CAST_STRIP)
 	add(
-		"the_viewer_offers_the_act_for_a_sound",
+		"the_corner_act_knows_a_sound",
 		sound_on.surface.record === records.voice && sound_on.surface.kind === "audio",
-		`the viewer's button is for ${sound_on.surface.record} (${sound_on.surface.kind})`,
+		`the corner act knows ${sound_on.surface.record} (${sound_on.surface.kind})`,
 	)
 	// **a sound is the bed** (§7.3): `cast_of` says `play`, and the picker's
 	// sentence says what a sound does — it is not presented over anything
 	add(
 		"the_picker_says_a_sound_takes_the_musics_place",
-		/takes the music's place on the screen/.test(sound_on.nom.said) && sound_on.nom.kind === "a sound",
-		`the picker says "${sound_on.nom.said}"`,
+		/takes the music's place on the screen/.test(said_of(sound_on)),
+		`the press promises "${said_of(sound_on)}"`,
 	)
 	add(
 		"a_sound_from_its_own_surface_becomes_the_bed",
@@ -4856,27 +5035,27 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		echo: { over: sound_on_strip?.over, session: sound_on_strip?.session, said: sound_on_strip?.over_said },
 	})
 	console.log(
-		`[pixels]   vidni sound-on ${size.name}: the viewer's "${sound_on.surface.text}" made ` +
+		`[pixels]   vidni sound-on ${size.name}: the corner act's "${sound_on.surface.said}" made ` +
 			`${records.voice} the bed (${sound_on_stage.bed?.paused ? "paused" : "playing"}), ` +
 			`strip present "${sound_on_strip?.over}"`,
 	)
 
 	// ── a sound written into a note's body ─────────────────────────
 	// **A record inside someone else's words** (§7.12): the note's own page dresses
-	// its body with the house's strip (`@utils/media_html`, handed `Player`), and
-	// the *action* mounts the record's cast act with it — the one place in the
-	// house where a sound has no chrome of its own but that strip. The preview
-	// pane is a device setting (`explicit_preview`, off by default), so the press
-	// that opens it is the pane's own door.
+	// its body with the house's strip (`@utils/media_html`, handed `Player` and a
+	// `CastSubject`), and the subject is the record that strip is playing — the one
+	// place in the house where a sound has no chrome of its own but that strip.
+	// The preview pane is a device setting (`explicit_preview`, off by default), so
+	// the press that opens it is the pane's own door.
 	mark("sound-in-a-note")
-	await surface_hand.goto(`${base}/app/chunk/edit/${records.sound_note.id}`)
+	await spa_goto(surface_hand, `/app/chunk/edit/${records.sound_note.id}`)
 	try {
 		await wait_for(surface_hand, `!!document.querySelector(".preview-btn")`, "the note's preview door", 60000)
 		await surface_hand.eval(`document.querySelector(".preview-btn").click()`)
 		await wait_for(
 			surface_hand,
-			`document.querySelectorAll("[data-present-on]").length >= 2`,
-			"the note's own act and the act beside the body's strip",
+			`!!document.querySelector('[data-media-view] [data-play="player"] button.go')`,
+			"the strip the body's sound is dressed with",
 			30000,
 		)
 	} catch (e) {
@@ -4884,7 +5063,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			.eval(
 				`(() => ({
 					text: document.body.innerText.slice(0, 300),
-					acts: [...document.querySelectorAll("[data-present-on]")].map((b) => b.outerHTML.slice(0, 160)),
+					subject: ${SUBJECT},
 					strips: document.querySelectorAll("[data-media-view]").length,
 					errors: (window.__errors || []).slice(0, 6),
 				}))()`,
@@ -4892,47 +5071,42 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			.catch(() => "(no page)")
 		throw new Error(`${e.message}\n--- the note's page: ${JSON.stringify(said)}`)
 	}
-	const body_acts = await surface_hand.eval(`(() =>
-		[...document.querySelectorAll("[data-present-on]")].map((b) => ({
-			record: b.getAttribute("data-present-record"),
-			kind: b.getAttribute("data-present-kind"),
-			icon: b.classList.contains("icon"),
-		}))
-	)()`)
+	// **the note is the subject until the strip plays**, which is the whole rule:
+	// a surface publishes what the hand is *looking at*
+	const body_before = await surface_hand.eval(SUBJECT)
 	add(
-		"a_sound_in_a_notes_body_offers_the_act_beside_its_strip",
-		body_acts.some((b) => b.record === records.voice && b.kind === "audio"),
-		`the note's acts are ${JSON.stringify(body_acts)}`,
+		"a_note_s_page_is_its_note_until_a_body_s_strip_plays",
+		body_before?.record === records.sound_note.id && body_before?.kind === "note",
+		`the corner act knows ${body_before?.record} (${body_before?.kind})`,
 	)
-	const body_act = await surface_hand.eval(`(() => {
-		const b = [...document.querySelectorAll("[data-present-on]")].find((b) => b.getAttribute("data-present-record") === ${JSON.stringify(records.voice)})
-		if (!b) return false
-		b.click()
-		return true
-	})()`)
-	if (body_act !== true) throw new Error("the body's strip offered no act to press")
+	await surface_hand.eval(`document.querySelector('[data-media-view] [data-play="player"] button.go').click()`)
 	try {
 		await wait_for(
 			surface_hand,
-			`!!document.querySelector("[data-cast-nomination]")`,
-			"the picker opening on the body's sound",
+			`(${SUBJECT})?.record === ${JSON.stringify(records.voice)}`,
+			"the corner act to follow the body's strip",
 			20000,
 		)
 	} catch (e) {
-		const panel = await surface_hand.eval(`document.querySelector(".cast")?.innerText ?? "(no cast panel)"`)
-		throw new Error(`${e.message}\n--- the panel: ${panel}`)
+		throw new Error(`${e.message}\n--- the corner act: ${JSON.stringify(await surface_hand.eval(SUBJECT))}`)
 	}
-	const body_nom = await surface_hand.eval(`(() => {
-		const p = document.querySelector("[data-cast-nomination]")
-		return { said: (p?.textContent ?? "").replace(/\\s+/g, " ").trim(), kind: p?.querySelector("[data-cast-nomination-kind]")?.textContent.trim() ?? "" }
-	})()`)
-	await crop(surface_hand, ".cast .picker", "sound-in-a-note-picker", size, ctx)
+	const body_subject = await surface_hand.eval(SUBJECT)
+	await crop(surface_hand, ".cast .act", "sound-in-a-note-act", size, ctx)
 	add(
-		"and_the_picker_names_the_body_s_record_as_a_sound",
-		body_nom.kind === "a sound" && /takes the music's place on the screen/.test(body_nom.said),
-		`the picker says "${body_nom.said}" (${body_nom.kind})`,
+		"a_sound_in_a_notes_body_becomes_the_corner_acts_subject",
+		body_subject.record === records.voice && body_subject.kind === "audio" && body_subject.act === "play",
+		`the corner act knows ${body_subject.record} (${body_subject.kind}, ${body_subject.act})`,
 	)
-	await pick_device(surface_hand, SCREEN)
+	add(
+		"and_its_sentence_is_the_sounds_own",
+		/takes the music's place on the screen/.test(body_subject.said),
+		`the act promises "${body_subject.said}"`,
+	)
+	await press_corner(surface_hand)
+	if (!(await surface_hand.eval(`!!document.querySelector("[data-cast-strip]")`))) {
+		await wait_for(surface_hand, `!!document.querySelector("[data-cast-screen]")`, "the picker on the body's sound", 20000)
+		await pick_device(surface_hand, SCREEN)
+	}
 	await foreground(page)
 	try {
 		await wait_for(
@@ -4944,10 +5118,258 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	} catch (e) {
 		throw new Error(`${e.message}\n${await where(page, surface_hand)}`)
 	}
-	evidence(`sound-in-a-note-${size.name}`, { acts: body_acts, picker: body_nom, bed: records.voice })
+	await crop(surface_hand, ".cast .act", "sound-in-a-note", size, ctx)
+	evidence(`sound-in-a-note-${size.name}`, { before: body_before, subject: body_subject, bed: records.voice })
 	console.log(
-		`[pixels]   vidni sound-in-a-note ${size.name}: the body's strip offered "${body_nom.said}"; ` +
-			`the screen's bed is that record`,
+		`[pixels]   vidni sound-in-a-note ${size.name}: the corner act followed the body's strip ` +
+			`(${body_subject.record}, "${body_subject.said}"); the screen's bed is that record`,
+	)
+
+	// ── §7.12's second half: the note rendered, live, and fitted ───────
+	// The owner's first finding: a note on a wall is not raw markdown, it changes
+	// while it is up, and a body taller than the room crawls. Each is its own
+	// checkpoint, driven from the same corner act as everything above.
+
+	// ── rendered: the preview's own policy, on the wall ─────────────
+	mark("rendered")
+	await present_from(surface_hand, `/app/chunk/edit/${records.rich_note.id}`, "note", "rendered-page")
+	await foreground(page)
+	try {
+		await wait_for(page, note_up(records.rich_note.title), "the rendered note's layer to land", 20000)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, surface_hand)}`)
+	}
+	const rendered = await page.eval(`(() => {
+		const l = document.querySelector('.vidni .layer[data-vidni-layer="top"] .note')
+		if (!l) return null
+		const words = (sel) => [...l.querySelectorAll(sel)].map((el) => (el.textContent ?? "").trim())
+		return {
+			h2: words("h2"),
+			strong: words("strong"),
+			li: words("li"),
+			a: [...l.querySelectorAll("a")].map((el) => ({ words: (el.textContent ?? "").trim(), href: el.getAttribute("href") ?? "" })),
+			body: l.querySelector("[data-note-body]")?.innerText.replace(/\\s+/g, " ").trim() ?? "",
+			literal: (l.textContent ?? "").includes("##"),
+		}
+	})()`)
+	add(
+		"a_note_is_drawn_rendered_not_as_markdown",
+		(rendered?.h2.length ?? 0) > 0 &&
+			(rendered?.strong.length ?? 0) > 0 &&
+			(rendered?.li.length ?? 0) >= 3 &&
+			(rendered?.a.length ?? 0) > 0,
+		`the note drew h2 ${JSON.stringify(rendered?.h2)}, strong ${JSON.stringify(rendered?.strong)}, ` +
+			`${rendered?.li.length} li, ${rendered?.a.length} link(s) ${JSON.stringify(rendered?.a)}`,
+	)
+	add(
+		"and_no_markdown_characters_are_left_on_the_wall",
+		rendered?.literal === false,
+		`the layer's text ${rendered?.literal ? "still holds '##'" : "holds no '##'"} — ` +
+			`"${rendered?.body?.slice(0, 100)}"`,
+	)
+	await shoot("rendered", size)
+	evidence(`rendered-${size.name}`, { h2: rendered?.h2, strong: rendered?.strong, li: rendered?.li, a: rendered?.a, body: rendered?.body })
+	console.log(
+		`[pixels]   vidni rendered ${size.name}: h2 ${JSON.stringify(rendered?.h2)} ` +
+			`${rendered?.li.length} li, ${rendered?.a.length} link(s), no '##' on the wall`,
+	)
+
+	// ── live: a write while it is up redraws the wall ────────────────
+	mark("live")
+	const live_body =
+		"## The desk, after the power\n\n" +
+		"**The lamp came back** at 2:14, and the [hall door](/app/chunk) was shut for the night. " +
+		"The kettle was cold and the radio was playing the shipping forecast.\n\n" +
+		"- the kettle\n- the radio\n- the list on the fridge\n"
+	const wrote = await fetch(`${base}/chunk/chunks`, {
+		method: "PUT",
+		headers: { cookie: `auth=${ctx.token}`, "content-type": "application/json" },
+		body: JSON.stringify({
+			id: records.rich_note.id,
+			value: `# ${records.rich_note.title}\n\n${live_body}\n\nid: ${records.rich_note.id}\n`,
+		}),
+	})
+	if (!wrote.ok) throw new Error(`writing to the presented note: ${wrote.status} ${await wrote.text()}`)
+	try {
+		// **no reload, no recast**: the screen's own `chunks/{id}` subscription
+		// re-reads the note and the wall redraws
+		await wait_for(
+			page,
+			`(() => { const l = document.querySelector('.vidni .layer[data-vidni-layer="top"] .note'); return !!l && l.innerText.includes("shipping forecast") })()`,
+			"the wall to redraw with the note's new words",
+			20000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, surface_hand)}`)
+	}
+	const live_text = await page.eval(
+		`(() => { const l = document.querySelector('.vidni .layer[data-vidni-layer="top"] .note'); return l ? l.innerText.replace(/\\s+/g, " ").trim() : "" })()`,
+	)
+	const live_echo = await surface_hand.eval(CAST_STRIP)
+	add(
+		"a_note_edited_while_it_is_up_redraws_on_the_wall",
+		live_text.includes("shipping forecast") && !live_text.includes("still open"),
+		`the wall now says "${live_text.slice(0, 140)}"`,
+	)
+	add(
+		"and_it_is_the_same_cast",
+		live_echo?.over === records.rich_note.id,
+		`the echo's present is still "${live_echo?.over}"`,
+	)
+	await shoot("live", size)
+	evidence(`live-${size.name}`, { text: live_text.slice(0, 400), echo: live_echo?.over })
+	console.log(
+		`[pixels]   vidni live ${size.name}: the wall redrew to "${live_text.slice(0, 80)}" ` +
+			`with the echo still on ${live_echo?.over}`,
+	)
+
+	// ── scroll: a body taller than the room crawls, then holds ───────
+	mark("scroll")
+	const long_for_size = size.phone ? records.short_note : records.long_note
+	await present_from(surface_hand, `/app/chunk/edit/${long_for_size.id}`, "long note", "scroll-page")
+	await foreground(page)
+	try {
+		// **the note's own title, and its own plan**: a note taller than the room
+		// must have measured itself as one before anything is read off it
+		await wait_for(
+			page,
+			`(() => {
+				const l = document.querySelector('.vidni .layer[data-vidni-layer="top"] .note')
+				const h = l?.querySelector('[data-note-body]')
+				if (!h) return false
+				const t = l.querySelector('[data-note-title]')?.textContent.trim() ?? ""
+				return t === ${JSON.stringify(long_for_size.title)} && h.getAttribute("data-note") === "scroll"
+			})()`,
+			"the long note's layer to land, planned as a crawl",
+			20000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, surface_hand)}`)
+	}
+	const SCROLL = `(() => {
+		const h = document.querySelector('.vidni .layer[data-vidni-layer="top"] .note [data-note-body]')
+		return h ? {
+			top: h.scrollTop,
+			max: h.scrollHeight - h.clientHeight,
+			plan: Number(h.getAttribute("data-note-distance")),
+			state: h.getAttribute("data-note"),
+			motion: h.getAttribute("data-note-plain"),
+		} : null
+	})()`
+	const scroll_a = await page.eval(SCROLL)
+	add(
+		"and_the_room_s_own_plan_is_the_distance_the_body_can_travel",
+		scroll_a?.plan === scroll_a?.max && scroll_a?.plan > 0,
+		`the room planned ${scroll_a?.plan} px and the body's own extent is ${scroll_a?.max} px ` +
+			`(${scroll_a?.state}/${scroll_a?.motion})`,
+	)
+	await sleep(4000)
+	const scroll_b = await page.eval(SCROLL)
+	add(
+		"a_long_note_crawls_down_the_room",
+		// a short enough crawl can reach its last line inside the four seconds this
+		// waits, which is the crawl *having happened* — the checkpoint below is the
+		// one that says it stops there
+		scroll_a?.state === "scroll" && (scroll_b.top > scroll_a.top || scroll_b.top >= scroll_b.max - 1),
+		`the body's top went ${scroll_a?.top} → ${scroll_b?.top} px of ${scroll_b?.max} ` +
+			`(${scroll_a?.state}/${scroll_a?.motion})`,
+	)
+	try {
+		await wait_for(
+			page,
+			`(() => { const h = document.querySelector('.vidni .layer[data-vidni-layer="top"] .note [data-note-body]'); return !!h && h.scrollTop >= h.scrollHeight - h.clientHeight - 1 })()`,
+			"the note's crawl to reach its last line",
+			90000,
+		)
+	} catch (e) {
+		throw new Error(
+			`${e.message}\n--- the crawl stood at: ${JSON.stringify(await page.eval(SCROLL))} ` +
+				`(began ${JSON.stringify(scroll_a)}, 4 s in ${JSON.stringify(scroll_b)})\n` +
+				`${await where(page, surface_hand)}`,
+		)
+	}
+	// **the last line, then the hold**: the wait above lands on the frame the crawl
+	// is *one pixel* short of its end (a frame late is what the clamp is for), so
+	// the end is read after one beat of it — the claim is that it stops there, and
+	// a sample taken mid-arrival would say it stopped a pixel early
+	await sleep(700)
+	const scroll_end = await page.eval(SCROLL)
+	await sleep(1500)
+	const scroll_held = await page.eval(SCROLL)
+	add(
+		"and_it_holds_at_the_end",
+		scroll_end.top >= scroll_end.max - 1 && scroll_held.top === scroll_end.top,
+		`it stopped at ${scroll_end.top} of ${scroll_end.max} px, still ${scroll_held.top} 1.5 s later`,
+	)
+	await shoot("scroll", size)
+	evidence(`scroll-${size.name}`, { mid: scroll_b, end: scroll_end, held: scroll_held, note: long_for_size.id })
+	console.log(
+		`[pixels]   vidni scroll ${size.name}: the body crawled ${scroll_a?.top} → ${scroll_end?.top} ` +
+			`of ${scroll_end?.max} px and held`,
+	)
+
+	// ── the corner: one press, the screen you were on, no per-item button ──
+	mark("corner")
+	// the hand is on the screen it cast to above; a note's own page publishes the
+	// note, and one press on the corner act puts it up — no picker, no nomination
+	await spa_goto(surface_hand, `/app/chunk/edit/${records.note.id}`)
+	try {
+		await wait_for(
+			surface_hand,
+			`(${SUBJECT})?.record === ${JSON.stringify(records.note.id)}`,
+			"the corner act to know the note",
+			60000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, surface_hand)}`)
+	}
+	const per_item = await surface_hand.eval(`document.querySelectorAll("[data-present-on]").length`)
+	const nominated = await surface_hand.eval(`!!document.querySelector("[data-cast-nomination]")`)
+	await press_corner(surface_hand)
+	await foreground(page)
+	try {
+		await wait_for(
+			page,
+			`(() => { const l = document.querySelector('.vidni .layer[data-vidni-layer="top"] .note'); return !!l && l.innerText.includes(${JSON.stringify(records.note.title)}) })()`,
+			"the note, one press after the corner act knew it",
+			25000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, surface_hand)}`)
+	}
+	const corner_echo = await (async () => {
+		// the wall is the screen's; the **echo** is the screen's second half, and it
+		// lands a socket round trip later — so the strip is what this waits on, not
+		// the layer (a cast that never echoed is a cast a hand cannot read)
+		try {
+			await wait_for(
+				surface_hand,
+				`(${CAST_STRIP})?.over === ${JSON.stringify(records.note.id)}`,
+				"the echo to name the note the press cast",
+				20000,
+			)
+		} catch (e) {
+			throw new Error(`${e.message}\n--- the strip: ${JSON.stringify(await surface_hand.eval(CAST_STRIP))}`)
+		}
+		return surface_hand.eval(CAST_STRIP)
+	})()
+	const corner_asked = await surface_hand.eval(`!!document.querySelector("[data-cast-nomination]")`)
+	add(
+		"one_press_on_the_corner_puts_the_note_on_a_screen",
+		corner_echo?.over === records.note.id && nominated === false && corner_asked === false,
+		`the echo's present is "${corner_echo?.over}"; the press asked no question ` +
+			`(nomination ${nominated} → ${corner_asked})`,
+	)
+	add(
+		"and_no_per_item_present_button_is_left_on_the_page",
+		per_item === 0,
+		`the note's page holds ${per_item} per-item cast button(s)`,
+	)
+	await shoot("corner", size)
+	evidence(`corner-${size.name}`, { subject: await surface_hand.eval(SUBJECT), echo: corner_echo?.over, per_item })
+	console.log(
+		`[pixels]   vidni corner ${size.name}: one press, the note on the screen (${corner_echo?.over}); ` +
+			`${per_item} per-item button(s)`,
 	)
 
 	// **Back to the gear, so `pose-idle` below holds an *idle* screen** (its own
@@ -5611,18 +6033,30 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	const HOME_SAID = `(document.querySelector("[data-cast-home-said]")?.textContent ?? "").trim()`
 
 	mark("pin")
-	// The picture is nominated where §7.12 nominates anything — in kurji's viewer,
-	// on the record's own surface — and the picker's **Pin** press spends the
-	// nomination instead of casting it: a pin is what the screen does when nobody
-	// is casting.
+	// The picture is what the hand's surface publishes (§7.12's corner act), and
+	// the picker's **Pin** press spends it instead of casting it: a pin is what
+	// the screen does when nobody is casting.
 	await surface_hand.goto(`${base}/app/kurji/k/${records.picture}`)
 	try {
-		await wait_for(surface_hand, `!!document.querySelector("[data-present-on]")`, "the picture's own surface", 60000)
+		await wait_for(
+			surface_hand,
+			`(${SUBJECT})?.record === ${JSON.stringify(records.picture)}`,
+			"the corner act to know the picture",
+			60000,
+		)
 	} catch (e) {
 		throw new Error(`${e.message}\n${await where(surface_hand)}`)
-	}	await surface_hand.eval(`document.querySelector("[data-present-on]").click()`)
+	}
+	// **the panel's own door** is the chevron: the questions a press did not
+	// answer — which screen, and how (once / pin / slideshow)
+	await surface_hand.eval(`document.querySelector(".cast .more").click()`)
 	try {
-		await wait_for(surface_hand, `!!document.querySelector("[data-cast-nomination]")`, "the picker on the nomination", 20000)
+		await wait_for(
+			surface_hand,
+			`!!document.querySelector('[data-cast-screen="${SCREEN}"]')`,
+			"the picker's list of screens",
+			20000,
+		)
 	} catch (e) {
 		const panel = await surface_hand.eval(`document.querySelector(".cast")?.innerText ?? "(no cast panel)"`)
 		throw new Error(`${e.message}\n--- the panel: ${panel}`)
@@ -5744,7 +6178,14 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// beat is what keeps `stage/<device>` arriving, and the picker below lets go of
 	// it. The read is a snapshot of what the box sent, so it is taken where the box
 	// is still talking (`stage_of_row`'s own note).
-	const reloaded_echo = await stage_of_row(pill_hand, SCREEN)
+	// **The echo is read while a hand is still on the screen** — its claim's own
+	// beat is what keeps `stage/<device>` arriving, and the picker below lets go of
+	// it. The read falls through to the other hand for the case the pin was written
+	// by a hand that has since detached (it keeps only the frames it heard while it
+	// held the room). `await` on each: `stage_of_row` polls, and a promise is never
+	// nullish, so a missing `await` would silently skip the fallback.
+	const reloaded_echo =
+		(await stage_of_row(pill_hand, SCREEN)) ?? (await stage_of_row(surface_hand, SCREEN))
 	// a hand's picker is the surface the name is read on (§7.4)
 	await foreground(pill_hand)
 	await open_cast(pill_hand)
@@ -5804,20 +6245,13 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	)
 
 	// ── a cast's own end lands on the home, not on nothing ─────────────
-	// §7.5's second half: a cast **takes** the screen, and when it ends the screen
-	// fades back to its home. The second picture is presented from its own surface
-	// the way §7.12 presents anything, is held its 8 s (§7.3), and the fridge's
-	// list — the pin — is what the room is left with.
+	// §7.5's second half: a cast **takes** the screen, and when it ends — a hand's
+	// dismiss, the same road as any cast's end since §7.3's lifetimes split — the
+	// screen fades back to its home. The second picture is presented from its own
+	// surface the way §7.12 presents anything, and the fridge's list — the pin — is
+	// what the room is left with.
 	mark("home-after-cast")
-	await pill_hand.goto(`${base}/app/kurji/k/${records.picture2}`)
-	try {
-		await wait_for(pill_hand, `!!document.querySelector("[data-present-on]")`, "the second picture's surface", 60000)
-	} catch (e) {
-		throw new Error(`${e.message}\n${await where(pill_hand)}`)
-	}
-	await pill_hand.eval(`document.querySelector("[data-present-on]").click()`)
-	await wait_for(pill_hand, `!!document.querySelector("[data-cast-nomination]")`, "the picker on the second picture", 20000)
-	await pick_screen(pill_hand, SCREEN)
+	await present_from(pill_hand, `/app/kurji/k/${records.picture2}`, "picture", "home-after-cast-viewer")
 	await foreground(page)
 	try {
 		await wait_for(
@@ -5831,7 +6265,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		throw new Error(`${e.message}\n${await where(page, pill_hand)}`)
 	}
 	const cast_over_pin = await page.eval(STAGE)
-	// its own 8 s hold ends it (§7.3), and what is left is the **home** (§7.5)
+	// the hand's own word ends the cast, and what is left is the **home** (§7.5)
+	await foreground(pill_hand)
+	await pill_hand.eval(`document.querySelector("[data-cast-dismiss]")?.click()`)
+	await foreground(page)
 	try {
 		await wait_for(
 			page,
@@ -5871,13 +6308,9 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// takes it off and fades the screen back to the pin.
 	mark("release")
 	// a cast of a picture from the same surface again, and the press that takes it
-	// off: the home on demand rather than at its hold's end
+	// off: the home on demand rather than at a hand's dismiss
 	await foreground(pill_hand)
-	await pill_hand.goto(`${base}/app/kurji/k/${records.picture2}`)
-	await wait_for(pill_hand, `!!document.querySelector("[data-present-on]")`, "the second picture's surface again", 60000)
-	await pill_hand.eval(`document.querySelector("[data-present-on]").click()`)
-	await wait_for(pill_hand, `!!document.querySelector("[data-cast-nomination]")`, "the picker on the second picture again", 20000)
-	await pick_screen(pill_hand, SCREEN)
+	await present_from(pill_hand, `/app/kurji/k/${records.picture2}`, "picture", "release-viewer")
 	await foreground(page)
 	try {
 		await wait_for(
@@ -5901,16 +6334,16 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	})()`)
 	if (released === "the strip has no Release to its home") throw new Error(released)
 	await foreground(page)
-	// **Before the cast's own 8 s hold could end it**: a press that landed and a
-	// hold that ran out look the same 8 s later, and only one of them is the
-	// verb this checkpoint is about — so the window is under the hold's own
-	// clock (`HOLD_MS`), and a release the screen ignored fails here by name.
+	// **Before anything else could take it down**: a press that landed and a
+	// dismissal that ran out look the same a few seconds later, and only one of
+	// them is the verb this checkpoint is about — so the window is short, and a
+	// release the screen ignored fails here by name.
 	try {
 		await wait_for(
 			page,
 			`(() => { const i = document.querySelector('.vidni .layer[data-vidni-layer="top"] .image'); ` +
 				`return !!i && i.currentSrc.includes(${JSON.stringify(records.picture)}) })()`,
-			"the screen to go back to its home on a release (before its cast's hold could end it)",
+			"the screen to go back to its home on a release",
 			6000,
 		)
 	} catch (e) {
@@ -5966,11 +6399,15 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		throw new Error(`${e.message}\n${await where(stale_screen, pill_hand)}`)
 	}
 	await foreground(pill_hand)
-	// **The hand holds a record again** — the panel's chrome is only drawn while a
-	// hand holds something, has a screen, or has a nomination (`Cast.svelte`'s
-	// `{#if hand && (held || device || nom)}`), and the viewer's reloads emptied
-	// the shell's one element. Holding one also decides what the press below
-	// casts: a `play` of this record, ten minutes in the past.
+	// **The hand holds a record, and no queue** — the panel's chrome is only drawn
+	// while a hand holds something, has a screen, or has a nomination
+	// (`Cast.svelte`'s `{#if hand && (held || device || nom)}`), and the viewer's
+	// reloads emptied the shell's one element. Holding one also decides what the
+	// press below casts: a `play` of this record, ten minutes in the past — which
+	// is why the album this hand opened earlier is cleared first. A hand that
+	// still holds a queue casts the queue (`send_current` → `load`), and that is
+	// a different cue than the one this checkpoint is about.
+	await pill_hand.eval(QUEUE(`queue.queue$.set(null)`))
 	await hold(pill_hand, { id: album.tracks[0].id, kind: "audio", title: album.tracks[0].title })
 	// **The press is one synchronous block with the clock moved** (above): the
 	// page never runs through an `await` with a clock ten minutes behind, so
@@ -6267,10 +6704,14 @@ async function walk_web(flow, page, size, shoot, ctx = {}) {
 	if (!ctx.browser) throw new Error("vidni-web needs the browser (a hand is a second page)")
 	const evidence = ctx.evidence ?? (() => {})
 	const bad = []
+	// **a failing assertion says so when it fails**: the walk is one long
+	// function, so a `bad` list read only at the end is invisible to anyone
+	// whose run stopped thirty checkpoints later
 	const add = (what, ok, said) => {
 		if (ok) return
 		bad.push(`${what} — ${said}`)
 		console.log(`[pixels] FAIL ${what} — ${said}`)
+		console.error(`[pixels] RED ${what} — ${said}`)
 	}
 
 	const records = await corpus({ base, token: ctx.token, out: ctx.out })

@@ -206,7 +206,7 @@ export function stage_of(value) {
 		duration: num(row.duration),
 		playing: row.playing,
 		// **the presentation** (§7.3): `{record, kind, at, until?}` — what is up
-		// over the bed, and (for an image's 8 s hold) when it ends by itself.
+		// over the bed, and (for a reel's own clock) when it ends by itself.
 		// The bed's `session`/`index` above are untouched by it: a presentation
 		// is not a session change.
 		present: present_of(row.present),

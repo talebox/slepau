@@ -16,6 +16,7 @@
 	 * is an album's note id.
 	 */
 	import { Link } from "routing";
+	import { onDestroy } from "svelte";
 	import { at } from "./base";
 	import Tabs from "./Tabs.svelte";
 	import Media from "./Media.svelte";
@@ -25,7 +26,8 @@
 	import { plural } from "@utils/utils";
 	import { poster_q } from "@utils/media";
 	import { editing_id$, view_list$ } from "./store";
-	import { ALBUMS_PATH, album_path, list_albums, read_album } from "./albums";
+	import { ALBUMS_PATH, album_path, list_albums, read_album, reel_of } from "./albums";
+	import { drop_subject, publish_subject } from "@stores/subject";
 	import { load_line, load_state, refusal_line } from "./views";
 
 	/** The route's splat: empty = the shelf, else the album's note id. */
@@ -43,6 +45,14 @@
 
 	$: album_id = (rest ?? "").split("/").filter(Boolean)[0];
 	$: load(album_id);
+
+	// **An open album is the hand's subject, as a reel** (`docs/vidni.md` §7.12):
+	// the owner's own answer — *"id say the album if the user is in an album
+	// (kurji view)"*. The shelf is nobody's subject; a single picture is the
+	// viewer's (its own claim), which lands later and wins.
+	$: if (album && reel_of(album)) publish_subject("kurji-album", { session: reel_of(album) });
+	$: if (!album || !reel_of(album)) drop_subject("kurji-album");
+	onDestroy(() => drop_subject("kurji-album"));
 
 	async function load(id) {
 		const s = ++stamp;

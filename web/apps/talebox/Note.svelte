@@ -78,10 +78,15 @@
 	}
 
 	/** Measure the body against the room, and (re)start only when the answer
-	 *  moved — an edit that changes nothing about the fit does not restart it. */
+	 *  moved — an edit that changes nothing about the fit does not restart it.
+	 *
+	 *  The measurement is the **box's own scroll extent** (`scrollHeight` against
+	 *  `clientHeight`), not the prose's: the element the crawl moves is the box,
+	 *  so the distance it must travel is the distance the box can travel — and
+	 *  the lane's "it reached its last line" reads the same two numbers. */
 	function measure() {
 		if (!box || !prose) return
-		const next = scroll_of({ content: prose.scrollHeight, room: box.clientHeight })
+		const next = scroll_of({ content: box.scrollHeight, room: box.clientHeight })
 		const same = next.scroll === plan.scroll && next.distance === plan.distance
 		// a shorter body than where the crawl stands is a new end: re-plan even
 		// when the fit did not change
@@ -101,6 +106,9 @@
 	$: if (box) {
 		box.dataset.note = plan.scroll ? "scroll" : "fit"
 		box.dataset.notePlain = still ? "cut" : "crawl"
+		// the room's own answer, so a shot can tell a short note from a crawl that
+		// stopped early (`data-note-distance` = the plan's `distance`)
+		box.dataset.noteDistance = String(plan.distance)
 	}
 </script>
 

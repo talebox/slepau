@@ -15,7 +15,7 @@
  *  prose every second or so is a pace a person can follow from a sofa without
  *  being asked to read faster than they would sit down to. Slower and a long
  *  note is a still picture; faster and it is a teleprompter. */
-export const READING_PX_S = 32
+export const READING_PX_S = 40
 
 /**
  * **Does this note fit the room, and how long is its crawl?** `content` is the

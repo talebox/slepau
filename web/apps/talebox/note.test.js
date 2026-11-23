@@ -16,7 +16,7 @@ test("a note shorter than the room sits still; a taller one crawls", () => {
 	// a taller one moves the difference, at the reading rate
 	const plan = scroll_of({ content: 1_220, room: 900 })
 	assert.deepEqual(plan, { scroll: true, distance: 320, ms: Math.round((320 / READING_PX_S) * 1000) })
-	assert.equal(READING_PX_S, 32)
+	assert.equal(READING_PX_S, 40)
 	// the rate is the caller's, and a nonsense rate falls back to the reading one
 	assert.equal(scroll_of({ content: 1_000, room: 900, rate: 50 }).ms, 2_000)
 	assert.equal(scroll_of({ content: 1_000, room: 900, rate: 0 }).ms, scroll_of({ content: 1_000, room: 900 }).ms)
@@ -26,9 +26,9 @@ test("a note shorter than the room sits still; a taller one crawls", () => {
 })
 
 test("the crawl moves down over time and stops at the end", () => {
-	const plan = scroll_of({ content: 1_000, room: 600 }) // 400 px at 32 px/s = 12.5 s
+	const plan = scroll_of({ content: 1_000, room: 600 }) // 400 px at 40 px/s = 10 s
 	assert.equal(plan.distance, 400)
-	assert.equal(plan.ms, 12_500)
+	assert.equal(plan.ms, 10_000)
 	// a frame in, a fraction of the way; the last line is the end
 	assert.equal(crawl_at(plan, 0), 0)
 	assert.equal(crawl_at(plan, plan.ms / 2), 200)

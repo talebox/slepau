@@ -7,7 +7,7 @@ import { any_unread } from "@utils/news"
 import { applyDiff } from "@utils/utils"
 import { setStatus } from "@stores/status"
 import { report } from "@stores/chrome"
-import { SocketDB } from "@stores/socket"
+import { SocketDB, is_ping } from "@stores/socket"
 import { CHUNK } from "@stores/resources/chunk.ts"
 import { make_socket, in_app, on_resume, pending$ } from "@stores/bridge"
 import notifications from "@stores/notifications"
@@ -140,7 +140,18 @@ class ChunkDB extends SocketDB {
 		}
 
 		// Resource changes
-		if (m.resource && !m.value) {
+		//
+		// **A ping is a frame with no `value` at all, never one whose value is
+		// falsy** (`@stores/socket::is_ping`). This test used to read `!m.value`,
+		// and the shell asks for this device's own `cue/{device}` row on every
+		// page (`@stores/screens::watch`) — a row the box answers with `null`
+		// until a hand casts to this device. So the answer was read as news, and
+		// news is a re-ask: 5 087 asks and 5 087 answers in two idle minutes on
+		// the shell's home, 4 362 in two on a note's editor — a websocket
+		// "going crazy" with nothing at all happening (measured 2026-11-25). An
+		// idle page is quiet: a socket open and silent, or closed and silent,
+		// never a page answering itself.
+		if (is_ping(m)) {
 			if (m.resource === CHUNK.chunks) {
 				this.maybe_request_views()
 			} else if (m.resource === CHUNK.view_mark) {

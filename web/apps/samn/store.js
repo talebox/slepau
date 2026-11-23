@@ -1,4 +1,4 @@
-import { SocketDB } from "../../common/stores/socket"
+import { SocketDB, is_ping } from "../../common/stores/socket"
 import { fetchE } from "@utils/network"
 import { decode } from "proquint";
 import { writable } from "svelte/store"
@@ -23,8 +23,10 @@ class SamnDB extends SocketDB {
 	on_message(text) {
 		let m = super.on_message(text)
 
-		// Resource changes
-		if (m.resource && !m.value) {
+		// Resource changes — **a ping has no `value` at all** (`is_ping`): a
+		// value of `null` is the box's answer that this node has nothing yet,
+		// and re-asking it would make the answer the next question.
+		if (is_ping(m)) {
 			if (m.resource === "nodes") {
 				this.maybe_request_views()
 			} else if (m.resource.startsWith("nodes")) {

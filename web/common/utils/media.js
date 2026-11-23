@@ -190,11 +190,16 @@ export const poster_rung = (w, h, dpr = 2) =>
  *
  * A video (and a record we can't inspect — [`poster_q`]'s "unknown") keeps
  * its `ss=1` key whatever the box: its still is a frame grab at the rungs its
- * policy pre-warms, and the box-scaled rule is the plain ladder's.
+ * policy pre-warms, and the box-scaled rule is the plain ladder's. So does a
+ * **recording**: audio's only policy rung is the gallery's `500_2`
+ * (`db::INITIAL_VERSIONS`'s `audio` line — a waveform is drawn from the whole
+ * track, so a second rung is a second decode), and snapping a sound down to
+ * `125_2` would name a key nothing pre-warms. A sound's cell asks the rung the
+ * box builds.
  */
 export function poster_q_box(media, w, h, dpr = 2) {
 	const q = poster_q(media)
-	if (q !== POSTER_Q) return q
+	if (q !== POSTER_Q || kind_of(media) === "audio") return q
 	if (poster_need(w, h, dpr) > IMAGE_LADDER[0]) return q
 	return `type=image/webp&max=${poster_rung(w, h, dpr)}_2`
 }

@@ -97,7 +97,7 @@
 	import { sweep, offer } from "./engine";
 	import { need_sets, ask_sets, ask_wake_ms, cached, expire_asks, owed_sets, prime, refresh_marks } from "./snapshot";
 	import { lanli } from "./lanli";
-	import { KIND_GLYPH, KIND_HUE, FLOW_STEP, band_range, cell_sizes, eager_band, ext_word, fact_label, fact_title, flow_step, flow_window, media_of } from "./lens";
+	import { KIND_GLYPH, KIND_HUE, FLOW_STEP, band_range, cell_sizes, eager_band, ext_word, fact_label, fact_title, flow_step, flow_window, media_of, poster_cell } from "./lens";
 	import { count_line, head_parts, head_text, settling_line } from "./rail";
 	import { create_album, album_path, ALBUM_FALLBACK } from "./albums";
 	import Thumb from "./Thumb.svelte";
@@ -1165,10 +1165,11 @@
 	const take_out = (mid) => do_fence("out", mid);
 
 	// ── the cells — All's two kinds, one per wing ───────────────────────
-	// A counted record has pre-warmed derives: the gallery's Media cell.
-	// The attic wing renders the machines' thumb door by content hash,
-	// with the glyph when there's no thumb to have (All :746–759).
-	const on_counter = (fact) => fact.arrival?.how === "drop" || !!fact.counted;
+	// A record whose picture is its own poster (the counter, and every
+	// recording — `lens.js`'s `poster_cell`) has pre-warmed derives: the
+	// gallery's Media cell. The attic wing renders the machines' thumb door
+	// by content hash, with the glyph when there's no thumb to have
+	// (All :746–759).
 	/** What each picture's ask last said, by content hash (`Thumb`
 	 * dispatches the transitions — a handful a second, never per frame). The
 	 * cell's own classes and its label read it; nothing here is per-frame. */
@@ -1598,7 +1599,7 @@
 									{ext_word(item.fact.name) || "file"}
 								</span>
 							{/if}
-							{#if on_counter(item.fact)}
+							{#if poster_cell(item.fact)}
 								<!-- The counter wing: pre-warmed derives, an honest
 								     srcset (sizes ≈ the cell's real width). The ask waits
 								     until the cell is near the box — its own observer, or the

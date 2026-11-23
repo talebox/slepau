@@ -147,7 +147,13 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   screen's density, snapped down the planner's ladder (125/250/500). The
   counter wing's counted cells scale the same way through `utils/media.js`'s
   **`poster_q_box`** — `poster_rung` over `IMAGE_LADDER` (125/500/1000/2000) —
-  so the field's tiles ask `125_2`. Cold looks **queue**: `attic::thumb`
+  so an image's tile asks `125_2`; a **recording** keeps the gallery's
+  `500_2`, its only policy rung (a waveform is a whole-track decode, so a
+  second small rung is a second decode for a key nothing pre-warms). A
+  sound's cell is in the poster wing even off the counter (`lens.js`'s
+  **`poster_cell`**): an ingested recording has no attic thumb, but the
+  policy pre-warms its waveform-or-cover for every audio row anyway, so the
+  wall asks for the picture the box already built. Cold looks **queue**: `attic::thumb`
   answers every ask with `202 + Retry-After` (`Wait::Cell`), the probe honours
   the header and is bounded by 45 asks / 90 s, and the cell shows a coming
   picture as *motion* (the viewer's own hold lives at `media_get` only,

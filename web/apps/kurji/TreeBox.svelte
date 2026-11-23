@@ -31,7 +31,7 @@
 	 * network for nothing.
 	 */
 	import { THUMB_SMALL, thumb_href, thumb_missed } from "./attic";
-	import { KIND_HUE, fact_label, media_of, on_counter } from "./lens";
+	import { KIND_HUE, fact_label, media_of, poster_cell } from "./lens";
 	import { poster_url } from "@utils/media";
 	// A mini is a bare `<img>`: its body is the element's ask, so it wears the
 	// loopback origin (`@utils/origin::media_url`) — the counter's poster rung and
@@ -57,10 +57,12 @@
 		(node.places.length > 1 ? `, ${node.places.length} folders in one` : "") +
 		`\n${node.places.join("\n")}`;
 
-	// What a mini may honestly ask for: the counter's pre-warmed key
+	// What a mini may honestly ask for: the poster wing's pre-warmed key
 	// (image/video/audio/document — waveforms and first pages are under it
-	// too), the attic's thumb door for what its converters render, and
-	// nothing at all for the rest — a request that can only 204 is litter.
+	// too, and a recording is in that wing whatever its arrival,
+	// `lens.js`'s `poster_cell`), the attic's thumb door for what its
+	// converters render, and nothing at all for the rest — a request that
+	// can only 204 is litter.
 	// A mini is the smallest picture the room ever draws, so the attic's
 	// half asks for the smallest rung the door makes (`THUMB_SMALL`); the
 	// counter's half keeps the poster key — the ladder does have a small
@@ -73,7 +75,7 @@
 	const COUNTER_THUMBS = ["image", "video", "audio", "document"];
 	const ATTIC_THUMBS = ["image", "video"];
 	const thumb = (fact) => {
-		if (on_counter(fact))
+		if (poster_cell(fact))
 			return COUNTER_THUMBS.includes(fact.kind)
 				? poster_url(media_of(fact))
 				: undefined;

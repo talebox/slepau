@@ -58,7 +58,7 @@
 		watch_holders,
 	} from "@stores/screens";
 	import { cast_of, word_of } from "./stage.js";
-	import { chip_of, home_said_of, strip_of } from "./cue.js";
+	import { chip_of, dismissable_of, home_said_of, strip_of } from "./cue.js";
 	import { session_of } from "./session.js";
 	import { clean_code, code_from_search, device_name, pair_payload } from "./pair.js";
 	import { hand_key, sign_with } from "./keys.js";
@@ -93,10 +93,26 @@
 	// …and the record the shell's one element is holding, whose Present acts on
 	// it: its own sentence, out of the same function the record's surface used.
 	$: held_deed = cast_of($sound.kind || "audio");
-	// the sentence names **the button it belongs to** (§7.12): a sound is the bed,
+	// **the sentence names the button it belongs to** (§7.12): a sound is the bed,
 	// and its cast is `Play this` (a `present` of a sound is the one thing the
-	// stage refuses, below)
+	// stage refuses, below). Since the panel says one line of state (§7.13) this
+	// is the row's own `title` — the promise rides the press it is about, instead
+	// of a third sentence under a strip that already says where the hand is.
 	$: held_line = `${held_deed.act === "play" ? "Play this" : "Present"}: it ${held_deed.said}.`;
+	// **Row 2's one record, and its verb** (§7.13, §7.2). A hand may hold two
+	// things at once — the record the shell's element holds, and a queue — so the
+	// row says **one**: the queue's session when the element is carrying *the
+	// queue's own item* (the id the queue handed `play`, which is `departure`'s
+	// own equality, `@stores/queue`), or when the element holds nothing and a
+	// queue is still there; otherwise the record the element holds, in the verb
+	// `stage.js::cast_of` says its kind is. So a note held in the palm is
+	// `Present` even while an album is queued behind it, and an album just
+	// started is `Play this` — never both at once for one thing.
+	$: session = $queue$ ? session_of($queue$) : null;
+	$: queue_item = session ? session.items[session.index] : null;
+	$: in_queue = held && !!queue_item && String($sound.id) === String(queue_item.id);
+	$: cast_act = in_queue || (!held && session) ? "play" : held ? held_deed.act : null;
+	$: cast_line = held && !in_queue ? held_line : "Play this: it plays the hand's queue on the screen.";
 	// **what a pin would pin this screen to** (§7.5): the record a surface
 	// nominated, else the reel the hand's queue is holding (a photo frame's
 	// slideshow), else the record the shell's one element holds — and *the gear*
@@ -123,6 +139,11 @@
 	// name, its item and one word that re-attaches are kept in the corner.
 	$: chip = chip_of(device, $claimed$?.stage, $claimed$?.session ? { session: $claimed$.session } : null);
 	$: drift = $claimed$?.drift;
+	// **Is there anything up for a `Dismiss` to take down?** (§7.3): the echo's
+	// own `present`, minus the one case a hand's dismiss is refused — a pin, which
+	// is the screen's home and not a cast (§7.5). `cue.js::dismissable_of` is the
+	// whole rule.
+	$: dismissable = dismissable_of($claimed$?.stage);
 	// **who holds each screen the picker lists** (§7.4) — one cue row per screen,
 	// read only while the list is open, so a second hand sees `held by <who>` and
 	// takes over with one press (a later `at`, which is the picker's own row)
@@ -157,6 +178,10 @@
 	 *  presentation is a **screen** saying it will not show that one over the
 	 *  music (§7.3); anything else is a device that is a hand, which refuses every
 	 *  cue it is sent. */
+	/** **One line of state** (§7.13) — the screen's answer, never a restatement of
+	 *  the strip: `Playing on <device>` was the strip's own name said twice, so the
+	 *  panel says a sentence only when it has one (a takeover, a holder, a
+	 *  refusal). Where the screen is, and what it is playing, is the strip. */
 	$: status = $claimed$
 		? $claimed$.taken
 			? "Another hand took the screen."
@@ -166,12 +191,11 @@
 				? $claimed$.row.present
 					? "The screen won't show that one over the music — cast it with Play."
 					: "This device is a hand — nothing was sent."
-				: device
-					? `Playing on ${device}`
-					: ""
-		: device
-			? `Playing on ${device}`
-			: "";
+				: ""
+		: "";
+	/** …and the one case the strip cannot say it: a screen picked a moment ago
+	 *  whose first echo has not landed yet. */
+	$: state = status || (attached && !strip ? `Playing on ${name_in || device}` : "");
 
 	function close() {
 		releasing?.();
@@ -325,15 +349,31 @@
 	}
 
 	/** **Detach** (§7.2) — one press: the bar is the hand's own again and the
-	 *  screen plays on. */
+	 *  screen plays on. Its sibling **Attach** is the same press in the same place
+	 *  once the hand is detached, and the chip in the corner says it a second way
+	 *  because a corner is where a hand looks without opening anything. */
 	function detach_here() {
 		detach();
+	}
+	function detach_toggle() {
+		if (attached) detach_here();
+		else attach_here();
 	}
 
 	/** **Attach** (§7.2) — the chip's one press: the bar becomes the screen's
 	 *  again and the hand's own sound goes quiet. */
 	function attach_here() {
 		attach(device);
+	}
+
+	/** **A field that exists only to be typed into takes the focus when it opens**
+	 *  (§7.13, the owner's report 2026-11-25: *i can't type on the pair text input
+	 *  or on the name input*). The pointer reaches it now (`shell.scss`'s `#chrome`
+	 *  list — the panel is mounted inside a layer that is transparent to the
+	 *  pointer); a person who opened the row should not have to press it twice. */
+	function focus_here(node) {
+		node.focus();
+		node.select?.();
 	}
 
 	/** **Take it with me** (§7.2): the hand adopts the session at the echo's
@@ -516,8 +556,13 @@
 		{#if open}
 			<div class="picker">
 				{#if device}
-					<p class="line" data-cast-status>{status}</p>
+					<!-- **Three rows, one true thing each** (§7.13): the bed's transport, the
+					     one record the hand holds (or the `Dismiss` that takes what is up
+					     down), and the rare acts behind one quiet press. Detached is the same
+					     shape with the transport row absent — the hand's bar is its own again
+					     (§7.2), so there is no screen transport to press. -->
 					{#if attached}
+						{#if state}<p class="line" data-cast-status>{state}</p>{/if}
 						<!-- the screen's own echo: its name (or the device id), the item's
 						     place and title, its clock, and whether it is playing (§7.7) -->
 						{#if strip}
@@ -566,6 +611,7 @@
 									data-cast-name-input
 									bind:value={name_in}
 									on:keydown={name_key}
+									use:focus_here
 									aria-label="Name this screen"
 									placeholder="Name this screen"
 								/>
@@ -573,12 +619,9 @@
 							</div>
 						{/if}
 						{#if said}<p class="said">{said}</p>{/if}
-						<p class="said" data-cast-promise>{held_line}</p>
-						<div class="acts">
-							<button on:click={send_current} disabled={busy}>Play this</button>
-							<button data-cast-present on:click={present_here} disabled={busy}>Present</button>
-							<button data-cast-dismiss on:click={dismiss} disabled={busy}>Dismiss</button>
-						</div>
+						<!-- **Row 1 — the bed's transport**, and nothing else (§7.13): the
+						     same three presses a screen's own hairline wears (§7.3), writing
+						     intents and never a local move (§7.2). -->
 						<div class="acts">
 							<button data-cast-toggle on:click={toggle_remote} disabled={busy}>
 								{strip?.playing ? "Pause" : "Play"}
@@ -586,8 +629,59 @@
 							<button data-cast-skip on:click={() => send("skip")} disabled={busy}>Skip</button>
 							<button on:click={stop} disabled={busy}>Stop</button>
 						</div>
+					{:else}
+						<!-- detached: the chip above is the state, and the panel is the same
+						     three rows without the bed's — C's two channels are still one
+						     press away, and so is the way back (§7.2) -->
+						<p class="line" data-cast-status data-cast-detached
+							>{status || "Detached — the screen keeps playing."}</p
+						>
+						{#if said}<p class="said">{said}</p>{/if}
+					{/if}
+					<!-- **Row 2 — the one record the hand is holding**, and the one thing
+					     that takes down what is up (§7.13). The record's press is **one**
+					     button because `stage.js::cast_of` already decides its verb (§7.12)
+					     — a sound is `Play this`, everything a screen draws is `Present` —
+					     so `Play this` and `Present` can no longer stand side by side. And
+					     `Dismiss` joins it **only when the echo says there is something to
+					     take down** (§7.3: a `dismiss` with nothing up is a press that
+					     answers nothing), which is the same place and one press. It is not
+					     the *same* act as the record's — a hand may put a picture up while
+					     a note is on the screen — so the two stand together and neither
+					     replaces the other. -->
+					{#if cast_act || dismissable}
 						<div class="acts">
-							<button data-cast-detach on:click={detach_here} disabled={busy}>Detach</button>
+							{#if cast_act === "present"}
+								<button data-cast-present title={cast_line} on:click={present_here} disabled={busy}
+									>Present</button
+								>
+							{:else if cast_act === "play"}
+								<button data-cast-play title={cast_line} on:click={send_current} disabled={busy}
+									>Play this</button
+								>
+							{/if}
+							{#if dismissable}
+								<button
+									data-cast-dismiss
+									title={strip?.over_said || "Take what is up on the screen down"}
+									on:click={dismiss}
+									disabled={busy}>Dismiss</button
+								>
+							{/if}
+						</div>
+					{/if}
+					<!-- **Row 3 — the rare acts, behind one quiet press** (§7.13): detaching
+					     (or attaching again), carrying the session out, releasing the screen to
+					     its home, and going to another screen. `Take it with me` is not the
+					     detach toggle written twice: detaching leaves the screen playing what
+					     it was (§7.2), and taking it *moves* the session into the palm (§7.2,
+					     §7.3) — one is the relationship, the other is the music. -->
+					<details class="more" data-cast-more>
+						<summary title="More…" aria-label="More…">⋯</summary>
+						<div class="acts">
+							<button data-cast-detach on:click={detach_toggle} disabled={busy}
+								>{attached ? "Detach" : "Attach"}</button
+							>
 							<button data-cast-take on:click={take_here} disabled={busy || !chip}>
 								Take it with me
 							</button>
@@ -596,20 +690,9 @@
 							<button data-cast-release on:click={release_home} disabled={busy}>
 								Release to its home
 							</button>
+							<button class="another" on:click={another}>Another screen…</button>
 						</div>
-					{:else}
-						<!-- detached: the chip above is the state, and the panel keeps only
-						     the acts that are not the bed's (C's two channels) -->
-						<p class="line" data-cast-detached>Detached — the screen keeps playing.</p>
-						{#if said}<p class="said">{said}</p>{/if}
-						<div class="acts">
-							<button data-cast-present on:click={present_here} disabled={busy}>Present</button>
-							<button data-cast-dismiss on:click={dismiss} disabled={busy}>Dismiss</button>
-						</div>
-					{/if}
-					<div class="acts">
-						<button class="another" on:click={another}>Another screen…</button>
-					</div>
+					</details>
 				{:else}
 					{#if nom}
 						<!-- **The nominated record, named where the choice is made**
@@ -635,6 +718,7 @@
 								data-cast-pair-input
 								bind:value={pair_code}
 								on:keydown={pair_key}
+								use:focus_here
 								maxlength="9"
 								autocapitalize="characters"
 								autocomplete="off"
@@ -781,6 +865,15 @@
 		gap: 0.4rem;
 	}
 
+	/* **The sheet is not a surface, and that is said rather than implied.** A press
+	   on the panel's own padding still falls through to the page behind it — the
+	   `#chrome` layer arms only what is drawable-as-tappable (`shell.scss`), and
+	   this panel adds nothing to that rule for itself. Making the sheet answer
+	   `pointer-events` would fix this one panel's gaps **and** hide the general
+	   rule: the only text controls inside `#chrome` today are these two fields, so
+	   a lane that proved `input` reachable *through the sheet's own CSS* would
+	   prove nothing about the next panel's field. It is a question for the chrome
+	   (`docs/vidni.md` §8), not a line to slip into a panel. */
 	.line {
 		margin: 0 0.2rem 0.2rem;
 		font-size: 0.88rem;
@@ -937,8 +1030,18 @@
 	}
 
 	.screen-row .screen {
-		flex: 1;
-		min-width: 0;
+		/* **The row's words take a line of their own before they are squeezed.**
+		   The three presses are `nowrap` and total ~270 px, so at the panel's own
+		   width they do not fit beside a name: with a bare `flex: 1` the screen
+		   button collapsed to a sliver and its words painted *under* the Pin
+		   button (the row read `napab_jap` then `Pin` over the rest of the name,
+		   with `nothing playing` and `home: the gear` stacked in a 60 px column).
+		   A real basis plus a floor means the words wrap the presses onto the next
+		   line instead of losing the fight, and on a wide panel they still sit
+		   beside them. Overflow is not a way to fit words either: a name breaks. */
+		flex: 1 1 14rem;
+		min-width: min(14rem, 100%);
+		overflow-wrap: anywhere;
 	}
 
 	.pin,
@@ -1017,6 +1120,54 @@
 	.acts {
 		display: flex;
 		gap: 0.4rem;
+	}
+
+	/* **The one quiet press** (§7.13): `Detach`, `Take it with me`, `Release to
+	   its home` and `Another screen…` are rare acts, so they live behind a
+	   disclosure that says only `⋯` until it is opened. The summary **is** the
+	   press, and it is armed by `#chrome`'s own list (`shell.scss` names
+	   `summary` beside `button` — a disclosure whose summary the pointer cannot
+	   reach is a fold nobody can open; the lane opens this one with a real click). */
+	.more {
+		margin: 0;
+	}
+
+	.more summary {
+		list-style: none;
+		width: 2.2rem;
+		padding: 0.25rem 0;
+		border-radius: 0.4rem;
+		font-size: 1rem;
+		line-height: 1;
+		text-align: center;
+		opacity: 0.6;
+		cursor: pointer;
+		user-select: none;
+	}
+
+	.more summary::-webkit-details-marker {
+		display: none;
+	}
+
+	.more summary:hover,
+	.more summary:focus-visible,
+	.more[open] summary {
+		opacity: 1;
+		background: rgba(127, 127, 127, 0.14);
+	}
+
+	.more[open] summary {
+		margin-bottom: 0.4rem;
+	}
+
+	/* the four rare acts stack rather than share a row: their own words are whole
+	   sentences, and a wrapped row of sentences reads as a paragraph of buttons */
+	.more .acts {
+		flex-direction: column;
+	}
+
+	.more .acts button {
+		flex: none;
 	}
 
 	.acts button {

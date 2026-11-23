@@ -37,7 +37,7 @@ import { get, writable } from "svelte/store"
 import { db } from "../../apps/chunk/store.js"
 import { CHUNK } from "./resources/chunk.ts"
 import { device$, pose$, turn as turn_pose } from "./pose.js"
-import { kind_of, VIDEO_STAGE_Q } from "../utils/media.js"
+import { kind_of, PICTURE_STAGE_Q, VIDEO_STAGE_Q } from "../utils/media.js"
 import { fetchE } from "../utils/network.ts"
 import { media_url } from "../utils/origin.js"
 import {
@@ -68,6 +68,7 @@ import {
 	item_of,
 	next_of,
 	place_of,
+	prev_of,
 	queue_of,
 	session_of,
 } from "../../apps/talebox/session.js"
@@ -77,6 +78,8 @@ import {
 	clears_presentation,
 	ERROR_MS,
 	hold_of,
+	IMAGE_KINDS,
+	left_of,
 	present_row,
 } from "../../apps/talebox/stage.js"
 import {
@@ -1447,13 +1450,40 @@ function advance_item() {
 
 /** **A `skip` is the session's next item** (§7.9) — and for a **reel** it moves
  *  the presentation too, because the session *is* the reel (§7.3). Under an
- *  album's skip a note stays where it is: a bed action never dismisses one. */
-function skip() {
+ *  album's skip a note stays where it is: a bed action never dismisses one.
+ *
+ *  **Exported since the room's own arrows became the timeline** (§7.3): the
+ *  screen's `ArrowRight` is this act (`Vidni.svelte::timeline_key`), which is
+ *  the same one a hand's `skip` sends, and a screen with no session steps +10 s
+ *  — the only thing left to mean.
+ */
+export function skip() {
 	const now = session_now()
 	if (!now) return forward(10)
 	const at = after_of(now, { pin: on_home })
 	if (at == null) return echo(stage, true)
 	return play_item(playing_session.session, at, {
+		clears: playing_session.session.kind === "reel",
+		pin: on_home,
+	})
+}
+
+/** **The room's own left arrow, on the bed** (§7.3): this song's beginning — or,
+ *  inside the song's first ten seconds, the item before it. The rule is
+ *  `stage.js::left_of` (one comparison, pinned at both ends by its own cell);
+ *  this is the act, beside [`skip`]'s.
+ *
+ *  A session with no predecessor — its first item — lands at `0:00`: there is
+ *  nothing before the first song, and its beginning is the one true thing left
+ *  (never a wrap: a list is not a ring, §7.3). A screen with no session at all
+ *  is a single record, whose "previous" is nowhere, so it seeks to 0 too.
+ */
+export function rewind() {
+	if (left_of(get(sound).position) === "start") return sound_seek(0)
+	const now = session_now()
+	const before = now ? prev_of(now) : null
+	if (!before) return sound_seek(0)
+	return play_item(playing_session.session, before.index, {
 		clears: playing_session.session.kind === "reel",
 		pin: on_home,
 	})
@@ -1574,13 +1604,20 @@ async function truth_of(record, kind) {
 		const facts = await fetchE(`/kurji/kurji/${record}/facts`).then((r) => r.json())
 		// the one check: the record's own probe row first, the mime second
 		const truth = kind_of({ meta: { type: facts.mime, probe: { kind: facts.kind } } })
-		// a video's stage wears its own rung, one up the ladder and `ss=1`
-		// (`docs/vidni.md` §3); every other record is its facts-door rung
-		return {
-			kind: truth,
-			title: facts.name ?? "",
-			poster: truth === "video" ? VIDEO_STAGE_Q : facts.poster,
-		}
+		// **a full-bleed thing is asked at the rung of the box it paints in**
+		// (`docs/vidni.md` §3): a video's stage wears its own `ss=1` rung, a
+		// picture the ladder's 2000 — a room is not a 170px gallery cell, and
+		// handing a presented picture the facts door's own `POSTER_Q` is exactly
+		// the soft, upscaled 500 the owner reported (2026-11-25). Everything
+		// else keeps the facts door's key: a sound's cover is blurred behind the
+		// room and its 500 rung is deliberate.
+		const poster =
+			truth === "video"
+				? VIDEO_STAGE_Q
+				: IMAGE_KINDS.includes(truth)
+					? PICTURE_STAGE_Q
+					: facts.poster
+		return { kind: truth, title: facts.name ?? "", poster }
 	} catch {
 		// **the box has no such record** (§7.6): an HTTP refusal is a record that
 		// will not play — `unknown`, the word `kind_of` already has for it — and

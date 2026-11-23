@@ -57,7 +57,22 @@ body {
 	z-index: 5;
 	pointer-events: none;
 
-	:is(a[href], button) {
+	// **A text control in this layer is reachable by the pointer.** The list was
+	// `a[href]` and `button`, which is "what you can actually tap" — and it was
+	// wrong about input. The cast panel mounts here (`Shell.svelte`), so its
+	// **name** and **pair** fields were click-through: a press fell to the page
+	// behind, the field never took focus, and the keys went to the document (the
+	// owner, 2026-11-25: *i can't type on the pair text input or on the name
+	// input..?*) — and the chrome's own Ctrl-K search field, a descendant of this
+	// same element, was dead to a click for the same reason, arriving alive only
+	// because `Search.svelte` calls `.focus()` itself. The truth is general — a
+	// control in this layer must be pressable like the buttons beside it — so the
+	// rule names the controls, never one panel.
+	//
+	// `summary` is here for the same reason: §7.13's one quiet press is an
+	// `HTMLDetailsElement`, and its summary is the press. A disclosure whose
+	// summary the pointer cannot reach is a fold nobody can open.
+	:is(a[href], button, input, textarea, select, summary) {
 		pointer-events: auto;
 	}
 }

@@ -55,6 +55,28 @@ export const HOLD_MS = 8_000
  *  its middle back while the person is still watching. */
 export const STRIP_MS = 3_000
 
+/** **How long `ArrowLeft` still means the previous item**, ms (§7.3) — the one
+ *  number the room's timeline has, and the same ten seconds the two skip
+ *  buttons beside the dial are worth (`@stores/sound`'s `back`/`forward`). It is
+ *  a *song's* unit and not a film's: a television's left arrow goes to the
+ *  beginning of the song a person is in, and only inside its first ten seconds
+ *  to the one before it (the owner, 2026-11-25 — *"left goes to beginning of song
+ *  except in first 10s in which case it goes to the previous song"*). Ten is
+ *  short enough that "I want the start" almost always lands on the start, and
+ *  long enough that a press in the first bar does not silently keep the song
+ *  going.
+ */
+export const LEFT_MS = 10_000
+
+/** **What `ArrowLeft` means at `position` seconds of the bed** (§7.3, [`LEFT_MS`]):
+ *  `"start"` — this song's beginning — or `"prev"`, the item before it. Pinned at
+ *  **both ends**, the way this tree pins every boundary: `10.0` is `prev` and
+ *  `10.001` is `start`, so "more than ten seconds in" means exactly that. The
+ *  act is `@stores/screens::rewind`'s; this is only the rule.
+ */
+export const left_of = (position, secs = LEFT_MS / 1000) =>
+	Number(position) > Number(secs) ? "start" : "prev"
+
 /** **How long a record that will not play holds the room before it fades home**,
  *  ms (§7.6) — four seconds. Not a number off a hat: it is **two echo beats**
  *  (`cue.js::STAGE_BEAT_MS`), so the refusal is written once, read by the hand's

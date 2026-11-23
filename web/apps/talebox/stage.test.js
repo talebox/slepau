@@ -13,6 +13,7 @@ import {
 	BED_KINDS,
 	HOLD_MS,
 	IMAGE_KINDS,
+	LEFT_MS,
 	PRESENT_KINDS,
 	STRIP_MS,
 	after_of,
@@ -24,6 +25,7 @@ import {
 	exclusive_of,
 	expired,
 	hold_of,
+	left_of,
 	present_row,
 	transport_shown,
 	word_of,
@@ -247,4 +249,29 @@ test("a pinned picture is held for ever, and a pinned reel keeps going", () => {
 	assert.equal(after_of(null), null)
 	assert.equal(after_of({ items: [] }), null)
 	assert.equal(after_of({ items: [{ id: "a" }], index: 7 }, { pin: true }), 0)
+})
+
+/** **A television's left arrow is the song's, and the ten seconds are pinned at
+ *  both ends** (`docs/vidni.md` §7.3; the owner, 2026-11-25: *"left goes to
+ *  beginning of song except in first 10s in which case it goes to the previous
+ *  song"*). The rule is one comparison, and the whole point of a cell for it is
+ *  the boundary: `10.0` is still "the previous item", `10.001` is "the start".
+ *  The same both-ends discipline E's `CUE_STALE_MS` cell used, because a
+ *  boundary tested on one side only is a boundary nobody has checked. */
+test("left is this song's beginning after ten seconds, and the previous item before", () => {
+	assert.equal(LEFT_MS, 10_000, "ten seconds, and the two skip buttons beside the dial agree")
+	// both ends of the rule
+	assert.equal(left_of(10), "prev", "10.0 s is still the first ten seconds")
+	assert.equal(left_of(10.001), "start", "and a millisecond past it is the song's beginning")
+	// the ordinary cases
+	assert.equal(left_of(0), "prev")
+	assert.equal(left_of(5.5), "prev")
+	assert.equal(left_of(30), "start")
+	assert.equal(left_of(161), "start")
+	// a screen with no clock yet is at its first ten seconds, never past them
+	assert.equal(left_of(0, 10), "prev")
+	assert.equal(left_of(undefined), "prev")
+	// …and the threshold is a parameter, because the number is `LEFT_MS`'s, once
+	assert.equal(left_of(4, 4), "prev")
+	assert.equal(left_of(4.5, 4), "start")
 })

@@ -547,7 +547,24 @@ test("the chrome arms only what can be tapped, so home's wheel reaches the page"
 	const host = sheet.slice(sheet.indexOf("#chrome {"), sheet.indexOf("#chrome .gears-box"));
 	assert.ok(host, "the chrome's host rule is still one block");
 	assert.match(host, /pointer-events: none;/, "…which is still transparent by default");
-	assert.match(host, /:is\(a\[href\], button\)/, "the chrome arms an anchor that goes somewhere");
+	assert.match(
+		host,
+		/:is\(a\[href\], button, input, textarea, select, summary\)/,
+		"the chrome arms an anchor that goes somewhere, and every control in it — text fields and a disclosure's summary included",
+	);
+	// **A field in this layer is a control, not a hole in the sheet.** The list
+	// was `a[href]` and `button` — "what you can actually tap" — and it did not
+	// occur to it that a text field is tapped: the cast panel's name and pair
+	// fields were click-through, so a press fell to the page behind, the field
+	// never took focus and the keys went to the document (the owner, 2026-11-25:
+	// *i can't type on the pair text input or on the name input..?*). The chrome's
+	// own Ctrl-K search field was dead to a click for the same reason, alive only
+	// because `Search.svelte` focuses it itself. The truth is general — a control
+	// in this layer must be reachable by the pointer — so the rule names the
+	// controls, and this cell is its half of the proof (the lane's click-to-type
+	// is the other).
+	for (const control of ["input", "textarea", "select", "summary"])
+		assert.match(host, new RegExp(`\\b${control}\\b`), `a ${control} in the chrome is armed`);
 	assert.ok(!/:is\(a, button\)/.test(host), "…and not every anchor: an href-less one is the frame");
 	// …and the machine's overlay already spells it this way, which is what makes
 	// the shell's version a hole rather than a difference of opinion.

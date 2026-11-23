@@ -139,6 +139,19 @@ export function next_of(session) {
 	return at < items.length ? { ...session, index: at } : null
 }
 
+/** **The session's previous item** — the mirror of [`next_of`], and the same
+ *  discipline: `null` at the first item, never a wrap (a list is not a ring,
+ *  §7.3 — only a *pinned* reel goes round, and that is the screen's rule). It is
+ *  what a television's left arrow means inside a song's first ten seconds
+ *  (`stage.js::left_of`).
+ */
+export function prev_of(session) {
+	const items = Array.isArray(session?.items) ? session.items : []
+	if (!items.length) return null
+	const at = place_in(session.index, items.length) - 1
+	return at >= 0 ? { ...session, index: at } : null
+}
+
 /** `2 of 9` — the session's place, said beside the clock and never instead of
  *  it (`queue.js::place_of`'s rule, for the session the screen echoes). */
 export const place_of = (session) =>

@@ -63,6 +63,8 @@
 		release_picture,
 		present_toggle,
 		present_step,
+		rewind,
+		skip,
 	} from "@stores/screens";
 	import { sound, toggle, back, forward, seek, adopt, release } from "@stores/sound";
 	import { peaks_of } from "@stores/peaks";
@@ -173,12 +175,50 @@
 	 * out, §7.10) keeps its own keys, and a text field elsewhere would too — the
 	 * screen pose has neither today, which is why this is safe here.
 	 */
+	/** **The arrows are the timeline, and the walk is the vertical axis**
+	 *  (`docs/vidni.md` §7.3; the owner, 2026-11-25: *pressing right/left on the
+	 *  screen should skip a song not just forward 10s or so … right always skips
+	 *  forward, left goes to beginning of song except in first 10s in which case it
+	 *  goes to the previous song*).
+	 *
+	 *  On the **bed** a song is the unit: right is the session's next item — the
+	 *  same act as a hand's `skip` (`@stores/screens::skip`), and with no session a
+	 *  +10 s, which is the only thing left to mean — and left is `stage.js::left_of`'s
+	 *  answer: this song's beginning, or the item before it inside its first ten
+	 *  seconds.
+	 *
+	 *  A **video keeps ±10 s**: §7.3's table gives a film its own transport and its
+	 *  own unit — a second, not a song — and a presented video is not a session's
+	 *  item at all (unless a reel cast it, and then the reel moves on by itself and
+	 *  by picture, not by arrow), so there is no "next item" for it to step to.
+	 *
+	 *  Answering `true` means the key was taken, so the focus walk below only ever
+	 *  runs on the vertical axis: `ArrowDown`/`ArrowUp` walk the three controls,
+	 *  which keeps every one of them reachable from a sofa — the horizontal arrows
+	 *  used to do that walk, and they did it *instead of* being the timeline.
+	 *  (`Waveform`'s ring dial keeps its own arrow keys — it is a slider and says so
+	 *  — and it stops their propagation, so a dial that has the focus seeks; the
+	 *  room's focus starts on the transport, which is where a remote lands.) */
+	function timeline_key(e) {
+		if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return false;
+		if (transport === "none") return false;
+		e.preventDefault();
+		if (transport === "video") {
+			present_step(e.key === "ArrowLeft" ? -10 : 10);
+			return true;
+		}
+		if (e.key === "ArrowRight") skip();
+		else rewind();
+		return true;
+	}
+
 	function remote_key(e) {
-		if (!strip || e.defaultPrevented) return;
-		const one_of = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+		if (e.defaultPrevented) return;
+		if (timeline_key(e)) return;
+		const one_of = { ArrowDown: 1, ArrowUp: -1 };
 		const step = one_of[e.key];
 		if (step === undefined) return;
-		const buttons = [...strip.querySelectorAll("button")];
+		const buttons = strip ? [...strip.querySelectorAll("button")] : [];
 		if (!buttons.length) return;
 		e.preventDefault();
 		const land = () => {

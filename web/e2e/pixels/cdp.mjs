@@ -373,6 +373,21 @@ export class Page {
 			})
 		}
 	}
+	/** **Type characters into whatever has the focus**, the way a person does:
+	 *  one `char` event per character, no element named and nothing focused here.
+	 *
+	 *  That is the point of it: `page.type(selector)` (a driver library's shape)
+	 *  focuses its subject first, so a field the *pointer* never reached still
+	 *  receives the words — a lane built on it cannot tell a field a person can
+	 *  press from one that is a picture of a field (the cast panel's name and
+	 *  pair fields were dead to a click for a release, and every run typed into
+	 *  them with the focus handed over). A caller clicks first, then types.
+	 */
+	async type(text) {
+		for (const ch of String(text)) {
+			await this.cmd("Input.dispatchKeyEvent", { type: "char", text: ch, unmodifiedText: ch })
+		}
+	}
 	/** A real key press: the window's own handlers (`Details.svelte`'s
 	 *  ←/→/Escape) read real events, never a synthetic `KeyboardEvent`. */
 	async key(key, { code, keyCode } = {}) {

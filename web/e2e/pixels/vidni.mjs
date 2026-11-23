@@ -175,6 +175,23 @@ async function open_cast(hand) {
 	})()`)
 }
 
+/** **Open the panel's one quiet press** (`docs/vidni.md` §7.13): `Detach`,
+ *  `Take it with me`, `Release to its home` and `Another screen…` live behind a
+ *  `⋯` disclosure, so a lane that presses one opens it first — **and opens it
+ *  with a real press**, the way a person does. An `HTMLDetailsElement`'s children
+ *  stay in the DOM while it is shut, so a lane that clicked a button inside a
+ *  closed fold would still *work*; it would just be proving a press no hand can
+ *  reach, and it would be blind to a summary the pointer cannot find — which is
+ *  the same class of blindness the panel's text fields had. */
+async function open_more(hand) {
+	const open = await hand.eval(`document.querySelector("[data-cast-more]")?.open ?? false`)
+	if (open) return true
+	await hand.click("[data-cast-more] summary")
+	const now = await hand.eval(`document.querySelector("[data-cast-more]")?.open ?? null`)
+	if (now !== true) throw new Error("the panel's ⋯ took no press")
+	return true
+}
+
 /** **A real tap that starts an album in rilti** — the Artists tab, the artist's
  *  own card, then the album's ▶ (`apps/rilti/Index.svelte`'s controls). A
  *  *start* in this walk is a person's tap, never a queue seeded behind them. */
@@ -212,16 +229,19 @@ async function hold(hand, { id, kind = "audio", title = "" }) {
 	await hand.eval(PLAY({ id, src: `/kurji/kurji/${id}`, kind, title }))
 }
 
-/** "Play this on the screen": the act, again, for a record the hand has since
- *  picked up (the same row, a later `at` — §2's later-wins). */
+/** "Cast what the hand is holding": row 2's record verb — `Play this` for the bed,
+ *  `Present` for a note, a picture or a video, out of `stage.js::cast_of`
+ *  (§7.12, §7.13). **One button serves both**, so the lane finds it by the
+ *  witness the verb carries and never by the word — a `Dismiss` stands beside
+ *  it when something is already up, and pressing that would be another act. */
 async function play_this(hand) {
 	await open_cast(hand)
 	const clicked = await hand.eval(`(() => {
-		const b = [...document.querySelectorAll(".cast .acts button")].find((b) => b.textContent.trim() === "Play this")
+		const b = document.querySelector("[data-cast-play], [data-cast-present]")
 		if (b) { b.click(); return true }
 		return document.querySelector(".cast")?.innerText ?? "(no cast on the page)"
 	})()`)
-	if (clicked !== true) throw new Error(`no "Play this" — the hand's panel says: ${clicked}`)
+	if (clicked !== true) throw new Error(`no cast act for the held record — the hand's panel says: ${clicked}`)
 }
 
 /** **Stop, on the hand's own panel** (§2's `stop`): the cue that empties the
@@ -240,7 +260,10 @@ async function stop_this(hand) {
 async function pick_screen(hand, device) {
 	await open_cast(hand)
 	const panel = await hand.eval(`!!document.querySelector(".cast .acts")`)
-	if (panel) await hand.eval(`document.querySelector(".cast .another").click()`)
+	if (panel) {
+		await open_more(hand)
+		await hand.eval(`document.querySelector(".cast .another").click()`)
+	}
 	// **By the device the row addresses, not by the words it draws** (§7.4): a
 	// screen a hand has named says its *name*, and the id is the wire's address —
 	// which since D is what the picker keeps across the screen's own reload
@@ -478,7 +501,7 @@ const STAGE = `(() => {
 			? { title: note.querySelector("h1")?.textContent ?? "", body: note.querySelector("p")?.textContent ?? "" }
 			: null,
 		image: image
-			? { src: image.currentSrc, natural: image.naturalWidth, ...box(image) }
+			? { src: image.currentSrc, natural: image.naturalWidth, natural_h: image.naturalHeight, ...box(image) }
 			: null,
 		cover: cover ? { src: cover.currentSrc, filter: getComputedStyle(cover).filter } : null,
 		bed: bed
@@ -1196,7 +1219,81 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	const evidence = ctx.evidence ?? (() => {})
 	const bad = []
 	const add = (what, ok, said) => {
-		if (!ok) bad.push(`${what} — ${said}`)
+		if (ok) return
+		bad.push(`${what} — ${said}`)
+		// **said when it happens, not only at the end**: a walk that dies later (a
+		// red proof can break a step the rest of the run depends on) must still
+		// leave the cells it failed in the log, or the failure a red proof quotes
+		// would be a timeout instead of the name it belongs to
+		console.log(`[pixels] FAIL ${what} — ${said}`)
+	}
+
+	/** **A text field a person can press, and then type into** (`docs/vidni.md`
+	 *  §7.13; the owner, 2026-11-25: *i can't type on the pair text input or on the
+	 *  name input..?*).
+	 *
+	 *  The lane had been blind to this class: it typed with the focus handed over
+	 *  (a driver library's `page.type(selector)` focuses its subject first), so no
+	 *  cell ever asked the one question that was broken — does the **pointer**
+	 *  reach the field? The panel mounts inside `#chrome`, a layer that is
+	 *  transparent to the pointer by decree (`shell.scss`), so a press fell through
+	 *  to the page behind, the field never took focus and the keys went to the
+	 *  document.
+	 *
+	 *  So: the hit test at the field's own centre, a **real**
+	 *  `mousePressed`/`mouseReleased` there (`Page.click`, which hit-tests), then
+	 *  character events into whatever has the focus — this side never calls
+	 *  `focus()`. The field is cleared the way a person clears one (its text is
+	 *  selected and the next character replaces it), because the name prompt opens
+	 *  prefilled with the device id.
+	 *
+	 *  The press is *not* made when the hit test says the pointer cannot see the
+	 *  field: that press would land on the page behind it (which is the bug), and
+	 *  this walk has a session to finish. The cell then fails on the two facts it
+	 *  has — what the pointer found, and that the field took no focus — which is
+	 *  the same sentence in red. */
+	async function pointer_field(page, selector, text, what) {
+		const hit = await page.eval(`(() => {
+			const el = document.querySelector(${JSON.stringify(selector)})
+			if (!el) return { there: false }
+			const r = el.getBoundingClientRect()
+			const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
+			const name = (n) => n
+				? n.tagName.toLowerCase() +
+					(typeof n.className === "string" && n.className.trim()
+						? "." + n.className.trim().split(/\\s+/).join(".")
+						: "")
+				: "nothing"
+			return {
+				there: true,
+				reaches: at === el || el.contains(at),
+				at: name(at),
+				box: { x: r.x, y: r.y, w: r.width, h: r.height },
+			}
+		})()`)
+		if (!hit?.there) throw new Error(`no ${what} field on the hand's panel (${selector})`)
+		await page.eval(`document.activeElement?.blur?.()`)
+		if (hit.reaches) await page.click(selector)
+		const focused = await page.eval(
+			`document.activeElement === document.querySelector(${JSON.stringify(selector)})`,
+		)
+		if (focused) {
+			// the caret's own way of clearing a field: select all, then type over it
+			await page.eval(`document.querySelector(${JSON.stringify(selector)}).select()`)
+			await page.type(text)
+		}
+		const typed = await page.eval(
+			`document.querySelector(${JSON.stringify(selector)})?.value ?? ""`,
+		)
+		add(
+			`the_${what}_field_takes_the_pointer`,
+			hit.reaches && focused && typed === text,
+			`the pointer at the field's centre finds ${hit.at}; the field ` +
+				`${focused ? "took the focus" : "took no focus"} and says "${typed}" ` +
+				`(want "${text}")`,
+		)
+		await page.eval(`document.activeElement?.blur?.()`)
+		return { reaches: hit.reaches, at: hit.at, focused, typed, box: hit.box }
 	}
 
 	const records = await corpus({ base, token: ctx.token, out: ctx.out })
@@ -1446,6 +1543,20 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	await hold(hand, { id: records.first, title: "the first" })
 	await wait_for(hand, `!!document.querySelector(".cast .act")`, "the hand's cast act")
 	mark("hand-pick")
+	// **A field in this panel is pressable** (§7.13): `Pair a screen…` opens the
+	// one field a television cannot fill for itself, and the cell is the pointer's
+	// own road into it — a press at the field's centre, then characters.
+	await open_cast(hand)
+	await hand.eval(`document.querySelector("[data-cast-pair]")?.click()`)
+	await wait_for(hand, `!!document.querySelector("[data-cast-pair-input]")`, "the pair field")
+	const pair_hit = await pointer_field(hand, "[data-cast-pair-input]", "ZANOKU", "pair")
+	await crop(hand, ".cast .picker", "pair-field", size, ctx)
+	evidence(`pair-field-${size.name}`, pair_hit)
+	console.log(
+		`[pixels]   vidni pair-field ${size.name}: the pointer finds ${pair_hit.at}, ` +
+			`${pair_hit.focused ? "the field takes the focus" : "NO FOCUS"}, it says "${pair_hit.typed}"`,
+	)
+	await foreground(page)
 	await pick_screen(hand, SCREEN)
 	await wait_for(page, draws(records.first), "the screen playing the hand's first record", 45000)
 
@@ -1736,11 +1847,13 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// **A television has no pointer** (`docs/vidni.md` §1), so every control the
 	// stage draws has to be reachable with arrows and OK *and* has to show
 	// focus: a ring nobody can see is a button nobody can press. The D-pad
-	// reaches the page as arrow keys (`KEYCODE_DPAD_LEFT` → `ArrowLeft`), which
-	// is what `Vidni.svelte`'s `remote_key` answers — Chromium moves focus on
-	// nothing by itself, spatial navigation being off — and the ring is read
-	// off the computed style *after focusing*, because that is the only place
-	// a stylesheet's promise can be checked.
+	// reaches the page as arrow keys (`KEYCODE_DPAD_DOWN` → `ArrowDown`), and the
+	// **row is walked with the vertical axis** since the horizontal arrows became
+	// the timeline (§7.3, `skip-key`): one row's worth of motion, no behaviour
+	// lost. Chromium moves focus on nothing by itself, spatial navigation being
+	// off, so this is `Vidni.svelte::remote_key`'s walk — and the ring is read off
+	// the computed style *after focusing*, because that is the only place a
+	// stylesheet's promise can be checked.
 	//
 	// **This is structural proof, not a television's remote.** It says the row
 	// is reachable and drawn; it cannot say that a real remote sends these keys,
@@ -1783,13 +1896,13 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			return { at: buttons.indexOf(document.activeElement), count: buttons.length }
 		})()`)
 	}
-	// one full lap from the first control: → → → wraps to it, ← wraps back
-	const rights = [
-		await walk_focus("ArrowRight", 39),
-		await walk_focus("ArrowRight", 39),
-		await walk_focus("ArrowRight", 39),
+	// one full lap from the first control: ↓ ↓ ↓ wraps to it, ↑ wraps back
+	const downs = [
+		await walk_focus("ArrowDown", 40),
+		await walk_focus("ArrowDown", 40),
+		await walk_focus("ArrowDown", 40),
 	]
-	const left = await walk_focus("ArrowLeft", 37)
+	const left = await walk_focus("ArrowUp", 38)
 	// **and OK**: a real Enter on whatever is focused — the type a device sends a
 	// remote's centre button as (`\r` text; a raw keydown activates nothing)
 	await page.cmd("Input.dispatchKeyEvent", {
@@ -1849,15 +1962,15 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			? `the 6x4px strip just left of the focused control is ${(ring_px.bright * 100).toFixed(2)}% bright (mean ${ring_px.mean.toFixed(1)})`
 			: "no control to measure",
 	)
-	const lap = [...rights, left].map((r) => r.at).join("→")
+	const lap = [...downs, left].map((r) => r.at).join("→")
 	add(
 		"arrows_move_the_focus",
 		dpad.buttons === 3 &&
-			rights[0].at === 1 &&
-			rights[1].at === 2 &&
-			rights[2].at === 0 &&
+			downs[0].at === 1 &&
+			downs[1].at === 2 &&
+			downs[2].at === 0 &&
 			left.at === 2,
-		`from control 0: → → → ← landed on ${lap} of ${dpad.buttons} (want 1→2→0→2)`,
+		`from control 0: ↓ ↓ ↓ ↑ landed on ${lap} of ${dpad.buttons} (want 1→2→0→2)`,
 	)
 	add(
 		"ok_reaches_the_control",
@@ -1873,7 +1986,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			outline: `${r.style} ${r.width}px`,
 			focus_visible: r.ring,
 		})),
-		lap: [...rights, left].map((r) => r.at),
+		lap: [...downs, left].map((r) => r.at),
 		clicks,
 		ring_bright_pct: ring_px ? +(ring_px.bright * 100).toFixed(2) : null,
 	})
@@ -2729,6 +2842,116 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`(hand element ${hand_el?.paused ? "paused" : "playing"}, bar ${bar?.playing} ${bar?.clock})`,
 	)
 
+	// ── skip-key: **the room's own arrows are the timeline** (§7.3) ─────
+	// The owner, 2026-11-25: *pressing right/left on the screen should skip a song
+	// not just forward 10s or so. Doing what spotify does right always skips
+	// forward, left goes to beginning of song except in first 10s in which case it
+	// goes to the previous song.* Until this checkpoint the arrows were the focus
+	// walk over the transport row, so right-then-OK was +10 s — the rule now lives
+	// in `stage.js::left_of` (its own cell pins both ends of the ten seconds) and
+	// the acts in `@stores/screens::skip`/`rewind`.
+	//
+	// **Read off the screen's own element, not the strip's echo**: the three keys
+	// happen inside one echo beat, and the hand attached to the screen watches the
+	// same echo — a position it did not ask for is a *drift* it corrects within
+	// `DRIFT_MIN_MS` (§7.2). That correction is the hand's business and this
+	// checkpoint's subject is the room's keys, so each leg reads the element the
+	// room is actually playing. The index is the record in its `src`.
+	mark("skip-key")
+	const key_start = await queue_hand.eval(CAST_STRIP)
+	const key_src = (el) => String(el?.src ?? "")
+	const TEN_4 = album.tracks[1].id
+	const TEN_1 = album.tracks[0].id
+	// the strips are read once the row has been given a beat to follow: a key is
+	// one write, and the echo behind it is 2 s (`STAGE_BEAT_MS`)
+	const right_ok = await (async () => {
+		await foreground(page)
+		await page.key("ArrowRight", { keyCode: 39 })
+		try {
+			await wait_for(page, `(${ELEMENT})?.src?.includes(${JSON.stringify(TEN_4)})`, "the next item after the right arrow", 20000)
+			return true
+		} catch {
+			return false
+		}
+	})()
+	const right_el = await page.eval(ELEMENT)
+	let right_strip = null
+	try {
+		await wait_for(queue_hand, `(${CAST_STRIP})?.place === "2 of 2"`, "the strip's second item", 20000)
+		right_strip = await queue_hand.eval(CAST_STRIP)
+	} catch {
+		right_strip = await queue_hand.eval(CAST_STRIP).catch(() => null)
+	}
+	add(
+		"the_right_arrow_takes_the_sessions_next_item",
+		right_ok && key_src(right_el).includes(TEN_4) && right_strip?.place === "2 of 2",
+		`after the right arrow the bed is ${key_src(right_el)?.split("/").pop()} and the strip says ` +
+			`"${right_strip?.place}" (was "${key_start?.place}")`,
+	)
+	// **left, more than ten seconds in**: the song's own beginning, same item
+	let at_ten = null
+	let at_zero = null
+	let prev_ok = false
+	if (right_ok) {
+		try {
+			await wait_for(page, `(${ELEMENT})?.time > 10.2`, "ten seconds into the second item", 25000)
+			at_ten = await page.eval(ELEMENT)
+			await page.key("ArrowLeft", { keyCode: 37 })
+			// read at once: the element is the room's clock, and the hand's correction
+			// (a different subject) needs a 2 s echo before it can even be written
+			at_zero = await page.eval(ELEMENT)
+			// **a second left, inside the first ten seconds**: the item before this one
+			await page.key("ArrowLeft", { keyCode: 37 })
+			try {
+				await wait_for(page, `(${ELEMENT})?.src?.includes(${JSON.stringify(TEN_1)})`, "the previous item after the second left", 20000)
+				prev_ok = true
+			} catch {
+				prev_ok = false
+			}
+		} catch {
+			at_ten = at_ten ?? (await page.eval(ELEMENT).catch(() => null))
+		}
+	}
+	add(
+		"the_left_arrow_goes_to_the_songs_beginning",
+		!!at_zero && Number(at_zero.time) < 1 && key_src(at_zero) === key_src(at_ten),
+		at_ten && at_zero
+			? `left at ${Number(at_ten.time).toFixed(1)} s put the same item at ` +
+				`${Number(at_zero.time).toFixed(2)} s (${key_src(at_zero)?.split("/").pop()})`
+			: `the second item never reached ten seconds (${JSON.stringify(at_ten)})`,
+	)
+	const prev_el = await page.eval(ELEMENT)
+	let prev_strip = null
+	try {
+		await wait_for(queue_hand, `(${CAST_STRIP})?.place === "1 of 2"`, "the strip's first item again", 20000)
+		prev_strip = await queue_hand.eval(CAST_STRIP)
+	} catch {
+		prev_strip = await queue_hand.eval(CAST_STRIP).catch(() => null)
+	}
+	add(
+		"the_left_arrow_goes_to_the_previous_item_inside_ten_seconds",
+		prev_ok && key_src(prev_el).includes(TEN_1) && prev_strip?.place === "1 of 2",
+		`after the second left the bed is ${key_src(prev_el)?.split("/").pop()} and the strip says ` +
+			`"${prev_strip?.place}"`,
+	)
+	await foreground(page)
+	await shoot("skip-key", size)
+	await crop(queue_hand, ".cast .picker", "skip-key-bar", size, ctx)
+	await foreground(page)
+	evidence(`skip-key-${size.name}`, {
+		before: { place: key_start?.place, index: key_start?.index },
+		right: { src: key_src(right_el), place: right_strip?.place },
+		left_at_ten: { from: at_ten?.time, to: at_zero?.time, src: key_src(at_zero) },
+		prev: { src: key_src(prev_el), place: prev_strip?.place },
+		left_ms: 10_000,
+	})
+	console.log(
+		`[pixels]   vidni skip-key ${size.name}: right → ${right_strip?.place} ` +
+			`(${key_src(right_el)?.split("/").pop()}); left at ${Number(at_ten?.time ?? 0).toFixed(1)} s → ` +
+			`${Number(at_zero?.time ?? 0).toFixed(2)} s; left again → ${prev_strip?.place} ` +
+			`(${key_src(prev_el)?.split("/").pop()})`,
+	)
+
 	// ── skip: the session's next item (§7.9's answered question) ──────
 	mark("session-skip")
 	await queue_hand.eval(`document.querySelector("[data-cast-skip]")?.click()`)
@@ -2784,13 +3007,18 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		prefill === SCREEN,
 		`the prompt is prefilled "${prefill}" (want ${SCREEN})`,
 	)
-	await queue_hand.eval(`(() => {
-		const i = document.querySelector("[data-cast-name-input]")
-		if (!i) return false
-		i.value = ${JSON.stringify(NAME)}
-		i.dispatchEvent(new Event("input", { bubbles: true }))
-		return true
-	})()`)
+	// **The same press, on the other field** (§7.13): the name prompt is a field
+	// that exists only to be typed into, so the lane gives it the pointer and the
+	// keys — never a `value =` behind the UI's back (which is what stood here, and
+	// what made this panel's dead text fields invisible to every run).
+	const name_hit = await pointer_field(queue_hand, "[data-cast-name-input]", NAME, "name")
+	await crop(queue_hand, ".cast .picker", "name-field", size, ctx)
+	evidence(`name-field-${size.name}`, name_hit)
+	console.log(
+		`[pixels]   vidni name-field ${size.name}: the pointer finds ${name_hit.at}, ` +
+			`${name_hit.focused ? "the field takes the focus" : "NO FOCUS"}, it says "${name_hit.typed}"`,
+	)
+	await foreground(queue_hand)
 	await queue_hand.eval(`document.querySelector("[data-cast-name-save]")?.click()`)
 	await wait_for(
 		queue_hand,
@@ -3032,6 +3260,27 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 
 	// ── detach: one press, the bar is the hand's own, the screen plays on ──
 	mark("detach")
+	// **the `⋯` is a press, not a picture** (§7.13): the pointer must find the
+	// summary the fold hangs on — a disclosure nobody can open is the same dead
+	// press as a text field nobody can type in
+	const more_hit = await queue_hand.eval(`(() => {
+		const s = document.querySelector("[data-cast-more] summary")
+		if (!s) return { there: false }
+		const r = s.getBoundingClientRect()
+		const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
+		const found = at === s || s.contains(at) || at?.closest?.("summary") === s
+		return { there: true, reaches: found, at: at ? at.tagName.toLowerCase() : "nothing", w: r.width, h: r.height }
+	})()`)
+	add(
+		"the_more_press_takes_the_pointer",
+		more_hit.there && more_hit.reaches && more_hit.w > 8 && more_hit.h > 8,
+		`the pointer at the ⋯'s centre (${more_hit.w?.toFixed(0)}x${more_hit.h?.toFixed(0)} px) finds ${more_hit.at}`,
+	)
+	await open_more(queue_hand)
+	// the attached panel with its one quiet press open: the three rows and the
+	// four rare acts (§7.13), for the owner's eye
+	await crop(queue_hand, ".cast .picker", "more-open", size, ctx)
+	await foreground(page)
 	await queue_hand.eval(`document.querySelector("[data-cast-detach]")?.click()`)
 	try {
 		await wait_for(queue_hand, `!!document.querySelector("[data-cast-chip]")`, "the detached chip", 15000)
@@ -3063,6 +3312,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	await foreground(page)
 	await shoot("detached", size)
 	await crop(queue_hand, "[data-cast-chip]", "detached-chip", size, ctx)
+	// **the detached panel is the same three rows with the bed's absent** (§7.13),
+	// and the disclosure is still open where the press that detached it left it —
+	// so the shot shows `Attach` in the place `Detach` was
+	await crop(queue_hand, ".cast .picker", "detached-bar", size, ctx)
 	await foreground(page)
 	evidence(`detach-${size.name}`, { chip, bar: detach_bar, screen: { before: moved_a, after: moved_b } })
 	console.log(
@@ -3121,6 +3374,63 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	await foreground(page)
 	await wait_for(page, draws(album.tracks[0].id), "the bed back on the album's first item", 45000)
 	await wait_for(queue_hand, `(${CAST_STRIP})?.place === "1 of 2"`, "the strip's place again", 20000)
+
+	// ── **the dead `Dismiss`** (the owner, 2026-11-25: *dismiss button doesn't
+	// work*) ─────────────────────────────────────────────────────────
+	// On a live screen with **nothing presented**, `screens.js`'s
+	// `end_presentation` answers `false` at its first line: no echo moves, no
+	// sentence is written — the press did nothing at all, which is what the
+	// owner saw. The panel's honesty rule (`docs/vidni.md` §7.13) is that an act
+	// does not exist when it has nothing to do, and this is its cell: the stage
+	// is empty, so there is no `Dismiss` to press — and the press, in a build
+	// that still offered it, moves nothing and says nothing.
+	mark("dismiss-empty")
+	const empty_before = await queue_hand.eval(CAST_STRIP)
+	const empty_press = await queue_hand.eval(`(() => {
+		const b = document.querySelector("[data-cast-dismiss]")
+		const said = () => document.querySelector(".cast .said")?.textContent.trim() ?? ""
+		const was = said()
+		const buttons = [...document.querySelectorAll(".cast .picker button")].map((b) => b.textContent.trim())
+		if (!b) return { offered: false, said: was, buttons }
+		b.click()
+		return { offered: true, said: was, buttons }
+	})()`)
+	await crop(queue_hand, ".cast .picker", "dismiss-empty-bar", size, ctx)
+	// a cue is a round trip: two echo beats (§7.2) is long enough for an obeyed
+	// press to have changed the strip, and nothing here is waited *on*
+	await sleep(2600)
+	const empty_after = await queue_hand.eval(CAST_STRIP)
+	const empty_said = await queue_hand.eval(
+		`document.querySelector(".cast .said")?.textContent.trim() ?? ""`,
+	)
+	add(
+		"nothing_up_offers_no_dismiss",
+		!empty_press.offered && (empty_before?.over ?? "") === "",
+		`the stage's present is "${empty_before?.over}" and the panel offers ` +
+			`[${empty_press.buttons.join(" | ")}]`,
+	)
+	add(
+		"a_dismiss_with_nothing_up_moves_nothing",
+		(empty_after?.over ?? "") === "" &&
+			empty_after?.index === empty_before?.index &&
+			empty_after?.what === "playing" &&
+			!empty_said,
+		`after the press (offered: ${empty_press.offered}) the strip is ` +
+			`${empty_after?.place} "${empty_after?.what}", present "${empty_after?.over}", ` +
+			`and the panel says "${empty_said || "nothing"}"`,
+	)
+	evidence(`dismiss-empty-${size.name}`, {
+		before: { over: empty_before?.over, index: empty_before?.index, what: empty_before?.what },
+		offered: empty_press.offered,
+		buttons: empty_press.buttons,
+		after: { over: empty_after?.over, index: empty_after?.index, what: empty_after?.what },
+		said: empty_said,
+	})
+	console.log(
+		`[pixels]   vidni dismiss-empty ${size.name}: the stage's present is ` +
+			`"${empty_before?.over}", Dismiss ${empty_press.offered ? "is offered and moved nothing" : "is not offered"}, ` +
+			`the strip is still ${empty_after?.what} ${empty_after?.place}`,
+	)
 
 	// ── a note over a playing bed, and the hairline under it ──────────
 	mark("present-note")
@@ -3244,6 +3554,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		`the scrim went ${dim_mid} at ~1.3 s to ${dim_landed} landed`,
 	)
 	await shoot("note-over-bed", size)
+	// **the same panel with something presented** (§7.13): row 2 is `Dismiss` in
+	// the place the record's verb stood, and row 3 is still one quiet press away
+	await crop(queue_hand, ".cast .picker", "note-bar", size, ctx)
+	await foreground(page)
 	evidence(`present-note-${size.name}`, {
 		mode: over_bed.mode,
 		note: over_bed.note?.title,
@@ -3417,6 +3731,24 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		`the picture is ${image.image?.w?.toFixed(0)}x${image.image?.h?.toFixed(0)} ` +
 			`(${image.image?.natural}px wide) in ${image.viewport.w}x${image.viewport.h}`,
 	)
+	// **…and it is asked for the rung the box it paints in needs** (§3): `max=N_2`
+	// is an *area* bound, so the picture's own pixels are what "not upscaled"
+	// means — a full-bleed picture whose bytes are smaller than its box is being
+	// stretched (the owner, 2026-11-25: *presenting an image on a screen loads
+	// only its low resolution version?* — it did: the facts door's gallery rung,
+	// `max=500_2` = 250 000 pixels, across a 1600×1000 room). The stage's ask is
+	// `@utils/media::PICTURE_STAGE_Q` (`max=2000_2`, 4 000 000 px², the rung
+	// `initial_versions` pre-warms for an image) and the ladder's top rung is the
+	// zoom's, not a television's.
+	const shot_pixels = (image.image?.natural ?? 0) * (image.image?.natural_h ?? 0)
+	const box_pixels = image.viewport.w * image.viewport.h
+	add(
+		"the_picture_is_asked_at_the_stage_rung",
+		(image.image?.natural ?? 0) >= image.viewport.w && shot_pixels >= box_pixels,
+		`the picture's bytes are ${image.image?.natural}x${image.image?.natural_h} ` +
+			`(${shot_pixels} px) for a ${image.viewport.w}x${image.viewport.h} room ` +
+			`(${box_pixels} px): ${shot_pixels >= box_pixels ? "enough" : "UPSCALED"}`,
+	)
 	add(
 		"the_picture_came_back_a_picture",
 		/image\/webp/.test(image_mime),
@@ -3475,7 +3807,11 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		src: image.image?.src,
 		bytes: image_mime,
 		box: { w: image.image?.w, h: image.image?.h },
+		// **the picture's own pixels against the room's** (§3): the one number a
+		// shot cannot carry, and the one the rung is chosen by
+		natural: { w: image.image?.natural, h: image.image?.natural_h, px: shot_pixels },
 		viewport: image.viewport,
+		box_px: box_pixels,
 		bed: image.bed,
 		echo_present: image_strip?.over,
 		held_ms: held_for,
@@ -3718,8 +4054,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	)
 	// **a remote's arrow lands in it** (§1): the same keys `remote_key` walks the
 	// transport with, and the 3px ring the `dpad` checkpoint built — a television
-	// has no pointer, so this is the only way its controls are reached
-	await page.key("ArrowRight", { keyCode: 39 })
+	// has no pointer, so this is the only way its controls are reached. The walk
+	// is the **vertical** axis since the horizontal arrows became the timeline
+	// (§7.3, `skip-key`), so a video's row is reached with `ArrowUp`.
+	await page.key("ArrowUp", { keyCode: 38 })
 	await sleep(200)
 	const focused = await page.eval(STRIP_STATE)
 	const on = focused.buttons.find((b) => b.focused)
@@ -3775,8 +4113,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		`3.8 s after the last gesture the strip is opacity ${gone.opacity}, ${gone.visibility}, ` +
 			`tabIndex ${gone.buttons.map((b) => b.tabIndex).join("/")}`,
 	)
-	// **and a key brings it back to a control**, not just to the glass
-	await page.key("ArrowRight", { keyCode: 39 })
+	// **and a key brings it back to a control**, not just to the glass. `ArrowUp`
+	// is the walk now (the horizontal arrows are the timeline, §7.3) — so this is
+	// the vertical axis doing what the horizontal one used to.
+	await page.key("ArrowUp", { keyCode: 38 })
 	await sleep(500)
 	const keyed = await page.eval(STRIP_STATE)
 	const landed = keyed.buttons.find((b) => b.focused)
@@ -3833,6 +4173,12 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		],
 	}
 	await queue_hand.eval(QUEUE(`queue.queue$.set(${JSON.stringify(reel)})`))
+	// **the queue's own item is on the hand's element** (§7.13): the panel's row 2
+	// says one thing, and "the queue" is what the hand holds when its element is
+	// carrying the queue's own item (the id the queue handed `play` —
+	// `@stores/queue`'s `departure` makes the same comparison). So the reel's first
+	// item is put on the element first, exactly as pressing ▶ on a list does.
+	await hold(queue_hand, { id: records.picture, kind: "raster", title: "Hall" })
 	await play_this(queue_hand)
 	await foreground(page)
 	await wait_for(
@@ -4732,8 +5078,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		await spare.cmd("Page.removeScriptToEvaluateOnNewDocument", { identifier: spare_boot.identifier })
 	await foreground(hand2)
 	await open_cast(hand2)
-	if (await hand2.eval(`!!document.querySelector(".cast .acts")`))
+	if (await hand2.eval(`!!document.querySelector(".cast .acts")`)) {
+		await open_more(hand2)
 		await hand2.eval(`document.querySelector(".cast .another").click()`)
+	}
 	await wait_for(
 		hand2,
 		`!!document.querySelector('[data-cast-screen="${POSE}"]')`,
@@ -5193,6 +5541,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	await pill_hand.settle().catch(() => {})
 	await crop(pill_hand, ".strip.sound", "pill", size, ctx)
 	// ── detach hands the bar back to the palm ─────────────────────────
+	await open_more(pill_hand)
 	await pill_hand.eval(`document.querySelector("[data-cast-detach]")?.click()`)
 	try {
 		await wait_for(pill_hand, `(${PILL})?.under === ${JSON.stringify(OTHER.tracks[0].title)}`, "the pill back on the palm's sound", 20000)
@@ -5230,19 +5579,30 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// The `stage` row as the box holds it — the screen's own echo, which is where a
 	// hand reads a screen's `home` and `present.until`, and where the name a hand
 	// gave it lives between one page and the next (§7.4).
-	const stage_of_row = (page, device) => {
-		for (let i = page.frames.length - 1; i >= 0; i--) {
-			const f = page.frames[i]
-			if (f.json?.resource !== `stage/${device}`) continue
-			let v = f.json.value
-			if (typeof v === "string") {
-				try {
-					v = JSON.parse(v)
-				} catch {
-					continue
+	//
+	// **A frames read is a snapshot, so this waits for one.** A hand's page holds
+	// every WebSocket frame it has been sent, so the row is usually already there —
+	// but a *live* claim's row is a push that arrives on the screen's own beat, and
+	// a read made a few milliseconds early used to fail a checkpoint for a reason
+	// that was the lane's clock and not the box's (`a_screens_name_survives_its_own
+	// _reload` red once at each size across this slice's runs). Polling is the
+	// honest repair: the row is state, and a beat is two seconds (§7.1).
+	const stage_of_row = async (page, device, tries = 30) => {
+		for (let n = 0; n < tries; n++) {
+			for (let i = page.frames.length - 1; i >= 0; i--) {
+				const f = page.frames[i]
+				if (f.json?.resource !== `stage/${device}`) continue
+				let v = f.json.value
+				if (typeof v === "string") {
+					try {
+						v = JSON.parse(v)
+					} catch {
+						continue
+					}
 				}
+				if (v && v.at) return v
 			}
-			if (v && v.at) return v
+			await sleep(150)
 		}
 		return null
 	}
@@ -5301,7 +5661,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	await wait_for(page, `${OPACITY_OF("image")} === 1`, "the pin's picture to land", 10000)
 	const pin_stage = await page.eval(STAGE)
 	const pin_cue = cue_row(surface_hand, SCREEN)
-	const pin_echo = stage_of_row(surface_hand, SCREEN)
+	const pin_echo = await stage_of_row(surface_hand, SCREEN)
 	await wait_for(surface_hand, `${HOME_SAID}.includes("vidni-picture.png")`, "the strip's home line", 20000)
 	const pin_home_said = await surface_hand.eval(HOME_SAID)
 	// the strip's own word for it, off its `data-cast-home` — the same phrase the
@@ -5380,11 +5740,18 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		"the reloaded screen to come back on its pin",
 		45000,
 	)
+	// **The echo is read while the hand is still on the screen** — its claim's own
+	// beat is what keeps `stage/<device>` arriving, and the picker below lets go of
+	// it. The read is a snapshot of what the box sent, so it is taken where the box
+	// is still talking (`stage_of_row`'s own note).
+	const reloaded_echo = await stage_of_row(pill_hand, SCREEN)
 	// a hand's picker is the surface the name is read on (§7.4)
 	await foreground(pill_hand)
 	await open_cast(pill_hand)
-	if (await pill_hand.eval(`!!document.querySelector(".cast .acts")`))
+	if (await pill_hand.eval(`!!document.querySelector(".cast .acts")`)) {
+		await open_more(pill_hand)
 		await pill_hand.eval(`document.querySelector(".cast .another").click()`)
+	}
 	try {
 		await wait_for(
 			pill_hand,
@@ -5406,7 +5773,6 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			held: row?.querySelector("[data-cast-held]")?.textContent.trim() ?? "",
 		}
 	})()`)
-	const reloaded_echo = stage_of_row(pill_hand, SCREEN)
 	add(
 		"a_screens_name_survives_its_own_reload",
 		reloaded_row.name === NAME && reloaded_row.name !== SCREEN && reloaded_echo?.name === NAME,
@@ -5526,6 +5892,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	}
 	const cast_over_pin2 = await page.eval(STAGE)
 	await foreground(pill_hand)
+	await open_more(pill_hand)
 	const released = await pill_hand.eval(`(() => {
 		const b = document.querySelector("[data-cast-release]")
 		if (!b) return "the strip has no Release to its home"
@@ -5549,7 +5916,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	} catch (e) {
 		throw new Error(`${e.message}\n${await where(page, pill_hand)}`)
 	}
-	const released_echo = stage_of_row(pill_hand, SCREEN)
+	const released_echo = await stage_of_row(pill_hand, SCREEN)
 	const released_cue = cue_row(pill_hand, SCREEN)
 	add(
 		"a_release_is_one_cue_and_lands_on_the_home",
@@ -5609,6 +5976,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// page never runs through an `await` with a clock ten minutes behind, so
 	// nothing but the row's own `at` is affected by the trick.
 	await open_cast(pill_hand)
+	await open_more(pill_hand)
 	await pill_hand.eval(`document.querySelector(".cast .another")?.click() ?? true`)
 	await sleep(400)
 	const row_sel = `[data-cast-screen=${JSON.stringify(AGED)}] .screen`
@@ -5726,6 +6094,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	})
 	// detached first: a hand that starts a sound while attached is casting it
 	// (§7.2), and this queue is for the *press* the step is about
+	await open_more(pill_hand)
 	await pill_hand.eval(`document.querySelector("[data-cast-detach]")?.click()`)
 	await pill_hand.eval(QUEUE(`queue.queue$.set(${GHOST}); queue.begin_at(${GHOST}, 0)`))
 	await foreground(pill_hand)
@@ -5758,7 +6127,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	} catch (e) {
 		throw new Error(`${e.message}\n${await where(page, pill_hand)}`)
 	}
-	const error_echo = stage_of_row(pill_hand, SCREEN)
+	const error_echo = await stage_of_row(pill_hand, SCREEN)
 	const error_said = await pill_hand.eval(
 		`(document.querySelector("[data-cast-error-said]")?.textContent ?? "").trim()`,
 	)
@@ -5791,7 +6160,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		throw new Error(`${e.message}\n${await where(page, pill_hand)}`)
 	}
 	await wait_for(page, `${OPACITY_OF("image")} === 1`, "the pin's picture to land again", 20000)
-	const home_after_error = stage_of_row(pill_hand, SCREEN)
+	const home_after_error = await stage_of_row(pill_hand, SCREEN)
 	const said_after = await pill_hand.eval(
 		`(document.querySelector("[data-cast-error-said]")?.textContent ?? "").trim()`,
 	)
@@ -5899,7 +6268,9 @@ async function walk_web(flow, page, size, shoot, ctx = {}) {
 	const evidence = ctx.evidence ?? (() => {})
 	const bad = []
 	const add = (what, ok, said) => {
-		if (!ok) bad.push(`${what} — ${said}`)
+		if (ok) return
+		bad.push(`${what} — ${said}`)
+		console.log(`[pixels] FAIL ${what} — ${said}`)
 	}
 
 	const records = await corpus({ base, token: ctx.token, out: ctx.out })

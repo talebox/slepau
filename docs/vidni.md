@@ -135,23 +135,24 @@ other raster — a committed banner is a decision nobody can re-run.
 **What a remote can reach is a design rule, not a nicety.** A television has no
 pointer, so every control the stage draws must be focusable, must show focus,
 and must move with the D-pad: the transport's three buttons are real
-`<button>`s, `Vidni.svelte`'s `remote_key` walks them with the arrow keys a
-D-pad arrives as (Chromium moves focus on nothing by itself), and the ring is
-ours — 3px, drawn, not the engine's 1px `auto` hairline. **The ring's dial is a
-fourth focusable thing** — `@comps/Waveform`'s `role="slider"`, whose arrows
-seek — but no D-pad lands on it: `remote_key` moves between the three buttons
-only. The shell's own entry
+`<button>`s, `Vidni.svelte`'s `remote_key` walks them with the **vertical** axis
+of the D-pad (Chromium moves focus on nothing by itself) — `ArrowDown`/`ArrowUp`,
+because the horizontal pair became the timeline (§7.3, 2026-11-25) — and the
+ring is ours — 3px, drawn, not the engine's 1px `auto` hairline. **The ring's
+dial is a fourth focusable thing** — `@comps/Waveform`'s `role="slider"`, whose
+arrows seek — but no D-pad lands on it: `remote_key` moves between the three
+buttons only. The shell's own entry
 screen (`app/src/shell.css`) carries the same ring, because a television with
 no session opens there. The pixel lane's `dpad` checkpoint asserts the
-*structure* — focusable, ringed, arrows move, Enter clicks, the ring is painted
+*structure* — focusable, ringed, ↓/↑ move, Enter clicks, the ring is painted
 — which is the most a desk can say; §8 keeps what only a television can settle.
 
 **A video is the one thing whose strip is not always on** (2026-11-21): while it
 plays its transport is away (§7.3), and *away* means out of the tab order as
 well — `tabindex="-1"`, `inert`, `aria-hidden` — because a focus the D-pad can
 land on in a strip nobody can see is a ring with no control under it. An arrow
-brings the strip back and lands on one of its buttons; a paused picture keeps
-it. `stage.js::transport_shown` is the rule, `Vidni.svelte` the timer.
+brings the strip back (and, on a video, seeks ±10 s — §7.3); a paused picture
+keeps it up. `stage.js::transport_shown` is the rule, `Vidni.svelte` the timer.
 
 ## 2. The transport: two rows on chunk
 
@@ -436,6 +437,21 @@ leaving on their own: the shell's one `<video>` adopted by the screen's stage,
 wearing the record's own poster (`VIDEO_POSTER_Q`, `ss=1`) until its first frame
 lands. Its transport is a strip along the bottom, away while it plays (§7.3).
 
+**A picture: full-bleed, at the rung of the box it paints in.** The presented
+`<img>` fills the room (`1600x1000` in a `1600x1000` room) and its bytes are
+asked at `PICTURE_STAGE_Q` — `type=image/webp&max=2000_2`
+(`web/common/utils/media.js`, beside the two stage constants). That is not the
+cover's rung and not a tile's: `POSTER_Q`'s `500_2` is a **cell's** key
+(`max=N_2` is an *area* bound, so 500² is 250 000 pixels) and a television
+stretches it ~3× across a room, which reads soft — the owner's report of
+2026-11-25, and it was true: `screens.js::truth_of` handed a presented record
+the facts door's own poster key, whatever the screen. The 2000 rung is
+4 000 000 px², warm for a raster by the record's own policy
+(`slepau/kurji/src/db/mod.rs`'s `INITIAL_VERSIONS`, image: 125/500/1000/2000),
+and the ladder's top rung (4000) is the zoom's, not a room's. **The blurred cover
+behind the bed keeps its 500** — it is blurred by decree, and 500 px of picture
+under `blur(48px)` is the whole reason the backdrop is cheap.
+
 **The fade is 2 s, in and out, and it is two layers over one stage.** One "what
 is playing" is **one layer**: one element owning that thing's whole drawing
 (backdrop and transport for a sound; the note; a video's picture). The stage holds
@@ -545,7 +561,9 @@ assertions throw (the lane's habit since `tavla-chat`'s `drop-middle`):
   element under the stage is focusable (`tabIndex >= 0`, not disabled) and, after
   focusing it, its computed outline is **ours and not the engine's** (solid, at
   least 2px — Chromium's free `1px auto` ring is invisible from a sofa); a real
-  arrow key moves focus along the row and wraps at both ends; a real `Enter` —
+  arrow key moves focus along the row and wraps at both ends (**`ArrowDown` × 3
+  then `ArrowUp`** — the vertical axis, since the horizontal pair is the
+  timeline, `skip-key` below); a real `Enter` —
   what a device delivers a remote's centre button as — raises a click on the
   focused control; and the ring is **painted**, read off the pixels just beside
   the button. Structural proof of the road a remote takes, never a remote: what
@@ -577,6 +595,28 @@ assertions throw (the lane's habit since `tavla-chat`'s `drop-middle`):
   `playing`, and it names the screen (the device id: no hand has named one in
   this checkpoint, D). A PNG of the hand's strip (`echo-hand-<w>x<h>.png`) and
   one of the screen (`echo-<w>x<h>.png`).
+- **`skip-key`** — **the room's own arrows are the timeline** (§7.3; the owner,
+  2026-11-25). Three keys on the screen, and each leg is read **off the screen's
+  own element**, not off the strip's echo: the keys land inside one echo beat,
+  and an attached hand treats a position it did not ask for as a *drift* and
+  corrects it (§7.2) — that correction is a different subject, so the cell reads
+  the room's clock and the record in its `src`:
+  - `ArrowRight` on `1 of 2` → the bed is track 2 and the strip follows to
+    `2 of 2` (`the_right_arrow_takes_the_sessions_next_item`);
+  - let it play past ten seconds, `ArrowLeft` → the **same item** at `0:00(±1 s)`
+    (`the_left_arrow_goes_to_the_songs_beginning`, measured from ~11–13 s to
+    ~0 s);
+  - `ArrowLeft` again inside ten seconds → the **previous item** (`1 of 2`,
+    track 1 in the element) — `the_left_arrow_goes_to_the_previous_item_inside_
+    ten_seconds`.
+
+  PNG `skip-key-<w>x<h>.png` and the hand's panel `skip-key-bar-<w>x<h>.png`.
+  **Red proof:** put the focus walk back on `ArrowLeft`/`ArrowRight`
+  (`remote_key`'s old `one_of` table) and the walk fails by name —
+  `the_right_arrow_takes_the_sessions_next_item — after the right arrow the bed
+  is …track 1… and the strip says "1 of 2"`, and both left legs with it — while
+  the 10 s boundary itself is a node cell (`stage.test.js::left is this song's
+  beginning after ten seconds…`: `10.0` → `prev`, `10.001` → `start`).
 - **`session`** — **slice B's cast** (§7.2, §7.7): a hand whose rilti queue holds
   a seeded album (two tagged mp3s, grouped by the box's own probe) taps the
   album's ▶ and casts it through the picker. The screen plays item 1 of the
@@ -596,10 +636,25 @@ assertions throw (the lane's habit since `tavla-chat`'s `drop-middle`):
   forced **4 s** off its echoed position; the hand's `data-cast-drift` hook must
   come back inside **1.5 s** and its correction counter must have moved by
   **exactly one** (`data-cast-corrections`). PNG `session-drift-<w>x<h>.png`.
+- **`hand-pick`** — **the pair field takes the pointer** (§7.13): the owner's
+  report of 2026-11-25 (*i can't type on the pair text input or on the name
+  input..?*) is a class the lane was blind to, because every run typed with the
+  focus handed over. The cell reads the hit test at the field's own centre
+  (`document.elementFromPoint`), makes a **real** `mousePressed`/`mouseReleased`
+  there (`cdp.mjs`'s `click`, which hit-tests like a person's finger), asserts
+  `document.activeElement` is the field, and types **character events** into
+  whatever has the focus (`cdp.mjs`'s `type`) — never a `focus()` from the lane's
+  side. Red: drop `input` from `shell.scss`'s `#chrome` opt-in list and the cell
+  says `the pointer at the field's centre finds div.…; the field took no focus`.
+  PNG `pair-field-<w>x<h>.png`.
 - **`named`** — §7.4's first half: the first cast opens a one-time prompt
   prefilled with the device id; a hand names the screen, and the strip reads the
   name off the screen's `stage` echo (the screen writes it; the hand only asked).
-  PNG `named-hand-<w>x<h>.png`.
+  **The name prompt is the same pointer cell** as `hand-pick` (`the_name_field_
+  takes_the_pointer`, §7.13): it is clicked by the pointer at its centre and
+  typed into with character events — the run no longer sets `input.value` behind
+  the UI's back, which is exactly what hid the dead field for a release.
+  PNG `named-hand-<w>x<h>.png`, and `name-field-<w>x<h>.png` for the panel.
 - **`attached`** — **the owner's correction** (2026-11-21, §7.2): a *new* album
   ("Harbour Lights") is started in rilti **while attached** — a real tap on its
   ▶. The screen plays its item 1 (the strip says `1 of 1` / `Breakwater`), and
@@ -692,6 +747,22 @@ elements) and *off the hand's strip* (the echo's `present`):
 
 - **`present-cast`** — the bed re-cast from the album's own start, so the note
   below lands over item `1 of 2` rather than wherever B left off.
+- **`dismiss-empty`** — **the dead `Dismiss`** (the owner, 2026-11-25: *dismiss
+  button doesn't work*). On a live screen with **nothing presented**, a
+  `dismiss` is obeyed by `screens.js::end_presentation` answering `false` at its
+  first line: no echo moves, no sentence is written — the press did nothing at
+  all. So the cell is the panel's honesty (§7.13) rather than a behaviour
+  change: **there is no `[data-cast-dismiss]` while the stage is empty**
+  (`nothing_up_offers_no_dismiss`), and — when a build does offer it, which is
+  the red — pressing it moves nothing and says nothing
+  (`a_dismiss_with_nothing_up_moves_nothing`: the strip's `present` is `""`, its
+  place and state unchanged two echo beats later, and the panel's `.said` is
+  empty). PNG `dismiss-empty-bar-<w>x<h>.png`. **Red proof** (the old rule —
+  `dismissable` = the echo exists): `nothing_up_offers_no_dismiss — the stage's
+  present is "" and the panel offers [Pause | Skip | Stop | Play this | Dismiss |
+  Detach | Take it with me | Release to its home | Another screen…]`, while the
+  run's own line says `Dismiss is offered and moved nothing, the strip is still
+  playing 1 of 2` — the dead button, and nothing else.
 - **`present-note`** — a **note over a playing bed**: the top layer is the note
   and the bed's layer is still under it; the bed's element and the echo's clock
   both keep moving (~2 s apart, so the music did not stop for the words); the
@@ -717,6 +788,19 @@ elements) and *off the hand's strip* (the echo's `present`):
   own box (`1600x1000` in `1600x1000`), its response is `image/webp`, the bed is
   still playing under it with the hairline, and the echo names it; then **the
   8 s hold** (§7.3): it is gone by itself after **8.0 s** and the cover returns.
+  **And its bytes are the room's rung, not a tile's** (§3):
+  `the_picture_is_asked_at_the_stage_rung` reads the `<img>`'s
+  `naturalWidth`/`naturalHeight` against the viewport — ~**2530×1581 px**
+  (`max=2000_2`, 4 000 000 px²) for a `1600x1000` room instead of the **632×395**
+  (`max=500_2`) it used to ask, which is larger than the box in both directions.
+  **Red: hand a presented picture the facts door's `poster` again
+  (`screens.js::truth_of`) and the cell fails by name, with the numbers the
+  owner's eye found** —
+
+  ```
+  the_picture_is_asked_at_the_stage_rung — the picture's bytes are 632x395
+  (249640 px) for a 1600x1000 room (1600000 px): UPSCALED
+  ```
   PNGs `image`, `image-returned`.
 - **`present-video`** — **a video is exclusive**: one live layer (no cover behind
   it, and the bed's layer is not in the stage at all), the bed's element
@@ -1284,6 +1368,20 @@ Rules the owner settled:
   reveals it moves focus once it is drawn (`transport_shown`, `Vidni.svelte`).
 - **A reel does not loop** unless it was cast from a source that loops; a *pinned*
   reel may loop (7.5).
+- **The arrows are the timeline, and the walk is the vertical axis** (the owner,
+  2026-11-25: *pressing right/left on the screen should skip a song not just
+  forward 10s or so … right always skips forward, left goes to beginning of song
+  except in first 10s in which case it goes to the previous song*). On the
+  **bed** a song is the unit: `ArrowRight` is the session's next item — the act a
+  hand's `skip` sends (`@stores/screens::skip`), and a screen with no session
+  steps +10 s — and `ArrowLeft` is `stage.js::left_of`'s answer: the song's
+  beginning, or the item before it while the song is in its first `LEFT_MS`
+  (10 s, pinned at both ends by its own cell: `10.0` is `prev`, `10.001` is
+  `start`; the first item has nothing before it and lands at 0). A **video keeps
+  ±10 s**: its unit is the second, not the song, and a presented video is no
+  session's item to step to. The focus walk over the three controls moved to
+  `ArrowDown`/`ArrowUp`, so nothing became unreachable — and the ring dial keeps
+  its own arrows (it is a slider), which stop propagating.
 - **Every change is the 2 s fade** (§5), including a note arriving over a cover
   and the cover returning after it.
 
@@ -2001,7 +2099,107 @@ and one in the pocket.
   phrase and the viewer's own control were broken one at a time, and every one
   of them failed the checkpoint that names it before it was restored.
 
+### 7.13 The hand's panel is three rows, and every press on it can act
+
+> **Built, 2026-11-25.** The owner, twice: *this menu is still really heavy with
+> buttons and actions*. The panel had nine buttons and three sentences in the
+> attached state (the screenshot he sent: `Play this`, `Present`, `Dismiss` /
+> `Pause`, `Skip`, `Stop` / `Detach`, `Take it with me`, `Release to its home`,
+> and `Another screen…`), and two of the nine could not do anything at all.
+
+The shape, and the rule it is made of:
+
+| row | what it holds | why |
+|---|---|---|
+| 1 | the bed's transport: `Play`/`Pause`, `Skip`, `Stop` | the same three presses the screen's own hairline wears (§7.3) — the hand is a remote, and a remote has one transport |
+| 2 | **one record, one press**: the queue's session when the hand's element is carrying the queue's own item (`Play this`, which sends the `load`), else the record the element holds in the verb `cast_of` decides (`Play this` for the bed, `Present` for anything the stage draws) — plus `Dismiss` when something *is* up | `stage.js::cast_of` already decides the verb from the kind, so `Play this` and `Present` standing side by side was the same offer written twice (§7.12). A hand can hold a queue *and* a record at once (an album queued behind the voice note in the palm), so the row says which one it means: the queue when the element is on the queue's own item — the id the queue handed `play`, which is `@stores/queue`'s own `departure` equality — else the element's record. `Dismiss` is a *different* act, so it stands beside the record's press, not in its place |
+| 3 | behind one `⋯`: `Detach`/`Attach`, `Take it with me`, `Release to its home`, `Another screen…` | rare acts, one quiet press. The disclosure is an `HTMLDetailsElement` and its witnesses are inside it |
+
+**No press that cannot do anything right now.** This is the row that bit:
+
+- **`Dismiss` exists only when the echo says something is up** — and not when
+  what is up *is the screen's home*: a hand's `dismiss` cannot take a pin down
+  (§7.5: *to take a screen off its pin a hand pins the gear*), so a frame's
+  picture would have worn a dead `Dismiss` all day. `cue.js::dismissable_of` is
+  the whole rule (a pure cell), and the panel draws the press off it. A corner,
+  said rather than hidden: a *cast* of exactly the record a screen is pinned to
+  reads as the pin and loses its Dismiss, because the echo's `present` carries
+  no `pinned` field (`db/cue.rs::Present`) and a hand cannot tell the two apart —
+  a missing press is the honest half of that guess.
+- **Row 2 is empty when the hand holds nothing and nothing is up.** The old
+  panel offered `Present` over an empty hold, which the screen refuses.
+- **`Dismiss` does not replace the record's press**: a hand may put a picture on
+  the screen while a note is there (the wire's `present` replaces, and the lane's
+  `vidni-web` walk does exactly that), so the row holds two presses when both
+  acts are true and one otherwise. Had `Dismiss` *taken the place* of the
+  record's verb, presenting over anything already up would have needed the
+  record's own surface — a real loss for the sake of one button.
+- `Take it with me` stays **disabled without a session to carry** (a chip to
+  leave behind), which is a press that says "not now" rather than a press that
+  cannot work.
+
+**Detached is the same three rows with row 1 absent** (§7.2's table: the hand's
+bar is its own again, and the screen keeps playing what it was), not a second
+shape — the panel used to collapse to two buttons and a sentence.
+
+**`Detach` and `Take it with me` are not the same press** (§7.2, read again
+rather than folded): detaching is the *relationship* — the hand's bar is its own
+and **the screen plays on**, nothing changes; taking it with me **moves the
+session** into the palm at the echo's position and sends the screen home. One is
+where the bar is, the other is where the music is, so both exist — the second in
+the disclosure, where a rare act belongs.
+
+**One line of state, not three.** The strip already says the screen's name, its
+place, its clock and what is over the bed, so the panel no longer says `Playing
+on <device>` beside it; `data-cast-status` now carries only a *sentence* the
+hand is owed (a takeover, a holder, a refusal — §7.4, §7.6) and the one case
+the strip cannot say (a screen picked a beat ago, its first echo not yet
+landed). The third sentence — `Play this: it takes the music's place on the
+screen.` — is the promise **of the button that is right there**, so it moved into
+that button's `title`.
+
+**A text control in `#chrome` is reachable by the pointer.** The owner,
+same day: *i can't type on the pair text input or on the name input..?* — and the
+cause was one CSS line, not these fields: `#chrome` is transparent to the pointer
+by decree and armed only `:is(a[href], button)`, so a **press on a field fell
+through to the page behind it**, the field never took focus and the keys went to
+the document. The rule now names the controls (`input, textarea, select`) **and `summary`** —
+§7.13's one quiet press is an `HTMLDetailsElement`, and a disclosure whose
+summary the pointer cannot reach is a fold nobody can open. The general truth is
+the reason it is a list of controls and not a panel: the chrome's own Ctrl-K
+search field was dead to a click for the same cause, arriving alive only because
+`Search.svelte` focuses it itself. And a field that exists only to be typed into
+takes the focus when its row opens (`use:focus_here`), which is what a person
+expects from a press that exists only to be typed into.
+
+**The sheet is not a surface, deliberately.** A press on the panel's own padding
+still falls through to the page behind it — fixing that by arming `.picker` would
+fix this panel's gaps and **hide the rule**: the only text controls inside
+`#chrome` today are these two fields, so a cell that proved them reachable
+through the sheet's own CSS would prove nothing about the next panel's field.
+Whether chrome *surfaces* answer the pointer as surfaces (the search takeover
+already does, per-surface) is chrome's question, not a panel's — it is in §8.
+
+**The lane was blind to this class**: every run typed with the focus handed over
+(a driver library's `page.type(selector)` focuses its subject), so no cell had
+ever asked whether the *pointer* reaches a field. `cdp.mjs` gained `type()` —
+character events into whatever has the focus, naming no element — and the cells
+(`hand-pick` for the pair field, `named` for the name field) hit-test the field's
+own centre, make a **real** press there, assert `document.activeElement`, and
+then type. §6 names them and their red proof.
+
 ## 8. Unverified, and not built
+
+- **Whether chrome *surfaces* should answer the pointer as surfaces.** `#chrome`
+  is transparent by decree and arms a list of controls (`shell.scss`); a panel's
+  own padding is therefore a hole (the cast picker's is, today — a press on it
+  lands on the page behind). The search takeover opts back in per-surface and is
+  the precedent for doing it everywhere the layer draws a sheet; but the cast
+  panel's two fields are the only text controls in the layer, so arming the
+  picker as a surface would remove the lane's only click-to-type subject for the
+  *general* rule. Built the smaller thing (the list), and the question is this
+  line: which chrome surfaces answer the pointer, and is that one rule or one
+  opt-in per surface?
 
 - **What a real television and a real tabletop report** (`UiModeManager`'s answers,
   and whether `FEATURE_TOUCHSCREEN` is false on either): the desk can read only

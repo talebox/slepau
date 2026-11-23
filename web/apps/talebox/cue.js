@@ -25,7 +25,7 @@
  *   draws the record's *fetched* answer, and a hint that disagrees draws
  *   nothing: that is the kind gate, and it is [`shown_of`]'s whole job.
  */
-import { POSTER_Q, poster_at } from "../../common/utils/media.js"
+import { PICTURE_STAGE_Q, POSTER_Q, poster_at } from "../../common/utils/media.js"
 import { bed_under, present_row, word_of } from "./stage.js"
 
 /** The closed verb list as slices A–D and §7.10 obey it — the built acts, **B's**
@@ -62,11 +62,6 @@ export const POSE_WORDS = ["auto", "screen", "hand"]
  * `utils/media.js::kind_of` does not answer, because a note is not media.
  */
 export const NOTE = "note"
-
-/** **The picture rung a full-bleed image is drawn from**, one of the ladder's
- *  pre-warmed rungs (`utils/media.js::IMAGE_LADDER`): a picture that fills a
- *  room is not the 500px poster a tile wears. */
-export const PICTURE_Q = "type=image/webp&max=2000_2"
 
 /** How long a screen's echo makes it a screen that is up, ms — the box's own
  *  window (`db/cue.rs::STAGE_FRESH_MS`); a picker never judges freshness. */
@@ -298,6 +293,36 @@ export function present_of(value) {
 	const at = Number(value.at) || 0
 	const until = Number(value.until) > 0 ? Number(value.until) : 0
 	return { record, kind: String(value.kind ?? ""), at, until }
+}
+
+/** **Is there anything on this screen for `Dismiss` to take down?** (§7.3, the
+ *  owner's report 2026-11-25: *dismiss button doesn't work*).
+ *
+ *  A hand's `dismiss` is obeyed by `screens.js::end_presentation`, which answers
+ *  `false` at its first line when nothing is up — so a panel that offers the
+ *  press over an empty stage offers an act that does nothing and says nothing.
+ *  The panel's honesty rule (§7.13) is that the press does not exist then.
+ *
+ *  And **a pin is not a cast** (§7.5): *to take a screen off its pin a hand pins
+ *  the gear*, so a presentation that *is* the screen's home cannot be dismissed
+ *  either — that is the second dead press, and it is the one a photo frame would
+ *  have offered all day. Hence the two tests: something is up, and it is not
+ *  what the echo says the screen goes back to.
+ *
+ *  A corner, said rather than hidden: a *cast* of exactly the record a screen is
+ *  pinned to reads as the pin here, and loses its Dismiss. The echo's `present`
+ *  carries no `pinned` field (`db/cue.rs::Present`), so a hand cannot tell the
+ *  two apart — and a missing press is the honest half of that guess.
+ */
+export function dismissable_of(stage) {
+	const row = stage_of(stage)
+	if (!row?.present) return false
+	const home = row.home
+	if (home === "gear") return true
+	// a pinned *reel*: its items are the home, so the present is the home while
+	// the echo's session is that pin's session
+	if (home.session) return row.session !== String(home.session.id ?? "")
+	return home.record !== row.present.record
 }
 
 /** **Later wins, by `(at, from)`** (§7.1) — one hand's cue row against
@@ -703,7 +728,8 @@ export function shown_of(request, truth = {}) {
 	// **an image is drawn full-bleed from its own picture rung** (§7.3): the
 	// planner renders `raw` like a raster (`docs/kurji_planner.md`), and a
 	// vector is a picture too — none of them is ever handed to an element that
-	// cannot draw it (§4)
+	// cannot draw it (§4). The rung is `@utils/media`'s `PICTURE_STAGE_Q`: a
+	// room is not a 170px cell, so never the gallery's `POSTER_Q`.
 	if (["raster", "raw", "vector"].includes(kind)) {
 		return {
 			mode: "image",
@@ -711,7 +737,7 @@ export function shown_of(request, truth = {}) {
 				key: `image:${record}`,
 				id: record,
 				title: String(truth.title ?? ""),
-				cover: poster_at(record, truth.poster || PICTURE_Q),
+				cover: poster_at(record, truth.poster || PICTURE_STAGE_Q),
 			},
 		}
 	}

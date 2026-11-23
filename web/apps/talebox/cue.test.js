@@ -22,6 +22,7 @@ import {
 	clock,
 	clock_of,
 	contested,
+	dismissable_of,
 	error_said_of,
 	fold,
 	fold_stage,
@@ -415,6 +416,44 @@ test("a presentation rides the echo and is not a session change", () => {
 		present: { record: "babab_daccc", kind: "note", at, until: 0 },
 	})
 	assert.deepEqual(written.present, { record: "babab_daccc", kind: "note", at })
+})
+
+/** **`Dismiss` exists only when it has something to take down** (the owner,
+ *  2026-11-25: *dismiss button doesn't work*) — a `dismiss` with nothing up is
+ *  obeyed by `screens.js::end_presentation` answering `false` at its first line,
+ *  which is a press that does nothing and says nothing. And a **pin is not a
+ *  cast** (§7.5): the screen's home stays, so a presentation that *is* the home
+ *  is not dismissable either — that is the press a photo frame would have worn
+ *  all day. */
+test("a dismiss is offered only when something is up that a hand can take down", () => {
+	const nothing = stage_row({ at, position: 0, duration: 0, playing: false })
+	assert.equal(dismissable_of(nothing), false, "nothing is up")
+	assert.equal(dismissable_of(null), false, "no echo, no press")
+
+	const note = { ...nothing, playing: true, present: { record: "babab_daccc", kind: "note", at } }
+	assert.equal(dismissable_of(note), true, "a note over the gear is the hand's to take down")
+	// the same note over a *pinned* screen: the pin is what it goes back to
+	assert.equal(
+		dismissable_of({ ...note, home: { record: "babab_daccc", kind: "note" } }),
+		false,
+		"a presentation that is the screen's home is not a cast",
+	)
+	// a different pin, with a note cast over it: the note is the hand's
+	assert.equal(
+		dismissable_of({ ...note, home: { record: "babab_dabab", kind: "raster" } }),
+		true,
+		"a cast over a pin is still a cast",
+	)
+
+	// a pinned *reel*: its items are the home while the echo's session is that pin
+	const pin = { id: "reel:k", kind: "reel", key: "", title: "the wall", items: [{ id: "babab_daccc", title: "one" }], index: 0 }
+	const reeled = { ...note, session: "reel:k", home: { session: pin } }
+	assert.equal(dismissable_of(reeled), false, "the pin's own item is the home")
+	assert.equal(
+		dismissable_of({ ...reeled, session: "album:other" }),
+		true,
+		"a cast session's item is a cast, even with a reel pinned",
+	)
 })
 
 /** **C's two verbs ask for the right act** (§7.3): a `present` names the record

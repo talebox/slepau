@@ -91,10 +91,14 @@ test("a sound written into a note's body is reached through the strip the action
 })
 
 test("the picker says what a press will do, and opens on a nomination", () => {
-	// one line, out of `stage.js`, for the record the shell's element holds
+	// one line, out of `stage.js`, for the record the shell's element holds —
+	// and **it rides the press it is about** (§7.13): the panel says one line of
+	// state, so the promise is the button's own `title`, not a third sentence
+	// under a strip that already says where the hand is
 	assert.match(CAST, /import \{ cast_of, word_of \} from "\.\/stage\.js"/)
-	assert.match(CAST, /data-cast-promise/)
 	assert.match(CAST, /held_line/)
+	assert.match(CAST, /title=\{cast_line\}/)
+	assert.doesNotMatch(CAST, /data-cast-promise/, "no third sentence about a button that is right there")
 	// the nomination opens the same picker, names the record, and says its deed
 	assert.match(CAST, /\$: nom = \$nomination\$/)
 	assert.match(CAST, /data-cast-nomination/)
@@ -108,6 +112,45 @@ test("the picker says what a press will do, and opens on a nomination", () => {
 	assert.match(CAST, /open = false;\s*\/\/ a nomination is spent by a press or not at all/)
 	// the strip says what is up, off the echo
 	assert.match(CAST, /data-cast-over-said/)
+})
+
+/** **The panel is three rows, and every press on it has something to do**
+ *  (`docs/vidni.md` §7.13; the owner twice: *this menu is still really heavy with
+ *  buttons and actions*). The shape is the claim: the bed's transport, the one
+ *  record the hand holds (one button — `cast_of` already decides the verb, so
+ *  `Play this` and `Present` cannot stand side by side), and the rare acts behind
+ *  one quiet press. */
+test("the panel offers one verb for the held record, and Dismiss only when it can act", () => {
+	// row 2 is a single button either way: the held record's verb, else Dismiss
+	assert.match(CAST, /data-cast-play/)
+	assert.match(CAST, /data-cast-present/)
+	// …and Dismiss is drawn off the echo, through the one rule (`cue.js`):
+	// something is up over the bed, and it is not the screen's home (§7.5)
+	assert.match(CAST, /dismissable = dismissable_of\(\$claimed\$\?\.stage\)/)
+	assert.match(CAST, /\{#if dismissable\}[\s\S]*?data-cast-dismiss/)
+	// row 2 draws nothing at all when the hand holds nothing and nothing is up,
+	// and the two presses it can hold are two different acts: `Present` (put this
+	// up) beside `Dismiss` (take that down) — the page may not drop the first
+	assert.match(CAST, /\{#if cast_act \|\| dismissable\}/)
+	// …and which record the one press means: the queue's when the element is on
+	// the queue's own item, else the record the element holds (§7.2's own
+	// equality — `@stores/queue`'s `departure` asks the same question)
+	assert.match(CAST, /in_queue = held && !!queue_item/)
+	assert.match(CAST, /\{#if cast_act === "present"\}[\s\S]*?\{#if dismissable\}/)
+	// **the rare acts are behind one press** — Detach/Attach, Take it with me,
+	// Release to its home and Another screen…, in that disclosure and nowhere else
+	const more = CAST.slice(CAST.indexOf('<details class="more" data-cast-more>'))
+	assert.ok(more.length > 100, "one quiet press holds them")
+	for (const witness of ["data-cast-detach", "data-cast-take", "data-cast-release"]) {
+		assert.match(more, new RegExp(witness), `${witness} lives in the disclosure`)
+		assert.ok(
+			CAST.slice(0, CAST.indexOf('<details class="more"')).includes(`${witness} `) === false,
+			`${witness} is not also outside it`,
+		)
+	}
+	// one line of state: the strip already says the screen's name, so the panel
+	// no longer says `Playing on <device>` beside it
+	assert.doesNotMatch(CAST, /Playing on \$\{device\}/)
 })
 
 test("the machine and the home grow no cast chrome", () => {

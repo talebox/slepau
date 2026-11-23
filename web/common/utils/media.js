@@ -100,6 +100,27 @@ export const VIDEO_POSTER_Q = "type=image/webp&max=500_2&ss=1"
 export const VIDEO_STAGE_Q = "type=image/webp&max=1000_2&ss=1"
 
 /**
+ * The rung a **presented picture** is asked at — a screen's full-bleed image
+ * (`docs/vidni.md` §3, §7.3), and the key `cue.js::shown_of` falls back to when
+ * a presented record arrives with no poster of its own.
+ *
+ * Not [`POSTER_Q`]: that is a *cell's* rung, and the boxes `poster_q_box`
+ * guards are 34–270 px wide. A picture on a television is the whole room —
+ * 1600×1000 at the desk size and larger on a wall — so the 500 rung is upscaled
+ * ~3× and reads soft (the owner, 2026-11-25: *presenting an image on a screen
+ * loads only its low resolution version?* yes — `screens.js::truth_of` handed a
+ * presented record the facts door's own poster key, whatever the screen).
+ *
+ * `max=N_2` is an **area** bound, so this is the box, not a width: 2000² covers
+ * a 1600×1000 room at dpr 1 with room to spare (it needs 1265), and 4000 is the
+ * zoom rung above it — the one rung of this ladder the poster paths do *not*
+ * pre-warm. `2000_2` is warm for a raster by the record's own policy
+ * (`slepau/kurji/src/db/mod.rs`'s `INITIAL_VERSIONS`, image: 125/500/1000/2000),
+ * so a screen asking it is never a cold derive behind a `202`.
+ */
+export const PICTURE_STAGE_Q = "type=image/webp&max=2000_2"
+
+/**
  * Which poster key this record's picture lives at — **pure**, and the one
  * place the kind→key rule is spelled, so a gallery's cells, the field's
  * tiles and the lightbox cannot drift apart again.

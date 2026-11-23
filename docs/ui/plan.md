@@ -54,6 +54,19 @@ lazy islands are plain `import()`.
 - **System concerns land once** — the drawer/user-card pattern
   (`web/common/comps/Drawer.svelte`) lands once in the chrome, not per app.
 
+### The shell's other pose: a screen
+
+The shell mounts two top-level poses, and the pose decides what is mounted at
+all. `Shell.svelte`'s `{#if screen}` draws the **television** — `Vidni` when
+there is a session, `Pair` when there is none — and mounts **no machine**: no
+chrome, no gears, no island. Every other path is the machine (chrome + one
+island). The pose is the device's own word, kept where a browser can keep it
+(`localStorage`, `docs/vidni.md` §3), and an island never knows which pose it is
+drawn in — in the screen pose no island is mounted at all. What a screen needs —
+the pairing code, the remote's keys, the stage's two channels — is
+`docs/vidni.md`'s record, not this plan's; this plan stops at the shell that has
+both poses.
+
 ### Routing
 
 One `config/routes.toml` edit, both consumers (nginx and `web.rs`'s door)
@@ -95,7 +108,7 @@ One family-configurable **MAIN hue**; each island sets only `--hue-offset`,
 and every colour derives in OKLCH, so islands differ in temperature, never
 legibility. The palette was chosen by eye in the `/hue` playground and is
 locked: `hue: 150`, ground chroma `0.024`, accent `0.2`, offsets auth +15,
-chunk −15, kurji +30, vreji −30, samn +45, zarci −45 (talebox, login and
+chunk −15, kurji +30, vreji −30, rilti +75, samn +45, zarci −45 (talebox, login and
 emojis sit on the main hue). The tokens live in
 `web/common/optics/styles/water.css`; `web/apps/play/hue.js` holds the locked
 defaults and `hue.test.js` holds the two files token for token.
@@ -492,6 +505,7 @@ everything back at the foot.
 | vreji | **events** — what happened, when, by whom | observatory | the story: *does my box live?* |
 | auth | **people** — identity, keys, invitations | front desk | the queue: *who's waiting on me?* |
 | tavla | conversations | parlor | (when it lands) |
+| rilti | **listening** — the shelf's grouping, the ranking, playlists, the log of what was played (`docs/rilti.md`) | the listening room | the ask: *what's next?* |
 | lanli | **meaning** — derived, owns nothing primary | the librarian | (no door of its own) |
 | dacru | nothing — it is a door, not a room | the drawer | (a mount, not a screen) |
 

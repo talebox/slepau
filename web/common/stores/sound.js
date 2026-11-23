@@ -36,10 +36,20 @@
  * sound by itself is a surprise in a room. The rule is the element's, so a
  * video stage is governed exactly as an audio one is.
  *
- * **One sound at a time is structural**: there is one element, and `play()`
- * replaces whatever it held. Nothing overlaps, ever. A live `AudioContext`
- * stream (the play room's frames) is not an element and is not this file's;
- * the room pauses this store when its own audition starts (`apps/play/Audio`).
+ * **The bed never overlaps itself**: this is one element, and `play()`
+ * replaces whatever it held. It is not the page's only sound, though — the stage
+ * has **two channels** (`docs/vidni.md` §7.3): this is the **bed's** element,
+ * and the presentation mints its own (`@stores/screens`'s `picture_element`,
+ * `data-vidni-video`). Only one of the two may own the room: a presented film
+ * pauses the bed, and the bed is not resumed under a film's tail. What this
+ * file does not do is police the other door: a note's strip (`Player`,
+ * `@utils/media_html`) calls `play()` without asking the stage, so the bed can
+ * be started while a film is presented — and **neither this file nor
+ * `@stores/screens` tells `navigator.mediaSession` about the film**, so while a
+ * film owns the screen the OS card still names the paused bed. A live
+ * `AudioContext` stream (the play room's frames) is not an element and is not
+ * this file's; the room pauses this store when its own audition starts
+ * (`apps/play/Audio`).
  *
  * The OS half is `navigator.mediaSession`: metadata, a throttled position, and
  * the five transport actions. In a browser that *is* the notification; in the

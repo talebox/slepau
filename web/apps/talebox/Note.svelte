@@ -99,10 +99,24 @@
 	// the live half: a body that grows or shrinks is measured again after the
 	// `{@html}` has landed
 	afterUpdate(measure)
-	onDestroy(stop)
 
-	// a resize is a new room for the same note (`ResizeObserver` is the honest
-	// door; a window that never fires one keeps the first measurement)
+	// **a resize is a new room for the same note.** `ResizeObserver` is the
+	// honest door: it fires on the box's drawn size, and the box's drawn size is
+	// exactly what `measure` reads (`scrollHeight` against `clientHeight`) — so a
+	// phone turned, a fold opened or a strip that took some of the room is
+	// re-planned from where the note stands. A window that never fires one keeps
+	// the first measurement.
+	let room
+	onMount(() => {
+		if (typeof ResizeObserver === "undefined") return
+		room = new ResizeObserver(measure)
+		if (box) room.observe(box)
+	})
+	onDestroy(() => {
+		room?.disconnect()
+		stop()
+	})
+
 	$: if (box) {
 		box.dataset.note = plan.scroll ? "scroll" : "fit"
 		box.dataset.notePlain = still ? "cut" : "crawl"

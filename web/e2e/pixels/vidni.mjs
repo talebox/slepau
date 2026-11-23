@@ -88,8 +88,9 @@
  *                opacity 1 — the cut.
  *   note         a chunk note: line 1 as the title, the body under it at
  *                reading size, and no `id:` line anywhere on the screen.
- *   video        the shell's one `<video>`, full-bleed, its response
- *                `video/*` — not a second element.
+ *   video        the presentation's own `<video>`, full-bleed, its response
+ *                `video/*`, and the bed's element still beside it — **two
+ *                channels** (§7.3), one element each, never one minted a cast.
  *   superseded   a second hand casts to the same screen: the screen switches,
  *                and the first hand's page says so.
  *   refused      a hand casts to a device that is a hand: that device answers
@@ -3346,7 +3347,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 
 	})
 
-	// ── a video: the shell's one element, full-bleed ───────────────────
+	// ── a video: the presentation's own element, full-bleed ──────────────
 	unit("video", ensure_hand, async () => {
 	await hold(hand, { id: records.clip, kind: "video", title: "the walk's clip" })
 	await play_this(hand)
@@ -3393,7 +3394,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	add(
 		"one_element_per_channel",
 		video.count === 2 && video.presented === 1 && video.beds === 1,
-		`${video.count} <video> elements: ${video.presented} presented, ${video.beds} bed`,
+		`${video.count} <video> elements: ${video.presented} presentation, ${video.beds} bed — one per channel, never one per cast`,
 	)
 	add(
 		"the_video_came_back_a_video",

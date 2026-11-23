@@ -1859,11 +1859,11 @@ invite blob, the box's pair link, or a per-family build). **A fresh install that
 knows no family has no address, so the pairing pose has nothing to mint
 against** — the owner's finding of 2026-11-25: six characters are no use to a
 television that cannot find the house. The missing piece is **discovery**, not
-authentication, and it is not built. The proof is honest about its own reach:
+authentication — §7.9.1 answers it. The proof is honest about its own reach:
 the lane's screen was **served by the box**, so every checkpoint held the address
 it never had to find.
 
-**Discovery, and why the code can go once it exists (2026-11-25, not built).**
+**Discovery, and why the code can go once it exists (§7.9.1).**
 mDNS on the box plus a nearby list on the pairing pose answers the address
 without a keyboard. It does **not** answer admission — a stranger's phone on the
 same WiFi discovers the box too — so the code's second job survives; but its
@@ -1923,14 +1923,12 @@ rungs; `pair.test.js` (eight cells) and `keys.test.js` (three) hold the page's
 half without a browser (the alphabet, the TTL edges, the QR's string, the signed
 bytes byte for byte, the device name's cross-language vector, and real Ed25519
 sign/verify through `crypto.subtle`).
-- **What is not built.** **Discovery** (the paragraph above), so the box is the
-  only road and a device must already know its address; the QR is
-  `${origin}/app?pair=CODE`, a link a phone's
-camera opens into the hand's field, not a scanner the page runs; the name a
-screen suggests is signed and shown to the approving hand, but the stage's name
-stays §7.4's (a hand gives it); and a screen's key lives in `localStorage`
-beside the pose's word, so clearing the app's data is a new screen identity —
-it must be paired again, not a lost account.
+- **What is not built.** The QR is `${origin}/app?pair=CODE`, a link a phone's
+  camera opens into the hand's field, not a scanner the page runs; the name a
+  screen suggests is signed and shown to the approving hand, but the stage's
+  name stays §7.4's (a hand gives it); and a screen's key lives in `localStorage`
+  beside the pose's word, so clearing the app's data is a new screen identity —
+  it must be paired again, not a lost account.
 
 ### 7.9.1 Discovery — a television finds the box by itself
 

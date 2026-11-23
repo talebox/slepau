@@ -1240,6 +1240,35 @@ offset: the drift checkpoint fails by name — "the drift came back inside 1.5 s
 — with the echo still four seconds out; the correction counter stays where it was,
 so the storm-and-single-seek check fails with it. Both were run and restored.
 
+**How to run one checkpoint.** The walk is a registry of units, each a
+`{ name, setup, body }`: the body drives only the gesture the checkpoint is
+about, and the setup writes that checkpoint's precondition through the box's
+own doors — the stores, the panel's real presses, a socket row, or a page
+reload — so a unit can start from a cold page instead of standing on the forty
+that came before it. `--only <substring>` (repeatable) is that run, matched
+against the checkpoint's name; `--sizes` still chooses the room. One
+checkpoint from cold is a minute, not a walk:
+
+```
+TALEBOX_LANE_SHIFT=907 node web/e2e/pixels/shoot.mjs \
+  --flow vidni --only still --sizes 1600x1000
+```
+
+The whole walk is the same units in order, their setups no-ops where the walk
+already stands — a checkpoint added or changed costs its own unit.
+
+**The corpus is a recipe, and it is cached.** Every run lands the same ten files;
+`MEDIA_RECIPE` in `pixels/vidni.mjs` is the recipe's name *and* the directory's
+own name under `.tmp/pixels/.vidni-media`, so a run that finds it finished does
+no ffmpeg at all, and a cold one prints where its fixed minute went (`files`,
+`upload`, `probe`, `notes`, `warm`). The bytes are as small as the checkpoints
+allow: no assertion reads a video's dimensions or its frame count — only
+`paused`, `currentTime` and `duration` — so the moving clips are 480x270 at 12
+and 24 fps, while the long one keeps its 45 s, because §7.3's transport needs a
+clip that outlasts four checkpoints. The sounds keep their two minutes: a track
+that runs out under slice B's pause, skip and drift correction would test
+something other than the thing each checkpoint names.
+
 **`--flow vidni-web`** is that same screen reached the way a person reaches
 it: a browser hand opens `/app/auth/account`, taps **Screen** on the row, and
 the word is kept in `localStorage` (the row still reads it, because a browser

@@ -1369,6 +1369,20 @@ try {
 	// the lane's old default.
 	browser = await launch({ profile, hover: opts.tavla })
 	const page = await open_page(browser)
+	/**
+	 * **Every flow starts from a clean origin.** The lane keeps one Chromium
+	 * profile across runs and `TALEBOX_LANE_SHIFT` isolates ports, stacks and data
+	 * but **not the browser**: `vidni-web`'s `kept` checkpoint leaves
+	 * `localStorage["talebox:pose"] = "screen"` at the lane's own origin, and the
+	 * next flow boots as an unpaired screen ("approve it from your phone") instead
+	 * of the room — `home-gears` failed that way with *"waited 20000ms for the
+	 * machine's gears"*. Worse, a stale `auth` cookie minted by a **different
+	 * shift's** stack is one the next stack refuses, so a seeded flow lands as
+	 * `public` (`kurji-arrival`: *"This is for members"* while the seed had just
+	 * written twelve records as alice). Both went green once the origin was wiped.
+	 * So the wipe is the runner's, once, before the cookie this run means to set.
+	 */
+	await page.cmd("Storage.clearDataForOrigin", { origin: BASE, storageTypes: "all" })
 	await page.cmd("Network.setCookie", {
 		name: "auth",
 		value: token,

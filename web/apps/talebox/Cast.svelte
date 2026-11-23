@@ -204,6 +204,17 @@
 			pressed_long = false;
 			return;
 		}
+		// **the one disc is the panel's door too**: a press with the card up puts
+		// it away (the owner, 2026-11-25: *"i can't close it no matter which button
+		// I touch"*). Before this there were **two** controls in the corner — the
+		// disc and a chevron beside it — both about casting, which the owner met as
+		// *"why are there 2 buttons doing the same thing"*. The hold already opens
+		// the panel, so the chevron was a second door to one room; it is gone.
+		if (open) {
+			open = false;
+			said = "";
+			return;
+		}
 		if (!subject) {
 			panel();
 			return;
@@ -219,12 +230,27 @@
 
 	/** **The full panel** — the questions a press did not answer: which screen,
 	 *  how (once / pin / slideshow), and the bed's transport. A long-press on the
-	 *  act (a phone has no hover) or the small chevron beside it opens it. */
+	 *  act opens it, and so does a press with nothing to present. */
 	function panel() {
-		if (open) return;
-		said = "";
+		if (open) {
+			open = false;
+			said = "";
+			return;
+		}
 		refresh_screens();
 		open = true;
+	}
+
+	/** Escape puts the card away too (`Shell.svelte` owns Escape for the launcher
+	 *  and the search, so this is its own listener and it only claims the key
+	 *  while the card is up and no field has it). */
+	function cast_key(e) {
+		if (!open || e.key !== "Escape") return;
+		const tag = e.target?.tagName?.toLowerCase?.() ?? "";
+		if (tag === "input" || tag === "textarea") return;
+		e.preventDefault();
+		open = false;
+		said = "";
 	}
 
 	/** The act's press can become a **hold** (§7.12): half a second and the
@@ -602,6 +628,8 @@
 	}
 </script>
 
+<svelte:window on:keydown={cast_key} />
+
 {#if hand}
 	<div class="cast" class:open>
 		<button
@@ -627,17 +655,6 @@
 				<path d="M3 5h18v12H3zM8 21h8" />
 				<path class="in" d="M9 9.5 12 12l-3 2.5" />
 			</svg>
-		</button>
-		<!-- **The panel's own door** (§7.12): a phone has no hover and a
-		     long-press is not a discoverable thing, so a small chevron says the
-		     questions the press did not answer are behind it. -->
-		<button
-			class="more"
-			aria-label="Cast options"
-			title="Cast options — which screen, and how"
-			on:click={panel}
-		>
-			<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
 		</button>
 		<!-- **The detached hand's quiet chip** (§7.2): the screen is still
 		     playing and its bar is not the hand's, so the chip says who and what,
@@ -779,8 +796,10 @@
 					     detach toggle written twice: detaching leaves the screen playing what
 					     it was (§7.2), and taking it *moves* the session into the palm (§7.2,
 					     §7.3) — one is the relationship, the other is the music. -->
-					<details class="more" data-cast-more>
-						<summary title="More…" aria-label="More…">⋯</summary>
+					<details class="rare" data-cast-more>
+						<summary title="Detach, take it with me, release, another screen"
+							>More…</summary
+						>
 						<div class="acts">
 							<button data-cast-detach on:click={detach_toggle} disabled={busy}
 								>{attached ? "Detach" : "Attach"}</button
@@ -859,7 +878,12 @@
 									>
 								{/if}
 							</button>
-							<!-- **Pin this screen to what the hand holds** (§7.5): one press,
+							<!-- **The row's own three presses**, on one line under the state and
+							     right-aligned (§7.13): a screen's name, what it is doing and its
+							     home are the row's business, and its acts are a line of their own
+							     rather than buttons threading through the words. -->
+							<div class="row-acts">
+								<!-- **Pin this screen to what the hand holds** (§7.5): one press,
 							     no cast — a pin is what the screen does when nobody is casting.
 							     With nothing held the press pins *the gear*, which is the way
 							     back to no pin. -->
@@ -889,8 +913,9 @@
 								title="Forget this screen — it will ask for a code again"
 								on:click={() => forget_screen(row.device)}
 								disabled={busy}
-							>Forget</button
-							>
+								>Forget</button
+								>
+							</div>
 						</div>
 					{:else}
 						<p class="said">No screen is up. Turn one on and it will say so here.</p>
@@ -1159,19 +1184,22 @@
 		opacity: 0.9;
 	}
 
+	/* **The row's presses, on a line of their own** (§7.13): the state block takes
+	   the whole width (a screen's name, what it is doing, its home), and its three
+	   acts sit right-aligned underneath. They used to share the line with the
+	   words, which at the panel's own width squeezed the state into a column and
+	   left the presses threading through it — `Pin` over a wrapped name. */
 	.screen-row .screen {
-		/* **The row's words take a line of their own before they are squeezed.**
-		   The three presses are `nowrap` and total ~270 px, so at the panel's own
-		   width they do not fit beside a name: with a bare `flex: 1` the screen
-		   button collapsed to a sliver and its words painted *under* the Pin
-		   button (the row read `napab_jap` then `Pin` over the rest of the name,
-		   with `nothing playing` and `home: the gear` stacked in a 60 px column).
-		   A real basis plus a floor means the words wrap the presses onto the next
-		   line instead of losing the fight, and on a wide panel they still sit
-		   beside them. Overflow is not a way to fit words either: a name breaks. */
-		flex: 1 1 14rem;
-		min-width: min(14rem, 100%);
+		flex: 1 1 100%;
+		min-width: 0;
 		overflow-wrap: anywhere;
+	}
+
+	.row-acts {
+		display: flex;
+		justify-content: flex-end;
+		gap: 0.4rem;
+		width: 100%;
 	}
 
 	.pin,
@@ -1254,49 +1282,54 @@
 
 	/* **The one quiet press** (§7.13): `Detach`, `Take it with me`, `Release to
 	   its home` and `Another screen…` are rare acts, so they live behind a
-	   disclosure that says only `⋯` until it is opened. The summary **is** the
+	   disclosure that says only `More…` until it is opened. The summary **is** the
 	   press, and it is armed by `#chrome`'s own list (`shell.scss` names
 	   `summary` beside `button` — a disclosure whose summary the pointer cannot
-	   reach is a fold nobody can open; the lane opens this one with a real click). */
-	.more {
+	   reach is a fold nobody can open; the lane opens this one with a real click).
+
+	   `.rare`, never `.more`: the chevron that opens the panel is `.more`, and one
+	   class on both drew the *fold* as a 2.2rem round button — its acts inside a
+	   40 px box, which is the "hidden container" the owner found. */
+	.rare {
 		margin: 0;
+		width: 100%;
 	}
 
-	.more summary {
+	.rare summary {
 		list-style: none;
-		width: 2.2rem;
-		padding: 0.25rem 0;
+		width: auto;
+		padding: 0.35rem 0.2rem;
 		border-radius: 0.4rem;
-		font-size: 1rem;
+		font-size: 0.78rem;
 		line-height: 1;
-		text-align: center;
+		text-align: right;
 		opacity: 0.6;
 		cursor: pointer;
 		user-select: none;
 	}
 
-	.more summary::-webkit-details-marker {
+	.rare summary::-webkit-details-marker {
 		display: none;
 	}
 
-	.more summary:hover,
-	.more summary:focus-visible,
-	.more[open] summary {
+	.rare summary:hover,
+	.rare summary:focus-visible,
+	.rare[open] summary {
 		opacity: 1;
 		background: rgba(127, 127, 127, 0.14);
 	}
 
-	.more[open] summary {
+	.rare[open] summary {
 		margin-bottom: 0.4rem;
 	}
 
 	/* the four rare acts stack rather than share a row: their own words are whole
 	   sentences, and a wrapped row of sentences reads as a paragraph of buttons */
-	.more .acts {
+	.rare .acts {
 		flex-direction: column;
 	}
 
-	.more .acts button {
+	.rare .acts button {
 		flex: none;
 	}
 

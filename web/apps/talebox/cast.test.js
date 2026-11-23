@@ -46,11 +46,14 @@ test("the corner act presents the subject, not a scroll through a panel", () => 
 	for (const attr of ["data-cast-subject", "data-cast-subject-record", "data-cast-subject-kind", "data-cast-subject-title", "data-cast-subject-act"]) {
 		assert.match(CAST, new RegExp(attr), attr)
 	}
-	// **a long-press** (a phone has no hover) and **a small chevron** open the panel
+	// **a long-press** (a phone has no hover) is the panel's door — and the same
+	// disc puts the card away: the owner met the chevron beside it as *"why are
+	// there 2 buttons doing the same thing"*, and the hold already opens the panel,
+	// so the second door is gone (`#165`'s chevron, removed 2026-11-25).
 	assert.match(CAST, /on:pointerdown=\{act_down\}/)
 	assert.match(CAST, /setTimeout\(\(\) => \{\s*pressed_long = true;\s*panel\(\);/, "the long-press opens the panel")
-	assert.match(CAST, /class="more"/)
-	assert.match(CAST, /on:click=\{panel\}/)
+	assert.doesNotMatch(CAST, /class="more"/, "one disc, not a disc and a chevron")
+	assert.match(CAST, /if \(open\) \{\s*open = false;/, "the disc closes what it opened")
 	// the verb a subject is sent with is `stage.js::subject_act`'s — a `load` for a
 	// reel, the kind's own play/present for a record
 	assert.match(CAST, /import \{ cast_of, subject_act, word_of \} from "\.\/stage\.js"/)

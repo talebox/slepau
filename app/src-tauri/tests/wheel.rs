@@ -18,31 +18,47 @@
 //!
 //! **The window's half** (`the_window_carries_the_wheel_*`) is the wiring: a
 //! real toplevel, `wheel.rs::attach`, a real wheel from an X pointer, and the
-//! same six gestures on home and on an island, side by side. It is **skipped on
-//! a plain run**, because it needs what a plain run does not have: a real wheel
-//! (XTest `xdotool` notches) at a window of the probe's own, with the pointer
-//! and the display link a shown window gets. On this engine/display — measured
-//! on both backends — the webview's scrolling thread consumes the wheel before
-//! the toplevel sees it (`the window heard 0 wheel(s)`), so home's column is the
-//! engine's own animation and an island's is the page's own half played by
-//! hand. It runs under the probe's own display, never the session's:
+//! same six gestures on home and on an island, side by side.
+//!
+//! **On a plain run it asserts nothing.** With no flag set it prints one `skip:`
+//! line and returns **before creating a window**; with `WHEEL_NESTED=1` alone it
+//! creates the window, wires `attach`, and returns with a `note:` before playing
+//! a wheel. So what a plain `cargo test` proves about the desktop wheel path is
+//! the page's half only: every assertion about a real wheel reaching a real
+//! toplevel is behind the two flags below, and a run without them must not be
+//! read as green. It needs what a plain run does not have — a real wheel (XTest
+//! `xdotool` notches) at a window of the probe's own, with the pointer and the
+//! display link a shown window gets. On a session display the webview's scrolling
+//! thread can consume the wheel before the toplevel sees it (`the window heard 0
+//! wheel(s)`, measured on both backends), so a window opened there would prove
+//! nothing and would open a window on somebody's screen.
+//!
+//! **What a person must do**, from the repo root, with `xdotool` on `PATH` and
+//! the display the probe's own, never the session's:
 //!
 //! ```sh
 //! mkdir -p /tmp/wheel-probe && printf 'xwayland enable\n' > /tmp/wheel-probe/sway.conf
 //! XDG_RUNTIME_DIR=/tmp/wheel-probe WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 \
 //!     sway --config /tmp/wheel-probe/sway.conf &            # gives an Xwayland, :1
 //! DISPLAY=:1 GDK_BACKEND=x11 WHEEL_NESTED=1 WHEEL_PROBE=1 \
-//!     cargo test --test wheel -- --nocapture                # the window's half runs
+//!     cargo test -p talebox-app --test wheel -- --nocapture # the window's half runs
 //! ```
 //!
-//! `WHEEL_NESTED=1` says "the display you were handed is the probe's own", and
-//! it is required: without it the window's half prints one `skip:` line and
-//! returns **before creating a window**. `WHEEL_PROBE=1` is what takes the
-//! pointer (XTest `xdotool` notches at wherever the pointer is) and measures the
-//! engine's own step on its own scroller, home's document, against an island's
-//! over the same six gestures. It assumes no number: the step is measured and
-//! not written down, because it is 168px a notch on Wayland and 112px under
-//! `GDK_BACKEND=x11` on one machine (2026-11-21).
+//! **What each flag buys, exactly.** `WHEEL_NESTED=1` is the permission, not the
+//! capability: it says "the display you were handed is the probe's own", and
+//! without it the window's half stops before any window exists. With it the probe
+//! may put the window at the origin (a headless compositor's window is invisible
+//! to everyone but the probe) and rely on the display link a shown window gets —
+//! an unshown window has no `requestAnimationFrame` clock the glide could be
+//! measured on. `WHEEL_PROBE=1` is what actually plays the wheel: XTest `xdotool`
+//! notches at wherever the pointer is, then the engine's own step on its own
+//! scroller, home's document, against an island's, over the same six gestures —
+//! and the `heard > 0` assertion that the toplevel saw one of them. It assumes no
+//! number: the step is measured, not written down, because it is 168px a notch on
+//! Wayland and 112px under `GDK_BACKEND=x11` on one machine (2026-11-21). It
+//! touches no `/dev/uinput`: `WHEEL_UINPUT=1` is the other mouse, the only road
+//! into a Wayland session and the one that drives the pointer of whoever is
+//! sitting at the machine — not what this recipe runs.
 //!
 //! The pages are `shell.scss`'s shape reduced to the scroll seam; the real
 //! sheet's numbers are `web/e2e/pixels/scroll.mjs`'s job, not this one's.
@@ -507,8 +523,9 @@ fn window_half() {
 		 by {hands}"
 	);
 	assert!(
-		heard > 0.0 || given > 0.0,
-		"the wheel never reached the app at all: nothing heard it"
+		heard > 0.0,
+		"the wheel never reached the window at all: the toplevel heard {heard:.0} wheel(s) \
+		 while the page was given {given:.0}"
 	);
 
 	// ── the two sides, side by side ────────────────────────────────────────

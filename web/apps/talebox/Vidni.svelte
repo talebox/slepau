@@ -162,20 +162,6 @@
 	/** the transport's strip, bound: the one focusable thing a room has */
 	let strip;
 
-	/**
-	 * **A television has no pointer, so the room must be drivable without one.**
-	 * A remote's D-pad arrives in the page as arrow keys (`KEYCODE_DPAD_LEFT` →
-	 * `ArrowLeft`), and Chromium does **not** move focus on an arrow by default —
-	 * spatial navigation is off — so without this the three controls were
-	 * reachable by nothing at all on the one device this mode exists for
-	 * (`docs/vidni.md` §1). One row, both axes: up/left is the one before,
-	 * right/down the one after, wrapping at the ends, and a press with nothing
-	 * in the strip yet lands on the room's own play.
-	 *
-	 * `defaultPrevented` is respected so a sheet opened over the stage (the way
-	 * out, §7.10) keeps its own keys, and a text field elsewhere would too — the
-	 * screen pose has neither today, which is why this is safe here.
-	 */
 	/** **The arrows are the timeline, and the walk is the vertical axis**
 	 *  (`docs/vidni.md` §7.3; the owner, 2026-11-25: *pressing right/left on the
 	 *  screen should skip a song not just forward 10s or so … right always skips

@@ -37,9 +37,14 @@ Nothing crosses over: no box is told what a phone holds, nor one phone what anot
 - **Not a second library, and not a catalogue of albums.** Browsing groups by what kurji
   already knows — an artist is the `artist` tag its albums agree on, an album is its `probe`
   tags, both derived on read (§2). The only list rilti keeps is a playlist.
-- **Not a player element.** The element is the shell's (`web/common/stores/sound.js`: one
-  detached `<video>`, `navigator.mediaSession`, the phone's card). Rilti owns the *queue*,
-  handing the store one item at a time through `play(item)` (`sound.js:465`).
+- **Not a player element, and not the queue.** The element is the shell's
+  (`web/common/stores/sound.js`: one detached `<video>`, `navigator.mediaSession`, the
+  phone's card), and so is the queue (`web/common/stores/queue.js`, §1's "The queue is not a
+  fact"): an island is destroyed on every crossing, and a queue that lived in one stopped at
+  the end of the song that happened to be playing. Rilti owns the **shelf** and the
+  **ranking** — the grouping, the playlist, and what is worth playing next (§2, §3) — and
+  never which one is on: its screen hands the shell's queue its taps (`begin`/`begin_at`)
+  and owns no element, no queue and no playback.
 - **Not a recommender with a model.** v1 is arithmetic (§3); `smuni` is v2, parked.
 - **Rilti does own bytes — just not the ones kurji already owns.** A copy rilti puts on a
   phone is rilti's: it decides when it is made, what it costs and when it goes, and it sits

@@ -78,7 +78,7 @@
 		fact_title,
 		fmt_when,
 		media_of,
-		on_counter,
+		poster_cell,
 		span_of,
 		tree_of,
 		window_step,
@@ -271,15 +271,20 @@
 	const title_of = (fact) => fact_title(fact, bytes_to_pretty);
 
 	// ── the thumbnails: real pixels, honestly asked for ─────────────────
-	// On the counter, the four kinds the pre-warmed poster key serves ride
-	// the Media component (waveforms and first pages included), and the key
+	// A cell whose picture is its own poster—the four kinds on the counter,
+	// and a **recording** whatever its arrival (`lens.js`'s `poster_cell`: an
+	// ingested sound has no attic thumb, and the policy pre-warms its
+	// waveform-or-cover for every audio row anyway)—rides the Media
+	// component (waveforms and first pages included), and the key
 	// is the *box's*: `utils/media.js`'s `poster_q_box` scales the rung to
 	// the cell's own size the way `Thumb` scales the thumb door's
 	// (`poster_rung`, the poster path's mirror of `attic.js`'s `thumb_max`)
 	// — at these 34–46px cells that is the policy's bottom rung, `125_2`,
 	// where a tile used to ask the gallery's `500_2`: 30–50× the pixels its
-	// box can paint, and the flat field holds 400 of them decoded. An
-	// attic image/video asks the machines' thumb door by content hash
+	// box can paint, and the flat field holds 400 of them decoded. A
+	// recording keeps `500_2`, its only policy rung (a waveform is a
+	// whole-track decode; a second small rung is a second one). An attic
+	// image/video asks the machines' thumb door by content hash
 	// through `Thumb`, which measures the cell's own box the same way
 	// (`THUMB_SMALL` — `attic.test.js` pins it); every other kind wears its
 	// glyph and asks for nothing.
@@ -371,7 +376,7 @@
 								     name has one, the kind's quiet hue when it doesn't -->
 								<span class="ext" aria-hidden="true">{ext_word(fact.name)}</span>
 							{/if}
-							{#if on_counter(fact) && MEDIA_KINDS.includes(fact.kind)}
+							{#if poster_cell(fact) && MEDIA_KINDS.includes(fact.kind)}
 								<Near eager={i >= eager.lo && i < eager.hi}>
 									<!-- The counted tile's ask is its own box's rung
 									     (`poster_q_box`: `cell_px` wide, the measured
@@ -385,7 +390,7 @@
 										grid
 									/>
 								</Near>
-							{:else if !on_counter(fact) && ATTIC_THUMBS.includes(fact.kind) && fact.b3}
+							{:else if !poster_cell(fact) && ATTIC_THUMBS.includes(fact.kind) && fact.b3}
 								<!-- The attic wing: the machines' thumb door by content
 								     hash, asked *by `Thumb`* from the cell's own box — a
 								     cold look queues (`202`) and the cell keeps its

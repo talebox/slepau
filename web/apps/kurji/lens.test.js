@@ -38,6 +38,7 @@ import {
 	kind_css,
 	media_of,
 	on_counter,
+	poster_cell,
 	people_of,
 	span_of,
 	str_css,
@@ -271,6 +272,40 @@ test("the counter is an arrival by hand or a counted flag", () => {
 // `fopuz_bopom_tinuf_junod`, `meta.type: ""`) 400'd on every visit. The
 // decision is pure here so a shelf can hold it; the strip's own call shape
 // is pinned in `views.test.js`.
+test("a recording's cell asks its own poster even off the counter", () => {
+	// The owner's report (2026-11-23): an imported album was a wall of glyphs
+	// while every one of its posters was built. A sound has no attic thumb
+	// (`attic::thumb_version` answers `None` for audio), but the policy
+	// pre-warms its waveform-or-cover for *every* audio row (`prewarm_page`),
+	// so its cell belongs to the poster wing whatever its arrival was.
+	const dropped = fact("drop", { kind: "audio", arrival: { how: "drop" } })
+	const counted = fact("counted", { kind: "audio", counted: true })
+	const ingested = fact("ingest", { kind: "audio", arrival: { how: "ingest" } })
+	assert.equal(on_counter(ingested), false, "an import is not on the counter")
+	for (const f of [dropped, counted, ingested]) {
+		assert.equal(poster_cell(f), true, `${f.id}: the poster wing`)
+	}
+
+	// Every other kind off the counter keeps its own wing: the machines' thumb
+	// door for image/video (`Thumb`), or a glyph — never a poster ask the box
+	// did not pre-warm for it.
+	for (const kind of ["image", "video", "document", "other"])
+		assert.equal(poster_cell(fact(kind, { kind, arrival: { how: "ingest" } })), false, kind)
+	for (const kind of ["image", "video", "document"])
+		assert.equal(poster_cell(fact(`${kind}-drop`, { kind, arrival: { how: "drop" } })), true, kind)
+
+	// One rule for every wall layout: the field's cells, the room's flow and
+	// the tree's minis all read it (a component's props cannot be held by a
+	// pure test, so the call shape is read back — the same mirror discipline
+	// as the field's `poster_q_box` cell below).
+	for (const file of ["Field.svelte", "Room.svelte", "TreeBox.svelte"]) {
+		const src = readFileSync(new URL(`./${file}`, import.meta.url), "utf8")
+		assert.match(src, /poster_cell/, `${file} asks the one predicate`)
+	}
+	const field = readFileSync(new URL("./Field.svelte", import.meta.url), "utf8")
+	assert.match(field, /\{#if poster_cell\(fact\) && MEDIA_KINDS\.includes\(fact\.kind\)\}/)
+})
+
 test("which tile a record draws: a picture keeps its poster, a record with none draws its own", () => {
 	const q = { type: "image/webp", max: "500_2" }; // POSTER_Q, parsed
 	const bare = { id: "odd" };

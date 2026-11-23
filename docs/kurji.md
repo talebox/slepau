@@ -136,6 +136,17 @@ for what a view renders, a mount faults in, or a drop brings in (seam 1); the
 probe reaches everything eventually, budgeted, attention-first; the cache dir
 evicts by LRU.
 
+**A sound's cell asks its poster whatever its arrival was.** The policy
+pre-warms an audio record's waveform-or-cover for every row a page renders
+(`db::INITIAL_VERSIONS`'s `audio` line, `socket::prewarm_page`), so the wall
+asks that same rung — on the counter or not — and an imported album shows its
+sleeves (`lens.js`'s `poster_cell`). It is the one kind whose attic cell has
+no thumb door behind it (`attic::thumb_version` answers `None` for audio),
+and the one whose dense cell keeps the gallery rung: a waveform is a
+whole-track decode, so a second small rung would be a second decode for a key
+nothing pre-warms. Before this the box built a picture for every ingested
+recording and no cell asked for it (the owner's report, 2026-11-23).
+
 ## Views — membership, layout, fence
 
 ```

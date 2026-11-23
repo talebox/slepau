@@ -171,6 +171,23 @@ export const RING_WORD = "hsl(265 70% 62%)"
 export const on_counter = (fact) => fact?.arrival?.how === "drop" || !!fact?.counted
 
 /**
+ * **A cell whose picture is its own record's poster** — the counter's wing, and
+ * one kind off it: a **recording**. An ingested sound has no attic thumb
+ * (`attic::thumb_version` answers `None` for audio, and `Attic.svelte`'s rows
+ * never ask one), but its cover-or-waveform *is* the one rung the policy
+ * pre-warms for **every** audio row (`db::INITIAL_VERSIONS`'s `audio` line,
+ * queued for a page by `prewarm_page`) — so its cell asks the same poster the
+ * counter's does, and an imported album shows its sleeves on the wall. Every
+ * other kind off the counter keeps `Thumb`'s door (image/video) or its glyph.
+ *
+ * Without this the box built a picture for every ingested recording and no
+ * cell ever asked for it: an imported library was a wall of glyphs (the
+ * owner's report, 2026-11-23). One rule, so `Field`, `Room` and `TreeBox`
+ * cannot disagree about which wing a sound is in.
+ */
+export const poster_cell = (fact) => on_counter(fact) || fact?.kind === "audio"
+
+/**
  * A facts row as the record `Media.svelte` wants — every field is the
  * row's own claim, and the object is memoised so a repaint never reads as
  * a new record to Media's gate.

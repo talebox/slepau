@@ -241,6 +241,14 @@ test("a dense cell's poster asks the rung its own box lands on", () => {
 	})
 	assert.equal(poster_q_box(clip, 46, 46), VIDEO_POSTER_Q, "video untouched")
 	assert.equal(poster_q_box({ id: "babab-babab" }, 46, 46), VIDEO_POSTER_Q)
+	// … and so does a recording: audio's only policy rung is the gallery's
+	// `500_2` (`db::INITIAL_VERSIONS`'s `audio` line), so snapping a dense
+	// sound cell down to `125_2` would ask a key nothing pre-warms — the
+	// field's counted sound asked a cold rung before this (the owner's
+	// library had 17 built against 60 records).
+	const song = media({ type: "audio/mpeg", probe: { kind: "audio", duration: 180 } })
+	assert.equal(poster_q_box(song, 34, 46), POSTER_Q, "a recording keeps the rung the box builds")
+	assert.equal(poster_q_box(song, 46, 46), POSTER_Q)
 
 	// A small ask still gets the climb: the first candidate *is* the ask, and
 	// the honest steps above it are the pre-warmed ones — then the stage's zoom

@@ -1737,11 +1737,17 @@ crash, and not sit mute.
    keyboard; the *address* road is still open and is discovery's** (§7.9). The
    doors are `slepau/auth/src/ends/pair.rs` (mint, facts,
    approve, collect, and *Forget this screen*), the rules `src/pair.rs`, the
-   pose `apps/talebox/Pair.svelte`, the hand's field in `Cast.svelte`. *Proof:*
-   `pairing`, `reroll`, `expired`, `wrong-code`, `paired`, `forgotten` (§6) —
-   a fresh screen pairs by code end to end, a wrong and an expired code are
-   refused in sentences, the collected session is a login's, and Forget puts
-   the screen back at the pose.
+   pose `apps/talebox/Pair.svelte`, the hand's field in `Cast.svelte`. The
+   **address** step is discovery (§7.9.1, built the same day): a box answers
+   one UDP probe with its family's name, its root key, its LAN addresses and
+   its port (`slepau/talebox/src/discover.rs`), and the app's first-run page
+   draws what answered, so a television picks its box instead of pasting a
+   link. *Proof:* `pairing`, `reroll`, `expired`, `wrong-code`, `paired`,
+   `forgotten` (§6) — a fresh screen pairs by code end to end, a wrong and an
+   expired code are refused in sentences, the collected session is a login's,
+   and Forget puts the screen back at the pose — and discovery's own cells
+   (§7.9.1): a probe gets an answer, a stranger's datagram gets silence, and
+   the page draws a found box, nothing found, and a host that cannot ask.
 7. **F — local when we can** (7.8), **last and optional**: a LAN listener and
    mDNS on the app, `stage.lan` in the row, try-local-then-relay in the hand.
    *Proof:* two devices on one network exchange a cue with the family box
@@ -1896,6 +1902,141 @@ screen suggests is signed and shown to the approving hand, but the stage's name
 stays §7.4's (a hand gives it); and a screen's key lives in `localStorage`
 beside the pose's word, so clearing the app's data is a new screen identity —
 it must be paired again, not a lost account.
+
+### 7.9.1 Discovery — a television finds the box by itself
+
+**What this solves, and what it does not.** Pairing by code removed the
+**login** step for a device with no keyboard. It did not remove the
+**address** step: a browser tab on a television gets the address free because
+the page was served by the box, so `location.origin` *is* the box — but a
+**fresh install that knows no family has no address, and the pairing pose has
+nothing to mint against.** That is what discovery is for, and that is all it is
+for: it answers *who is in this house*, and the code above still decides who
+may join.
+
+**Built, 2026-11-25 — the cheapest road, and why it is not mDNS.** The obvious
+answer is mDNS, and there is a trap in it on the one device this is for:
+**Android drops multicast traffic without a `WifiManager.MulticastLock`**, so a
+Rust mDNS browser (`mdns-sd`) receives nothing on a Google TV unless we also add
+a JNI multicast-lock call — a dependency *and* a platform binding *and* a
+permission. A **broadcast probe with a unicast reply** has none of those: a
+broadcast send is allowed, and the box answers **straight back to the socket
+that asked**, so no multicast reception is ever needed. It is also less code
+than an mDNS responder plus browser, and it added no dependency at all.
+
+**The wire, exactly.** One datagram, versioned twice — in the probe's bytes and
+in the reply's `talebox` field:
+
+| | |
+|---|---|
+| probe | UDP to port **47823** — the ASCII bytes `TALEBOX-DISCOVER 1` (18 bytes, nothing else is a question) |
+| answer | one JSON datagram, unicast, to the sender's own port |
+| when | **on demand**: the app asks; nothing listens forever and nothing dials a stranger |
+
+The reply, in full — four facts and a version, all of them already public in
+the record (`GET /fed/doc`) and in the directory (`/f/<key>`):
+
+```
+{"talebox":1,"root":"<64 lowercase hex>","name":"losab_badub",
+ "at":["http://192.168.1.10:4000"],"port":4000}
+```
+
+- `root` is the family's public key in hex — the same string a paste carries.
+- `name` is the family's spoken name, `client::record::family_name`, derived
+  from the key and re-derived by the asker (display only; a box that sends none
+  is drawn as *the box at <host>* rather than as a blank line).
+- `at` is where this box may be dialled **on this network** — the record's own
+  `at` entry filtered to private/link-local/loopback addresses, with **the
+  address the asker's own route reaches it at** put first (a wildcard-bound
+  listener cannot otherwise learn which of its addresses a peer can dial).
+- `port` is the front door's, so a caller holding one address can build
+  another.
+
+**Silence is the rule for everything else.** A malformed, oversized or foreign
+datagram gets **no answer** — never a diagnostic, which would be free
+amplification and a battery drain a stranger's port scan pays for. One datagram
+in, one out, no state: the answer is built from the record read *now*, so an
+epoch flip changes the address list the next answer carries, and the box keeps
+no table of who asked.
+
+**One spelling, two halves.** The vocabulary is `client::discover` — the crate
+the box (`slepau/talebox/src/discover.rs`) and the app
+(`app/src-tauri/src/core/discover.rs`) both link — so the probe and the reply
+cannot be spelled two ways. The port is `TALEBOX_DISCOVER_PORT` (plumbing, like
+every `*_SOCKET`), because a lane and a second box on one machine move it; only
+the *listener's* port is fixed, since the reply goes back to the sender's own.
+
+**Announcing is a knob, and it is on.** `network.discover`
+(`config/knobs.toml`, group *On the network*), `true` on a fresh box — the
+owner, 2026-11-25: *"yes announce by default"* — because a television that
+cannot find the house is the bug this exists to end. Off is the keeper's
+opt-out for a box whose family name must not be readable on the wifi, and off
+means the socket is **never bound**: not a box that answers slowly.
+
+**What announcing costs, plainly.** A stranger on the same wifi — anyone who
+sends one datagram to one port — learns this family's **name**, its **root key**
+and a **LAN address** of this box. That is everything, and it is the same
+triple a WiFi scan and one ping teach them. **What they cannot do**: join. There
+is no credential in the reply, no secret, no door it opens — admission is still
+the six-character code (60 s, single-use, bound to the screen's own key) and the
+signature of a hand already in the family. An unattended admission is the one
+door that stays shut: **no hand, no join.**
+
+**Where each half lives.** The box answers from its own binary
+(`discover::spawn`, spawned in `slepau/talebox/src/serve.rs` beside the
+directory publisher, after the record exists and never awaited); the app asks
+with `nearby()` — the core's `core::discover`, exposed as `commands::nearby`
+beside `family_get`/`families`/`family_switch` and as the bridge's `nearby()`:
+one probe to the broadcast address **and to loopback** (a box and the app on
+one machine is what a lane is, and a broadcast does not always come back to the
+sender), answers collected for **1.2 s**, deduped, an address-less answer
+dropped, a name-less box named honestly.
+
+**The screen.** The address step is the app's **first-run page**
+(`app/src/index.html` + `app/src/shell.js`), because that is where a fresh
+install actually lands: `family_get` answers no family → *Which Talebox is
+yours?* — and that page's paste field is exactly the step that is impossible
+with a remote.  It gains **"Boxes in this house"** above the form: one
+native `<button>` per box — the family's name and the host — so the platform's
+own focus walk *is* the D-pad (arrows move, Enter picks; the ring is
+`shell.css`'s, already drawn for a television). Picking one is the same act as
+pasting: `family_set` with the invite blob `{root, at}`, and the pairing pose
+draws its code against that box. **With nothing found** it says so in one
+sentence and the paste field is still there, unchanged — the paste is the
+*fallback*, not the road. **`Pair.svelte` is deliberately not the place**: a
+screen reaches the pairing pose only when it is *in* a family and has lost its
+session (`Forget this screen`), so it always has an address; a fresh install
+never gets that far.  
+
+**A browser tab cannot discover** and the docs say so where a person will read
+it: JavaScript cannot send UDP, so a tab has no `nearby()` seam, draws no list,
+and the paste is the browser television's road — which is why the block is
+*hidden* rather than empty on a host without the seam.
+
+**Proof.** `slepau/talebox/src/discover.rs`'s five cells — a probe on loopback
+gets the family's name, the root key and a LAN address; a malformed, empty and
+oversized datagram gets silence **and the next probe is still answered**; the
+knob is on by default, off turns it off, and with it off `spawn` binds nothing;
+a family with no record answers nothing; only this network's addresses ride and
+the peer's own road comes first. `client::discover`'s four — the reply round
+trips and carries nothing secret, only the exact probe is a question, a
+stranger's datagram is never a reply, and only a private address is "on this
+network". `app/src-tauri/src/core/discover.rs`'s three — the same box answering
+twice is one row, an address-less answer is dropped, a name-less box is named
+by where it is. `app/src/nearby.test.js`'s five — the first-run page, over a
+fake document and a faked `nearby()`: a box drawn as one row (native button,
+name and host), a pick that is a `family_set` with the blob, **nothing found** as
+a sentence with the paste field still working, a host with no seam drawing no
+list, and the static page carrying the block hidden. **What no lane can do**:
+headless Chromium cannot send UDP, and a native cell is the honest ceiling
+here — **the real television is the owner's check**, and it is owed.
+
+**What is not built.** The turn-round the paragraph above this one describes —
+a box that asks a *hand* to admit a screen it heard on the LAN, so a join needs
+nothing typed anywhere — is not built and is not this. LAN pairing (§7.8's last
+paragraph, slice F) is still not built. And discovery says nothing about
+*whose* boxes are on a network: a family with two boxes answers twice, and the
+list is a list of boxes, not a claim that any of them is yours.
 
 **One question this slice could not decide for the owner.** *Forget this
 screen* removes the screen's **key** from the member's record: the screen is
@@ -2395,6 +2536,13 @@ then type. §6 names them and their red proof.
 - **What a real television and a real tabletop report** (`UiModeManager`'s answers,
   and whether `FEATURE_TOUCHSCREEN` is false on either): the desk can read only
   the code path, so the owner's TV is slice 1's measurement.
+- **Whether a television's wifi actually carries the discovery probe** (§7.9.1).
+  The desk proves the responder on loopback and the page over a faked
+  `nearby()`; what neither can prove is that the owner's access point passes a
+  broadcast on port 47823, whether it lands on every box in the house, or what
+  the reply looks like through the Android app's own socket on a Google TV.
+  **The owner's check, and the only proof of the thing worth proving**: install
+  the app on the television, and see it list the house before anyone types.
 - **Whether a TV's own remote reaches the app at all, and as what.** The desk's
   answer is structural only (`dpad`, §6): the row is focusable, a ring is drawn
   and painted, an arrow key moves it and `Enter` clicks it — in chromium, with
@@ -2437,4 +2585,8 @@ then type. §6 names them and their red proof.
   device with no session and no touchscreen draws six characters and a QR, a
   hand approves them with a signature bound to the screen's own key, and the
   screen collects a login's session; *Forget this screen* takes it back to the
-  pose. **Not built**: F, local-when-we-can (§7.8), last and optional.
+  pose. **And so is discovery** (§7.9.1): a box answers one UDP probe with its
+  family's name, its root key and its LAN address — the same facts the record
+  hands out — and a fresh install's first screen lists the boxes in the house,
+  so the address is picked rather than pasted. It grants nothing: no hand, no
+  join. **Not built**: F, local-when-we-can (§7.8), last and optional.

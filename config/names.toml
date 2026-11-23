@@ -317,6 +317,11 @@ scope = "node"
 about = "the node's own listener: the front door, and every route no slepau owns"
 
 [[name]]
+name = "TALEBOX_DISCOVER_PORT"
+scope = "node"
+about = "the UDP port discovery answers a probe on and asks it of (`slepau/talebox/src/discover.rs`); a lane or a second box on one machine moves it, and only the listener's port is fixed — a reply goes to the sender's own"
+
+[[name]]
 name = "TALEBOX_BINARY"
 scope = "node"
 about = "the binary a release flip promotes into"

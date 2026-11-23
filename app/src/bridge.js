@@ -25,9 +25,11 @@
  *     phone's media notification, both ways: one sound as the shade draws it,
  *     and the keys it presses back (`NowPlaying.kt`, `commands::now_playing`).
  *
- * …and the family seam — `family()`, `families()`, `switch_family(root)` —
- * where `origin.js` and the identity card's switcher read and move between
- * the families this install holds.
+ * …and the family seam — `family()`, `families()`, `switch_family(root)`,
+ * and `nearby()` (the boxes in this house, for an install that knows no
+ * family: one UDP probe, `docs/vidni.md` §7.9) — where `origin.js` and the
+ * identity card's switcher read and move between the families this install
+ * holds, and the first-run screen finds an address nobody told it.
  *
  * ---------------------------------------------------------------------------
  * Text, not binary, on the socket
@@ -769,6 +771,11 @@
 		family: () => invoke("family_get"),
 		families: () => invoke("families"),
 		switch_family: (root) => invoke("family_switch", { root }),
+		// **The boxes in this house** (`docs/vidni.md` §7.9) — the one question
+		// an install that knows no family can ask. One probe out, a list back;
+		// it grants nothing, and picking a row is a `family_set` like any paste.
+		// A browser has no UDP and so no such seam: the paste stays its road.
+		nearby: () => invoke("nearby"),
 		// What build is running and for which machine — the home island's
 		// update strip compares this against the node's `/release/latest` —
 		// beside the pose (`docs/vidni.md` §1): the resolved answer, the word

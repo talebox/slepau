@@ -276,6 +276,9 @@ The webview renders; the core owns the network.\n\n"
 			commands::family_set,
 			commands::families,
 			commands::family_switch,
+			// The boxes in this house — the first-run screen's road to an
+			// address nobody told it (`docs/vidni.md` §7.9).
+			commands::nearby,
 			commands::logout,
 			commands::log,
 			commands::socket_send,

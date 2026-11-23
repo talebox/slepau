@@ -51,6 +51,9 @@
 //! - [`record`] — the signed placement record a client can hold: the
 //!   projection it dials with, checked against the key it already believes,
 //!   and the family's spoken name.
+//! - [`discover`] — the one datagram a fresh install asks the house with, and
+//!   the answer a box gives (`docs/vidni.md` §7.9): a broadcast probe, a
+//!   unicast reply, nothing secret and nothing granted.
 
 pub mod batch;
 pub mod blobs;
@@ -58,6 +61,7 @@ pub mod cache;
 pub mod canon;
 pub mod counter;
 pub mod demote;
+pub mod discover;
 pub mod envelope;
 pub mod facets;
 pub mod family;

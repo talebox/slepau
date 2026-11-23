@@ -407,6 +407,17 @@ pub async fn run() -> Result<(), String> {
 		node.clone(),
 		shutdown_rx.clone(),
 	));
+	// **The answer a fresh install finds this box by** (`docs/vidni.md` §7.9):
+	// one UDP socket, one datagram in and one out, beside the beacon rather
+	// than in it — a stranger on the wifi may ask, and the beacon is for the
+	// family's own boxes. Spawned after the doc exists (the answer is read off
+	// it per probe), never awaited, and `None` when the keeper turned
+	// `network.discover` off or the port is somebody else's.
+	if let Some(discovery) =
+		crate::discover::spawn(node.clone(), blob.clone(), shutdown_rx.clone()).await
+	{
+		running.push(discovery);
+	}
 	// The pool's maintenance pass. After the services, because it ranks over
 	// the very heads their first seal writes, and on the same shutdown as
 	// everything else: a node on its way out must not open a drain, and

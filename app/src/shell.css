@@ -133,6 +133,28 @@ button.link {
 	color: var(--dim);
 }
 
+/* **Boxes in this house** (`docs/vidni.md` §7.9.1): one button per box, and
+ * the list is the whole address step. A television has no keyboard, so these
+ * are the controls a remote has to reach on a fresh install — full width, one
+ * per line, and the focus ring above is what the D-pad lands on. */
+.nearby-lead {
+	margin: 0 0 0.4rem;
+	font-size: 0.8rem;
+	color: var(--dim);
+}
+
+.boxes {
+	display: flex;
+	flex-direction: column;
+	gap: 0.4rem;
+}
+
+.box {
+	margin: 0;
+	text-align: start;
+	word-break: break-all;
+}
+
 /* Login failures are shown verbatim: the node's words, not ours */
 .error {
 	margin: 0;

@@ -187,7 +187,13 @@ The Tauri shell boots key-first:
   each yielding `(root, secret?, at?)`; on Android the same string can be
   scanned — a Scan button on that screen fills the same field a paste does,
   and the core's parser reads it once (`commands::scan`). The camera paint
-  itself is still a device-pass.
+  itself is still a device-pass. **Or it is picked, not typed**: the same
+  screen lists the **boxes in this house** (`commands::nearby`,
+  `docs/vidni.md` §7.9.1) — one UDP probe answered by every box on the
+  network — and a picked row is a `family_set` with `{root, at}`, the same
+  act as a paste. A television has no keyboard, and this is the address step
+  it used to be unable to take; a browser tab has no UDP, so the paste stays
+  its road.
 - **The `talebox://` door**: a shared pair link
   `talebox://pair?r=<hex>&a=<address>` opens the app and takes the same
   parse as a paste — one format, a second door, no second reader
@@ -199,7 +205,8 @@ The Tauri shell boots key-first:
   `https` app link is impossible here anyway, because an intent filter needs
   a concrete host and the host is each box's own address.
 - **The shell's commands** are `family_get`/`family_set`/`families`/
-  `family_switch` (`node_get`/`node_set` retired); `shell_state` reports the
+  `family_switch` (`node_get`/`node_set` retired), plus `nearby` (the boxes in
+  this house, `docs/vidni.md` §7.9.1); `shell_state` reports the
   family's name, whether we hold a token, and whether this device has a code
   scanner (`scan` is the phone's own). `http::forward` and `protocol.rs`
   carry to the current target; the islands are served by any box at the same

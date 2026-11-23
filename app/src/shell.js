@@ -106,6 +106,84 @@
 		error_box.hidden = !error_box.textContent
 	}
 
+	// ── the boxes in this house ────────────────────────────────────────────
+	//
+	// **A television cannot type** (`docs/vidni.md` §7.9). Pairing by code
+	// removed the login step, and this removes the *address* step: a fresh
+	// install knows no family, so instead of asking a person to paste an
+	// invite at a screen with no keyboard, the app asks the network — one UDP
+	// probe (`nearby`, the core's own), and every box of this house answers
+	// with its family's name, its root key and where to dial it.
+	//
+	// The list is a list and nothing more: a row is the same act as a paste
+	// (`family_set` with `{root, at}`), and admission is still the pairing
+	// code and a hand's signature. Where the host has no such seam — a
+	// browser can send no UDP — the block never appears and the paste field
+	// below stays the whole road, exactly as it was.
+	const nearby_row = el("nearby")
+	const boxes_box = el("boxes")
+	const nearby_said = el("nearby-said")
+	let asked_house = false
+
+	const say_nearby = (text) => {
+		if (!nearby_said) return
+		nearby_said.textContent = text ?? ""
+		nearby_said.hidden = !text
+	}
+
+	/** The host of a dialable address — `http://192.168.1.10:4000` → `192.168.1.10:4000` */
+	const host_of = (address) => {
+		try {
+			return new URL(address).host
+		} catch {
+			return String(address ?? "")
+		}
+	}
+
+	/**
+	 * **One row, one button.** A native `<button>` and not a div with a key
+	 * handler: the platform's own focus walk *is* the D-pad on a television
+	 * (arrows move focus, Enter presses), so the room's arrow keys work here
+	 * for the same reason they work on every other control in the app.
+	 */
+	const row_of = (box) => {
+		const button = document.createElement("button")
+		button.type = "button"
+		button.className = "box"
+		button.dataset.action = "pick-box"
+		button.dataset.spec = JSON.stringify({ root: box.root, at: box.at })
+		button.textContent = `${box.name} · ${host_of(box.at?.[0])}`
+		return button
+	}
+
+	/** Ask once per visit to this step; a house is not polled. */
+	const discover = () => {
+		if (asked_house || !nearby_row) return
+		const ask = bridge?.nearby
+		// No seam, no list: a browser (or a shell older than this) keeps the
+		// paste field, which is what a television with a keyboard uses anyway.
+		if (!ask) return
+		asked_house = true
+		nearby_row.hidden = false
+		say_nearby("Looking for a box in this house…")
+		Promise.resolve(ask()).then(
+			(boxes) => {
+				const found = Array.isArray(boxes) ? boxes : []
+				if (boxes_box) boxes_box.textContent = ""
+				if (!found.length) {
+					say_nearby(
+						"No box of this house answered. On a browser tab nothing can " +
+							"be found — paste the invite link below instead."
+					)
+					return
+				}
+				say_nearby("")
+				for (const box of found) boxes_box?.appendChild(row_of(box))
+			},
+			(reason) => say_nearby(`The network wouldn't answer (${reason}) — paste the invite link below.`)
+		)
+	}
+
 	const STATUS = {
 		ok: ["Home ✓", "ok"],
 		syncing: ["Syncing…", ""],
@@ -149,6 +227,9 @@
 
 		for (const [name, section] of Object.entries(steps))
 			section.hidden = name !== step
+		// The family step asks the house as well as the person: a television has
+		// no keyboard, and a box that answers is one paste nobody has to type.
+		if (step === "family") discover()
 		// The Scan button is the platform's own scanner, so it is drawn only
 		// where the core says one exists (`shell_state.scan`; Android). A
 		// desktop gets no button rather than one that can't do anything.
@@ -228,15 +309,18 @@
 		for (const b of form.querySelectorAll("button")) b.disabled = on
 	}
 
-	el("form-node").addEventListener("submit", (e) => {
-		e.preventDefault()
+	/**
+	 * **One road, whatever carried the string.** A paste, a scan and a picked box
+	 * are the same act: `family_set` reads the family out of one string, and the
+	 * core's `Spec::parse` is the only thing that knows an invite's shape. A
+	 * discovered box is just a blob nobody had to type — `{root, at}`, the same
+	 * two fields the admin's invite carries.
+	 */
+	const set_family = (spec) => {
 		show_error()
-		const form = e.target
+		const form = el("form-node")
 		busy(form, true)
-		// One string: the root key, or the invite blob. The core parses it —
-		// shell.js never has to know an invite's shape, and a wrong paste is
-		// refused in the core's own sentence.
-		invoke("family_set", { spec: el("node").value }).then(
+		invoke("family_set", { spec }).then(
 			() => {
 				busy(form, false)
 				refresh()
@@ -246,6 +330,14 @@
 				show_error(reason)
 			}
 		)
+	}
+
+	el("form-node").addEventListener("submit", (e) => {
+		e.preventDefault()
+		// One string: the root key, the invite blob, or the pair link. The core
+		// parses it — shell.js never has to know an invite's shape, and a wrong
+		// paste is refused in the core's own sentence.
+		set_family(el("node").value)
 	})
 
 	document.addEventListener("click", (e) => {
@@ -253,6 +345,12 @@
 		if (!action) return
 		show_error()
 		if (action === "open-notes") open_notes()
+		// A picked box: the row carries the invite blob it stands for, and the
+		// road from here is the paste's — one string into `family_set`.
+		if (action === "pick-box") {
+			const spec = e.target.dataset.spec
+			if (spec) set_family(spec)
+		}
 		if (action === "scan") {
 			// One string back from the platform's own scanner (the box's pair
 			// code: the family key and its address). It is the same thing the
@@ -293,6 +391,12 @@
 				...state,
 				family: { root: null, name: null, at: null, signed_in: false },
 			}
+			// Coming back here is a fresh visit: the house is asked again, and
+			// the old list is dropped rather than shown as if it were new.
+			asked_house = false
+			if (boxes_box) boxes_box.textContent = ""
+			if (nearby_row) nearby_row.hidden = true
+			say_nearby("")
 			render()
 		}
 	})

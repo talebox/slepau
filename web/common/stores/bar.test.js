@@ -81,6 +81,40 @@ test("attached, the bar is the screen's echo — never the hand's older song", (
 	assert.equal(bar.playing, true)
 })
 
+test("a screen on a single record keeps its id, and asks for its name", () => {
+	reset()
+	// A cast single record's echo: a record and its kind, no session, no item
+	// title — `@stores/screens` puts the echo's `record` on `remote$.id` and
+	// leaves `title` empty on purpose.
+	remote$.set({
+		device: "nunup-batum",
+		name: "Kitchen",
+		session: "",
+		index: 0,
+		id: "babab_daccc",
+		kind: "audio",
+		title: "",
+		artist: "",
+		place: "",
+		of: 0,
+		position: 8,
+		duration: 120,
+		playing: true,
+		at: 1_700_000_000_000,
+		pending: null,
+		present: null,
+	})
+	const bar = get(bar$)
+	assert.equal(bar.id, "babab_daccc", "the record the screen is holding")
+	assert.equal(bar.src, "/kurji/kurji/babab_daccc")
+	assert.equal(bar.title, "", "the facts door names it — never the screen's name")
+	assert.equal(bar.under, "", "…so the pill asks `facts` with the id")
+	assert.equal(bar.place, "", "a bare bed claims no place in an album")
+	// **a presented record still names itself the same way** (the rule this one
+	// follows): empty title with an id is "ask the facts door".
+	assert.equal(bar.duration, 120, "the clock is still the echo's")
+})
+
 test("a request in flight rides the bar without becoming its word", () => {
 	reset()
 	remote$.set({

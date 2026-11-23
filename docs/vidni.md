@@ -178,7 +178,7 @@ is built.
 
 | row | written by | shape | law |
 |---|---|---|---|
-| `stage/{device}` | **the screen**, and nothing else | `{at, name?, home, session?, index, position, duration, playing, present?, error?}` — `session` is the session **id** the screen is on, and `present` is C's `Present` (`{record, kind, at, until?}`) | newest `at` wins; the hand never writes it |
+| `stage/{device}` | **the screen**, and nothing else | `{at, name?, home, record?, kind?, session?, index, position, duration, playing, present?, error?}` — `record`/`kind` are the **bed's own body** (a screen on a single record has no session to name it with, and its id is the one fact a hand cannot reconstruct), `session` is the session **id** the screen is on, and `present` is C's `Present` (`{record, kind, at, until?}`) | newest `at` wins; the hand never writes it |
 | `cue/{device}` | **a hand**, and nothing else | `{at, from, verb, record?, kind?, session?, index?, position?, present?, name?, home?, pose?}` — `session` is the whole **session** (below), and `pose` is §7.10's word the device should become | LWW by `(at, from)`; the screen never writes it |
 
 Both ride chunk's resource table — the one service every hand and every screen

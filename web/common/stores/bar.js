@@ -60,13 +60,20 @@ export const bar$ = derived([remote$, sound], ([$remote, $sound]) => {
 	if ($remote) {
 		const present = $remote.present?.record ?? ""
 		const id = present || $remote.id || ""
+		// **An id with no title means "ask the facts door"** — the rule the
+		// presentation case already follows. A record the screen is holding on its
+		// own has no title on the echo (the row's closed shape carries its id and
+		// kind, not a name), so the bar says nothing rather than the screen's name
+		// standing in for a title; `@comps/SoundPill` reads the empty word and asks
+		// `@stores/facts` with `id`, exactly as it does for a presentation.
+		const unnamed = !present && !!$remote.id && !$remote.title
 		return {
 			remote: true,
 			device: $remote.device ?? "",
 			id,
 			src: id ? `/kurji/kurji/${id}` : "",
-			title: present ? "" : $remote.title || $remote.name || "",
-			under: present ? "" : $remote.title || $remote.name || "",
+			title: present || unnamed ? "" : $remote.title || $remote.name || "",
+			under: present || unnamed ? "" : $remote.title || $remote.name || "",
 			playing: !!$remote.playing,
 			position: Number($remote.position) || 0,
 			duration: Number($remote.duration) || 0,

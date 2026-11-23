@@ -200,6 +200,10 @@ export function stage_of(value) {
 		// **the home** (§7.5): `"gear"`, or a pin — a hand reads it the same way
 		// the screen writes it ([`home_of`])
 		home: home_of(row.home),
+		// **the bed's own body** — the record the screen is holding and its kind,
+		// for a screen on a single record (no session to name it with)
+		record: row.record ? String(row.record) : "",
+		kind: row.kind ? String(row.kind) : "",
 		session: row.session ? String(row.session) : "",
 		index: num(row.index),
 		position: num(row.position),
@@ -479,11 +483,17 @@ export function cast(verb, { record = "", kind = "", present = "", from = "", at
 
 /** **A stage row, as written** — the screen's echo, in one place. Only the
  *  fields slice A carries: the element's real `position`/`duration`/`playing`.
- *  `session` and `index` are present so B fills them without a wire change. */
+ *  `session` and `index` are present so B fills them without a wire change — and
+ *  `record`/`kind` are the **bed's own body**: a screen on a single record (A's
+ *  act) has no session to name it with, and the record it is holding is the one
+ *  fact no hand can reconstruct (the owner's report, *“Rilti's player still
+ *  don't show cover for cast music”*). */
 export function stage_row({
 	at = Date.now(),
 	name = "",
 	home = "gear",
+	record = "",
+	kind = "",
 	session = "",
 	index = 0,
 	position = 0,
@@ -494,6 +504,10 @@ export function stage_row({
 } = {}) {
 	const row = { at, home: home_of(home), index, position, duration, playing }
 	if (name) row.name = name
+	// **the bed's record** — its own id and kind, so a bare cast has a body on the
+	// row, not only a clock (a session names its items; a single record does not)
+	if (record) row.record = String(record)
+	if (kind) row.kind = String(kind)
 	if (session) row.session = session
 	// **what is up over the bed** (§7.3) — `{record, kind, at, until?}`, and
 	// its absence is a screen with nothing over its bed

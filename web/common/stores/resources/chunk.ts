@@ -27,7 +27,7 @@ export const CHUNK = {
 	history_step: (id: string | number, n: string | number) => `chunks/${id}/history/${n}`,
 	/** **The screens that are up** (`docs/vidni.md` §7.1): the fresh `stage/{device}` rows — the hand's picker, and the only device directory there is (`stage/{device}` is what makes a screen say so). */
 	stages: "stage",
-	/** **One screen's echo** — `{at, name?, home, session?, index, position, duration, playing, present?, error?}`, written **only by the screen** (`docs/vidni.md` §7.1). Read without a value, written with one; the newest `at` wins. */
+	/** **One screen's echo** — `{at, name?, home, record?, kind?, session?, index, position, duration, playing, present?, error?}`, written **only by the screen** (`docs/vidni.md` §7.1). `record`/`kind` are the bed's own body, for a screen on a single record. Read without a value, written with one; the newest `at` wins. */
 	stage: (device: string | number) => `stage/${device}`,
 	/** **One hand's intent at a screen** — `{at, from, verb, session?, position?, name?, …}`, later wins by `(at, from)` (`docs/vidni.md` §7.1, §7.2). Read without a value, written with one; a write answers with the row that now stands, so a hand that lost the screen is told by the answer. */
 	cue: (device: string | number) => `cue/${device}`,

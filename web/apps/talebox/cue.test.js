@@ -119,6 +119,8 @@ test("a stage row parses into the drawer state, and its clock is the element's",
 		at,
 		name: "",
 		home: "gear",
+		record: "",
+		kind: "",
 		session: "s1",
 		index: 2,
 		position: 161.4,
@@ -140,6 +142,31 @@ test("a stage row parses into the drawer state, and its clock is the element's",
 		 stage_of({ at, position: NaN, duration: -4, playing: false }).duration],
 		[0, 0],
 	)
+})
+
+test("a stage row names the bed's own record, so a bare cast has a body", () => {
+	// **A single record has no session to name it with** (A's act): the echo's
+	// `record` is the one fact a hand cannot reconstruct — without it the hand's
+	// bar has no id, no sleeve and no name but the screen's (the owner's report).
+	const row = stage_row({ at, record: "babab_dabab", kind: "audio", position: 12, duration: 40, playing: true })
+	assert.equal(row.record, "babab_dabab")
+	assert.equal(row.kind, "audio")
+	assert.equal(row.session, undefined, "a bare record names no session")
+	// …and it reads back off the wire the same way
+	const read = stage_of(JSON.stringify(row))
+	assert.equal(read.record, "babab_dabab")
+	assert.equal(read.kind, "audio")
+	assert.equal(read.session, "")
+	// a row that names no record is the room at its gear, and keeps the two empty
+	assert.equal(stage_of(echo()).record, "")
+	assert.equal(stage_of(echo()).kind, "")
+	// a stage row is still not a cue, record or no record
+	assert.equal(row_of(row), null)
+	// a session's item rides beside the bed's record and neither erases the other
+	const session = stage_of({ ...row, session: "album:k", index: 3 })
+	assert.equal(session.record, "babab_dabab")
+	assert.equal(session.session, "album:k")
+	assert.equal(session.index, 3)
 })
 
 test("later wins by (at, from), so a second hand supersedes the first", () => {

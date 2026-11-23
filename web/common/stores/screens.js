@@ -520,6 +520,14 @@ export function claim(device) {
 		// only the request it just sent.
 		if (get(attached$) === device) {
 			const item = shown_session && echo ? item_of(shown_session, echo.index) : null
+			// **A bare bed still has a body** (the owner's report, *“Rilti's player
+			// still don't show cover for cast music”*): a single record cast to the
+			// screen has no session and so no item — but the echo names the record
+			// it is holding, and the hand's bar wears that id exactly as it wears a
+			// record streamed on this device. A title is deliberately empty when
+			// there is no item: the name is the facts door's (`@stores/facts`), not
+			// the screen's name standing in for one.
+			const bare = !item && echo?.record ? String(echo.record) : ""
 			remote$.set({
 				device,
 				name: echo?.name || device,
@@ -535,8 +543,11 @@ export function claim(device) {
 				at: echo?.at ?? 0,
 				pending: want,
 				// the item's own id (the pill's wave and the facts ask) and what is
-				// up over the bed (§7.3) — a presented record is what the bar names
-				id: String(item?.id ?? ""),
+				// up over the bed (§7.3) — a presented record is what the bar names.
+				// With no item, the echo's own record is the bed's id, and its kind
+				// is what its picture rung is asked by.
+				id: String(item?.id ?? bare),
+				kind: String(item?.kind || echo?.kind || ""),
 				present: echo?.present ?? null,
 			})
 		} else remote$.set(null)
@@ -1351,6 +1362,13 @@ async function bed_start(truth, record, said_kind, { session = false, clears = f
 	// video ends, so the room hears one thing at a time
 	if (stage.present?.mode === "video") sound_pause()
 	set_bed({ mode: "sound", item: state.item })
+	// **The row is written when the bed is** (`docs/vidni.md` §7.1): the sound's
+	// own `playing` flip echoes the stage *before* the bed is set (`sound_play`
+	// above), so a single record — A's act, and a pin's one record — would have
+	// an echo that never names the record it is holding. A session item gets a
+	// second write from [`play_item`] (its drawer's change), which is the same
+	// row; a bare cast has only this one, and it is the fact a hand's bar needs.
+	echo(stage, true)
 	return true
 }
 
@@ -1594,11 +1612,12 @@ function show(next) {
 
 /**
  * **The screen's echo** (`docs/vidni.md` §7.1, §7.3, §7.7): `stage/{device}`,
- * written by the screen and nobody else — `{at, name?, home, session?, index,
- * position, duration, playing, present?}`, the bed's *real* clock, the session
- * it is on, and what is up over it. `force` is a change (a new record, a
- * presentation arriving or leaving, a pause, a name), which is written
- * immediately; the beat is the cadence below.
+ * written by the screen and nobody else — `{at, name?, home, record?, kind?,
+ * session?, index, position, duration, playing, present?}`, the bed's *real*
+ * clock, the record the bed is holding, the session it is on, and what is up
+ * over it. `force` is a change (a new record, a presentation arriving or
+ * leaving, a pause, a name), which is written immediately; the beat is the
+ * cadence below.
  *
  * **Where is the screen's, not the hand's** (§7.2): a drifting hand reads this
  * row and writes one `seek`; nothing here writes a position back. And a
@@ -1616,6 +1635,13 @@ function echo(state, force = false) {
 		name: screen_name,
 		// **where a released screen lands** (§7.5): the pin a hand set, or the gear
 		home,
+		// **the record the bed is holding** (`docs/vidni.md` §7.1): a session names
+		// its items, a single record (A's act) has no session to name it with —
+		// and the id is the one fact no hand can reconstruct, the owner's report
+		// (*“Rilti's player still don't show cover for cast music”*). A bed is
+		// music and only music (`stage.js::channel_of`), so its kind is `audio`.
+		record: state?.bed?.item?.id ?? "",
+		kind: state?.bed?.mode === "sound" ? "audio" : "",
 		session: playing_session?.session?.id ?? "",
 		index: playing_session?.index ?? 0,
 		position: clock.position,

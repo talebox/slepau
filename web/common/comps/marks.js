@@ -65,3 +65,9 @@ export const LIST = "M3 3.4h10v1.6H3zm0 3.8h10v1.6H3zm0 3.8h10v1.6H3z";
 /** ✓ — the picker's tick. A glyph the reader's font owns, so it is drawn: a
  *  stroke, round caps, 2px, on the same 16×16 grid as the rest. */
 export const TICK = "M3.6 8.4 6.4 11.2 12.4 4.4";
+/** ⌕ — the search field's mark (`docs/ui/rilti.md` §3's four): a circle and a
+ *  handle, **stroked, not filled** — a lens is a line, and the field draws it
+ *  with `fill="none" stroke="currentColor"`. The circle is closed so the
+ *  stroke comes back to its own start; the handle is the design's own two
+ *  points. */
+export const SEARCH = "M8 2.6a4.6 4.6 0 1 0 0 9.2 4.6 4.6 0 0 0 0-9.2zM11 11l3 3";

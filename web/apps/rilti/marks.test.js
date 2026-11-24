@@ -1,10 +1,11 @@
 /**
  * **The marks are drawn, never typed** (`@comps/marks.js`'s header) — and the
- * design names the three this slice adds (`docs/ui/rilti.md` §3): `MORE` on a
- * row's `⋯`, `LIST` on the *Playlists* place, `TICK` in the picker. A glyph
- * would be the reader's font's, and this house has been bitten by a `＋` that
- * drew as nothing at all; so each is a path on the same 16×16 grid as the
- * rest, with no text in it.
+ * design names the four this line of slices adds (`docs/ui/rilti.md` §3):
+ * `MORE` on a row's `⋯`, `LIST` on the *Playlists* place, `TICK` in the picker,
+ * and `SEARCH` in the library's two fields (§3.2b, §3.8b). A glyph would be the
+ * reader's font's, and this house has been bitten by a `＋` that drew as nothing
+ * at all; so each is a path on the same 16×16 grid as the rest, with no text in
+ * it.
  *
  * **The red proof this file was built with**: before §7's C2/C3/C14 these
  * exports did not exist and this file failed by import — the row had no verbs,
@@ -13,7 +14,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { LIST, MORE, TICK } from "../../common/comps/marks.js";
+import { LIST, MORE, SEARCH, TICK } from "../../common/comps/marks.js";
 
 /** A drawn path: SVG path data, printable ASCII, and nothing a font could own. */
 const drawn = (mark, name) => {
@@ -43,4 +44,18 @@ test("the picker's tick is a stroke, not a ✓ glyph", () => {
 	// long one, and the surface draws it with `stroke-width: 2` and round caps
 	assert.doesNotMatch(TICK, /z$/, "an open stroke");
 	assert.match(TICK, /^M3\.6 8\.4 6\.4 11\.2 12\.4 4\.4$/, "the design's own path, verbatim");
+});
+
+test("the library's search mark is a lens, drawn (C13, C19)", () => {
+	// `docs/ui/rilti.md` §3's fourth mark: the field's `⌕` is a glyph the
+	// reader's font owns, so it is a circle and a handle — **stroked, not
+	// filled** — and both fields draw this one path.
+	drawn(SEARCH, "SEARCH");
+	assert.match(
+		SEARCH,
+		/^M8 2\.6a4\.6 4\.6 0 1 0 0 9\.2 4\.6 4\.6 0 0 0 0-9\.2z/,
+		"the design's own circle, verbatim",
+	);
+	assert.match(SEARCH, /M11 11l3 3$/, "…and its handle");
+	assert.equal(SEARCH.match(/M/g)?.length, 2, "two strokes on one path");
 });

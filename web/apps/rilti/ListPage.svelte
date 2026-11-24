@@ -37,6 +37,7 @@
 	import { CROSS, DOWN, HEARD, MORE, PLAY, PLUS, UP } from "@comps/marks.js";
 	import { album_by_track } from "./browse.js";
 	import { album_of, facts_of, rows_of } from "./playlists.js";
+	import { queued } from "./menu.js";
 	import { LIST_NOTE } from "./drill.js";
 	import Library from "./Library.svelte";
 	import Menu from "./Menu.svelte";
@@ -207,6 +208,14 @@
 			kind: "track",
 			title: row_menu.track.title,
 			detail: row_menu.track.missing ? "no longer in the library" : row_menu.track.album,
+			/* **the tail's entry** (`@stores/queue`'s `after`, §7 C12): a list's
+			   record is a record, so its menu offers *Play next* like any other —
+			   the album that names it gives the two names the panel's row says. A
+			   record the library no longer names has no bytes to queue, so it has
+			   no tail entry either (and its own menu is *Take it off* alone). */
+			after: row_menu.track.missing
+				? undefined
+				: queued(row_menu.track, album_by_track(albums, row_menu.track.id)),
 		}}
 		anchor={row_menu.anchor}
 		{store}

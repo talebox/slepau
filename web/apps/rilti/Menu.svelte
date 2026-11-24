@@ -12,19 +12,22 @@
 	 * cannot nest a second decision (`docs/ui/chrome.md` §The ladder); on a
 	 * hand the sheet grows the question in place.
 	 *
-	 * **What is not drawn**: *Play next* is `docs/ui/rilti.md` §7's C12 and it
-	 * needs `@stores/queue`'s `after` (the queue can hold nothing after the
-	 * album yet) — a control that cannot act is broken, not quiet (§8's own
-	 * rule), so the row arrives with the store that can keep it. *Go to the
-	 * album* is absent while the press is already on that album's page
-	 * (`subject.go` is only handed in by the rail, §3.7).
+	 * **What is not drawn**: *Go to the album* is absent while the press is
+	 * already on that album's page (`subject.go` is only handed in by the rail,
+	 * §3.7). **`Play next`** is drawn for a record and only for a record (§4.3):
+	 * it is disabled — with §3.7's sentence — while nothing is on the bar, and it
+	 * queues the record the hand pressed into `@stores/queue`'s tail (`after`, §7
+	 * C12), never a second album. While a screen is attached the hand's queue is
+	 * not the bar (§7.2), so there is nothing a tail could ride behind and the
+	 * row is disabled with the same honest sentence.
 	 *
 	 * Escape closes the top step only, a press outside closes the surface, and
 	 * nothing here plays: the picker and the menu are inert (`§2.4`).
 	 */
 	import { onDestroy, onMount, tick } from "svelte";
 	import Modal from "@comps/Modal.svelte";
-	import { DISC_HOLE, DISC_OUT, PLUS } from "@comps/marks.js";
+	import { attached$, play_next, queue$ } from "@stores/queue";
+	import { DISC_HOLE, DISC_OUT, PLAY, PLUS } from "@comps/marks.js";
 	import Picker from "./Picker.svelte";
 	import { picker_said, subject_said } from "./menu.js";
 
@@ -127,17 +130,42 @@
 		if (was_focused?.isConnected) was_focused.focus?.();
 	});
 
-	/** The rows this subject earns, in `§3.7`'s order — *Add to a list…* is
-	 *  the component's own step; the way to the album is the caller's. A caller
-	 *  that brought its own `acts` (a list's *Rename…* / *Delete list…*, a list
-	 *  row's *Move up* / *Take it off*) draws those instead: each act is
+	/** **Nothing is on** — §3.7's own words for *Play next* with no queue: the
+	 *  row is disabled with this title, never hidden (a menu with a verb that
+	 *  vanishes reads as a menu that lost something). */
+	const NOTHING_ON = "Nothing is on. Play the album to start from here.";
+	/** **Can *Play next* act?** — the hand's own queue is the bar: a tail rides
+	 *  behind a queue, and while a screen is attached the hand's bar is the
+	 *  screen's reading, so a tail queued here would be one nobody can see
+	 *  (§7.2). */
+	$: can_next = !!$queue$ && !$attached$;
+	/** **The rows this subject earns**, in `§3.7`'s order — *Play next* for a
+	 *  record, then *Add to a list…* (the component's own step) and the way to
+	 *  the album (the caller's). A caller that brought its own `acts` (a list's
+	 *  *Rename…* / *Delete list…*, a list row's *Move up* / *Take it off*) draws
+	 *  those instead — and still gets *Play next* when its subject is a record
+	 *  (`ListPage.svelte` hands the tail's entry with the subject). Each act is
 	 *  `{id, word, run}`, and may carry its own mark (`path`, drawn from
 	 *  `@comps/marks.js`), its own `title` and `disabled` — the design's ends of a
 	 *  list are disabled rows, never hidden ones (`§3.6`), and a disabled row in a
 	 *  menu is not a control standing in the flow. */
-	$: menu_rows = acts ?? [
-		{ id: "add", word: "Add to a list…", run: () => (step = "picker") },
-		...(subject.go ? [{ id: "go", word: "Go to the album", run: subject.go }] : []),
+	$: menu_rows = [
+		...(subject.after
+			? [
+					{
+						id: "next",
+						word: "Play next",
+						path: PLAY,
+						disabled: !can_next,
+						title: can_next ? "Play next" : NOTHING_ON,
+						run: () => play_next(subject.after),
+					},
+				]
+			: []),
+		...(acts ?? [
+			{ id: "add", word: "Add to a list…", run: () => (step = "picker") },
+			...(subject.go ? [{ id: "go", word: "Go to the album", run: subject.go }] : []),
+		]),
 	];
 
 	/** A row's press: the way to a place closes the surface first, so the page
@@ -209,6 +237,8 @@
 							<svg viewBox="0 0 16 16" fill="currentColor">
 								{#if row.id === "add"}
 									<path d={PLUS} />
+								{:else if row.id === "next"}
+									<path d={PLAY} />
 								{:else if row.id === "go"}
 									<path d={DISC_OUT} /><path d={DISC_HOLE} />
 								{:else if row.path}

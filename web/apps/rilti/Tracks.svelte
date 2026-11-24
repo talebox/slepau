@@ -24,6 +24,7 @@
 	 * track — `.no`, `.title`, `.time` — exactly as the `tracks` checkpoint
 	 * reads them.
 	 */
+	import { tick } from "svelte";
 	import { begin, begin_at, queue$, track_of } from "@stores/queue";
 	import { duration_pretty } from "@utils/media";
 	import { HEARD, MORE, PLAY, PLUS } from "@comps/marks.js";
@@ -33,6 +34,10 @@
 
 	/** the album the drill opened */
 	export let opened;
+	/** **the record a search opened this page on** (`docs/ui/rilti.md` §3.2b):
+	 *  its row wears the mark and is scrolled into view — an inert reveal,
+	 *  nothing plays */
+	export let reveal = null;
 	/** the page's `⋯` (`Menu.svelte`): the record and the `⋯` that was pressed */
 	export let on_more = () => {};
 	/** `＋ Add to a list` — the picker, directly (`Menu.svelte`'s second step) */
@@ -40,6 +45,22 @@
 
 	$: current = $queue$ ? track_of($queue$) : undefined;
 	$: tracks = tracks_of(opened);
+
+	/** **The found row, scrolled into view once** (§3.2b): the island's own
+	 *  scroller (`.rilti .scroll`) is the nearest scrolling ancestor, so the
+	 *  browser's own `scrollIntoView` is the whole of it — the bar stays put
+	 *  over the column, and nothing here starts a sound. */
+	let list = null;
+	let reached = null;
+	$: if (reveal && reveal !== reached) {
+		reached = reveal;
+		reveal_row(reveal);
+	}
+	async function reveal_row(id) {
+		await tick();
+		const row = [...(list?.children ?? [])].find((li) => li.dataset.id === id);
+		row?.scrollIntoView?.({ block: "center" });
+	}
 </script>
 
 <div class="album">
@@ -62,9 +83,9 @@
 	</div>
 </div>
 
-<ol class="songs" title={TRACKS_NOTE} data-album={opened.key}>
+<ol class="songs" bind:this={list} title={TRACKS_NOTE} data-album={opened.key}>
 	{#each tracks as track (track.id)}
-		<li class:on={current?.id === track.id} data-id={track.id}>
+		<li class:on={current?.id === track.id} class:found={reveal === track.id} data-id={track.id}>
 			<button
 				class="song"
 				on:click={() => begin_at(opened, track.no - 1)}
@@ -175,6 +196,13 @@
 		margin: 0;
 		padding: 0;
 		list-style: none;
+	}
+	/* **the row a search opened on** (§3.2b): a ring in the selection ink, and
+	   it stays while the hand is on the page — it is the reason they are here,
+	   and nothing about it plays. */
+	.songs li.found {
+		border-radius: 8px;
+		box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--selection) 70%, transparent);
 	}
 	.songs li {
 		display: grid;

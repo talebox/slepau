@@ -20,12 +20,33 @@ import { count_said } from "./drill.js";
  * the one id the picker would put on a list. `album` also gives the surface
  * its way back — the album page's own row says nothing about going there
  * (you are standing on it), a list's row would.
+ *
+ * **…and the tail's entry** (`after`, `docs/ui/rilti.md` §4.3, §7 C12): *Play
+ * next* queues the record itself, built where the album and the track are both
+ * in hand — never re-found by id at the press, which would be a second fold of
+ * what the shelf already says.
  */
 export const track_subject = (album, track) => ({
 	kind: "track",
 	title: track.title,
 	detail: album.title,
 	ids: [track.id],
+	after: queued(track, album),
+});
+
+/**
+ * **A record as the hand's tail holds it** (`@stores/queue`'s `after`, §7
+ * C12): the id, the kind, and the two names the panel's row says — *Venus ·
+ * ARTPOP* — so a row drawn an hour later still knows what it is without the
+ * shelf that gave it. The album is passed when the caller has it; a list's
+ * row may know only the name its own record carries.
+ */
+export const queued = (track, album = {}) => ({
+	id: track?.id ?? "",
+	kind: String(track?.kind || "audio"),
+	title: track?.title ?? "",
+	artist: album?.artist ?? track?.artist ?? "",
+	album: album?.title ?? track?.album ?? "",
 });
 
 /** **An album's menu**: the whole record, its artist and count under the

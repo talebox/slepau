@@ -19,8 +19,14 @@ import {
 	identity_said,
 	into_album,
 	into_artist,
+	into_kind,
+	KINDS,
+	kind_of,
+	kind_word,
 	level_of,
+	library_said,
 	lists_said,
+	screen_level,
 	to_tab,
 	title_of,
 	up_of,
@@ -38,22 +44,34 @@ const ALBUM = { key: "nf", title: "Night Ferry", artist: "Mira Vane", tracks: [{
 test("a fresh page stands on Play, at the root, in a new object", () => {
 	const a = at_rest();
 	const b = at_rest();
-	assert.deepEqual(a, { tab: "play", artist: null, album_key: null });
+	assert.deepEqual(a, { tab: "play", artist: null, album_key: null, kind: "artists" });
 	assert.notEqual(a, b, "a page's place is never shared");
 });
 
 test("a tab press is a press on its first level", () => {
-	const deep = { tab: "artists", artist: "Mira Vane", album_key: "nf" };
-	assert.deepEqual(to_tab(deep, "playlists"), { tab: "playlists", artist: null, album_key: null });
-	assert.deepEqual(to_tab(deep, "artists"), { tab: "artists", artist: null, album_key: null });
+	const deep = { tab: "artists", artist: "Mira Vane", album_key: "nf", kind: "albums" };
+	assert.deepEqual(to_tab(deep, "playlists"), {
+		tab: "playlists",
+		artist: null,
+		album_key: null,
+		kind: "artists",
+	});
+	// **the lens is the artists' root**, not the kind a hand left it in (§3.2:
+	// the switch is not a second tab strip, so it cannot outlive the tab press)
+	assert.deepEqual(to_tab(deep, "artists"), {
+		tab: "artists",
+		artist: null,
+		album_key: null,
+		kind: "artists",
+	});
 });
 
 test("a tap opens one level; a back press drops one word", () => {
 	const root = at_rest();
 	const band = into_artist(root, { artist: "Mira Vane" });
-	assert.deepEqual(band, { tab: "play", artist: "Mira Vane", album_key: null });
+	assert.deepEqual(band, { tab: "play", artist: "Mira Vane", album_key: null, kind: "artists" });
 	const album = into_album(band, ALBUM);
-	assert.deepEqual(album, { tab: "play", artist: "Mira Vane", album_key: "nf" });
+	assert.deepEqual(album, { tab: "play", artist: "Mira Vane", album_key: "nf", kind: "artists" });
 	assert.equal(level_of(ALBUM, BAND), "tracks");
 	assert.deepEqual(up_of(album, "tracks"), band, "an album goes back to its artist's albums");
 	assert.deepEqual(up_of(band, "albums"), root, "an artist goes back to the root");
@@ -68,6 +86,10 @@ test("the heading and the lede say where you are", () => {
 	assert.equal(title_of("artists", "artists", null, null), "Artists");
 	assert.equal(title_of("artists", "albums", null, BAND), "Mira Vane");
 	assert.equal(title_of("artists", "tracks", ALBUM, BAND), "Night Ferry");
+	// **the root's h1 is the kind it is showing** (`docs/ui/rilti.md` §3.2's
+	// *its h1 is the kind*): three counted words, three headings
+	assert.equal(title_of("artists", "artists", null, null, "albums"), "Albums");
+	assert.equal(title_of("artists", "artists", null, null, "tracks"), "Tracks");
 	// the lede never reads like a manual: one line, the level's own words
 	assert.equal(blurb_of("play", "artists", null, null), "Next, from what you've been listening to.");
 	// …and Play's line is the only one with two states: a member whose log is
@@ -99,8 +121,7 @@ test("an artist's facts are its albums, its tracks and its running time", () => 
 	);
 });
 
-test("the back chip wears the level it goes back to", () => {
-	assert.equal(up_word_of("tracks", BAND, ALBUM), "Mira Vane");
+test("the back chip wears the level it goes back to", () => {	assert.equal(up_word_of("tracks", BAND, ALBUM), "Mira Vane");
 	// a band the fold no longer names still names the album's own artist
 	assert.equal(up_word_of("tracks", undefined, ALBUM), "Mira Vane");
 	assert.equal(up_word_of("albums", BAND, ALBUM), "Artists");
@@ -139,4 +160,62 @@ test("an album's identity is its artist, its records and its length", () => {
 	assert.equal(identity_said(undefined), "Unknown artist · 0 tracks");
 	// …and the album page's lede is the same sentence (`blurb_of` reuses it)
 	assert.equal(blurb_of("artists", "tracks", timed, BAND), identity_said(timed));
+});
+
+test("the artists' root's kinds are three counted words, and their own levels (C13)", () => {
+	// **`docs/ui/rilti.md` §3.2**: *Artists 2 · Albums 10 · Tracks 44* — a switch,
+	// not a second tab strip. Its `data-level` words are `artists` / `all-albums`
+	// / `all-tracks` — **never** `albums`/`tracks`, which are the drill's two
+	// levels (§9): a lane that read one as the other would see an artist's shelf
+	// and the library's flat list as one screen.
+	assert.deepEqual(
+		KINDS.map((one) => [one.kind, one.word, one.level]),
+		[
+			["artists", "Artists", "artists"],
+			["albums", "Albums", "all-albums"],
+			["tracks", "Tracks", "all-tracks"],
+		],
+	);
+	assert.equal(kind_word("albums"), "Albums");
+	assert.equal(kind_word("tracks"), "Tracks");
+	// a kind nobody named is the artists — a torn place still draws a root
+	assert.equal(kind_of({}), "artists");
+	assert.equal(kind_of({ kind: "ebooks" }), "artists");
+	assert.equal(kind_of({ kind: "tracks" }), "tracks");
+
+	// the screen's level: the drill's own words off the root, the kinds on it
+	assert.equal(screen_level("artists", "artists", "artists"), "artists");
+	assert.equal(screen_level("artists", "artists", "albums"), "all-albums");
+	assert.equal(screen_level("artists", "artists", "tracks"), "all-tracks");
+	assert.equal(screen_level("artists", "albums", "tracks"), "albums", "a drilled level is not a kind");
+	assert.equal(screen_level("artists", "tracks", "albums"), "tracks");
+	assert.equal(screen_level("play", "artists", "albums"), "artists", "another tab has no kinds");
+
+	// a press on the switch moves the root's kind and nothing else
+	const at = into_kind(at_rest(), "tracks");
+	assert.equal(at.kind, "tracks");
+	assert.equal(at.tab, "play");
+	assert.equal(into_kind(at_rest(), "nonsense").kind, "artists");
+});
+
+test("the root's lede is a fact about the library, not a sentence about taps (C13)", () => {
+	// §3.2's drawing: *The library — 2 artists, 10 albums, 44 tracks.* Under all
+	// three kinds of the switch, because the switch's own words are the kinds.
+	const shelf = [
+		{ artist: "Mira Vane", title: "Night Ferry", tracks: [{}, {}, {}] },
+		{ artist: "Mira Vane", title: "Paper Sun", tracks: [{}, {}] },
+		{ artist: "", title: "The Fame", tracks: [{}] },
+	];
+	const artists = [{ artist: "" }, { artist: "Mira Vane" }];
+	assert.equal(
+		library_said(artists, shelf),
+		"The library — 2 artists, 3 albums, 6 tracks.",
+	);
+	// …and it is the root's line (`blurb_of`'s artists case, given the shelf)
+	assert.equal(
+		blurb_of("artists", "artists", null, null, false, { artists, albums: shelf }),
+		library_said(artists, shelf),
+	);
+	// a torn shelf says zeroes rather than crashing a header
+	assert.equal(library_said(undefined, undefined), "The library — 0 artists, 0 albums, 0 tracks.");
 });

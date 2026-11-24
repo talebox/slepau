@@ -53,7 +53,12 @@ test("the page still says which level it is on, and which tab", () => {
 	// **a list's page is a level of its own** (`docs/ui/rilti.md` §3.6, §9): the
 	// tab is `playlists`, a list's page is `list` — the word the patched
 	// `playlist` walk waits for.
-	has(INDEX, 'data-level={place.tab === "artists" ? level : open_list ? "list" : place.tab}');
+	has(INDEX, 'data-level={open_list');
+	has(INDEX, '? "list"');
+	// **…and the artists' root says which kind it is showing** (§3.2, §7 C13):
+	// `artists` / `all-albums` / `all-tracks`, never the drill's own `albums` /
+	// `tracks` — the words the lane's `level_is` reads.
+	has(INDEX, 'screen_level("artists", level, kind)');
 	has_all(INDEX, ["<h1>{title}</h1>", "<p>{blurb}</p>", 'class="back"', "d={CHEVRON}"]);
 	has_all(INDEX, ['class="tabs"', 'class="lens"', "class:active="]);
 });

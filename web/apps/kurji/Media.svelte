@@ -75,6 +75,7 @@
 		VIDEO_STAGE_Q,
 	} from "@utils/media";
 	import { bytes_to_pretty } from "@utils/utils";
+	import { record_id } from "@utils/record";
 	import { FAMILIES, OUTLINE, family_of, label_of } from "./file_icons";
 	import { as_of, auto_retry, tile_wait, waits_for_bytes } from "./lens";
 	import { make_query, query_from_uri } from "./store";

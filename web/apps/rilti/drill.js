@@ -15,6 +15,22 @@ import { albums_said, artist_name, length_said } from "./browse.js";
  *  said (an album's card, its opened list's lede, a playlist's head). */
 export const count_said = (n) => `${n} track${n === 1 ? "" : "s"}`;
 
+/** `3 lists`, `1 list` — the places row's count on *Playlists* (`docs/ui/
+ *  rilti.md` §3.0: the count is the number of lists the fold holds). */
+export const lists_said = (n) => `${n} list${n === 1 ? "" : "s"}`;
+
+/**
+ * **An album's identity line** — `Lady Gaga · 9 tracks · 34 min` on every rail
+ *  row and under an album's heading (`docs/ui/rilti.md` §3's scale, §7 C1).
+ *  The smallest honest answer to *which of these is it* (F2): the artist first,
+ *  then the two facts the shelf measured, each dropped when it has nothing to
+ *  say (`length_said` is `""` for an album nothing measured).
+ */
+export const identity_said = (album) =>
+	[artist_name(album?.artist), count_said(album?.tracks?.length ?? 0), length_said(album)]
+		.filter(Boolean)
+		.join(" · ");
+
 /** **At rest**: the Play tab, at its first level. Play first — §5's first
  *  screen — and a fresh object, because a page's own place is never shared. */
 export const at_rest = () => ({ tab: "play", artist: null, album_key: null });
@@ -77,9 +93,7 @@ export const blurb_of = (tab, level, opened, band, cold = false) =>
 		: tab === "playlists"
 			? "The family's lists, newest first."
 			: level === "tracks"
-				? [artist_name(opened.artist), count_said(opened.tracks.length), length_said(opened)]
-						.filter(Boolean)
-						.join(" · ")
+				? identity_said(opened)
 				: level === "albums"
 					? `${albums_said(band.albums.length)} — a tap opens one, ▶ plays it through.`
 					: "The library by artist — a tap lists their albums.";

@@ -13,9 +13,11 @@ import {
 	at_rest,
 	blurb_of,
 	count_said,
+	identity_said,
 	into_album,
 	into_artist,
 	level_of,
+	lists_said,
 	to_tab,
 	title_of,
 	up_of,
@@ -86,6 +88,23 @@ test("one plural, in one place", () => {
 	assert.equal(count_said(1), "1 track");
 	assert.equal(count_said(0), "0 tracks");
 	assert.equal(count_said(9), "9 tracks");
+	// …and the lists' own, for the places row's count (§3.0, §7 C14)
+	assert.equal(lists_said(1), "1 list");
+	assert.equal(lists_said(3), "3 lists");
 	// the tooltips are the page's one long truth, and they live here too
 	assert.match(ALBUM_NOTE, /a tap opens its tracks, ▶ plays it through/);
+});
+
+test("an album's identity is its artist, its records and its length", () => {
+	// **F2's fix** (`docs/ui/rilti.md` §3.1, §7 C1): two albums of one artist
+	// must be tellable apart on a rail, so every row says all three.
+	const timed = { ...ALBUM, tracks: [{ duration: 120 }, { duration: 90 }, { duration: 30 }] };
+	assert.equal(identity_said(timed), "Mira Vane · 3 tracks · 4 min");
+	// an album nothing measured says its two facts rather than *0 min*
+	assert.equal(identity_said(ALBUM), "Mira Vane · 3 tracks");
+	// the blank artist tag has a name, and a torn album is not a crash
+	assert.equal(identity_said({ artist: "", tracks: [] }), "Unknown artist · 0 tracks");
+	assert.equal(identity_said(undefined), "Unknown artist · 0 tracks");
+	// …and the album page's lede is the same sentence (`blurb_of` reuses it)
+	assert.equal(blurb_of("artists", "tracks", timed, BAND), identity_said(timed));
 });

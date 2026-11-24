@@ -11,12 +11,16 @@ import assert from "node:assert/strict";
 
 import {
 	album_of,
+	carries,
 	change_of,
 	deleted_of,
 	id_of,
 	lists_of,
 	moved,
+	new_list,
 	playlist_of,
+	pulled,
+	pushed,
 	resolved,
 	sort_lists,
 	without,
@@ -138,6 +142,59 @@ test("the change shape is the door's one verb shape", () => {
 		tracks: [],
 		at: 43,
 		deleted: true,
+	});
+});
+
+test("a named, empty list is a create, and a blank name is no list at all", () => {
+	// **The owner's first named gap** (`docs/ui/rilti.md` §7 C4): a list can be
+	// made without an album, and the box has always taken it — an empty
+	// `tracks` with a name is a valid change (`playlist.rs`, `ends.rs::playlist`
+	// refuses only a blank name).
+	assert.deepEqual(new_list("  Night Ferry  ", { owner: "anna", at: 7, token: "t1" }), {
+		id: "anna/t1",
+		name: "Night Ferry",
+		tracks: [],
+		at: 7,
+	});
+	assert.equal(new_list("   ", { owner: "anna", at: 7, token: "t1" }), null, "a blank name is refused here");
+	assert.equal(new_list(undefined, { owner: "anna", at: 7, token: "t1" }), null);
+});
+
+test("the picker's tick asks whether the whole subject is on the list", () => {
+	assert.equal(carries(["a", "b"], ["a"]), true);
+	assert.equal(carries(["a", "b"], ["b", "a"]), true, "the order is the list's, not the ask's");
+	assert.equal(carries(["a"], ["a", "b"]), false, "part of an album is not the album");
+	assert.equal(carries([], []), true, "nothing asked, nothing missing");
+});
+
+test("adding appends the missing tracks in the order they were handed in", () => {
+	assert.deepEqual(pushed(["a"], ["b", "a", "c"]), ["a", "b", "c"], "a track already on it is not added twice");
+	assert.deepEqual(pushed([], ["b", "c"]), ["b", "c"]);
+	assert.deepEqual(pushed(["a"], []), ["a"], "nothing chosen, nothing written");
+});
+
+test("taking tracks off touches nothing else", () => {
+	assert.deepEqual(pulled(["a", "b", "c"], ["b"]), ["a", "c"]);
+	assert.deepEqual(pulled(["a"], ["gone"]), ["a"], "a missing id removes nothing");
+	assert.deepEqual(pulled(["a"], ["a"]), []);
+});
+
+test("the picker's write is the box's one change shape, with the tracks appended", () => {
+	// **The owner's second named gap** (§7 C3): one `Change`, the whole
+	// `tracks` array in order — never a second door into `playlist.rs`.
+	const written = change_of(sunday, 42, { tracks: pushed(sunday.tracks, ["new"]) });
+	assert.deepEqual(written, {
+		id: "anna/sunday",
+		name: "Sunday",
+		tracks: ["babab_dabad", "babab_dabab", "new"],
+		at: 42,
+	});
+	// …and the ticked-off press is the same shape, with them gone
+	assert.deepEqual(change_of(sunday, 43, { tracks: pulled(sunday.tracks, ["babab_dabad"]) }), {
+		id: "anna/sunday",
+		name: "Sunday",
+		tracks: ["babab_dabab"],
+		at: 43,
 	});
 });
 

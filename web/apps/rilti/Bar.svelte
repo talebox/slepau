@@ -54,7 +54,7 @@
 	 * `photo` of the door (`@stores/screen_door`): the attach press here and the
 	 * corner's pills give back the same claim.
 	 */
-	import { sound, seek, stop as sound_stop } from "@stores/sound";
+	import { sound, resume, seek, stop as sound_stop } from "@stores/sound";
 	import { as_named, facts_of } from "@stores/facts";
 	import { peaks_of } from "@stores/peaks";
 	import { bar_prev, bar_skip, bar_toggle, let_go_here, screens$ } from "@stores/screens";
@@ -92,6 +92,11 @@
 	 *  thing over a list is a pill over a row nobody can press (the owner's report,
 	 *  the 2026-11-28 screenshot). The sheet names the screen itself instead. */
 	export let open = false;
+	/** **the bar is on screen** (§7 C6) — the room's own `on_bar`, bound up to the
+	 *  page so the corner's floating pills can stand down: while the bar is up it
+	 *  already carries the same door (`.attach` below), and *"when rilti doesn't
+	 *  have its player out"* is the owner's condition, not a second rule. */
+	export let on_air = false;
 	/** the page's hold on a screen (`@stores/screen_door`) — the same one the
 	 *  corner's pills take, so there is never a second claim */
 	export let hold;
@@ -326,6 +331,11 @@
 	 *  nothing at a screen that went quiet (§7.1: `live` is false there). */
 	function bar_press() {
 		if (!live) return;
+		// **The sound's own failure line is a retry** (`docs/ui/rilti.md` §5.3, §7
+		// C18): a body the box would not answer leaves `$sound.error` set, and the
+		// ▶ at that line asks again (`resume` re-points the element first) — the
+		// alternative is a transport that looks alive and does nothing.
+		if (own && $sound.error) return resume();
 		return bar_toggle();
 	}
 
@@ -355,6 +365,10 @@
 	 *  own has no queue to lay out. */
 	$: own = on_queue && pose === "own";
 	$: if (!own) open = false;
+	/** **Is the bar on screen?** The page's corner (`Index.svelte`) asks this —
+	 *  one bar, one door: the floating pill is drawn only while the bar is not
+	 *  (`§3.9`, §7 C6). */
+	$: on_air = !!on_bar;
 	/** The queue's own item, in the family player's shape (`@stores/queue::
 	 *  item_of` is the one place a track becomes a URL). */
 	$: queue_item = own && current ? item_of($queue$, current) : null;
@@ -476,6 +490,7 @@
 				on:click={own ? () => (open = !open) : undefined}
 				aria-label={own ? (open ? "Close the player" : "Open the player") : undefined}
 				aria-expanded={own ? open : undefined}
+				aria-live="polite"
 			>
 				<strong>{on_bar.title}</strong>
 				<!-- **one line, and every sentence on it is the room's own** (§7.13):
@@ -487,7 +502,9 @@
 				<span>
 					{album_line}{#if sending}<span class="sending"> · {sending}</span>{/if}{#if screen_said}<span
 							class="sending"> · {screen_said}</span
-						>{/if}{#if refused_said}<span class="refused"> · {refused_said}</span>{/if}
+						>{/if}{#if refused_said}<span class="refused"> · {refused_said}</span>{/if}{#if own && $sound.error}<span
+								class="stopped"> · The sound stopped — the box isn't answering.</span
+							>{/if}
 				</span>
 			</svelte:element>
 			<!-- **Two numbers, and they are not the same number.** The clock is where
@@ -592,33 +609,46 @@
 					</span>
 					<span class="end">{duration_pretty(shown_at.duration) ?? "—:—"}</span>
 				</div>
-				<!-- **What is next**: the album's own records in its own order, number,
-				     name and length, the one playing marked — the meter where its
-				     number was, the ink of a row that is on (`Tracks.svelte`'s rule, one
-				     page, one mark). No hairlines: the panel has two edges of its own
-				     and a list of nine rules between them is a grid drawn twice. -->
-				<ol class="queue" aria-label="The album's records">
-					{#each $queue$?.tracks ?? [] as track, i (track.id)}
-						<li class:on={i === $queue$.index} class:past={i < $queue$.index}>
-							<button
-								on:click={() => begin_at($queue$, i)}
-								title={`Play from “${track.title}”`}
-							>
-								<span class="no">
-									{#if i === $queue$.index}
-										<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-											><path d={HEARD} /></svg
-										>
-									{:else}
-										{i + 1}
-									{/if}
-								</span>
-								<span class="title">{track.title}</span>
-								<span class="time">{duration_pretty(track.duration) ?? ""}</span>
-							</button>
-						</li>
-					{/each}
-				</ol>
+				<!-- **What is next, and what is after it** (`docs/ui/rilti.md` §3.9, §7
+				     C7): two sections with their own lines, because *what happens next* is
+				     the one question a listening person has at 0:02 of the last track —
+				     and today the answer was a strip that vanished (F5). The records sit
+				     on the left, *After this* on the right at a desk and under them on a
+				     hand. The after-list itself is `@stores/queue`'s `after` — §7 C12,
+				     the shared store, which is a later slice; until it lands the section
+				     says the album's own end, which is the fact the lane's `through`
+				     checkpoint pins. -->
+				<div class="panel">
+					<div class="half on">
+						<h3 class="section">What's on</h3>
+						<ol class="queue" aria-label="The album's records">
+							{#each $queue$?.tracks ?? [] as track, i (track.id)}
+								<li class:on={i === $queue$.index} class:past={i < $queue$.index}>
+									<button
+										on:click={() => begin_at($queue$, i)}
+										title={`Play from “${track.title}”`}
+									>
+										<span class="no">
+											{#if i === $queue$.index}
+												<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+													><path d={HEARD} /></svg
+												>
+											{:else}
+												{i + 1}
+											{/if}
+										</span>
+										<span class="title">{track.title}</span>
+										<span class="time">{duration_pretty(track.duration) ?? ""}</span>
+									</button>
+								</li>
+							{/each}
+						</ol>
+					</div>
+					<div class="half off">
+						<h3 class="section">After this</h3>
+						<p class="nothing">Then it ends — the album runs out.</p>
+					</div>
+				</div>
 				<!-- **The corner's door, said in words where it used to float.** The pill
 				     is hidden while the panel is up (a fixed thing over a list is a row
 				     nobody can press); the panel owes the same press, and a name a hand
@@ -813,22 +843,35 @@
 		color: var(--tone-bad, var(--text-main));
 		font-style: italic;
 	}
+	/* **The sound stopped** (`docs/ui/rilti.md` §5.3, §7 C18): the box is not
+	   answering the body, and silence is not an answer — the bar's faint line
+	   says it in `--tone-bad`, and the ▶ is the retry (`bar_press`). */
+	.now .what .stopped {
+		color: var(--tone-bad, var(--text-main));
+	}
 	.at {
 		grid-area: at;
 		display: grid;
 		gap: 0.05em;
 		justify-items: end;
 		color: var(--text-muted);
-		font-size: 0.78em;
+		/* **The bar's two numbers were its smallest type** (F15): `.at` was 0.78em
+		   (13.26px) while the title was 0.95em (16.15px), and the number a hand
+		   checks was the quietest word in the player. It is 0.86em now, and the
+		   clock inside it 1.14em of that (≈16.7px at 390) — the second-loudest
+		   word after the title (`docs/ui/rilti.md` §3.9, §9's first small change).
+		   The lane's `.at .clock` / `.at .place` hooks are its own (§9). */
+		font-size: 0.86em;
 		font-variant-numeric: tabular-nums;
 		line-height: 1.25;
 		text-align: right;
 		white-space: nowrap;
 	}
 	/* The track's own clock — the bar's live number, so it is the louder of the
-	   two. */
+	   two, in the brightest ink. */
 	.at .clock {
-		color: var(--text-main);
+		font-size: 1.14em;
+		color: var(--text-bright);
 	}
 	/* …and the album's or playlist's place, its own quieter line: a second fact,
 	   never a second reading of the first (they were `1 / 9` and nothing else). */
@@ -946,6 +989,60 @@
 		font-variant-numeric: tabular-nums;
 		line-height: 1;
 	}
+	/* **The panel's two sections** (`docs/ui/rilti.md` §3.9, §7 C7): *What's on*
+	   is the album's own order down the left, *After this* the right third at a
+	   desk and the line under it on a hand. One column on the phone, two at
+	   `40rem`; both are the queue's own facts, never a second copy of the strip
+	   above. */
+	.panel {
+		display: grid;
+		flex: 1 1 auto;
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-rows: minmax(0, 1fr) auto;
+		min-height: 0;
+		box-sizing: border-box;
+		width: 100%;
+		max-width: 68em;
+		margin: 0 auto;
+		/* the row's own padding plus this makes **one left edge** with the sleeve
+		   above it (`1.15em`, the strip's padding): a list that starts a hair right
+		   of the head it belongs to is the sort of thing the eye catches and cannot
+		   name */
+		padding: 0 0.7em;
+	}
+	@media (min-width: 40rem) {
+		.panel {
+			grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+			grid-template-rows: minmax(0, 1fr);
+			column-gap: 1.4em;
+		}
+	}
+	.half {
+		display: flex;
+		flex-direction: column;
+		min-height: 0;
+	}
+	.half.on {
+		flex: 1 1 auto;
+	}
+	/* **a section line, not a label** (§3.9): 0.82em, muted, 600 — a reading
+	   aid said once each, and the only place these two words appear. */
+	.section {
+		flex: none;
+		margin: 0;
+		padding: 0.4em 0.45em 0.2em;
+		color: var(--text-muted);
+		font-size: 0.82em;
+		font-weight: 600;
+		line-height: 1.2;
+	}
+	.nothing {
+		margin: 0;
+		padding: 0.2em 0.45em 0.5em;
+		color: var(--text-muted);
+		font-size: 0.86em;
+		line-height: 1.3;
+	}
 	/* **What is next**: number, name, length — the album's own order down the
 	   panel, the row that is on marked, the ones behind it quiet. **No hairlines**
 	   (the owner: *"no hairlines fighting the panel's edges"*): the list is rows
@@ -956,15 +1053,8 @@
 		min-height: 0;
 		overflow-y: auto;
 		overscroll-behavior: contain;
-		box-sizing: border-box;
-		width: 100%;
-		max-width: 68em;
-		margin: 0 auto;
-		/* the row's own padding plus this makes **one left edge** with the sleeve
-		   above it (`1.15em`, the strip's padding): a list that starts a hair right
-		   of the head it belongs to is the sort of thing the eye catches and cannot
-		   name */
-		padding: 0 0.7em;
+		margin: 0;
+		padding: 0;
 		list-style: none;
 	}
 	.queue button {

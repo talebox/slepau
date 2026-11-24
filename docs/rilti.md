@@ -211,8 +211,9 @@ arithmetic, with four rules added and one rule about how the answers are put in 
   offer can still be something they finished last winter.
 - **Repetition suppression.** The album itself, lately, is read as a brake rather than a boost: an
   album heard within six hours steps aside, one heard earlier today less than half as far. The
-  two rungs say two different things (*you just heard this* / *you've played it twice today*),
-  because an hour ago and this morning are two different reasons to leave a record alone.
+  two rungs say two different things (*you heard this last night* / *you've played it twice this
+  morning*), because an hour ago and this morning are two different reasons to leave a record
+  alone — and each sentence carries its play's *when* (below).
 - **The run.** The session's own momentum: an artist on the deck in the last ninety minutes is a
   session in progress, so the honest next offer is *another* of their records — never the one
   already in the run, which the repetition brake is there to leave out. This is the one signal that
@@ -237,19 +238,19 @@ arithmetic, with four rules added and one rule about how the answers are put in 
 
 | term | points | the sentence |
 |---|---|---|
-| a play that ran out | 40, aged | *you finish this one* |
-| a skip before the album's 1/20th / 1/4 (or 20 s / 2 min when the length is unknown) | −70 / −45 / −20, aged | *you skip it after 12 s* / *at 2:10* |
+| a play that ran out | 40, aged | *you finished it last night* |
+| a skip before the album's 1/20th / 1/4 (or 20 s / 2 min when the length is unknown) | −70 / −45 / −20, aged | *you skipped it after 12 s, last night* / *at 2:10, …* |
 | a stop — *I chose it and left it* (the owner, 2026-11-28) | 0 | — |
 | the history term's reach, up and down | cap 160 | — |
-| the artist's plays across her albums | 6 each, capped 30 | *you've played Mira Vane once* / *12 times* |
-| plays at the hour being asked about | 4 each, capped 12 | *you play it around this hour* |
-| **the run** | +35 | *you were just playing Mira Vane* |
-| nothing from the artist in a week | +20 | *nothing from Mira Vane in a week* |
-| **the album itself, within six hours** | −45 | *you just heard this* |
-| …earlier today (the member's own day) | −20 | *you heard it today* / *twice today* |
+| the artist's plays across her albums | 6 each, capped 30 | *you've played Mira Vane once since March* / *12 times since March* |
+| plays at the hour being asked about | 4 each, capped 12 | *you play it around this hour, tonight* |
+| **the run** | +35 | *you were playing Mira Vane an hour ago* |
+| nothing from the artist in a week | +20 | *nothing from Mira Vane in 3 weeks* |
+| **the album itself, within six hours** | −45 | *you heard this last night* |
+| …earlier today (the member's own day) | −20 | *you heard it this morning* / *twice this morning* |
 | on one of the family's lists | +25 | *it's on your Sunday list* |
 | **the collection's shape**, per album past the second | 6 each, capped 24 | *your library keeps 8 of Mira Vane's albums* |
-| the track on the bar / the one that just left | −1000 / −300 | *it's on now* / *it just played* |
+| the track on the bar / the one that just left | −1000 / −300 | *it's on the bar* / *it just ended* |
 | **the set's rule**, per pick already by the artist | −60 (order only) | — |
 
 **The reason is the term that won.** `Ranked::why` is the largest term *of the score's own sign* —
@@ -257,8 +258,25 @@ an album offered above the rest says what earned it, and an album held down says
 it — with the first-written term winning ties so the sentence is as deterministic as the number.
 v1 took the largest by absolute value, which let a brake speak for a pick it had not decided. And
 **every sentence that is about an artist names her** (the owner, 2026-11-28): the reason says *you
-were just playing Mira Vane*, never *them* with no antecedent on the screen; the album's own terms
-keep *this* / *it*.
+were playing Mira Vane a moment ago*, never *them* with no antecedent on the screen; the album's
+own terms keep *this* / *it*.
+
+**The reasons carry their when** (the designer, `docs/ui/rilti.md` §7 C8 and §10 Q3). `at` and
+`now` were already in the arithmetic, so every sentence about a play spends them: *you finished it
+last night*, *you skipped it after 12 s, last night*, *you've played Mira Vane 12 times since
+March*, *you were playing Mira Vane an hour ago*, *nothing from Mira Vane in 3 weeks*, *you
+heard this last night*, *you play it around this hour, tonight*. One function decides the words,
+`when_of` in `rank.rs`, beside `day_of`/`hour_of`, and it reads the clock in the member's own day
+and hour: today by its part (*last night* for the small hours, then *this morning*, *this
+afternoon*, *tonight*), *yesterday* while the play is under two days back, whole days and weeks
+after that, and the month's name beyond — with the year only when that month is not the ask's own
+year (*in March*, *in March 2022*). Two of the designer's proposed words are deliberately not
+taken: the affinity count is all-time and capped in points, so *this month* would be a claim the
+arithmetic does not make (*since* is exactly true and checkable), and the habit term counts plays,
+not days, so *most days* is not something it knows (the latest play in the window is). The
+sentences about no play — the seed's *it's on the bar* / *it just ended*, the list's and the
+shape's — stay as they were. `a_reason_carries_when` pins the buckets and the finished-play and
+skip sentences.
 
 **A stop counts for nothing** (the owner, 2026-11-28). `ended: "stop"` is *I chose it and left it*
 — neither a like nor a skip, and only a skip carries where the hand left the bar, which is the
@@ -267,11 +285,11 @@ reading it as praise (the 8-a-stop term, capped 40, is gone — `a_stop_is_not_a
 
 **A pick must have a positive score** (the owner, 2026-11-28). The rail used to take the best
 *adjusted* score, so a pool the member had skipped from top to bottom opened with the least-hated
-album and printed its brake as the reason (*you skip it after 12 s* as a recommendation). `spread`
-now skips any candidate whose own score is zero or negative: the rail is as long as the positive
-candidates — possibly shorter than `limit`, possibly empty — and a pick's sentence is always a term
-that earned it. The brake sentences above are still the arithmetic's words (and the skip's stays
-absolute), but a brake can no longer dress a pick.
+album and printed its brake as the reason (*you skipped it after 12 s, last night* as a
+recommendation). `spread` now skips any candidate whose own score is zero or negative: the rail is
+as long as the positive candidates — possibly shorter than `limit`, possibly empty — and a pick's
+sentence is always a term that earned it. The brake sentences above are still the arithmetic's
+words (and the skip's bar stays absolute), but a brake can no longer dress a pick.
 
 **When the rail is empty, the door says so.** `suggest::Answer::quiet` is the additive wire word
 (`true` when no candidate scored above zero), so the Play tab can say *nothing stands out right
@@ -292,8 +310,9 @@ witness is `a_playlist_membership_is_a_reason`. And `Candidate.duration` is the 
 track lengths now (`suggest::candidate`, witness `a_candidates_length_is_the_sum_of_its_tracks`), so
 a skip's rung reads *how far into the album* the hand got: 30 s of a single is a try, 30 s of a
 double album is a hand that never settled
-(`a_skip_is_relative_to_the_albums_length`). The printed sentence stays absolute — *you skip it at
-2:10* — because a person's bar is in seconds.
+(`a_skip_is_relative_to_the_albums_length`). The bar's half of the sentence stays absolute —
+*after 12 s*, *at 2:10* — because a person's bar is in seconds; the when follows it (*you skipped
+it at 2:10, last night*).
 
 **The tests that pin it**, one per rule (every cell that ranks a pool also checks that the pool's
 arrival order is not an input — a fold that depends on it is the bug this design exists to refuse):
@@ -310,6 +329,7 @@ arrival order is not an input — a fold that depends on it is the bug this desi
 | **a pick is positive** | `a_rail_never_opens_on_a_brake` |
 | **a stop is not a like** | `a_stop_is_not_a_like` |
 | **the clock is the member's** | `the_hour_is_the_persons_hour` |
+| **the reason says when** | `a_reason_carries_when` |
 | **the reason names its subject** | `the_reason_names_the_artist` |
 | **the collection's shape** | `a_cold_start_reads_the_shape_of_the_library`, `the_shelfs_shape_is_for_a_record_nothing_is_known_about` |
 | the seed | `the_playing_album_is_not_the_pick` |

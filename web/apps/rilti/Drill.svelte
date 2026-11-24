@@ -41,6 +41,10 @@
 	export let on_into_album = () => {};
 	/** the ＋: make a playlist from an album */
 	export let on_keep = () => {};
+	/** the album page's `⋯` and `＋ Add to a list` — the page owns the surface
+	 *  (`Menu.svelte`), so one picker serves the rail and this list */
+	export let on_more = () => {};
+	export let on_picker = () => {};
 </script>
 
 {#if level === "albums"}
@@ -98,7 +102,7 @@
 		{/each}
 	</ul>
 {:else if level === "tracks"}
-	<Tracks {opened} />
+	<Tracks {opened} {on_more} {on_picker} />
 {:else}
 	<!-- **Artists first** (the owner's drill, 2026-11-22): a person knows who
 	     before they know which record, so the first level is the tags' own
@@ -185,8 +189,11 @@
 		bottom: 0.45em;
 		display: grid;
 		place-items: center;
-		width: 2.2em;
-		height: 2.2em;
+		/* the sleeve's ▶ is the thumb floor's 44px (`docs/ui/rilti.md` §3.3, §7
+		   C16): 2.75em off the card's own size, and its centre is the press the
+		   lane clicks at */
+		width: 2.75em;
+		height: 2.75em;
 		padding: 0;
 		border: 0;
 		border-radius: 999px;
@@ -314,7 +321,13 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 0.35em;
-		padding: 0.35em 0.7em;
+		/* **the thumb floor** (`docs/ui/rilti.md` §6, §7 C16): this pill was
+		   85×25.7px — a miss on a hand, beside a sleeve that does play. Its own
+		   em is 0.82 of the root, so the 44px is said in its own units (3.2em ≈
+		   44.5px) rather than a second size that would drift. */
+		box-sizing: border-box;
+		min-height: 3.2em;
+		padding: 0.35em 0.8em;
 		border: 1px solid transparent;
 		border-radius: 999px;
 		background: color-mix(in srgb, var(--text-muted) 10%, transparent);

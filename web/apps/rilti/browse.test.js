@@ -22,6 +22,7 @@ import {
 	artist_name,
 	artist_of,
 	artists_of,
+	artists_said,
 	length_of,
 	length_said,
 	tracks_of,
@@ -135,6 +136,9 @@ test("the artists level says its count in the one plural it has", () => {
 	assert.equal(albums_said(0), "0 albums");
 	assert.equal(albums_said(1), "1 album");
 	assert.equal(albums_said(2), "2 albums");
+	// …and the places row's *Artists* lens says the artists (§3.0, §7 C14)
+	assert.equal(artists_said(1), "1 artist");
+	assert.equal(artists_said(2), "2 artists");
 });
 
 test("an album says how long it runs, in the words a sleeve uses", () => {

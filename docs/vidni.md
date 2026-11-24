@@ -905,7 +905,14 @@ three findings, 2026-11-26). Each is its own checkpoint, and its own shot:
   (`data-note-distance`) is the distance the box can travel, the body's
   `scrollTop` **moves down** over 4 s at the reading rate, and it reaches its
   last line and **holds** there (1.5 s later the same number). The lane shoots
-  `scroll`.
+  `scroll`. **A crawl is an animation, so this checkpoint asks for motion**
+  (`prefers-reduced-motion: no-preference`) *before* the layer arrives — every
+  page opens at `reduce` (`cdp.mjs`), `Note.svelte` cuts there by its own
+  promise, and the full walk was only ever green here because `present-note` (an
+  earlier unit, about a note over a bed) leaves the screen at `no-preference`. A
+  cold `--only scroll` therefore sat at `top: 0` of 801 px with the plan right
+  and `data-note-plain="cut"` (run 2026-11-24): the unit's own word, said in the
+  unit.
 - **`still`** — above.
 - **`reel`** — an **album** (a note with the `album: v1` marker and three
   pictures) is opened in kurji's album view, and a reel is a **session**: it is
@@ -915,9 +922,21 @@ three findings, 2026-11-26). Each is its own checkpoint, and its own shot:
   later (`REEL_MS`), the second picture's own src.
 - **`corner`** — from the note's page, with a screen **already used** (the hand
   is attached), one press on the page's own button puts the note on that screen: the
-  echo's `present.record` becomes the note with **no nomination** before or
-  after the press (`data-cast-nomination` absent — nothing was asked), and the
-  page holds **zero** `[data-present-on]` buttons: the per-item act is gone.
+  echo's `present.record` becomes the note with **no nomination** around the press
+  (a `MutationObserver` watches the press's own frame: `data-cast-nomination` is
+  never drawn), **and the card is still the screen's** (`data-cast-device` is the
+  screen). Both readings are needed: `data-cast-nomination` is drawn only in the
+  card's *picker* branch (a hand with no screen), so a press that nominated while
+  keeping its device would draw no nomination at all and reading it after the echo
+  was green by construction. **Red proof** (run 2026-11-24): make
+  `Cast.svelte::cast_asked` forget its screen and open the picker — then send
+  anyway, so the room still gets the note — and
+  `one_press_on_the_page_puts_the_note_on_a_screen` fails by name: *"the echo's
+  present is \"undefined\"; the press asked no question (nomination false → true)
+  and the card stayed the screen's (device \"\", attached true); the note landed"*.
+  The first attempt patched only `cast.js::ask_cast` to open the card and the
+  checkpoint stayed green, which is how the blind witness was found. The page
+  holds **zero** `[data-present-on]` buttons: the per-item act is gone.
 
 **Slice D's checkpoints** (built 2026-11-24), the home, the pin and a name that
 outlives the page — every one of them taking its number off the **echo's own

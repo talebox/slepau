@@ -228,14 +228,17 @@ async function open_cast(hand) {
 		try {
 			await wait_for(hand, `!!document.querySelector(".corner-stack .pill .door")`, "the sound slot", 25000)
 		} catch (e) {
-			throw new Error(`${e.message}\n--- where: ${await where(page, hand)}`)
+			// this helper has no screen page of its own (it is called with a hand only), so
+			// the hand's own two halves are what a failure can show — `where(page, hand)`
+			// was a `ReferenceError: page is not defined` that hid the real timeout
+			throw new Error(`${e.message}\n--- where: ${await where(hand, hand)}`)
 		}
 		await hand.eval(`document.querySelector(".corner-stack .pill .door").click()`)
 	}
 	try {
 		await wait_for(hand, `!!document.querySelector("[data-cast-card]")`, "the cast card", 25000)
 	} catch (e) {
-		throw new Error(`${e.message}\n--- where: ${await where(page, hand)}`)
+		throw new Error(`${e.message}\n--- where: ${await where(hand, hand)}`)
 	}
 	return true
 }
@@ -1549,6 +1552,11 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		const hit = await page.eval(`(() => {
 			const el = document.querySelector(${JSON.stringify(selector)})
 			if (!el) return { there: false }
+			// **a field below the fold is not under the pointer**: the family page is
+			// long and its six-character field sits well past a 1200x800 viewport, so the
+			// hand scrolls it in first — the road a person takes, and the only one a
+			// pointer has (elementFromPoint outside the viewport is null)
+			el.scrollIntoView({ block: "center" })
 			const r = el.getBoundingClientRect()
 			const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
 			const name = (n) => n
@@ -2035,14 +2043,45 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 		await open_cast(queue_hand)
 		if (await is_attached(queue_hand)) {
 			await open_more(queue_hand)
-			await queue_hand.eval(`document.querySelector("[data-cast-detach]")?.click()`)
+			// **a person waits for the button; they do not press through it.** The card's
+			// own `busy` latch disables the rare acts while the cast above is still in
+			// flight (a slow ack under a loaded machine), and a click on a disabled
+			// button is a press on nothing — the same loop the corner cleanup makes.
+			const press = () =>
+				queue_hand.eval(`(() => {
+					const b = document.querySelector("[data-cast-detach]")
+					if (!b) return "no detach on the card"
+					if (b.disabled) return "disabled"
+					b.click()
+					return true
+				})()`)
+			let said = await press()
+			for (let i = 0; i < 6 && said !== true; i++) {
+				await sleep(1500)
+				said = await press()
+			}
+			if (said !== true) throw new Error(`the card's Detach: ${said}`)
 		}
-		await wait_for(
-			queue_hand,
-			`!!document.querySelector("[data-cast-detached]")`,
-			"the card detached",
-			15000,
-		)
+		try {
+			await wait_for(
+				queue_hand,
+				`!!document.querySelector("[data-cast-detached]")`,
+				"the card detached",
+				15000,
+			)
+		} catch (e) {
+			const card = await queue_hand.eval(`(() => {
+				const c = document.querySelector("[data-cast-card]")
+				return {
+					card: !!c,
+					device: c?.getAttribute("data-cast-device") ?? "",
+					attached: c?.getAttribute("data-cast-attached") ?? "",
+					detach: !!document.querySelector("[data-cast-detach]"),
+					text: (c?.innerText ?? "(no card)").replace(/\\s+/g, " ").slice(0, 240),
+				}
+			})()`)
+			throw new Error(`${e.message}\n--- the card: ${JSON.stringify(card)}`)
+		}
 	}
 
 	/** The hand's own queue, playing in the palm and **not attached** — the road
@@ -2457,6 +2496,12 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// for the rest of the walk: the sound slot is the card's door (§7.13).
 	await hand.goto(`${base}/app`)
 	await wait_for(hand, `!!document.querySelector("#island > *")`, "home's strips", 60000)
+	// **A reload is a page-session loss** (§7.2): the record the hand was holding
+	// went with the page it was holding it on, and a hand holding nothing has no
+	// sound slot — which is the card's only door on a page that is not a record
+	// (§7.13). So the record the walk casts is bound again through the same store
+	// door `hand-hold` used, instead of pressing the corner and finding no door.
+	await hold(hand, { id: records.first, title: "the first" })
 	await foreground(page)
 	await pick_screen(hand, SCREEN)
 	await wait_for(page, draws(records.first), "the screen playing the hand's first record", 45000)
@@ -4324,7 +4369,19 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	await foreground(page)
 	await play_this(queue_hand)
 	await foreground(page)
-	await wait_for(page, draws(album.tracks[0].id), "the bed back on the album's first item", 45000)
+	try {
+		await wait_for(page, draws(album.tracks[0].id), "the bed back on the album's first item", 45000)
+	} catch (e) {
+		// the card's own row is what a failure has to name: a press on a disabled
+		// `Play this` is a press on nothing, and the strip is what the screen answered
+		const card = await queue_hand.eval(`(() => ({
+			device: document.querySelector("[data-cast-card]")?.getAttribute("data-cast-device") ?? "",
+			act: document.querySelector("[data-cast-play]") ? "play" : document.querySelector("[data-cast-present]") ? "present" : "none",
+			disabled: document.querySelector("[data-cast-play], [data-cast-present]")?.disabled ?? null,
+			said: (document.querySelector(".cast .said")?.textContent ?? "").trim(),
+		}))()`)
+		throw new Error(`${e.message}\n${await where(page, queue_hand)}\n--- the card: ${JSON.stringify(card)}`)
+	}
 	await wait_for(queue_hand, `(${CAST_STRIP})?.place === "1 of 2"`, "the strip's place again", 20000)
 
 	})
@@ -5956,6 +6013,19 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 
 	// ── scroll: a body taller than the room crawls, then holds ───────
 	unit("scroll", ensure_surface_attached, async () => {
+	// **A crawl is an animation, so this checkpoint asks for motion.** `cdp.mjs`
+	// opens every page at `prefers-reduced-motion: reduce` and `Note.svelte` honours
+	// it — a reduced-motion note is **cut**, not crawled (`data-note-plain="cut"`),
+	// which is that note's own promise and not a bug for this checkpoint to find.
+	// The full walk was only ever green here because `present-note` (earlier, and
+	// about the note over a bed) turns motion on and nothing turns it back off; a
+	// cold `--only scroll` inherited the lane's cut and sat at `top: 0` of 801 px
+	// with the plan right all along. So the unit says its own word — **before** the
+	// layer arrives, because the note measures and plans on mount and a plan that
+	// is already standing is not restarted.
+	await page.cmd("Emulation.setEmulatedMedia", {
+		features: [{ name: "prefers-reduced-motion", value: "no-preference" }],
+	})
 	const long_for_size = size.phone ? records.short_note : records.long_note
 	await present_from(surface_hand, `/app/chunk/edit/${long_for_size.id}`, "long note", "scroll-page")
 	await foreground(page)
@@ -6058,61 +6128,114 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	}
 	const per_item = await surface_hand.eval(`document.querySelectorAll("[data-present-on]").length`)
 	const nominated = await surface_hand.eval(`!!document.querySelector("[data-cast-nomination]")`)
+	// **The press's own frame is watched, not sampled** (§7.12). A regression here
+	// opens the card's *picker* — the branch that draws `[data-cast-nomination]` and
+	// clears `data-cast-device` (a hand with no screen) — and then may still send, so
+	// a picker that shows for one socket ack is the same regression as one that
+	// stays. Both witnesses are therefore taken around the press itself: did the card
+	// ever draw a question, and is it still the screen's. (Reading only
+	// `[data-cast-nomination]` *after* the echo, as this checkpoint used to, could
+	// never come back true for a hand that has a screen: the element is not drawn in
+	// the branch that hand gets, so the proof by name was green by construction —
+	// found 2026-11-24 while making it fail.)
+	await surface_hand.eval(`(() => {
+		const seen = { nomination: !!document.querySelector("[data-cast-nomination]") }
+		const look = () => { if (document.querySelector("[data-cast-nomination]")) seen.nomination = true }
+		seen.observer = new MutationObserver(look)
+		seen.observer.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true })
+		window.__cast_press = seen
+		return true
+	})()`)
 	await press_page(surface_hand)
 	await foreground(page)
-	try {
-		await wait_for(
-			page,
-			`(() => { const l = document.querySelector('.vidni .layer[data-vidni-layer="top"] .note'); return !!l && l.innerText.includes(${JSON.stringify(records.note.title)}) })()`,
-			"the note, one press after the page bound it",
-			25000,
-		)
-	} catch (e) {
-		throw new Error(`${e.message}\n${await where(page, surface_hand)}`)
-	}
-	const corner_echo = await (async () => {
-		// the wall is the screen's; the **echo** is the screen's second half, and it
-		// lands a socket round trip later — so the strip is what this waits on, not
-		// the layer (a cast that never echoed is a cast a hand cannot read)
-		try {
-			await wait_for(
-				surface_hand,
-				`(${CAST_STRIP})?.over === ${JSON.stringify(records.note.id)}`,
-				"the echo to name the note the press cast",
-				20000,
-			)
-		} catch (e) {
-			throw new Error(`${e.message}\n--- the strip: ${JSON.stringify(await surface_hand.eval(CAST_STRIP))}`)
+	const asked = await surface_hand.eval(`(() => {
+		const s = window.__cast_press
+		s?.observer?.disconnect()
+		const c = document.querySelector("[data-cast-card]")
+		return {
+			nomination: !!s?.nomination,
+			card: !!c,
+			device: c?.getAttribute("data-cast-device") ?? "",
+			attached: c?.getAttribute("data-cast-attached") ?? "",
 		}
-		return surface_hand.eval(CAST_STRIP)
-	})()
-	const corner_asked = await surface_hand.eval(`!!document.querySelector("[data-cast-nomination]")`)
+	})()`)
+	// **The note and the echo are the same claim's other two facts**, so a press
+	// that asked and never sent reports its name instead of timing out over it.
+	const landed = await wait_for(
+		page,
+		`(() => { const l = document.querySelector('.vidni .layer[data-vidni-layer="top"] .note'); return !!l && l.innerText.includes(${JSON.stringify(records.note.title)}) })()`,
+		"the note, one press after the page bound it",
+		25000,
+	)
+		.then(() => "")
+		.catch((e) => e.message)
+	const corner_echo = landed
+		? null
+		: await (async () => {
+				// the wall is the screen's; the **echo** is the screen's second half, and it
+				// lands a socket round trip later — so the strip is what this waits on, not
+				// the layer (a cast that never echoed is a cast a hand cannot read)
+				try {
+					await wait_for(
+						surface_hand,
+						`(${CAST_STRIP})?.over === ${JSON.stringify(records.note.id)}`,
+						"the echo to name the note the press cast",
+						20000,
+					)
+				} catch (e) {
+					return null
+				}
+				return surface_hand.eval(CAST_STRIP)
+			})()
+	// **The claim**: one press sent the note to the screen this hand was on, and it
+	// asked nothing on the way.
 	add(
 		"one_press_on_the_page_puts_the_note_on_a_screen",
-		corner_echo?.over === records.note.id && nominated === false && corner_asked === false,
+		nominated === false &&
+			asked.nomination === false &&
+			(!asked.card || asked.device === SCREEN) &&
+			landed === "" &&
+			corner_echo?.over === records.note.id,
 		`the echo's present is "${corner_echo?.over}"; the press asked no question ` +
-			`(nomination ${nominated} → ${corner_asked})`,
+			`(nomination ${nominated} → ${asked.nomination}) and the card stayed the screen's ` +
+			`(device "${asked.device}", attached ${asked.attached}); ` +
+			(landed === "" ? "the note landed" : `the note did not land: ${landed}`),
 	)
+	// (the two readings above are the witness; nothing is read off the card again
+	// after the echo, because a card that asked and was spent would be gone by then)
+	// **One throw is left in this unit's body: the colour of the card's own press at
+	// the top (a precondition). The claim's four facts are above, so each failure
+	// is reported by name at the end of the size's walk.
 	add(
 		"and_no_per_item_present_button_is_left_on_the_page",
 		per_item === 0,
 		`the note's page holds ${per_item} per-item cast button(s)`,
 	)
 	await shoot("corner", size)
-	evidence(`corner-${size.name}`, { subject: await surface_hand.eval(SUBJECT), echo: corner_echo?.over, per_item })
+	evidence(`corner-${size.name}`, {
+		subject: await surface_hand.eval(SUBJECT),
+		echo: corner_echo?.over,
+		per_item,
+		asked,
+	})
 	console.log(
 		`[pixels]   vidni corner ${size.name}: one press, the note on the screen (${corner_echo?.over}); ` +
+			`the card is ${asked.device ? `the screen's (${asked.device})` : "a picker"}, ` +
 			`${per_item} per-item button(s)`,
 	)
 
-	// **Back to the gear, so `pose-idle` below holds an *idle* screen** (its own
-	// words are "the screen is at its gear — `take` left it there", and this
-	// block is what comes between). One `stop` from the hand whose record is up,
-	// and the room is nobody's again (§7.6).
+	// **The cleanup, not a claim** — and it must not be able to fail the walk.
+	// One `stop` from the hand whose record is up: `stop` is *release to its home*
+	// (§7.5), so the room lands on its pin when it has one and on its gear when it
+	// has none. A box whose `stage` row still names a pin for this device — a
+	// previous `--only` run's `home-after-cast`, inside `STAGE_FRESH_MS` — draws
+	// that pin, which is the right answer and not a leftover; and a walk that has
+	// to be at the gear for `pose-idle` below is taken there by that checkpoint's
+	// own setup (`ensure_gear` reloads). So this waits for the note to be down and
+	// says a line if it is not, instead of throwing.
 	// one press on the panel's **Stop** — and, if the panel's own `busy` latch is
 	// still up from the cast (a write whose ack is slow under a loaded machine),
-	// the press is made again once it clears. This is the walk's cleanup, not a
-	// claim: the claim above was that the body's sound reached the bed.
+	// the press is made again once it clears.
 	const press_stop = () =>
 		surface_hand.eval(`(() => {
 			const b = [...document.querySelectorAll(".cast .acts button")].find((b) => b.textContent.trim() === "Stop")
@@ -6130,13 +6253,15 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	try {
 		await wait_for(
 			page,
-			`document.querySelector('.vidni svg.gear')?.dataset.vidniGear === "up" && ` +
-				`!document.querySelector('.vidni .layer')`,
-			"the screen back at its gear after §7.12",
+			`(() => { const l = document.querySelector('.vidni .layer[data-vidni-layer="top"]'); return !l || l.dataset.vidniMode !== "note" })()`,
+			"the note down after §7.12",
 			20000,
 		)
 	} catch (e) {
-		throw new Error(`${e.message}\n--- the Stop press said: ${stop_said}\n${await where(page, surface_hand)}`)
+		console.log(
+			`[pixels]   vidni corner ${size.name}: the note was still up after Stop ` +
+				`(${stop_said}) — left to pose-idle's own setup: ${e.message}`,
+		)
 	}
 
 	})

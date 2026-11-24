@@ -128,7 +128,7 @@ const shell = {
 };
 globalThis.__talebox__ = shell;
 
-const { sound, measured, play, reload, resume, toggle, pause, seek, stop, retire, adopt, release, toggle_mute, measure, EMPTY } =
+const { sound, measured, play, reload, resume, toggle, pause, seek, stop, retire, adopt, release, toggle_mute, measure, route_sound, EMPTY } =
 	await import("./sound.js");
 
 const state = () => get(sound);
@@ -751,4 +751,33 @@ test("`ended` is set by the element's own ending, and a seek clears it", async (
 	assert.equal(state().ended, false, "asking again is not an ending");
 	seek(3);
 	assert.equal(state().ended, false, "…and neither is a seek");
+});
+
+/**
+ * **A hand's play while a screen is attached is the screen's** (§7.2): the seam
+ * `@stores/screens` installs answers "taken", so the palm's own element is never
+ * pointed at the record — one sound, in the body a person asked for. A page with
+ * no screen attached answers `false` and plays it here, which is the same door.
+ */
+test("a play the screens store takes never reaches the palm's element", async () => {
+	assert.equal(typeof route_sound, "function", "the store offers the seam");
+	const held = state();
+	const rides = [];
+	const was = route_sound((item) => {
+		rides.push(item);
+		return true;
+	});
+	await play({ src: "/kurji/attached?audio", id: "attached_rec", kind: "sound", title: "upstairs" });
+	assert.deepEqual(
+		rides.map((i) => [i.id, i.kind, i.title]),
+		[["attached_rec", "sound", "upstairs"]],
+		"the record, its kind and its name rode to the screen",
+	);
+	assert.equal(state(), held, "nothing about the palm's sound moved");
+	assert.equal(fake.src, held.src, "and the element was not pointed at it");
+	route_sound(() => false);
+	await play({ src: "/kurji/local?audio", id: "local_rec", kind: "audio", title: "here" });
+	assert.equal(state().id, "local_rec", "no screen attached: the palm plays it");
+	assert.equal(fake.src, "/kurji/local?audio", "and the element carries it");
+	route_sound(was);
 });

@@ -459,6 +459,19 @@ export function reload() {
 	re_ask(s.src);
 }
 
+/**
+ * **Where a hand's own play rides while a screen is attached** (§7.2) — the seam
+ * `@stores/queue` already keeps for a list (`route_music`): `@stores/screens`
+ * installs the cast once at boot, and this file stays importable without it (a
+ * cycle would be two stores each waiting on the other's top level). The answer
+ * is **"taken"**: `true` means the intent is the screen's, so the palm's element
+ * is never pointed at it.
+ */
+let ride_to_screen = null;
+export const route_sound = (send) => {
+	return (ride_to_screen = send);
+};
+
 /** Replace whatever was playing and start this item. **One sound at a time
  *  is structural**: `play()` is the only door, and it owns the one element.
  *
@@ -480,6 +493,11 @@ export async function play(item = {}) {
 	if (!item.src) return;
 	const id = item.id || record_id(item.src) || "";
 	const kind = item.kind || "audio";
+	// **While a screen is attached the hand's music is the screen's** (§7.2): a
+	// lone record's play is a `play` act at that device — the same door a list's
+	// start takes through `@stores/queue::begin_at` — and nothing starts in the
+	// palm. A page with no screen attached answers `false` and plays here.
+	if (ride_to_screen?.({ id, kind, title: item.title || "", src: item.src })) return;
 	const next = {
 		kind,
 		title: item.title || "",

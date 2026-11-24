@@ -98,6 +98,7 @@ import {
 } from "./sound.js"
 import { bar$, remote$ } from "./bar.js"
 import { attached$, finished, route_music, take } from "./queue.js"
+import { route_sound } from "./sound.js"
 import { load_shelf } from "../../apps/rilti/shelf.js"
 import { lists_of } from "../../apps/rilti/playlists.js"
 import { parse_album } from "../../apps/kurji/albums.js"
@@ -431,6 +432,23 @@ export async function take_with_me() {
 route_music((device, verb, queue) =>
 	cast(device, verb, queue ? { session: session_of(queue) } : {}).catch(() => {}),
 )
+
+/** **A lone record's play while attached is the screen's too** (§7.2):
+ *  `@stores/sound::play` asks this seam first, and a `true` means the palm's own
+ *  element is never pointed at the record — the intent is a `play` act at the
+ *  device, the same door a list's start takes through `route_music`. The record
+ *  keeps its own kind (`sound`, `voice`, `video`): the box draws what it is
+ *  told, and `"audio"` — the element's word — is not a record's kind. */
+route_sound((item) => {
+	const device = get(attached$)
+	if (!device || !item?.id) return false
+	cast(device, "play", {
+		record: String(item.id),
+		kind: String(item.kind ?? ""),
+		title: String(item.title ?? ""),
+	}).catch(() => {})
+	return true
+})
 
 /**
  * **Watch the screen a hand cast to**: its row is the hand's line ("playing on

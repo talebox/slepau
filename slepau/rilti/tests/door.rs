@@ -507,3 +507,60 @@ async fn the_suggest_door_ranks_the_askers_own_listening() {
 	.await;
 	assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+/// **The ask's body is capped at the door** (`POST /suggest`): every album is
+/// scored against the whole pool, so an uncapped list is quadratic work in one
+/// poll and nothing yields to the timeout. The refusal names the ceiling, the
+/// way kurji's paged door names its own — a sentence, not a silent truncation.
+#[tokio::test]
+async fn an_ask_past_the_album_or_track_cap_is_refused_by_name() {
+	lanli::test_env::init();
+	let cookie = lanli::test_env::token("rubend");
+	let (_dir, app) = app("suggest_cap");
+
+	let album = |key: String, tracks: serde_json::Value| {
+		serde_json::json!({
+			"key": key,
+			"artist": "Lady Gaga",
+			"title": "A",
+			"tracks": tracks,
+		})
+	};
+
+	let too_many: Vec<serde_json::Value> = (0..=rilti::suggest::MAX_ALBUMS)
+		.map(|n| album(format!("k{n}"), serde_json::json!([])))
+		.collect();
+	let (status, text) = send(
+		&app,
+		"POST",
+		"/suggest",
+		Some(&cookie),
+		Some(serde_json::json!({ "now": 1_700_001_000, "albums": too_many })),
+	)
+	.await;
+	assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{text}");
+	assert!(
+		text.contains(&rilti::suggest::MAX_ALBUMS.to_string()),
+		"the refusal names the cap: {text}"
+	);
+
+	let crowded: Vec<serde_json::Value> = (0..=rilti::suggest::MAX_TRACKS)
+		.map(|n| serde_json::json!({ "id": format!("t{n}"), "title": "t" }))
+		.collect();
+	let (status, text) = send(
+		&app,
+		"POST",
+		"/suggest",
+		Some(&cookie),
+		Some(serde_json::json!({
+			"now": 1_700_001_000,
+			"albums": [album("k".into(), serde_json::json!(crowded))],
+		})),
+	)
+	.await;
+	assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{text}");
+	assert!(
+		text.contains(&rilti::suggest::MAX_TRACKS.to_string()),
+		"the refusal names the cap: {text}"
+	);
+}

@@ -90,17 +90,30 @@ pub async fn suggest(
 	Extension(user): Extension<UserClaims>,
 	State(state): State<AppState>,
 	Json(ask): Json<suggest::Ask>,
-) -> Json<Answer> {
+) -> Result<Json<Answer>, (StatusCode, String)> {
+	// **The body's own ceilings first**: albums and tracks per album size the
+	// ranker's work directly, so a body past either is refused in a sentence,
+	// not ranked. This is the door `paged_query` is at kurji's
+	// (`slepau/kurji/src/socket.rs`), spelled for rilti's ask.
+	suggest::check(&ask.albums).map_err(|why| (StatusCode::PAYLOAD_TOO_LARGE, why))?;
 	let history = spine::history(&state.spine, &user.user);
 	let playlists = spine::playlists(&state.spine);
-	Json(suggest::suggest(
-		ask.now,
-		&history,
-		&playlists,
-		&ask.albums,
-		ask.seed,
-		ask.limit,
-	))
+	let albums = ask.albums;
+	// **The rank is arithmetic over caller-sized input, so it runs off the
+	// runtime worker**: a big ask cannot yield, and `TimeoutLayer` cannot
+	// interrupt a blocking poll — one worker would stay pinned and every
+	// other door behind it would wait.
+	let answer = tokio::task::spawn_blocking(move || {
+		suggest::suggest(ask.now, &history, &playlists, &albums, ask.seed, ask.limit)
+	})
+	.await
+	.map_err(|_| {
+		(
+			StatusCode::INTERNAL_SERVER_ERROR,
+			"The ranker didn't finish.".to_string(),
+		)
+	})?;
+	Ok(Json(answer))
 }
 
 /// `GET /history` — the asker's own listening, folded on read.

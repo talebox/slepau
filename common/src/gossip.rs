@@ -760,18 +760,39 @@ fn wants(pool: &pool::Pool) -> Vec<String> {
 /// holds — including ones it already had, so the carrier can stop carrying
 /// either way. A blob whose bytes hash elsewhere is dropped silently: it
 /// was never the thing that was wanted.
+///
+/// **Bounded exactly like [`answer`]**, which is the half that fills the
+/// same field: a client frame is authenticated but its size is still the
+/// client's to choose, so an uncapped carrier could write tens of MiB into
+/// the pool in one exchange, repeatably, and the orphan sweep only takes it
+/// back after its grace. The list is cut to [`WANTS_MAX`] entries and
+/// [`BLOB_CARRY_MAX`] decoded bytes, and the refusal is logged, because a
+/// carrier that was cut should be able to say why.
 pub fn take_blobs(blobs: &[Blob]) -> Vec<String> {
 	let Some(pool) = crate::init::pool() else {
 		return Vec::new();
 	};
+	if blobs.len() > WANTS_MAX {
+		warn!(
+			"[gossip] A pocket carried {} blobs, more than the {WANTS_MAX} one exchange carries; the rest were left.",
+			blobs.len()
+		);
+	}
 	let mut taken = Vec::new();
-	for blob in blobs {
+	let mut spent = 0u64;
+	for blob in blobs.iter().take(WANTS_MAX) {
 		let Ok(claimed) = blob.address.parse::<Address>() else {
 			continue;
 		};
 		let Ok(bytes) = BASE64_STANDARD.decode(&blob.b64) else {
 			continue;
 		};
+		if spent + bytes.len() as u64 > BLOB_CARRY_MAX {
+			warn!(
+				"[gossip] A pocket's payload is full at {BLOB_CARRY_MAX} bytes; a carried blob was left."
+			);
+			continue;
+		}
 		if Address::of(&bytes) != claimed {
 			warn!(
 				"[gossip] A carried blob's bytes aren't its address ({}); dropped.",
@@ -779,6 +800,7 @@ pub fn take_blobs(blobs: &[Blob]) -> Vec<String> {
 			);
 			continue;
 		}
+		spent += bytes.len() as u64;
 		match pool.store().put(&bytes) {
 			Ok(_) => taken.push(blob.address.clone()),
 			Err(err) => error!("[gossip] Couldn't store a carried blob: {err}"),
@@ -1101,6 +1123,55 @@ mod tests {
 			pool.restore_head(&head).unwrap(),
 			plain.to_vec(),
 			"reassembles byte for byte — the address was the whole verification"
+		);
+
+		// **A carrier cannot overflow the pool.** The inbound half is bounded
+		// exactly like the answering half: one frame's list is cut to WANTS_MAX
+		// entries, and one exchange's payload to BLOB_CARRY_MAX decoded bytes.
+		let many: Vec<Vec<u8>> = (0..WANTS_MAX + 4)
+			.map(|n| format!("carried blob {n}").into_bytes())
+			.collect();
+		let bundle: Vec<Blob> = many
+			.iter()
+			.map(|bytes| Blob {
+				address: Address::of(bytes).to_hex(),
+				b64: BASE64_STANDARD.encode(bytes),
+			})
+			.collect();
+		let taken = take_blobs(&bundle);
+		assert_eq!(
+			taken.len(),
+			WANTS_MAX,
+			"one exchange's worth of entries, no more"
+		);
+		assert!(
+			pool.store().get(&Address::of(&many[0])).is_ok(),
+			"up to the entry cap is stored"
+		);
+		assert!(
+			pool.store().get(&Address::of(&many[WANTS_MAX])).is_err(),
+			"the entry past the cap is not"
+		);
+
+		// …and the bytes: two blobs that cannot both fit in one payload.
+		let big = vec![7u8; 5 * 1024 * 1024];
+		let big2 = vec![9u8; 5 * 1024 * 1024];
+		let bundle: Vec<Blob> = [&big, &big2]
+			.iter()
+			.map(|bytes| Blob {
+				address: Address::of(bytes).to_hex(),
+				b64: BASE64_STANDARD.encode(bytes),
+			})
+			.collect();
+		let taken = take_blobs(&bundle);
+		assert_eq!(taken.len(), 1, "only what fits in one payload rides");
+		assert!(
+			pool.store().get(&Address::of(&big)).is_ok(),
+			"the first blob is stored"
+		);
+		assert!(
+			pool.store().get(&Address::of(&big2)).is_err(),
+			"the one past the byte cap waits for another exchange"
 		);
 	}
 }

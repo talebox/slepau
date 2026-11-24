@@ -29,6 +29,38 @@ pub const PICKS: usize = 5;
 /// The most one ask may return: a rail, not a history screen.
 pub const MOST: usize = 50;
 
+/// The most albums one ask may hand in — the ranker scores every candidate
+/// against the whole pool, so an uncapped body is quadratic work in one poll.
+/// A family library is tens to hundreds of albums; a thousand is already a
+/// library nobody scrolls to the end of.
+pub const MAX_ALBUMS: usize = 1_000;
+
+/// The most tracks one album in an ask may name. An album's tracks are the ids
+/// its plays are looked up by, so this sizes the index the ranker builds; the
+/// same body limit that allowed a million albums would allow a million tracks
+/// in one.
+pub const MAX_TRACKS: usize = 256;
+
+/// **The cap at the door**, as `paged_query` caps a paged ask at kurji's door:
+/// a caller-authored body sizes the work directly, so a body past either
+/// ceiling is refused in a sentence that names the number.
+pub fn check(albums: &[Album]) -> Result<(), String> {
+	if albums.len() > MAX_ALBUMS {
+		return Err(format!(
+			"At most {MAX_ALBUMS} albums per ask; this one carries {}.",
+			albums.len()
+		));
+	}
+	if let Some(album) = albums.iter().find(|album| album.tracks.len() > MAX_TRACKS) {
+		return Err(format!(
+			"At most {MAX_TRACKS} tracks per album; '{}' carries {}.",
+			album.key,
+			album.tracks.len()
+		));
+	}
+	Ok(())
+}
+
 /// `POST /suggest`'s body: the shelf's albums, the device's clock, the device's
 /// own seed, and how many picks it wants.
 ///

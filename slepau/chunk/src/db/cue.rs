@@ -45,7 +45,7 @@
 //! **Neither map is an archive** ([`Cues::apply`]'s prune): a row nothing could
 //! list, and a pose nothing could obey or hold by, are dropped by the next write
 //! — a private-mode browser minting a device id a load cannot grow the box
-//! forever. Both windows carry the skew a write arm allows ([`ahead_of_the_box`]),
+//! forever. Both windows carry the skew a write arm allows ([`clock_skew`]),
 //! so pruning never takes a row a reader could still want.
 
 use std::collections::BTreeMap;
@@ -119,24 +119,44 @@ pub const ERRORS: [&str; 2] = ["media", "unknown"];
 /// dropped after both.
 pub const AUTHORITY_MS: u64 = 30 * 60 * 1000;
 
-/// **A clock more than [`CUE_STALE_MS`] ahead of the box is a refusal** — the
-/// box's own end of the skew both readers already clamp (`Stage::stale`,
-/// `Stage::held_at`): a group's merge clock only ever moves forward, so a row
-/// from the future could never be superseded and one device an hour fast would
-/// freeze its own row while every later act answered `Ok` with the row that
-/// stood — silently, because a losing act is not a refusal. Both write arms (an
-/// act at `stage/{device}` and a `pose/{device}` ask) ask this before storing
-/// one; an `at` a couple of seconds ahead is ordinary jitter and stands. The
-/// sentence names the skew, because fixing the clock is the repair.
-pub fn ahead_of_the_box(at: u64, now: u64) -> Option<String> {
-	let ahead = at.saturating_sub(now);
-	(ahead > CUE_STALE_MS).then(|| {
-		format!(
+/// **A clock more than [`CUE_STALE_MS`] away from the box's is a refusal, and the
+/// guard is symmetric** — the box's own end of the skew both readers already
+/// clamp (`Stage::stale`, `Stage::held_at`). A group's merge clock only ever
+/// moves forward, so a row from the future could never be superseded and one
+/// device an hour fast would freeze its own row while every later act answered
+/// `Ok` with the row that stood — silently, because a losing act is not a
+/// refusal.
+///
+/// A clock *behind* the box is the same silence the other way: a device ten
+/// minutes slow still sees its own echoes land (its group clocks are
+/// consistent), but [`Cues::up`] judges the row by its own `at`, so the screen
+/// never appears in any picker; and on boot the client's `stale()` branch sends
+/// it to its idle instead of the room it was playing. So a row an hour behind
+/// is refused in the same sentence, naming the skew, because fixing the clock
+/// is the repair. An act a couple of seconds either way is ordinary jitter and
+/// stands; the *within*-window rule — a stale act loses for its group alone
+/// ([`Cues::land`]) — is untouched.
+///
+/// Both write arms (an act at `stage/{device}` and a `pose/{device}` ask) ask
+/// this before storing one.
+pub fn clock_skew(at: u64, now: u64) -> Option<String> {
+	if at > now.saturating_add(CUE_STALE_MS) {
+		let ahead = at - now;
+		return Some(format!(
 			"This device's clock is {} s ahead of the box; a row may stand at most {} s ahead. Fix its clock and send again.",
 			ahead.div_ceil(1000),
 			CUE_STALE_MS / 1000
-		)
-	})
+		));
+	}
+	if now > at.saturating_add(CUE_STALE_MS) {
+		let behind = now - at;
+		return Some(format!(
+			"This device's clock is {} s behind the box; a row may stand at most {} s behind. Fix its clock and send again.",
+			behind.div_ceil(1000),
+			CUE_STALE_MS / 1000
+		));
+	}
+	None
 }
 
 /// The one word the gear is said with (`docs/vidni.md` §7.5) — an `idle` that
@@ -674,6 +694,21 @@ pub struct Act {
 }
 
 impl Act {
+	/// Does this act carry `group`? An act names only the groups it changes
+	/// (`docs/vidni.md` §7.1), so these are the only groups a landing can speak
+	/// for — the hand label in [`Cues::apply`] must not name a group an earlier
+	/// act wrote in the same millisecond.
+	fn names(&self, group: Group) -> bool {
+		match group {
+			Group::Name => self.name.is_some(),
+			Group::Idle => self.idle.is_some(),
+			Group::Bed => self.bed.is_some(),
+			Group::Show => self.show.is_some(),
+			Group::Pose => self.pose.is_some(),
+			Group::Error => self.error.is_some(),
+		}
+	}
+
 	/// The act a `value` claims to be — **refused in a sentence** when it is not
 	/// one, and normalised as it is read: a group's own `at` that a writer left
 	/// off is the act's `at` (a clock is never zero), and an `idle` is stored as
@@ -1029,13 +1064,17 @@ pub struct Cues {
 }
 
 impl Cues {
-	/// **One group lands**: the act's `at` is not older than the group's stored
-	/// `at`, so the clock moves to it — with the author who wrote it — and the
-	/// caller's next value is stored. The whole of the merge rule is this function,
-	/// called once per group an act names: a stale act loses for the groups it names
-	/// and touches nothing else.
+	/// **One group lands**: the act's `(at, by)` is not behind the group's stored
+	/// `(at, by)`, so the clock moves to it — with the author who wrote it — and
+	/// the caller's next value is stored. Ordering by the pair, not by `at`
+	/// alone, is the rule the merge is documented with: two writers in one
+	/// millisecond fold to the one that sorts later by its hand, whichever
+	/// message arrived first (`Pose::later_than` is the same law). The whole of
+	/// the merge rule is this function, called once per group an act names: a
+	/// stale act loses for the groups it names and touches nothing else. The
+	/// loser is neither told nor paged — it is handed the row that won.
 	fn land<T>(writ: &mut Writ, at: u64, by: &str, group: &mut T, next: T) -> bool {
-		if at < writ.at {
+		if (at, by) < (writ.at, writ.by.as_str()) {
 			return false;
 		}
 		*writ = Writ {
@@ -1086,9 +1125,9 @@ impl Cues {
 
 	/// **Fold one act in** — the merge rule, in one place.
 	///
-	/// Each group the act names lands when the act's `at` is not older than that
-	/// group's stored `at` (equal is a redelivery, and the same words make the same
-	/// row), and a group it does not name is not touched at all. `bed` and `show`
+	/// Each group the act names lands when the act's `(at, by)` is not behind that
+	/// group's stored `(at, by)` — equal is a redelivery, and the same words make
+	/// the same row — and a group it does not name is not touched at all. `bed` and `show`
 	/// land as **patches**: a field the act names is set, a field it names as `null`
 	/// is cleared, a field it leaves alone keeps what it had. So a `skip` keeps the
 	/// list it is skipping inside of, a stale act loses for the groups it names and
@@ -1179,7 +1218,7 @@ impl Cues {
 
 		// **A row nothing could list is not kept** (§7.1): judged against this
 		// act's own clock, plus the skew the write arm already allows
-		// ([`ahead_of_the_box`]), so a fast screen cannot prune a row `up(now)`
+		// ([`clock_skew`]), so a fast screen cannot prune a row `up(now)`
 		// would still list. A browser minting a fresh device id a load therefore
 		// grows the map by a few minutes' reloads, not by every reload ever.
 		let window = STAGE_FRESH_MS + CUE_STALE_MS;
@@ -1196,9 +1235,13 @@ impl Cues {
 		// whose clock is this act's, and an act by anyone but the device is what a
 		// picker's `held by` and its thirty minutes are about.
 		if by != device {
+			// **Only the groups this act carried** — not the whole set: two
+			// hand acts in one millisecond leave several groups stamped with
+			// the same `(at, by)`, and a search over all of them labels the
+			// newest act with a group an earlier one wrote.
 			let named = Group::ALL.iter().copied().rfind(|group| {
 				let writ = held.writes.of(*group);
-				writ.at == at && writ.by == by
+				act.names(*group) && writ.at == at && writ.by == by
 			});
 			if let Some(group) = named {
 				held.hand = Some((group, Writ {
@@ -1234,7 +1277,7 @@ impl Cues {
 			_ => {
 				// **A row nothing could obey or hold by is not kept** (§7.6, §7.4):
 				// the window is [`Stage::stale`]'s edge plus [`AUTHORITY_MS`], plus the
-				// skew [`ahead_of_the_box`] allows, so a row any reader could still
+				// skew [`clock_skew`] allows, so a row any reader could still
 				// want is never pruned.
 				let window = CUE_STALE_MS + AUTHORITY_MS;
 				self
@@ -1693,6 +1736,87 @@ mod tests {
 		);
 		assert_eq!(held.at, 1_002, "the row is the last act's");
 		assert_eq!(held.by, "phone");
+	}
+
+	/// **Two writers in one millisecond fold by `(at, by)`** — the rule the
+	/// merge is documented with, and the one [`Pose::later_than`] already keeps.
+	/// Arrival order is not an input: an act whose hand sorts earlier loses even
+	/// when it arrived last, and the loser is handed the row that won (a losing
+	/// act is not a refusal, and nothing is paged). The same hand at the same
+	/// millisecond is a redelivery, and changes nothing.
+	#[test]
+	fn two_acts_in_one_millisecond_order_by_at_then_hand() {
+		let mut cues = Cues::default();
+		let t = 5_000;
+		assert!(
+			cues
+				.apply("tv", Act {
+					bed: Some(bed(t, 0.0, true)),
+					..act(t, "zoe")
+				})
+				.unwrap()
+				.applied
+		);
+		// Amy's act is the same millisecond and arrived later, but her hand
+		// sorts earlier — so it loses, rather than taking the row by arrival.
+		let wrote = cues
+			.apply("tv", Act {
+				bed: Some(bed(t, 9.0, true)),
+				..act(t, "amy")
+			})
+			.unwrap();
+		assert!(!wrote.applied, "amy's act sorts earlier, so it loses");
+		let held = cues.stage("tv").unwrap();
+		assert_eq!(held.bed.position, 0.0, "zoe's bed still stands");
+		assert_eq!(held.by, "zoe");
+
+		// The same hand at the same millisecond is the same words again.
+		let again = cues
+			.apply("tv", Act {
+				bed: Some(bed(t, 0.0, true)),
+				..act(t, "zoe")
+			})
+			.unwrap();
+		assert!(!again.applied, "a redelivery changes nothing");
+	}
+
+	/// **The hand label names a group its own act wrote.** Two hand acts in one
+	/// millisecond are two writes: when the second names the `idle` alone, the
+	/// label must say `Idle` — a search over every group carrying the same
+	/// `(at, by)` would pick the highest-ordered one the *first* act wrote
+	/// (`Bed`), and the picker's `held by` would name the wrong group. Authority
+	/// is still by `at`; this is only the label.
+	#[test]
+	fn the_hand_label_names_the_group_its_own_act_wrote() {
+		let mut cues = Cues::default();
+		let t = 7_000;
+		cues
+			.apply("tv", Act {
+				name: Some(Some("Kitchen".into())),
+				bed: Some(bed(t, 0.0, true)),
+				..act(t, "phone")
+			})
+			.unwrap();
+		assert_eq!(
+			cues.hand("tv").map(|(group, _)| group),
+			Some(Group::Bed),
+			"the first act named two groups; the label is the last of them"
+		);
+
+		// The same hand, the same millisecond, names the idle alone.
+		cues
+			.apply("tv", Act {
+				idle: Some(json!("gear")),
+				..act(t, "phone")
+			})
+			.unwrap();
+		assert_eq!(
+			cues
+				.hand("tv")
+				.map(|(group, writ)| (group, writ.at, writ.by.clone())),
+			Some((Group::Idle, t, "phone".to_string())),
+			"the label is the group this act wrote, not an older one's stamp"
+		);
 	}
 
 	/// **An act naming two groups lands whole** (`docs/vidni.md` §7.1): a `load`
@@ -2832,21 +2956,53 @@ mod tests {
 	#[test]
 	fn a_row_more_than_two_minutes_ahead_is_refused_by_name() {
 		let now = 1_000_000;
-		assert!(ahead_of_the_box(now, now).is_none(), "now is not ahead");
+		assert!(clock_skew(now, now).is_none(), "now is not ahead");
 		assert!(
-			ahead_of_the_box(now + 2_000, now).is_none(),
+			clock_skew(now + 2_000, now).is_none(),
 			"a couple of seconds is jitter"
 		);
 		assert!(
-			ahead_of_the_box(now + CUE_STALE_MS, now).is_none(),
+			clock_skew(now + CUE_STALE_MS, now).is_none(),
 			"the edge itself stands"
 		);
-		let why = ahead_of_the_box(now + CUE_STALE_MS + 1, now)
+		let why = clock_skew(now + CUE_STALE_MS + 1, now)
 			.expect("a millisecond past the edge is a device whose clock is wrong");
 		assert!(why.contains("ahead of the box"), "{why}");
-		let why = ahead_of_the_box(now + 3_600_000, now).expect("an hour is an hour");
+		let why = clock_skew(now + 3_600_000, now).expect("an hour is an hour");
 		assert!(
 			why.contains("3600 s ahead"),
+			"the sentence names the skew: {why}"
+		);
+		assert!(why.contains("at most 120 s"), "and the window: {why}");
+	}
+
+	/// **…and a clock *behind* the box is the same refusal** (`docs/vidni.md`
+	/// §7.6; the audit's one-sided guard): a device ten minutes slow sees its
+	/// own echoes land — its group clocks are consistent — but [`Cues::up`]
+	/// judges the row by its own `at`, so the screen never appears in any
+	/// picker, and the client's boot-time `stale()` sends it to its idle
+	/// instead of the room it was playing. Silence either way, so the box says
+	/// the skew out loud. A few seconds behind is jitter and stands; the
+	/// *within*-window rule ([`Cues::land`]'s stale act loses for its group
+	/// alone) is untouched.
+	#[test]
+	fn a_row_more_than_two_minutes_behind_is_refused_by_name() {
+		let now = 1_000_000;
+		assert!(clock_skew(now, now).is_none(), "now is not behind");
+		assert!(
+			clock_skew(now - 2_000, now).is_none(),
+			"a couple of seconds late is jitter"
+		);
+		assert!(
+			clock_skew(now - CUE_STALE_MS, now).is_none(),
+			"the edge itself stands"
+		);
+		let why = clock_skew(now - CUE_STALE_MS - 1, now)
+			.expect("a millisecond past the edge is a clock behind the box");
+		assert!(why.contains("behind the box"), "{why}");
+		let why = clock_skew(now - 600_000, now).expect("ten minutes is ten minutes");
+		assert!(
+			why.contains("600 s behind"),
 			"the sentence names the skew: {why}"
 		);
 		assert!(why.contains("at most 120 s"), "and the window: {why}");

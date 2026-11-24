@@ -40,6 +40,8 @@
 //! album and nothing sums its tracks, so its `duration` is 0 and unused and no
 //! signal here divides by it.
 
+use std::collections::{HashMap, HashSet};
+
 use serde::Serialize;
 
 use crate::play::{Ended, History, Play};
@@ -180,10 +182,27 @@ pub fn rank(
 	seed: Seed,
 	limit: usize,
 ) -> Vec<Ranked> {
+	// The history is indexed **once**, by the track a play is about: a play is
+	// read per candidate and per pair, and scanning the member's whole log for
+	// each of them is what made one ask quadratic in the pool and the history.
+	let index = Index::of(history);
+	// …and an artist's albums earn their affinity together, so each artist's
+	// plays are folded once rather than once per candidate that names it.
+	let mut by_artist: HashMap<&str, Vec<&Play>> = HashMap::new();
+	for candidate in pool {
+		by_artist
+			.entry(candidate.artist.as_str())
+			.or_default()
+			.extend(index.plays(&candidate.tracks));
+	}
 	let mut scored: Vec<Ranked> = pool
 		.iter()
 		.map(|candidate| {
-			let (score, why) = score_of(now, history, pool, candidate, &seed);
+			let artist_plays = by_artist
+				.get(candidate.artist.as_str())
+				.map(Vec::as_slice)
+				.unwrap_or(&[]);
+			let (score, why) = score_of(now, &index, artist_plays, candidate, &seed);
 			Ranked {
 				id: candidate.id.clone(),
 				score,
@@ -199,17 +218,12 @@ pub fn rank(
 /// One candidate's score and the sentence its largest term earned.
 fn score_of(
 	now: u64,
-	history: &History,
-	pool: &[Candidate],
+	index: &Index<'_>,
+	artist_plays: &[&Play],
 	candidate: &Candidate,
 	seed: &Seed,
 ) -> (i64, String) {
-	let mine = plays_of(history, candidate);
-	let artist_plays: Vec<&Play> = pool
-		.iter()
-		.filter(|other| other.artist == candidate.artist)
-		.flat_map(|other| plays_of(history, other))
-		.collect();
+	let mine = index.plays(&candidate.tracks);
 
 	let done = mine.iter().filter(|p| p.ended == Ended::Done).count() as i64;
 	let stops = mine.iter().filter(|p| p.ended == Ended::Stop).count() as i64;
@@ -318,13 +332,39 @@ fn score_of(
 	(score, why)
 }
 
-/// The plays of one candidate's tracks, in the order the member heard them.
-fn plays_of<'a>(history: &'a History, candidate: &Candidate) -> Vec<&'a Play> {
-	history
-		.plays
-		.iter()
-		.filter(|play| candidate.tracks.iter().any(|id| id == &play.id))
-		.collect()
+/// **One member's history, indexed by the track it is about** — built once
+/// per rank (`crate::rank::rank`), so a candidate's plays are a lookup rather
+/// than a scan. Each track's plays keep the history's own order; the terms
+/// that read this list are counts, filters and a maximum, none of which
+/// depends on how two tracks interleave.
+struct Index<'a> {
+	by_track: HashMap<&'a str, Vec<&'a Play>>,
+}
+
+impl<'a> Index<'a> {
+	fn of(history: &'a History) -> Self {
+		let mut by_track: HashMap<&'a str, Vec<&'a Play>> = HashMap::new();
+		for play in &history.plays {
+			by_track.entry(play.id.as_str()).or_default().push(play);
+		}
+		Self { by_track }
+	}
+
+	/// The plays of these tracks — the same set `plays_of` used to scan out:
+	/// a play whose track a candidate names twice is still one play.
+	fn plays(&self, tracks: &[String]) -> Vec<&'a Play> {
+		let mut out = Vec::new();
+		let mut seen: HashSet<&str> = HashSet::new();
+		for track in tracks {
+			if !seen.insert(track.as_str()) {
+				continue;
+			}
+			if let Some(plays) = self.by_track.get(track.as_str()) {
+				out.extend(plays.iter().copied());
+			}
+		}
+		out
+	}
 }
 
 const DAY: u64 = 24 * 60 * 60;
@@ -416,6 +456,46 @@ mod tests {
 		// The list is the pool's, so a pool without it answers as before.
 		let plain = rank(NOW, &History::default(), &pool(), Seed::default(), 5);
 		assert_eq!(plain[0].why, "you haven't played it yet");
+	}
+
+	/// **The track index answers exactly what the scan did.** The history is
+	/// read once, by the track each play is about; this pins the arithmetic it
+	/// gives — a done play, a skip on the same album, a play no candidate names
+	/// — and that the order the plays arrived in is not an input. One album
+	/// names a track twice (kurji would have to answer one record under two
+	/// rows for that): the scan counted its play once, and so must the index.
+	#[test]
+	fn the_track_index_answers_exactly_what_the_scan_did() {
+		let pool = vec![
+			album("a", "Lady Gaga", "The Fame", &["a1", "a1", "a2"]),
+			album("b", "Lady Gaga", "Born This Way", &["b1"]),
+		];
+		let heard = history(vec![
+			play("a1", NOW - 200, 210_000, Ended::Done),
+			play("a2", NOW - 100, 3_000, Ended::Skip),
+			play("z9", NOW - 100, 210_000, Ended::Done),
+		]);
+		let ranked = rank(NOW, &heard, &pool, Seed::default(), 5);
+		let said: Vec<(&str, i64, &str)> = ranked
+			.iter()
+			.map(|r| (r.id.as_str(), r.score, r.why.as_str()))
+			.collect();
+		assert_eq!(
+			said,
+			vec![
+				("b", 6, "you've played her 1 times"),
+				("a", -36, "you skip it after 3 s"),
+			],
+			"the exact scores the whole-history scan gave"
+		);
+
+		let mut shuffled = heard.clone();
+		shuffled.plays.reverse();
+		assert_eq!(
+			ranked,
+			rank(NOW, &shuffled, &pool, Seed::default(), 5),
+			"the plays' arrival order is not an input"
+		);
 	}
 
 	/// **The test §3 names.** Two albums identical but for one track skipped at

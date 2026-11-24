@@ -743,7 +743,9 @@ test("the room's clock is @utils/media's, floored at the call site, never a dash
 		/import \{[^}]*clock_of[^}]*\} from "\.\/cue\.js"/,
 		"the room's readout is cue.js's, the one the strip draws",
 	);
-	const cue = raw("./cue.js");
+	// **the barrel and its four subjects, as one text**: the cells below hold a
+	// rule (`clock`'s spelling), and the split moved which file writes it
+	const cue = ["./cue.js", "./cue_acts.js", "./cue_read.js", "./cue_age.js", "./cue_said.js"].map(raw).join("\n");
 	assert.match(
 		cue,
 		/export const clock = \(seconds\) =>\n?\s*duration_pretty\(Math\.floor\(/,

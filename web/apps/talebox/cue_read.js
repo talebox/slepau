@@ -1,0 +1,821 @@
+/**
+ * **The row and its drawings** — the row's shape ([`row_of`]) and every line a
+ * surface draws off it: what a hand's row says, which channel names it, what one
+ * press its glyph makes, and which groups a device still owes. One of the four
+ * subjects `@talebox/cue` is made of; the barrel is `web/apps/talebox/cue.js`,
+ * and the row's own doc is there (`docs/vidni.md` §7.1, §7.2, §7.5, §7.13).
+ *
+ * **The sentences are not here.** A drawing picks the facts off the row; the
+ * words a person reads are `./cue_said.js`'s, the clocks `./cue_age.js`'s and
+ * the patch shape `./cue_acts.js`'s — so the card, the room's strip and rilti's
+ * bar cannot describe one screen two ways, because there is one place for each
+ * half.
+ *
+ * **A row is read, never obeyed** (`docs/vidni.md` §2): nothing in this file
+ * answers a row it was handed — `owed` says what changed, `pressed_row` draws
+ * the hand's own act over it, and the device's one writer is
+ * `@stores/screens`.
+ */
+import { PICTURE_STAGE_Q, POSTER_Q, duration_pretty, poster_at } from "../../common/utils/media.js"
+import { BED_KINDS, chunk_owned, exclusive_of, present_row, word_of } from "./stage.js"
+import { KINDS as SESSION_KINDS } from "./session.js"
+import { GROUPS, num, bed_of, show_of, patched } from "./cue_acts.js"
+import { AUTHORITY_MS, contested, fresh_rows } from "./cue_age.js"
+import { POSE_WORDS, ERRORS, error_said_of, home_said_of, present_said_of, ROOM_POSES } from "./cue_said.js"
+
+/**
+ * A chunk note's family word. A note is the one record that is not kurji's, so
+ * its believed kind is chunk's own name for it — the only `kind` that
+ * `utils/media.js::kind_of` does not answer, because a note is not media.
+ */
+export const NOTE = "note"
+
+/** **Is this bed a list** (an album, a playlist) rather than one record? */
+export const listed = (bed) => !!bed?.kind && !!bed?.source
+
+/**
+ * **A screen's idle** (`docs/vidni.md` §7.5) — `"gear"`, a list `{kind, source}`,
+ * or one record `{record, kind}`: what it shows when nobody is casting. A value
+ * that is none of them is **the gear**: an idle this build cannot read is no
+ * pin, and a hand that drew it as one would offer a release to nowhere.
+ *
+ * It also accepts the shape a *surface* pins with — a resolved session
+ * (`{session: {kind, key, …}}`, `Cast.svelte`'s reel) — because the press knows
+ * a list by its items and the row names it by its owner's key.
+ */
+export function home_of(value) {
+	if (value == null || typeof value === "string") return "gear"
+	if (typeof value !== "object") return "gear"
+	if (value.session && typeof value.session === "object") {
+		const session = value.session
+		if (!session.key) return "gear"
+		return { kind: String(session.kind ?? ""), source: String(session.key) }
+	}
+	if (value.kind && value.source) return { kind: String(value.kind), source: String(value.source) }
+	const record = String(value.record ?? "")
+	if (!record) return "gear"
+	return { record, kind: String(value.kind ?? "") }
+}
+
+/** **Where a screen rests, in three words** (§7.5) — the idle without the card's
+ *  `home:` prefix: `the gear`, `an album`, `a list`, or the *kind* of record it is
+ *  pinned to (`a picture`, `a sound`). One owner for both lengths: the card says
+ *  `home: the gear`, a hand's row says `the gear` (`Screens.svelte`), and neither
+ *  is a second spelling of the idle.
+ *
+ *  **A record's id is not a name** (the house's rule, and the owner's *"do we have
+ *  any other info than just an id?"*): a pin of one record used to be drawn as
+ *  the record's id, which reads as `home: tadok_lifap`. The kind word is what a
+ *  hand can act on before anyone asks the record's owner, so it stands in. */
+export function rest_of(home) {
+	const value = home_of(home)
+	if (value === "gear") return "the gear"
+	if (value.source)
+		return value.kind === "album" ? "an album" : value.kind ? `a ${value.kind}` : "a list"
+	return word_of(value.kind)
+}
+
+/** An idle's **identity**, without its words: `gear`, `record:<id>`,
+ *  `list:<kind>:<source>` — what "the same idle" means when two rows are
+ *  compared. */
+export function home_key_of(home) {
+	const value = home_of(home)
+	if (value === "gear") return "gear"
+	if (value.source) return `list:${value.kind}:${value.source}`
+	return `record:${value.record}`
+}
+
+/**
+ * **The row, as the box and every surface read it** — a JSON string (the
+ * socket's `value`) or an object, normalized, or `null` when it is not a row at
+ * all. A row with no `at` is not state; `by` may be absent (a row written by a
+ * build that did not say who) and is `""` then.
+ *
+ * **`heard_at` is when this page got the row** (default: now), and it is what
+ * lets [`age_of`] carry the box's `age_ms` forward between answers without ever
+ * comparing its own clock to a writer's. A caller reading a stored value passes
+ * the instant it arrived; the socket's subscribers get `now`.
+ */
+export function row_of(value, heard_at = Date.now()) {
+	if (value == null) return null
+	let row = value
+	if (typeof value === "string") {
+		try {
+			row = JSON.parse(value)
+		} catch {
+			return null
+		}
+	}
+	if (!row || typeof row !== "object") return null
+	const at = Number(row.at ?? 0)
+	if (!at || !Number.isFinite(at)) return null
+	return {
+		at,
+		by: String(row.by ?? ""),
+		// **the box's own age of the row**, at the instant it answered — the one
+		// freshness fact that does not need the reader's clock (`age_of`)
+		age_ms: num(row.age_ms),
+		heard_at: Number(heard_at) || Date.now(),
+		name: String(row.name ?? ""),
+		idle: home_of(row.idle),
+		bed: bed_of(row.bed),
+		show: show_of(row.show),
+		pose: POSE_WORDS.includes(String(row.pose ?? "")) ? String(row.pose) : "",
+		error: ERRORS.includes(String(row.error ?? "")) ? String(row.error) : "",
+	}
+}
+
+/** **A group's merge clock** — `bed`'s or `show`'s `at`, in ms; the row's own
+ *  `at` when the group is not on it. **The box's clock**, never a writer's: it
+ *  is the order a write landed in (`docs/vidni.md` §7.2), and what a hand's own
+ *  act is compared with to know it landed ([`pending_of`]) and what it projects
+ *  over ([`pressed_row`]). `0` when the group was never written. */
+export const clock_at = (group) => num(group?.at)
+
+/**
+ * **Who holds a screen, and whether the hold is live** (§7.4) — the author of
+ * the row's last act, when that author is not the screen itself. A row written
+ * by the device is the room echoing its own state and holds nothing; a row a
+ * hand wrote is a hand driving it. A stale author is nobody's: it still says who
+ * spoke last, and `live: false` says the hold has expired, which is the whole
+ * difference between taking a screen and taking one from somebody.
+ *
+ * `device` is the screen the row belongs to (`stage/{device}`), so "the screen
+ * itself" is knowable without a second field on the wire.
+ */
+export function holder_of(row, device = "", now = Date.now()) {
+	const state = row_of(row)
+	if (!state) return null
+	const from = state.by && state.by !== String(device) ? state.by : ""
+	return { from, at: state.at, live: !!from && contested(state, now), until: state.at + AUTHORITY_MS }
+}
+
+/**
+ * **Is there a door a cast could go to?** (`docs/vidni.md` §7.12, §7.13) — the
+ * words a cast press wears, or `""` when the press would have nowhere to land.
+ *
+ * The owner, with music playing on this hand: *"why is the cast button still
+ * showing for media playing on this hand when there's no screens available"*.
+ * A door that cannot act is not a door: with **no other screen up** there is
+ * nothing to cast *to*, and with a screen already **attached** the hand has
+ * answered *where to?* already (the picker would be the card asking again).
+ * `me` is this device: a hand is never offered itself — its own row is the
+ * palm's sound, not a screen — and `held_by` screens stay offered (a takeover
+ * is legal, §7.4).
+ *
+ * Pure, so the room's own row, the record pages' buttons and the tests read
+ * one answer (`@stores/screens` publishes it as `@stores/talebox/cast.js`'s
+ * `door$`).
+ */
+export function cast_door_of(rows, { attached = "", me = "", now = Date.now() } = {}) {
+	if (String(attached ?? "")) return ""
+	const other = fresh_rows(rows, now).some(
+		(row) => row?.device && String(row.device) !== String(me ?? ""),
+	)
+	return other ? "Cast to a screen" : ""
+}
+
+/** **The kinds a screen can be making a sound with, on the bed** — music is the
+ *  one bed kind (`stage.js::BED_KINDS`), and a *list* on the bed is a music list
+ *  by the row's own vocabulary: `session.js::KINDS`' album and playlist. A reel
+ *  is the one kind there that is never a bed (`session.js` says so): a slideshow
+ *  is pictures, and it is silent. */
+const AUDIBLE_BEDS = [...BED_KINDS, ...SESSION_KINDS.filter((kind) => kind !== "reel")]
+
+/**
+ * **Is this screen *active*?** — the owner's word for the screens worth more
+ * visibility in a hand than the others (`Home.svelte`'s attach row): one that is
+ * **actually playing audio right now**. Read off its `stage` row, in one place,
+ * off the kinds this file and `stage.js` already own — never a second list:
+ *
+ * - its **bed is playing** and the bed is a sound's (`AUDIBLE_BEDS`: a lone
+ *   record of an audio kind, or the album/playlist a music list is) — music, a
+ *   voice, a song;
+ * - or its **show is playing and the show is a film** (`stage.js::exclusive_of`)
+ *   — a video carries its own clock *and* its own sound, and the bed is paused
+ *   under it (§7.3).
+ *
+ * **Everything else is passive**: a paused bed (however loud the record is), a
+ * still — a note, a picture, a silent slideshow — over a bed that is not
+ * playing. A still over a *playing* bed is active, because what is coming out of
+ * the screen is the bed.
+ */
+export function active_of(row) {
+	const bed = bed_of(row?.bed)
+	// **a lone record is a sound too** (§7.2: a bed names a *list* or a record, never
+	// both): `kind` is the list's word, so a bed carrying only `record` has none —
+	// judging by kind alone made a screen playing a single song passive, and the
+	// hand's attach row vanished the moment the music came from one record (the
+	// owner: *"after hand detaches no more attach shown"*, 2026-11-27). A bed whose
+	// kind is a still's (`raster`, a note) is not a sound even if a record is named:
+	// pictures go on `show`, and a bed that holds one is silent.
+	const kind = String(bed.kind ?? "")
+	// a bed is a sound's when its kind is one of the bed's own words (`audio` for a
+	// record, `album`/`playlist` for a list), or when it names a record and carries
+	// no kind at all — which is exactly what `act_of("play")` writes (§7.2: a bed
+	// names a list *or* a record). A *still's* kind on a bed is a silent bed: a
+	// picture goes on `show`, and one that arrives on the bed makes no sound.
+	const silent = kind !== "" && kind !== "audio" && !AUDIBLE_BEDS.includes(kind)
+	if (bed.playing && !silent && (bed.record || AUDIBLE_BEDS.includes(kind))) return true
+	const show = show_of(row?.show)
+	return !!show && show.playing && exclusive_of(show.kind)
+}
+
+/**
+ * **Does this screen hold anything at all?** — the question [`active_of`] is not:
+ * a bed with a record or a list, or a show with either, **paused or playing**.
+ *
+ * The owner's list (2026-11-27) draws two kinds of row: *"if active what they're
+ * playing … if inactive just their name/id slightly dimmer"*. A screen paused
+ * mid-song is the first kind — a hand that paused it is owed a play button, not
+ * a name — and only a screen holding nothing at all is the second.
+ */
+export function holds_of(row) {
+	const bed = bed_of(row?.bed)
+	const show = show_of(row?.show)
+	return !!(bed.record || listed(bed) || show?.record || show?.list)
+}
+
+/**
+ * **Which channel a row's words come from** — a **film** names itself (its own
+ * `show` group carries the clock and the record, and the bed is paused under it,
+ * §7.3); a still does not, so the bed keeps playing underneath and keeps the
+ * row (`stage.js::exclusive_of` is the one question, as everywhere else).
+ */
+export function channel_of(row) {
+	const show = show_of(row?.show)
+	return show && exclusive_of(show.kind) ? show : bed_of(row?.bed)
+}
+
+/**
+ * **Which channel a row is *named* by** — and it is not the channel a transport
+ * acts on ([`channel_of`]). A **film** names itself and carries the clock; the
+ * **bed** names itself when it holds a body; and a **still** (a picture, a note,
+ * a silent reel) names itself when the bed under it holds nothing — a photograph
+ * on a screen *is* what that screen has, even though there is nothing to press.
+ *
+ * Without this a row showing a picture said nothing at all (the bed was empty, so
+ * its words were empty), which is the owner's *"does the screen state not say
+ * what kind of media it has?"* (2026-11-27).
+ */
+export function named_of(row) {
+	const show = show_of(row?.show)
+	if (show && exclusive_of(show.kind)) return show
+	const bed = bed_of(row?.bed)
+	if (bed.record || listed(bed)) return bed
+	// **a slideshow names its list**, so its row can say *which* picture is up and
+	// where in the reel: `show` carries the list under `list`, and a caller that
+	// resolves items asks the same two fields a bed has (`kind`/`source`)
+	if (show?.list) return { ...show, kind: show.list.kind, source: show.list.source }
+	return show ?? bed_of(null)
+}
+
+/**
+ * **Is there anything a row's one glyph could press?** — the same question
+ * `@stores/bar::transport` asks of an attached screen, off a `stage` row: a
+ * **film's** own toggle, or a **bed that names a body** (a record, or a list).
+ *
+ * **A still is words, not a clock** (§7.3): a picture or a note over a stopped
+ * room has nothing to play, nothing to pause and nothing to seek — the row keeps
+ * its name and loses the glyph, exactly as the attached bar does. Without this
+ * the list offered a play button at a screen holding only a photograph, which
+ * sent a `play` at an empty bed and did nothing where the person was looking.
+ */
+export function transport_of(row) {
+	const show = show_of(row?.show)
+	if (show && exclusive_of(show.kind)) return true
+	const bed = bed_of(row?.bed)
+	return !!bed.record || listed(bed)
+}
+
+/**
+ * **The one press a row's glyph makes** — the row's *only* control (the owner:
+ * *"nothing but this play pause button is pressable"*), and never a cast: aiming
+ * at the rest of the row is the attach.
+ *
+ * A film toggles its own transport (`@stores/screens::present_toggle`, §7.3 —
+ * the bed's `pause` cannot act under it); the music is a `play`/`pause` cue at
+ * that screen (§7.2), named against the row it was read off so it lands at the
+ * second the row is at rather than at zero (`@stores/screens::press`'s `opts.row`).
+ *
+ * **`null` when there is nothing to press** ([`transport_of`]) — the caller draws
+ * no glyph, because a control that cannot act is not a control.
+ */
+export function press_of(row) {
+	if (!transport_of(row)) return null
+	const show = show_of(row?.show)
+	if (show && exclusive_of(show.kind)) return { verb: "present_toggle", film: true }
+	return { verb: active_of(row) ? "pause" : "play", film: false }
+}
+
+/**
+ * **The one press a screen's row carries without being attached to it** — the
+ * owner: *"there should be some form of control over the screens outside of
+ * actively attaching, say I want to pause music playing upstairs without
+ * attaching"*. Only an **active** screen has one ([`active_of`]: nothing audible
+ * is nothing to control), and since active *is* playing, the word is always
+ * `Pause` — where the press goes names which clock it is:
+ *
+ * - `"film"` — a film playing: its own transport is a `show` act
+ *   (`@stores/screens::present_toggle`, §7.3), the same one the attached bar's
+ *   play/pause sends;
+ * - `"bed"` — the music: a `pause` cue at the screen (§7.2).
+ *
+ * `null` for everything else. The caller sends it at the device and **does not
+ * attach** — this is the list you can touch, not the door you go through.
+ */
+export function control_of(row) {
+	if (!active_of(row)) return null
+	const show = show_of(row?.show)
+	return {
+		say: "Pause",
+		act: show?.playing && exclusive_of(show.kind) ? "film" : "bed",
+	}
+}
+
+/**
+ * **What a row's first line says** — the row's one strong word, at both mounts
+ * (`Screens.svelte`), and the answer to *what is on this screen*.
+ *
+ * **A still's kind is the whole of it.** A picture's or a note's own name is the
+ * file it was uploaded as (`tavla_f953e2a2-…`) or a note nothing here can read,
+ * and the sleeve already says which picture it is — so a row with nothing to play
+ * says *what kind of thing* is up, exactly as the attached bar does
+ * (`@comps/SoundPill`'s `still-name`). It is the same rule both places, so a
+ * hand reads one row shape whether or not it is on the screen.
+ *
+ * A row **with** something to play names the thing: the item's title, the film's,
+ * the record's — the caller's resolved word (`screens_list.js::row_words`), and
+ * the kind word while the list's owner is still being asked.
+ */
+export function title_of(row, title = "") {
+	const kind = word_of(named_of(row).kind)
+	if (!transport_of(row)) return kind
+	return String(title ?? "") || kind
+}
+
+/**
+ * **A row's sleeve, or `""`** — kurji's own rung per kind (`@utils/media::poster_url`),
+ * and **only where a door can answer**. A note is chunk's record and an unread kind
+ * is a sentence (`stage.js::chunk_owned`): kurji's `/{id}` can only refuse both, and
+ * a broken `<img>` draws the browser's torn glyph where the row expected a picture.
+ * The rule is `@stores/bar`'s, said once more for the rows it hands the room.
+ */
+export const poster_of = (id, kind) =>
+	id && !chunk_owned(kind) && String(kind) !== "unknown" ? poster_at(id) : ""
+
+/**
+ * **The attach row's one line** — the door home draws under *you* while an
+ * **active** screen is up (the owner: *"when there's a screen available
+ * shouldn't the player … have a button to attach to it"*, and then *"only IF
+ * there's something actually playing on any of those devices"*). The list is the
+ * picker's own — `@stores/screens::screens$`, already filtered by [`fresh_rows`]
+ * — and the row is a reading of the **active** ones ([`active_of`]) and nothing
+ * else:
+ *
+ * - **no active screen** → `null`: a row about nothing is a row that takes up a
+ *   line, and a passive screen keeps the quieter door every screen already has
+ *   (the pill's, then the card's, §7.13).
+ * - **one** → `Attach to <its name>` (plus that screen's own transport,
+ *   [`control_of`]) and `act: "attach"`: the name press, and the bar is that
+ *   screen's (§7.2). The name is the row's, then the device's — the house's habit
+ *   wherever a screen is named (`Cast.svelte::name_of`, `@stores/bar`). **Not
+ *   *what* it plays**: the row carries no title (§7.2 — the words belong to the
+ *   list's owner), and a door does not ask a catalogue to name itself.
+ * - **more than one** → `<n> screens are playing` and `act: "card"`: *which*
+ *   screen, and which of them to pause, is a question a one-line row may not
+ *   answer — home does not grow into a list, it opens the one list this house has
+ *   (§7.13), where every active row carries its own transport.
+ * - **attached** → `null`, deliberately: the pill below already leads with the
+ *   screen's name and the place in its session (`@comps/SoundPill`'s `on_wall`,
+ *   off `@stores/bar`), so a second line would be one fact said twice.
+ *
+ * `{say, act, device, control}` or `null` — `device` is `""` whenever the press is
+ * the card's, and `control` is `null` when there is nothing audible to pause.
+ */
+
+export function attach_row(rows, attached = "") {
+	const all = Array.isArray(rows) ? rows : []
+	const name_of = (row) => String(row.name || row.device)
+	// **the row is also where you let go** (the owner: *"once a screen is
+	// attached i can't detach from the same place i just attached?"*): while a
+	// screen is attached the row stays, named after it, and its one press is the
+	// detach — the same place, the same height, no trip through the card's `More…`
+	// for the act that undoes the act beside it.
+	if (attached) {
+		const row = all.find((one) => String(one?.device) === String(attached))
+		return {
+			say: `Detach from ${row ? name_of(row) : attached}`,
+			act: "detach",
+			device: String(attached),
+			control: null,
+		}
+	}
+	const list = all.filter((row) => row?.device && active_of(row))
+	if (list.length === 1)
+		return {
+			say: `Attach to ${name_of(list[0])}`,
+			act: "attach",
+			device: String(list[0].device),
+			control: control_of(list[0]),
+		}
+	if (list.length > 1)
+		return { say: `${list.length} screens are playing`, act: "card", device: "", control: null }
+	return null
+}
+
+/**
+ * **The box's stamp of one group** — `bed.at`/`show.at` when the group is there,
+ * and the row's own `at` when it is not: a `show: null` act has no clock of its
+ * own to answer with, and the row's own stamp is what says it landed. **The
+ * box's clock, never a writer's** (`docs/vidni.md` §7.2): this is the one place
+ * a group's witness is read, so `pending_of` and `pressed_row` cannot drift
+ * about which clock they were comparing.
+ */
+export const witness_of = (row, group) => {
+	if (group === "bed") return num(row?.bed?.at) || num(row?.at)
+	if (group === "show") return row?.show ? num(row.show.at) || num(row?.at) : num(row?.at)
+	return num(row?.at)
+}
+
+/**
+ * **The row a press makes, drawn before the box answers** (`docs/vidni.md`
+ * §7.1, §7.2) — the hand's own projection of its act, so a press is on the
+ * glass at the speed of a press and not at the speed of a television.
+ *
+ * The owner: *"out of sync for a whole 15 seconds… unacceptable"*. The box is
+ * fast, and since the self-ping pass the presser **does** hear its own row echo
+ * (`common/src/socket.rs`: a bare ping is never skipped) — but a drawing that
+ * waited for a re-read would still be a round trip behind the finger. So the act
+ * the hand already holds (`@stores/screens::acts`) is applied locally and the
+ * echo's own no-op rule is the box's: **my act has landed once the row's group
+ * carries the box's stamp of it** (`last.stamps`, filled from the write's answer
+ * — `witness_of`). Until then the projection is what the glass shows; the moment
+ * the echo (or the answer) catches up it is a **no-op**, so a drawn row can
+ * never be newer than the truth for longer than one round trip.
+ *
+ * `last` is the hand's in-flight act: `{at, by, groups, patch, stamps?, …}`,
+ * where `patch` is the act's own group values and `stamps` the box's witness per
+ * group, from the answer. Before the answer there is no stamp, and the press is
+ * exactly what should be drawn. A row that is not a row, or an act with nothing
+ * to say, is handed back untouched.
+ */
+export function pressed_row(row, last) {
+	const state = row_of(row)
+	const patch = last?.patch
+	if (!state || !patch || typeof patch !== "object") return row
+	const groups = Array.isArray(last.groups) ? last.groups : []
+	const stamps = last?.stamps && typeof last.stamps === "object" ? last.stamps : null
+	const at = Number(last?.at) || Date.now()
+	let out = row
+	for (const group of groups) {
+		if (!GROUPS.includes(group) || !(group in patch)) continue
+		// the box's own stamp of the act decides when the drawing is a no-op
+		const stamp = stamps && Number(stamps[group])
+		if (stamp && witness_of(row, group) >= stamp) continue
+		if (out === row) out = { ...row }
+		if (group === "bed") out.bed = patched(row?.bed, patch.bed, at)
+		else if (group === "show") out.show = patch.show == null ? null : patched(row?.show, patch.show, at)
+		else out[group] = patch[group]
+		// **whose word the glass is showing** while the row has not heard the act:
+		// the presser's. The row's `at` is the box's stamp and is left alone — it is
+		// the age's clock, not a local drawing's to move.
+		out.by = String(last.by ?? out.by ?? "")
+	}
+	return out
+}
+
+/**
+ * **The roster with the box's own answers folded in** — a press's answer
+ * outranks the roster until the roster has caught up with it.
+ *
+ * The box *answers* the write with the standing row (`slepau/chunk/src/socket.rs`),
+ * and that answer is the freshest reading of the screen this page will get, so
+ * `@stores/screens` keeps it per device (`answered`) and draws it over the
+ * roster — a millisecond-old row instead of a fifteen-second-old one — until the
+ * roster's own `at` reaches the answer's. Both `at`s are the **box's** stamps
+ * (`docs/vidni.md` §7.2), so this is one clock comparing with itself. The answer
+ * carries no `device`; the caller splices it in.
+ */
+export function rows_with(roster, answered) {
+	const list = Array.isArray(roster) ? roster : []
+	const said = answered && typeof answered === "object" ? answered : {}
+	const out = []
+	const seen = new Set()
+	for (const row of list) {
+		const device = String(row?.device ?? "")
+		if (!device) continue
+		seen.add(device)
+		const answer = said[device]
+		out.push(answer && Number(answer.at) >= Number(row?.at ?? 0) ? answer : row)
+	}
+	for (const device of Object.keys(said)) {
+		if (seen.has(device)) continue
+		if (said[device]) out.push(said[device])
+	}
+	return out
+}
+
+/**
+ * **Which groups of `row` this device has not drawn yet** — the device's one
+ * reader (`docs/vidni.md` §7.1). `drawn` is the row it last drew from (or `null`
+ * at boot), and each group is asked by its own law:
+ *
+ * - **`bed`/`show` by their clocks**: a group whose `at` is not newer than the
+ *   one drawn owes nothing, *even when the row around it is newer* — one
+ *   group's stamp moving is news about that group only;
+ * - **`idle`/`name` by value** (they carry no clock of their own on the wire):
+ *   the same value drawn twice owes nothing, which is what makes a redelivered
+ *   act a no-op.
+ */
+export function owed(drawn, row) {
+	const next = row_of(row)
+	if (!next) return { bed: false, show: false, idle: false, name: false }
+	const before = drawn ? row_of(drawn) : null
+	return {
+		bed: clock_at(next.bed) > clock_at(before?.bed),
+		// **a show that came down has no clock to read** (§7.1): its absence is
+		// news exactly when the row is newer than the one this page drew
+		show: next.show
+			? clock_at(next.show) > clock_at(before?.show)
+			: !!before?.show && Number(next.at) > 0,
+		idle: home_key_of(next.idle) !== home_key_of(before?.idle),
+		name: next.name !== (before?.name ?? ""),
+	}
+}
+
+/**
+ * **What a screen shows for a record, given the box's own answer** — the kind
+ * gate (§4) and the drawer's own mode, pure. Which channel that mode lands on is
+ * `stage.js::channel_of`'s question, not this one.
+ *
+ * `truth` is what the box said, never what the sender said:
+ *
+ * - a media record's probe, read through the one function
+ *   (`utils/media.js::kind_of`) — `{kind, title, poster}`, where `kind` is
+ *   that function's answer and `poster` its own rung;
+ * - a note's own view — `{kind: NOTE, title, body}`;
+ * - `{kind: "unknown", said}` where the record could not be read at all.
+ *
+ * The sender's `kind` is compared here and **only** here: a row that claims
+ * `audio` for bytes the probe calls a video draws nothing and says which word
+ * was the lie. An `unknown` record draws the id and one sentence and no
+ * element — never a guess at a drawer.
+ */
+export function shown_of(request, truth = {}) {
+	const record = String(request?.record ?? "")
+	const said_kind = String(request?.kind ?? "")
+	const kind = String(truth?.kind ?? "unknown")
+	if (said_kind && kind !== "unknown" && said_kind !== kind) {
+		return {
+			mode: "unknown",
+			item: { key: record, id: record, said: `The hand said ${said_kind}; the box says ${kind}, so nothing is drawn.` },
+		}
+	}
+	if (kind === NOTE) {
+		const title = String(truth.title ?? "")
+		const body = String(truth.body ?? "")
+		// **a note with no words is not a black rectangle** (the surface audit,
+		// 2026-11-27): the stage draws its absence the way `unknown` is drawn —
+		// the id and one sentence, and no title/body frame around nothing.
+		return {
+			mode: "note",
+			item: {
+				key: `note:${record}`,
+				id: record,
+				title,
+				body,
+				said:
+					title.trim() || body.trim() ? "" : "Nothing is written on this note.",
+			},
+		}
+	}
+	// **an image is drawn full-bleed from its own picture rung** (§7.3): the
+	// planner renders `raw` like a raster (`docs/kurji_planner.md`), and a
+	// vector is a picture too — none of them is ever handed to an element that
+	// cannot draw it (§4). The rung is `@utils/media`'s `PICTURE_STAGE_Q`: a
+	// room is not a 170px cell, so never the gallery's `POSTER_Q`.
+	if (["raster", "raw", "vector"].includes(kind)) {
+		return {
+			mode: "image",
+			item: {
+				key: `image:${record}`,
+				id: record,
+				title: String(truth.title ?? ""),
+				cover: poster_at(record, truth.poster || PICTURE_STAGE_Q),
+			},
+		}
+	}
+	if (kind === "audio" || kind === "video") {
+		return {
+			// a sound's layer is its cover and its transport; a video's is its
+			// own element, full-bleed, wearing the record's poster until frame
+			// one
+			mode: kind === "audio" ? "sound" : "video",
+			item: {
+				key: record,
+				id: record,
+				title: String(truth.title ?? ""),
+				// the record's own picture rung (`POSTER_Q` for a sound, the
+				// video's `ss=1` rung for a video), never a key a caller guessed
+				cover: poster_at(record, truth.poster || POSTER_Q),
+			},
+		}
+	}
+	// `unknown` and every kind this stage has no drawer for: the record's id
+	// and one sentence, and **no element at all** — an element handed bytes it
+	// cannot draw is the crash of 2026-11-16 (`docs/vidni.md` §4).
+	return {
+		mode: "unknown",
+		item: {
+			key: record,
+			id: record,
+			said:
+				kind === "unknown"
+					? String(truth.said ?? "The box can't tell what this record is, so nothing is drawn.")
+					: `This screen plays a sound, a note, a picture or a video — not a ${kind}.`,
+		},
+	}
+}
+
+/**
+ * **Is there anything on this screen for `Dismiss` to take down?** (§7.3, the
+ * owner's report 2026-11-25: *dismiss button doesn't work*).
+ *
+ * A hand's `dismiss` is obeyed by the device, which answers `false` at its first
+ * line when nothing is up — so a panel that offers the press over an empty stage
+ * offers an act that does nothing and says nothing. The panel's honesty rule
+ * (§7.13) is that the press does not exist then.
+ *
+ * And **a pin is not a cast** (§7.5): *to take a screen off its pin a hand pins
+ * the gear*, so a presentation that *is* the screen's idle cannot be dismissed
+ * either — that is the second dead press, and it is the one a photo frame would
+ * have offered all day. Hence the two tests: something is up, and it is not what
+ * the row says the screen goes back to.
+ *
+ * A corner, said rather than hidden: a *cast* of exactly the record a screen is
+ * pinned to reads as the pin here, and loses its Dismiss. The row's `show`
+ * carries no `pinned` field (`db/cue.rs::Show`), so a hand cannot tell the two
+ * apart — and a missing press is the honest half of that guess.
+ */
+export function dismissable_of(row) {
+	const state = row_of(row)
+	if (!state?.show) return false
+	const idle = state.idle
+	if (idle === "gear") return true
+	// a pinned *reel*: its items are the idle, so the show is the idle while the
+	// row's bed is that list
+	if (idle.source) return !listed(state.bed) || state.bed.source !== idle.source
+	return idle.record !== state.show.record
+}
+
+/** One clock, `m:ss` — and **never a dash**: a strip that said `—:—` would be
+ *  a screen telling a hand nothing (`docs/vidni.md` §7.7's proof). The spelling
+ *  is `@utils/media::duration_pretty`'s, the house's one clock; the second is
+ *  floored here, at the call site, because the owner rounds and a strip that
+ *  read a second ahead is a display nobody asked to change (`Player.svelte`'s
+ *  note says why). Not a number, less than nothing, or a length nobody knows is
+ *  `0:00` — the owner's `—:—` is for a face that has a dash to say it with. */
+export const clock = (seconds) => duration_pretty(Math.floor(Number(seconds) || 0)) ?? "0:00"
+
+/** The row's clock as a hand's strip draws it: `m:ss / m:ss`. */
+export const clock_of = (position, duration) => `${clock(position)} / ${clock(duration)}`
+
+/**
+ * **The screen's state, as the cast card reads it** (`docs/vidni.md` §7.13) —
+ * the same `@stores/bar` facts the sound slot draws (`bar$`): attached, the
+ * screen's row (its name, the list's place, the item, the clock, playing);
+ * detached, nothing, because a detached hand's bar is its own element and the
+ * card has no bed to describe.
+ *
+ * The words come from the list's owner, resolved by the device that draws them
+ * (`@stores/screens` puts them on `remote$`), so this is a fold and never a
+ * catalogue read of its own.
+ *
+ * **One strip for every surface** (`docs/vidni.md` §7.13): rilti's bar draws
+ * this fold too, so the two bars cannot disagree about a screen — which pose
+ * the hand is in, what kind of thing is up when there is nothing to press
+ * (`still`), the session and its place (`session`/`index`/`of`), and the two
+ * sentences that outlive the reading (`taken`/`held_by`). `null` means *there
+ * is no screen to describe* — a detached hand's bar is its own element.
+ */
+export function strip_of_bar(bar) {
+	if (!bar?.remote) return null
+	const present = present_row(bar.present)
+	const kind = String(bar.kind ?? "")
+	// **the no-transport kind word** — `@stores/bar`'s own when it carries one, and
+	// the same law when a caller hands this fold a raw bar: a still is *a picture*
+	// or *a note*, never a clock
+	const still = String(bar.still ?? "") || (!bar.transport && kind ? word_of(kind) : "")
+	return {
+		pose: ROOM_POSES.includes(String(bar.pose)) ? String(bar.pose) : "bar",
+		name: bar.name || String(bar.device || ""),
+		clock: clock_of(bar.position, bar.duration),
+		playing: !!bar.playing,
+		// **what a screen is doing** — three words, or the kind it is when there is
+		// nothing to press: a still over a stopped room is *a picture*, never
+		// *paused*, which is the clock of a body nobody has (§7.3)
+		said: still || (bar.playing ? "playing" : "paused"),
+		title: String(bar.title ?? ""),
+		place: String(bar.place ?? ""),
+		home: bar.home ?? "gear",
+		home_said: home_said_of(bar.home),
+		over: present?.record ?? "",
+		over_kind: present?.kind ?? "",
+		// **the room's own words** (`Screens.svelte` passes the same flag): a still
+		// over a stopped room is *a picture*, and a film is *a video on the screen*
+		over_said: present_said_of(present, { transport: !!bar.transport }),
+		error: bar.error ?? "",
+		error_said: error_said_of(bar.error),
+		// **the bar's record and its kind** — what a sleeve is drawn of, and what a
+		// no-transport row says it is looking at
+		id: String(bar.id ?? ""),
+		kind,
+		still,
+		// **the three questions the room's bar asks** (`@stores/bar`'s own): is
+		// there a body, is there anything to press, and whose seconds are these —
+		// so a surface that draws this fold (rilti's bar) answers them the same way
+		device: String(bar.device ?? ""),
+		blank: !!bar.blank,
+		transport: !!bar.transport,
+		film: !!bar.film,
+		position: Number(bar.position) || 0,
+		duration: Number(bar.duration) || 0,
+		artist: String(bar.artist ?? ""),
+		// **the session a bar compares** (`kind:key`) and where in it the screen is
+		session: String(bar.session ?? ""),
+		index: Number(bar.index) || 0,
+		of: Number(bar.of ?? 0) || 0,
+		// **who else is in the room** (§7.4), off the same authority clock the
+		// claim reads (`@stores/bar::pose$`)
+		taken: !!bar.taken,
+		held_by: String(bar.held_by ?? ""),
+	}
+}
+
+// ── the room under *you*, as one of four poses ───────────────────────────
+
+/**
+ * **What a hand's room is showing at its head** — the screen this hand is on, or
+ * its own sound, and the two states of an attachment with no echo to draw.
+ *
+ * - **`own`** — no screen: the room is a list of doors and this hand's own sound, if
+ *   it has one. The hand's own row is drawn here and **nowhere else**: while a
+ *   screen is attached the bar is the screen's (§7.2, *one sound is one row*).
+ * - **`bar`** — attached, with the screen's reading in hand (`@stores/bar::remote`):
+ *   the bar and the strip under it.
+ * - **`landing`** — attached, and the screen's first echo has not landed: the row is
+ *   the screen's name and the let-go, and **it never falls back to the palm's own
+ *   song** — the bug this pose exists for (a press that attached drew the hand's
+ *   own last track for as long as the box took to answer).
+ * - **`quiet`** — attached, and the screen went quiet under the hand (its row was
+ *   deleted or aged out, `cue.js::QUIET_SAID`): the row keeps the screen's name and
+ *   the let-go, and says the one sentence it owes.
+ *
+ * `echo` is "the screen's reading is in hand", which is `@stores/bar`'s `remote`
+ * and not a second subscription: an attached hand with no `remote` has nothing to
+ * draw a bar *from*, whatever the reason.
+ */
+export function room_pose(attached = "", { echo = false, quiet = false } = {}) {
+	if (!String(attached ?? "")) return "own"
+	if (quiet) return "quiet"
+	return echo ? "bar" : "landing"
+}
+
+/**
+ * **The word a pose row asks this device to become**, or `null` — the closed
+ * vocabulary, and nothing the row only implies. The row is `pose/{device}`'s
+ * own shape (`Pose` on the wire): `{word, at, by}`. It is **not** the stage
+ * row's `pose` field — reading that here was the split that made every ask
+ * look like nothing (`docs/vidni.md` §7.10).
+ */
+export function pose_word_of(row) {
+	let state = row
+	if (typeof state === "string") {
+		try {
+			state = JSON.parse(state)
+		} catch {
+			return null
+		}
+	}
+	if (!state || typeof state !== "object") return null
+	const word = String(state.word ?? "")
+	return POSE_WORDS.includes(word) ? word : null
+}
+
+/**
+ * **The device writes its own word when it hears a `pose` row** (`docs/vidni.md`
+ * §7.10): the row is a hand's request, and the pose is a device fact — so the
+ * only act here is this device's own turn. Answers the word written, or `""`
+ * when the row asks nothing this build may obey.
+ *
+ * `turn` is `@stores/pose::turn`, passed in rather than imported: the rule has
+ * no browser in it, so `cue.test.js` proves "a `pose:hand` row calls it exactly
+ * once" with a counting stand-in, and the store supplies the real one.
+ */
+export async function obey_pose(row, turn) {
+	const word = pose_word_of(row)
+	if (!word) return ""
+	await turn(word)
+	return word
+}

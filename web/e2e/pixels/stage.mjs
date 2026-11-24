@@ -58,6 +58,7 @@
  */
 import { createServer } from "node:http"
 import { createHash } from "node:crypto"
+import { wrap_wav } from "../../apps/play/speech.js"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -217,30 +218,6 @@ function sine(samples, at = 0) {
 		const t = (at + i) / RATE
 		view.setInt16(i * 2, Math.round(Math.sin(2 * Math.PI * HZ * t) * AMP * 0x7fff), true)
 	}
-	return bytes
-}
-
-/** Raw s16le as the RIFF/WAVE the room plays and downloads — the same 44-byte
- *  container `speech.js::wrap_wav` writes, so `ref_check` would accept it. */
-function wrap_wav(pcm, { sample_rate = RATE, channels = 1 } = {}) {
-	const bytes = new Uint8Array(44 + pcm.byteLength)
-	const view = new DataView(bytes.buffer)
-	const ascii = (at, s) => {
-		for (let i = 0; i < s.length; i++) bytes[at + i] = s.charCodeAt(i)
-	}
-	ascii(0, "RIFF")
-	view.setUint32(4, 36 + pcm.byteLength, true)
-	ascii(8, "WAVEfmt ")
-	view.setUint32(16, 16, true)
-	view.setUint16(20, 1, true) // PCM
-	view.setUint16(22, channels, true)
-	view.setUint32(24, sample_rate, true)
-	view.setUint32(28, sample_rate * channels * 2, true)
-	view.setUint16(32, channels * 2, true)
-	view.setUint16(34, 16, true)
-	ascii(36, "data")
-	view.setUint32(40, pcm.byteLength, true)
-	bytes.set(pcm, 44)
 	return bytes
 }
 

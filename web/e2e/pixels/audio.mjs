@@ -33,6 +33,7 @@
  */
 import { TAVLA } from "./tavla.mjs"
 import { upload } from "./seed.mjs"
+import { wrap_wav } from "../../apps/play/speech.js"
 
 /** The kurji island's own route (`shoot.mjs`'s `ROOM`). */
 const ROOM = "/app/kurji"
@@ -82,32 +83,17 @@ async function wait_for(page, expression, what, timeout = 30000) {
 
 /**
  * A real WAV body, four seconds of a quiet 220 Hz tone — the record the kurji
- * walk opens. Sixteen-bit mono PCM at 24 kHz, header and all, so the door
- * reads it as `audio/wav` (`seed.mjs::mime_of`) and the browser decodes it
- * without a second thought.
+ * walk opens. Sixteen-bit mono PCM at 24 kHz, in the tree's one RIFF container
+ * (`speech.js::wrap_wav`), so the door reads it as `audio/wav`
+ * (`seed.mjs::mime_of`) and the browser decodes it without a second thought.
  */
 function wav_bytes(seconds = 4, rate = 24000) {
 	const n = seconds * rate
-	const data = Buffer.alloc(n * 2)
-	for (let i = 0; i < n; i++) {
-		const v = Math.round(Math.sin((2 * Math.PI * 220 * i) / rate) * 0.25 * 32767)
-		data.writeInt16LE(v, i * 2)
-	}
-	const head = Buffer.alloc(44)
-	head.write("RIFF", 0)
-	head.writeUInt32LE(36 + data.length, 4)
-	head.write("WAVE", 8)
-	head.write("fmt ", 12)
-	head.writeUInt32LE(16, 16)
-	head.writeUInt16LE(1, 20) // PCM
-	head.writeUInt16LE(1, 22) // mono
-	head.writeUInt32LE(rate, 24)
-	head.writeUInt32LE(rate * 2, 28) // byte rate
-	head.writeUInt16LE(2, 32) // block align
-	head.writeUInt16LE(16, 34) // bits per sample
-	head.write("data", 36)
-	head.writeUInt32LE(data.length, 40)
-	return Buffer.concat([head, data])
+	const data = new Uint8Array(n * 2)
+	const view = new DataView(data.buffer)
+	for (let i = 0; i < n; i++)
+		view.setInt16(i * 2, Math.round(Math.sin((2 * Math.PI * 220 * i) / rate) * 0.25 * 32767), true)
+	return wrap_wav(data, { sample_rate: rate })
 }
 
 /** The name the kurji walk's record wears, and the string its cell's title

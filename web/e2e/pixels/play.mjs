@@ -151,6 +151,7 @@
 import { tmpdir } from "node:os"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { wrap_wav } from "../../apps/play/speech.js"
 
 export { start_stage } from "./stage.mjs"
 
@@ -1015,28 +1016,16 @@ ${BOX_IN_PAGE}
 			;(i.closest("label") ?? i).click()
 			return i.checked
 		})()`)
-	// **A real WAV, built here**: ~0.5 s of quiet 220 Hz tone, mono, 16-bit,
-	// with its own 44-byte RIFF header — what the page decodes at the declared
-	// rate and paces into `AUDIO` frames as if it were live.
+	// **A real WAV, built here**: ~0.5 s of quiet 220 Hz tone, mono, 16-bit, in
+	// the tree's one RIFF container (`speech.js::wrap_wav`) — what the page
+	// decodes at the declared rate and paces into `AUDIO` frames as if it were
+	// live.
 	const CLIP_SAMPLES = 24000 / 2
-	const clip_pcm = Buffer.alloc(CLIP_SAMPLES * 2)
+	const clip_pcm = new Uint8Array(CLIP_SAMPLES * 2)
+	const clip_view = new DataView(clip_pcm.buffer)
 	for (let i = 0; i < CLIP_SAMPLES; i++)
-		clip_pcm.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 220 * i) / 24000) * 0.1 * 0x7fff), i * 2)
-	const clip_wav = Buffer.alloc(44 + clip_pcm.length)
-	clip_wav.write("RIFF", 0, "ascii")
-	clip_wav.writeUInt32LE(36 + clip_pcm.length, 4)
-	clip_wav.write("WAVE", 8, "ascii")
-	clip_wav.write("fmt ", 12, "ascii")
-	clip_wav.writeUInt32LE(16, 16)
-	clip_wav.writeUInt16LE(1, 20) // PCM
-	clip_wav.writeUInt16LE(1, 22) // mono
-	clip_wav.writeUInt32LE(24000, 24)
-	clip_wav.writeUInt32LE(24000 * 2, 28)
-	clip_wav.writeUInt16LE(2, 32)
-	clip_wav.writeUInt16LE(16, 34)
-	clip_wav.write("data", 36, "ascii")
-	clip_wav.writeUInt32LE(clip_pcm.length, 40)
-	clip_pcm.copy(clip_wav, 44)
+		clip_view.setInt16(i * 2, Math.round(Math.sin((2 * Math.PI * 220 * i) / 24000) * 0.1 * 0x7fff), true)
+	const clip_wav = wrap_wav(clip_pcm)
 	const voice_clip_path = join(tmpdir(), `play-pipeline-${size.name}.wav`)
 	writeFileSync(voice_clip_path, clip_wav)
 	const cards_before = await page.eval(`document.querySelectorAll("[data-play=turn-card]").length`)

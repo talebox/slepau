@@ -789,9 +789,10 @@ let picture_el = null
 let picture_roost = null
 
 /**
- * **Watch this device's own row** — the one subscription a screen and a hand
- * both hold — and beat the screen's own clock. Called once by the shell; returns
- * the release so a destroyed shell leaves nothing behind.
+ * **Watch this device's own row when it is a screen**, and beat the screen's own
+ * clock. Called once by the shell; returns the release so a destroyed shell
+ * leaves nothing behind. A page acting as a hand holds no such subscription: it
+ * watches the screen it claims (`claim`), which is a different device's row.
  *
  * **The row is read, never obeyed** (§7.1): the box's first answer is the state
  * this page inherits (a name a hand gave it, the idle it was pinned to, a film
@@ -803,8 +804,24 @@ export function watch() {
 	if (release) return release
 	const device = me()
 	if (!device) return () => {}
-	const sub = db.subscribeTo(CHUNK.stage(device), { init_with: undefined })
-	const stop = sub.subscribe((raw) => heard(raw))
+	// **Only the claimed screen reads its own row** (§7.1, §7.4): a hand page
+	// watches the screen it claims (`claim`), never `stage/{own device}`. A
+	// browser that was a screen inside the freshness window still has that row,
+	// and drawing it would play that room's bed on the hand's own element — two
+	// sounds, one page. The pose is this page's own fact and is settled at boot.
+	let stop_row = () => {}
+	let row_open = false
+	const open_row = () => {
+		const wants = get(pose$) === "screen"
+		if (wants === row_open) return
+		row_open = wants
+		stop_row()
+		stop_row = () => {}
+		if (!wants) return
+		const sub = db.subscribeTo(CHUNK.stage(device), { init_with: undefined })
+		stop_row = sub.subscribe((raw) => heard(raw))
+	}
+	const stop_pose_watch = pose$.subscribe(open_row)
 	// **the pose is its own row** (`CHUNK.pose`, §7.10): a hand asks, and the
 	// device writes its own word when it hears it
 	const pose_sub = db.subscribeTo(CHUNK.pose(device), { init_with: undefined })
@@ -850,7 +867,8 @@ export function watch() {
 	globalThis.document?.addEventListener?.("visibilitychange", refresh)
 	globalThis.addEventListener?.("focus", refresh)
 	release = () => {
-		stop()
+		stop_row()
+		stop_pose_watch()
 		stop_pose()
 		stop_sound()
 		clearInterval(beat)

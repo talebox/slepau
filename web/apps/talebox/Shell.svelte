@@ -433,11 +433,12 @@
 			() => {}
 		);
 		/**
-		 * **This device's own cue row** (`docs/vidni.md` §2): the shell holds it
-		 * for both poses — a screen obeys it, and a *hand* is the device that
-		 * answers `refused`, because the pose replicates to nobody and the box
-		 * cannot check a fact it does not hold. One subscription, mounted with
-		 * the shell and released with it.
+		 * **This device's own cue row, when this page is a screen**
+		 * (`docs/vidni.md` §2, §7.1): a screen obeys its row and echoes its clock;
+		 * a hand reads only the screen it claims, never its own device id — a
+		 * browser that was a screen inside the freshness window still has a row,
+		 * and drawing it would play that room's bed on the hand's own element.
+		 * One subscription, mounted with the shell and released with it.
 		 */
 		const unwatch = watch_screen();
 		const mq = window.matchMedia("(prefers-reduced-motion: reduce)");

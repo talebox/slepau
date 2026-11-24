@@ -134,6 +134,20 @@ test("the bar's clock is the echo's sample, not the wire's next frame", () => {
 	assert.equal(bar_at(null, null, 9_000), 0, "no sample is no clock, not a throw")
 })
 
+test("a frozen playing sample stops at its own length, never past the end", () => {
+	// **the screen went quiet, the track did not**: a row frozen at 190 s of a
+	// 200 s track is five minutes old on a hand's page, and the extrapolation
+	// used to read 8:10 / 3:20 — then a pause wrote 490 back as an act.
+	const now = 1_700_000_300_000
+	const frozen = { position: 190, duration: 200, at: now - 300_000, playing: true }
+	assert.equal(expected_at(frozen, now), 200, "the sample's duration, not 490")
+	assert.equal(bar_at(frozen, null, now), 200, "and the bar reads the same number")
+	// a paused sample keeps its own number, length or no length
+	assert.equal(expected_at({ position: 190, duration: 200, at: now - 300_000, playing: false }, now), 190)
+	// no duration known is no clamp: a sample cannot invent a length
+	assert.equal(expected_at({ position: 190, at: now - 300_000, playing: true }, now), 490)
+})
+
 test("a claimed bar repaints between rows on the page's own tick", () => {
 	// The store has no unit-test host here, so the wiring is read the way
 	// `expiry.test.js` reads it: a rule that exists only in a paragraph is the

@@ -150,12 +150,21 @@ export const place_of = (session) =>
 		: ""
 
 /** Where a clock sample says the thing is at `at` — seconds. `sample` is
- *  `{position, at, playing}`, which is exactly `bed`'s and `show`'s own clock
- *  on the row: a paused sample does not tick, so its bar is its own number. */
+ *  `{position, at, playing, duration?}`, which is exactly `bed`'s and `show`'s
+ *  own clock on the row: a paused sample does not tick, so its bar is its own
+ *  number. **A playing sample stops at its own length** (`duration`, when the
+ *  row knows one): a screen that went quiet mid-track would otherwise count
+ *  past the end for as long as nobody wrote a new row, and a hand's pause would
+ *  write that impossible second back as an act. */
 export function expected_at(expect, at = Date.now()) {
 	if (!expect) return 0
-	const elapsed = expect.playing ? Math.max(0, (Number(at) - expect.at) / 1000) : 0
-	return Math.max(0, Number(expect.position) || 0) + elapsed
+	const position = Math.max(0, Number(expect.position) || 0)
+	if (!expect.playing) return position
+	const elapsed = Math.max(0, (Number(at) - expect.at) / 1000)
+	const expected = position + elapsed
+	const duration = Number(expect.duration)
+	// a length nobody knows is no clamp, not a zero-length track
+	return Number.isFinite(duration) && duration > 0 ? Math.min(expected, duration) : expected
 }
 
 /**
@@ -163,7 +172,8 @@ export function expected_at(expect, at = Date.now()) {
  * a *sample*. The row's `bed`/`show` group is `{position, at, playing}` and says
  * only where the element was at the moment the device wrote; a hand reads that
  * sample and extrapolates. While it is playing the bar is what
- * [`expected_at`] says (position + the seconds since its own `at`); a paused
+ * [`expected_at`] says (position + the seconds since its own `at`, never past
+ * the sample's `duration` when it knows one); a paused
  * sample does not tick, so its bar is the row's own number.
  *
  * **The wire carries samples for liveness, the page carries the clock**

@@ -33,6 +33,10 @@ export const CODE_LEN = 6
 /** The twenty letters the box draws from: no vowels, no `I`/`O`/`0`/`1`. */
 export const ALPHABET = "BCDFGHJKLMNPQRSTVWXZ"
 
+/** **A code as a check** — the alphabet and the length above, so a caller that
+ *  asks "is this a code?" (the pixel walk does) cannot spell a fourth alphabet. */
+export const CODE_RE = new RegExp(`^[${ALPHABET}]{${CODE_LEN}}$`)
+
 /** Where the mint is kept between loads (the pose's own `talebox:pose` habit). */
 export const STORAGE = "talebox:pair"
 

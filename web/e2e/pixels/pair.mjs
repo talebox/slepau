@@ -52,6 +52,7 @@
  */
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { CODE_RE } from "../../apps/talebox/pair.js"
 import { open_page } from "./cdp.mjs"
 
 /** The flow this module drives; `shoot.mjs` dispatches on the name. */
@@ -72,7 +73,6 @@ export const PAIR_NAMED = [
 	"[data-fed-forget]",
 ]
 
-const CODE = /^[BCDFGHJKLMNPQRSTVWXZ]{6}$/
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 async function wait_for(page, expression, what, timeout = 30000) {
@@ -297,7 +297,7 @@ export async function drive_pair(flow, page, size, shoot, ctx = {}) {
 	const first = await page.eval(PAIR)
 	const session = await page.eval(SESSION)
 	add("a_screen_with_no_session_draws_the_pairing_pose", first.up, "no [data-pair]")
-	add("the_code_is_six_unambiguous_characters", CODE.test(first.code), `code "${first.code}"`)
+	add("the_code_is_six_unambiguous_characters", CODE_RE.test(first.code), `code "${first.code}"`)
 	add(
 		"the_code_is_legible_across_a_room",
 		first.font >= 48 && first.code_box?.w > 0 && first.code_box.w <= first.viewport.w,
@@ -355,7 +355,7 @@ export async function drive_pair(flow, page, size, shoot, ctx = {}) {
 	const new_expires = await page.eval(
 		`JSON.parse(localStorage.getItem("talebox:pair") || "null")?.expires ?? 0`,
 	)
-	add("the_screen_draws_a_new_code_when_the_old_one_dies", CODE.test(second) && second !== old, `${old} → ${second}`)
+	add("the_screen_draws_a_new_code_when_the_old_one_dies", CODE_RE.test(second) && second !== old, `${old} → ${second}`)
 	add(
 		"the_new_code_has_a_new_life",
 		reroll.up && Number(new_expires) > Number(old_expires),
@@ -498,7 +498,7 @@ export async function drive_pair(flow, page, size, shoot, ctx = {}) {
 	await wait_for(page, `!!document.querySelector("[data-pair]")`, "the pairing pose after being forgotten")
 	const revoked = await page.eval(SESSION)
 	const back = await page.eval(PAIR)
-	add("a_forgotten_screen_drops_back_to_pairing", back.up && CODE.test(back.code), `pair ${back.up}, code ${back.code}`)
+	add("a_forgotten_screen_drops_back_to_pairing", back.up && CODE_RE.test(back.code), `pair ${back.up}, code ${back.code}`)
 	add("the_forgotten_screen_is_nobody", revoked.user === "public", `session "${revoked.user}"`)
 	add("the_hand_stays_signed_in", /forgotten/i.test(forgot_said), `said "${forgot_said}"`)
 	await shoot("forgotten", size)

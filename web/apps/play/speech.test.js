@@ -15,6 +15,9 @@
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+
+import { strip_comments } from "../../lint_islands.js"
 
 import {
 	audio_url,
@@ -505,6 +508,22 @@ test("wrap_wav is a RIFF container a reader can walk back", () => {
 	assert.equal(view.getUint32(24, true), 24000)
 	assert.equal(view.getUint32(28, true), 48000, "byte rate")
 	assert.equal(view.getUint32(40, true), FRAME_BYTES)
+})
+
+test("the tree has one RIFF container, and the pixel walks import it", () => {
+	// **`wrap_wav` is the survivor** (`docs/vidni.md` §6): the play room, the
+	// stage that answers it and the kurji walk's record all write the same 44
+	// bytes for the same PCM, and three hand-built headers were three chances to
+	// drift one from the others. A walk that spells `RIFF` again is the red.
+	for (const rel of ["../../e2e/pixels/play.mjs", "../../e2e/pixels/stage.mjs", "../../e2e/pixels/audio.mjs"]) {
+		const src = strip_comments(readFileSync(new URL(rel, import.meta.url), "utf8"))
+		assert.match(
+			src,
+			/import \{[^}]*\bwrap_wav\b[^}]*\} from "\.\.\/\.\.\/apps\/play\/speech\.js"/,
+			`${rel} imports the one container`,
+		)
+		assert.doesNotMatch(src, /RIFF/, `${rel} spells the container again`)
+	}
 })
 
 test("pcm_floats decodes s16le to the -1..1 the AudioContext takes", () => {

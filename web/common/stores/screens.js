@@ -305,9 +305,21 @@ export const me = () => get(device$)
 
 /** **Write a hand's press** — translated, stamped with this device and the
  *  clock the press happened at, and remembered so the strip can say it is on
- *  its way. */
+ *  its way.
+ *
+ *  **`opts.row` is the state the press was made in, when the caller has it and
+ *  this page does not.** A card's list of screens offers a transport for a screen
+ *  no hand is attached to (`Cast.svelte`'s rows), and a `claim` is what usually
+ *  fills `rows_of[device]`. Without it a `pause` would name second zero —
+ *  `act_of`'s `pause` extrapolates the row's own sample — and a film's toggle
+ *  would find no `show` to flip at all. */
 function press(device, verb, opts = {}) {
-	const act = act_of(verb, { ...opts, at: Date.now(), by: me(), row: rows_of[device] ?? null })
+	const act = act_of(verb, {
+		...opts,
+		at: Date.now(),
+		by: me(),
+		row: opts.row ?? rows_of[device] ?? null,
+	})
 	if (!act) return Promise.resolve(null)
 	// **a pose ask is its own row** (`cue.js::act_of` says `word`, the wire's
 	// `Pose` field): it is not a stage act, and it never joins the pending groups
@@ -350,6 +362,8 @@ export function cast(device, verb, opts = {}) {
 		pose: String(opts.pose ?? ""),
 		home: opts.home ?? null,
 		title: String(opts.title ?? opts.session?.title ?? ""),
+		// the row the surface read, for a screen this hand is not attached to
+		row: opts.row ?? null,
 	}
 	// **the state the press was made in**: `skip` steps the index the hand read,
 	// and the row it read is the claim's own (the store keeps the last one it

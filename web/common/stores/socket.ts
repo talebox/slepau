@@ -286,6 +286,10 @@ export class SocketDB {
 	 * when it is actually sent — and a callback that has already been told
 	 * anything is a message that must never leave this queue (robustness
 	 * 2026-09-06, WEB-2).
+	 *
+	 * **A write queues here; a subscription read does not** (`request_sub`):
+	 * `on_open` re-asks every listening read and then flushes this queue, so a
+	 * queued read would be the same frame twice in one tick.
 	 */
 	messages = [] as { id?: number; text: string }[]
 	callbacks = {} as {
@@ -669,7 +673,9 @@ export class SocketDB {
 		this.socket.addEventListener("message", this._on_message)
 	}
 
-	/** Send what waited for a connection, in order — each one's clock starts now */
+	/** Send what waited for a connection, in order — each one's clock starts now.
+	 *  Only a write waits here, and the push-fed read no open will re-ask: a
+	 *  subscription read is asked by `on_open` itself (see `request_sub`). */
 	tick_messages() {
 		if (!this.messages.length) return
 		if (this.socket.readyState === 1 /**Open*/) {
@@ -759,9 +765,21 @@ export class SocketDB {
 	 *
 	 * The timer is never cleared when a value arrives: the `undefined` check
 	 * below makes a stale timer harmless, it fires into a no-op.
+	 *
+	 * **A read is asked at the open, once.** `on_open` re-asks every listening
+	 * sub and *then* flushes the queue (`tick_messages` has no other caller),
+	 * so a read that was queued while the wire was still dialing went out twice
+	 * in one tick — the owner's devtools, `{"resource":"stage"}` twice in a
+	 * millisecond on a page load. So a read the next open will re-ask is not
+	 * sent here while the wire is down: waiting for the open is its road. A
+	 * write still queues (`send`), and so does the one read no open will ever
+	 * ask — a push-fed view (`request_on: false`, `request_on_reconnect` too)
+	 * — because the queue is the only road that one has.
 	 */
 	request_sub(sub: Subscription, tries = 0) {
-		this.send(this.request_for(sub))
+		const reasked_at_open = !!(sub.request_on || sub.request_on_reconnect)
+		if (this.socket?.readyState === 1 /**Open*/ || !reasked_at_open)
+			this.send(this.request_for(sub))
 		clearTimeout(sub.retry_timer)
 		if (tries >= 2) return
 		sub.retry_timer = setTimeout(() => {

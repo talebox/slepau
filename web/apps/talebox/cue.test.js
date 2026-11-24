@@ -13,11 +13,8 @@ import assert from "node:assert/strict"
 
 import {
 	AUTHORITY_MS,
-	ERRORS,
 	GROUPS,
 	NOTE,
-	POSE_WORDS,
-	STAGE_BEAT_MS,
 	STAGE_FRESH_MS,
 	act_of,
 	bed_of,
@@ -393,8 +390,9 @@ test("a row older than two minutes is not content, and the edge is exact", () =>
 	assert.equal(stale({}), false)
 	assert.equal(stale(null), false)
 	// **the beat is a cadence of samples, not a clock** (§7.1): a hand's bar is
-	// the page's arithmetic between two rows
-	assert.equal(STAGE_BEAT_MS, 15_000)
+	// the page's arithmetic between two rows. The beat's own number is
+	// `db/cue.rs::STAGE_BEAT_MS`'s, and `expiry.test.js` reads it out of the box
+	// rather than re-asserting the literal here.
 })
 
 test("only a fresh row is a screen a hand may pick", () => {
@@ -464,7 +462,8 @@ test("the card reads the bar, and only while the bar is the screen's", () => {
 })
 
 test("an error is a closed word, and a hand reads it as a sentence", () => {
-	assert.deepEqual(ERRORS, ["media", "unknown"])
+	// the closed set itself is `db/cue.rs::ERRORS`'s, read out of the box in
+	// `expiry.test.js`; this is what a hand reads for one
 	assert.equal(error_said_of("media"), "won't play: the element refused it")
 	assert.equal(error_said_of("unknown"), "won't play: the box has no such record")
 	assert.equal(error_said_of("a stack"), "won't play: the screen could not play it")
@@ -517,7 +516,8 @@ test("a play draws by the fetched kind, and a disagreeing hint draws nothing", (
 })
 
 test("a pose row carries a pose word, and the device turns once when it hears it", async () => {
-	assert.deepEqual(POSE_WORDS, ["auto", "screen", "hand"])
+	// the three words are `db/cue.rs::POSE_WORDS`'s, read out of the box in
+	// `expiry.test.js`; this is what a row's own word means
 	assert.equal(pose_word_of(state({ pose: "screen" })), "screen")
 	assert.equal(pose_word_of(state({ pose: "tv" })), null)
 	assert.equal(pose_word_of(state({})), null)

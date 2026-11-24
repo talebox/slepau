@@ -270,10 +270,14 @@ export function aspect_of(media) {
 	return Math.min(AR_MAX, Math.max(AR_MIN, w / h))
 }
 
-/** `1:05`, `1:02:03` — the shape a player uses, not "3723 s". */
+/** `1:05`, `1:02:03` — the shape a player uses, not "3723 s". A length
+ *  nobody knows — nothing, a `0`, a live body's `Infinity` — is `undefined`,
+ *  never a clock: `0:00` reads as "nothing to play" and `NaN:NaN` as a broken
+ *  face. */
 export function duration_pretty(seconds) {
-	if (!(seconds > 0)) return undefined
-	const total = Math.round(seconds)
+	const known = Number(seconds)
+	if (!(known > 0) || !Number.isFinite(known)) return undefined
+	const total = Math.round(known)
 	const s = total % 60
 	const m = Math.floor(total / 60) % 60
 	const h = Math.floor(total / 3600)

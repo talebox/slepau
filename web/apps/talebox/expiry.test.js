@@ -10,6 +10,11 @@
  * reads a `.svelte`'s: a rule that exists only in a paragraph of the design is
  * exactly the failure this slice was asked to end.
  *
+ * The first two cells are the other half of the same discipline: the **numbers
+ * and the closed words this page keeps are the box's** (`db/cue.rs`'s), so they
+ * are *parsed out of the Rust source* and compared — never re-asserted beside it
+ * in a cell that could not tell a drift from a copy.
+ *
  * The five facts:
  *
  *   - **a stale row is judged before it is drawn**, and the answer is the
@@ -26,7 +31,8 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
-import { CUE_STALE_MS, ERRORS, ERROR_WORDS } from "./cue.js"
+import { rust_const } from "../../common/utils/rust_source.js"
+import { AUTHORITY_MS, CUE_STALE_MS, ERRORS, ERROR_WORDS, POSE_WORDS, STAGE_BEAT_MS, STAGE_FRESH_MS } from "./cue.js"
 import { ERROR_MS, REEL_MS, STRIP_MS } from "./stage.js"
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8")
@@ -34,20 +40,67 @@ const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8")
 const SCREENS = read("../../common/stores/screens.js")
 const CAST = read("./Cast.svelte")
 const CUE = read("./cue.js")
+const BOX = read("../../../slepau/chunk/src/db/cue.rs")
+const POSE_STORE = read("../../common/stores/pose.js")
+const VIDNI_CORE = read("../../../app/src-tauri/src/core/vidni.rs")
 
-test("the two numbers are the box's, and the beat has a reason", () => {
-	// **two minutes** is `db/cue.rs::CUE_STALE_MS`; the box's own cell holds the
-	// same edge
-	assert.equal(CUE_STALE_MS, 2 * 60_000)
-	assert.match(CUE, /export const CUE_STALE_MS = 2 \* 60_000/)
+/**
+ * **The four windows are the box's own numbers, read out of the box.**
+ *
+ * A page cannot call into `slepau/chunk` and the box cannot import `web/`, so
+ * the copies in `cue.js` are real; what may not happen is one of them drifting
+ * in silence. The numbers are therefore **parsed out of the Rust source** and
+ * compared here — a cell that re-asserts `2 * 60_000` on both sides is a cell
+ * that can never go red, and this one goes red the moment either file is edited
+ * alone, saying which side moved.
+ */
+test("the four windows a screen keeps are the box's own numbers", () => {
+	const windows = { STAGE_FRESH_MS, STAGE_BEAT_MS, AUTHORITY_MS, CUE_STALE_MS }
+	for (const [name, in_js] of Object.entries(windows)) {
+		const in_box = rust_const(BOX, name, "slepau/chunk/src/db/cue.rs")
+		assert.equal(
+			in_js,
+			in_box,
+			`${name}: cue.js says ${in_js} ms, db/cue.rs says ${in_box} ms — one window, one owner`,
+		)
+	}
+})
+
+/**
+ * **The two closed vocabularies are the box's too** (`db/cue.rs`'s `POSE_WORDS`
+ * and `ERRORS`), and the three other places the pose words are written down are
+ * compared with it rather than trusted: the wire's copy in `cue.js`, the pose
+ * store's list (`@stores/pose`), and the app's own `Word` enum (`core::vidni`,
+ * its own cargo workspace with no dependency on `slepau/chunk` — so it can
+ * never read the list, only be checked against it).
+ */
+test("the closed words are the box's, and the browser reads them, not a copy", () => {
+	assert.deepEqual(POSE_WORDS, rust_const(BOX, "POSE_WORDS", "slepau/chunk/src/db/cue.rs"), "the pose words drifted from db/cue.rs::POSE_WORDS")
+	assert.deepEqual(ERRORS, rust_const(BOX, "ERRORS", "slepau/chunk/src/db/cue.rs"), "the error words drifted from db/cue.rs::ERRORS")
+	// the browser's pose store takes the same list from `cue.js` instead of
+	// spelling a second one — a fifth copy has nowhere to stand
+	assert.match(POSE_STORE, /import \{ POSE_WORDS \} from "\.\.\/\.\.\/apps\/talebox\/cue\.js"/, "pose.js imports no pose words from cue.js — it is spelling its own again")
+	assert.match(POSE_STORE, /export const WORDS = POSE_WORDS/, "pose.js spells its own pose words again")
+	assert.deepEqual(word_words(VIDNI_CORE), [...POSE_WORDS], "core::vidni's `Word` spells a word db/cue.rs::POSE_WORDS has not got")
+})
+
+/** The words `core::vidni`'s `Word` spells — its `as_str` arms and its `parse`
+ *  arms, in the order the file says them. */
+function word_words(src) {
+	const at = src.indexOf("impl Word {")
+	assert.ok(at > -1, "core::vidni no longer has an `impl Word`")
+	const body = src.slice(at, src.indexOf("\n}\n", at))
+	return [...new Set([...body.matchAll(/"([^"]*)"/g)].map((m) => m[1]))]
+}
+
+test("a refusal is read before the room moves, and every word has its sentence", () => {
 	// **four seconds** is a person's reading window, not an echo beat: a refusal
 	// is a *change*, written and read at once, so the strip reads it before the
 	// room moves however slow the sampled beat is — and it is half a reel's
 	// hold, because a refusal is news, not content
 	assert.equal(ERROR_MS, 4_000)
 	assert.ok(ERROR_MS < REEL_MS && ERROR_MS > STRIP_MS)
-	// …and the closed set is `db/cue.rs::ERRORS`, word for word, with a sentence
-	// for each
+	// …and every closed word has a sentence for a hand
 	assert.deepEqual(Object.keys(ERROR_WORDS).sort(), [...ERRORS].sort())
 })
 

@@ -47,9 +47,10 @@
  */
 import { derived, writable } from "svelte/store"
 import { chunk_owned, exclusive_of, word_of } from "../../apps/talebox/stage.js"
-import { contested, room_pose } from "../../apps/talebox/cue.js"
+import { contested, room_pose, strip_of_bar } from "../../apps/talebox/cue.js"
 import { sound } from "./sound.js"
-import { attached$ } from "./queue.js"
+import { attached$, finished, track_of } from "./queue.js"
+import { as_named } from "./facts.js"
 import { poster_url } from "../utils/media.js"
 
 /** **The attached screen's echo, as a bar draws it** — `null` when no cast
@@ -168,6 +169,127 @@ export const empty_bar = () => ({
 	home: "gear",
 	error: "",
 })
+
+/**
+ * **The record the bar is on** (`docs/vidni.md` §7.2, §7.3) — the one
+ * fold rilti's bar and its pages share, so the bar's name and a row's mark
+ * cannot draw two records. `bar$` is the bar's truth; this is *which record in
+ * it*, and whose words say its name:
+ *
+ * - **while a reading stands, the room's** — the record `@stores/bar` names
+ *   (a film's, else the bed's), whether or not this hand's element holds one:
+ *   the hand's own queue is never the bar while attached (§7.2). `transport` is
+ *   the room's own gate: a still names a picture and there is no row to mark.
+ * - **otherwise the hand's element's** — the queue's track only while the
+ *   element really holds it (`$sound.id`, never the queue's index: a queue that
+ *   stands on a track is not a record playing), and a record streamed on its
+ *   own while it has not played out.
+ *
+ * `local` is that record's own tags when this hand's queue holds the id — the
+ * page's names win over the box's, which says a record by its *file name*
+ * (`07 Take My Pain Away.flac`) and a playlist's record by no title at all.
+ * `null` is a real answer: a record this page cannot name, whose fallback is
+ * the box's own word (rilti's bar asks `@stores/facts`). It is a **lookup by
+ * id**, never by name: the box and the shelf are two catalogues.
+ *
+ * A queue whose tracks carry no `album`/`artist` **is** the album it names, so
+ * the queue's own two words stand in for a record's missing tags; a playlist's
+ * do not — its `title`/`artist` are the list's, which is the owner's report
+ * (*"the playlist bar says Favorites · rubend"*).
+ *
+ * `session` is the reading's own `kind:key` while it stands (`""` otherwise):
+ * what a *container's* mark (a list row, an album card) compares with
+ * `session.js::session_key`, where a record's row compares `id`.
+ */
+export function on_bar_of(bar, queue, sound) {
+	const strip = strip_of_bar(bar);
+	if (strip) {
+		if (!strip.id)
+			return {
+				id: "",
+				title: strip.blank ? strip.home_said : strip.name,
+				local: null,
+				transport: false,
+				playing: false,
+				session: "",
+			};
+		return {
+			id: strip.id,
+			title: as_named(strip.title, strip.id),
+			local: named_in(queue, strip.id),
+			transport: !!strip.transport,
+			playing: !!strip.playing,
+			session: strip.session,
+		};
+	}
+	// **attached with no reading is the screen's nothing** (§7.2): `landing` and
+	// `quiet` are rows about a screen, and the palm's paused song is not the bar
+	if (bar?.pose !== "own")
+		return {
+			id: "",
+			title: String(bar?.name ?? ""),
+			local: null,
+			transport: false,
+			playing: false,
+			session: "",
+		};
+	const current = queue ? track_of(queue) : undefined;
+	if (current && sound?.id && current.id === sound.id)
+		return {
+			id: String(current.id),
+			title: String(current.title ?? ""),
+			local: named_in(queue, current.id),
+			transport: true,
+			playing: !!sound.playing,
+			session: "",
+		};
+	if (sound?.src && !finished(sound)) {
+		const id = String(sound.id ?? "");
+		return {
+			id,
+			title: as_named(sound.title, id),
+			local: named_in(queue, id),
+			transport: true,
+			playing: !!sound.playing,
+			session: "",
+		};
+	}
+	return null;
+}
+
+/** **The record a page's row marks** — every surface that draws "this record is
+ *  on" asks this, so a row and the bar cannot name two records. It is
+ *  [`on_bar_of`]'s `id` while the bar has a **transport** (`strip.transport` for
+ *  a reading, an element for a hand): a still names a picture and no row of any
+ *  page can be that, and a screen at its gear names nothing at all. `""` is
+ *  "no row is on".
+ */
+export const mark_of = (bar, queue, sound) => {
+	const on = on_bar_of(bar, queue, sound);
+	return on?.transport ? on.id : "";
+};
+
+/** **The record's own tags, from this hand's queue** — a lookup **by id** (`a
+ *  record's id is its identity; the titles are two catalogues' words`). `null`
+ *  for a record the queue does not hold. An album's queue carries no per-track
+ *  `album`/`artist` (its tracks are the album), so the queue's own two words are
+ *  the record's; a playlist's queue carries each record's (`playlists.js::
+ *  album_of`), so the list's name and author can never stand in for them.
+ */
+function named_in(queue, id) {
+	const want = String(id ?? "");
+	if (!want) return null;
+	const track = [...(queue?.tracks ?? []), ...(queue?.after ?? [])].find(
+		(one) => String(one?.id ?? "") === want,
+	);
+	if (!track) return null;
+	const album_kind = queue?.kind === "album";
+	return {
+		title: String(track.title ?? ""),
+		artist: String(track.artist ?? (album_kind ? queue.artist : "") ?? ""),
+		album: String(track.album ?? (album_kind ? queue.title : "") ?? ""),
+	};
+}
 
 /**
  * **The bar, derived.** `remote` says which truth it is: the screen's echo

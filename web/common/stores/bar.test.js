@@ -25,7 +25,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { get } from "svelte/store";
 
-import { attach$, bar$, remote$ } from "./bar.js";
+import { attach$, bar$, mark_of, on_bar_of, remote$ } from "./bar.js";
 import { attached$ } from "./queue.js";
 import { sound } from "./sound.js";
 import { attach_row } from "../../apps/talebox/cue.js";
@@ -269,4 +269,188 @@ test("one truth for which screen: a bar cannot outlive it, and the door row agre
 	assert.equal(bar_now().name, "Kitchen");
 	remote$.set(null);
 	attached$.set(null);
+});
+
+// ── the record the bar is on, and the name it says ─────────────────────────
+
+/** the hand's queue, in the shape `@stores/queue` documents — a playlist whose
+ *  records carry their own tags (`playlists.js::album_of`, after the defect that
+ *  left them `{id, title}`) */
+const queue = {
+	kind: "playlist",
+	key: "playlist:anna/favorites",
+	title: "Favorites",
+	artist: "rubend",
+	tracks: [
+		{ id: "t1", title: "Who Can Save Me Now?", artist: "The Pretty Reckless", album: "Burnout" },
+		{ id: "t2", title: "Take My Pain Away", artist: "The Pretty Reckless", album: "Burnout" },
+		{ id: "t3", title: "Hate You So Much", artist: "The Pretty Reckless", album: "Burnout" },
+	],
+	after: [],
+	index: 0,
+};
+
+/** this hand's element, holding a record of the queue */
+const element = (patch = {}) => {
+	sound.set({
+		id: "t1",
+		src: "/kurji/kurji/t1",
+		title: "Who Can Save Me Now?",
+		playing: false,
+		position: 0,
+		duration: 200,
+		...patch,
+	});
+	return get(sound);
+};
+
+/** one screen's echo, in the session a cast playlist is */
+const cast_echo = (id, index, place) =>
+	echo({
+		id,
+		kind: "audio",
+		playing: true,
+		position: 5,
+		duration: 189,
+		session: "playlist:playlist:anna/favorites",
+		index,
+		of: 3,
+		place,
+	});
+
+/** the bar for an echo, with this hand attached to it */
+const cast = (id, index, place) =>
+	bar_of(cast_echo(id, index, place), { attached: "tv", name: "TV" });
+
+test("the record the bar is on: the room's while a cast stands, the element's otherwise", () => {
+	// **the owner's screenshot, 2026-11-30**: the list page marked row 1, the bar
+	// named 7, and the screen played 3 — three currents in one moment. One fold
+	// (`on_bar_of`) is what rilti's bar and its pages read now.
+	const held = element({ id: "t1" });
+	const room = cast("t3", 2, "3 of 3");
+	// the hand's element is still on the queue's *first* record (a cast touches
+	// nothing in the palm, `@stores/queue::begin_at`): the room wins
+	let on = on_bar_of(room, queue, held);
+	assert.equal(on.id, "t3", "the room's record, never the queue's index or the palm's stale element");
+	assert.equal(on.transport, true);
+	assert.equal(on.playing, true);
+	assert.equal(on.session, "playlist:playlist:anna/favorites");
+	assert.deepEqual(
+		on.local,
+		{ title: "Hate You So Much", artist: "The Pretty Reckless", album: "Burnout" },
+		"the record's own tags, matched by id",
+	);
+
+	// **a skip on the screen moves the mark without a local queue change**: the
+	// queue still stands on 0 and the element still holds t1
+	assert.equal(queue.index, 0);
+	on = on_bar_of(cast("t2", 1, "2 of 3"), queue, held);
+	assert.equal(on.id, "t2");
+
+	// **let go**: no reading, and the bar is the hand's own element again
+	attached$.set(null);
+	remote$.set(null);
+	const own = bar_now();
+	assert.equal(own.pose, "own");
+	assert.equal(on_bar_of(own, queue, held).id, "t1", "the element's record, not the queue's place in the room");
+
+	// **the element holding another record is that record**, not the queue's
+	const streamed = element({ id: "kurji_1", src: "/kurji/kurji/kurji_1", title: "A stream", playing: true });
+	assert.equal(on_bar_of(own, queue, streamed).id, "kurji_1");
+
+	// **a record that played out is nothing to hold** (`@stores/queue::finished`):
+	// the element keeps its last id, the bar does not wear it
+	const done = element({
+		id: "kurji_1",
+		src: "/kurji/kurji/kurji_1",
+		title: "A stream",
+		ended: true,
+		playing: false,
+	});
+	assert.equal(on_bar_of(own, queue, done), null, "the bar has nothing on it");
+	sound.set({ id: "", src: "", title: "", playing: false, position: 0, duration: 0 });
+});
+
+test("a still on the screen names a picture, and no page's row marks it", () => {
+	// a reading is not always a transport (§7.3): a picture is words, and the
+	// mark is gated on the room's own `transport` — never on a row being truthy
+	const bar = bar_of(echo({ present: { record: "pic_1", kind: "raster", at: Date.now() } }), {
+		attached: "tv",
+		name: "TV",
+	});
+	const on = on_bar_of(bar, queue, element());
+	assert.equal(on.id, "pic_1", "the bar still wears the picture it names");
+	assert.equal(on.transport, false);
+	assert.equal(on.local, null);
+	attached$.set(null);
+	remote$.set(null);
+	sound.set({ id: "", src: "", title: "", playing: false, position: 0, duration: 0 });
+});
+
+test("the mark a page draws: the room's record while a cast stands, the element's otherwise", () => {
+	// **the owner's screenshot**, 2026-11-30: the list page marked row 1 while the
+	// bar named another record and the screen played a third. `mark_of` is what the
+	// two pages draw their `HEARD` mark off — the bar's own fold, gated on a
+	// transport (`on_bar_of`), so a page has no spelling of its own.
+	const held = element({ id: "t1" });
+	assert.equal(mark_of(cast("t3", 2, "3 of 3"), queue, held), "t3", "a cast of this queue: the room's record");
+	attached$.set(null);
+	remote$.set(null);
+	assert.equal(mark_of(bar_now(), queue, held), "t1", "no cast: this hand's element");
+
+	// **a reading with no transport names no row**: a still is a picture, and a
+	// picture's id is no track's — the gate is the room's own `transport`, never a
+	// row being truthy
+	const still = bar_of(echo({ present: { record: "pic_1", kind: "raster", at: Date.now() } }), {
+		attached: "tv",
+		name: "TV",
+	});
+	assert.equal(mark_of(still, queue, held), "");
+
+	// **nothing on the bar, nothing marked**: a record that played out is no hold
+	// (the element keeps its last id; the bar does not wear it)
+	attached$.set(null);
+	remote$.set(null);
+	const quiet = element({ id: "kurji_1", src: "/kurji/kurji/kurji_1", title: "A stream", ended: true, playing: false });
+	assert.equal(mark_of(bar_now(), queue, quiet), "");
+	attached$.set(null);
+	remote$.set(null);
+	sound.set({ id: "", src: "", title: "", playing: false, position: 0, duration: 0 });
+});
+
+test("the page's tags win by id; the box's word is for a record this page cannot name", () => {
+	// **defect 2**: the box names a record by its *file name* (`07 Take My Pain
+	// Away.flac`), the shelf by its tag — and a playlist's queue is where the page
+	// holds its own names. A record the queue does not hold is a real state: no
+	// local tags, and the bar falls back to the box's word.
+	const known = on_bar_of(cast("t2", 1, "2 of 3"), queue, element());
+	assert.equal(known.local.title, "Take My Pain Away");
+	const unknown = on_bar_of(cast("gone_1", 0, "1 of 3"), queue, element());
+	assert.equal(unknown.id, "gone_1", "the room's record is still named");
+	assert.equal(unknown.local, null, "…and this page cannot say its tags");
+
+	// **an album's queue is the album**: its tracks carry no `album`/`artist`, so
+	// the queue's own two words are the record's — a playlist's are not
+	// (`playlists.js::album_of` carries each record's own now)
+	const album = {
+		kind: "album",
+		key: '["Lady Gaga","The Fame"]',
+		title: "The Fame",
+		artist: "Lady Gaga",
+		tracks: [{ id: "a1", title: "First" }],
+		after: [],
+		index: 0,
+	};
+	const on_album = on_bar_of(bar_of(echo({ id: "a1", kind: "audio", playing: true }), { attached: "tv", name: "TV" }), album, element());
+	assert.deepEqual(on_album.local, { title: "First", artist: "Lady Gaga", album: "The Fame" });
+	// …and a playlist whose record has no tags says nothing rather than the list's
+	const bare = { ...queue, tracks: [{ id: "t1", title: "Who Can Save Me Now?", artist: "", album: "" }] };
+	assert.deepEqual(on_bar_of(bar_of(echo({ id: "t1", kind: "audio" }), { attached: "tv", name: "TV" }), bare, element()).local, {
+		title: "Who Can Save Me Now?",
+		artist: "",
+		album: "",
+	}, "never `Favorites · rubend`");
+	attached$.set(null);
+	remote$.set(null);
+	sound.set({ id: "", src: "", title: "", playing: false, position: 0, duration: 0 });
 });

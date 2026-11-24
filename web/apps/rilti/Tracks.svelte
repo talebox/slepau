@@ -23,9 +23,16 @@
 	 * (`Index.svelte`), and the records stay `ol.songs` with one `li` per
 	 * track — `.no`, `.title`, `.time` — exactly as the `tracks` checkpoint
 	 * reads them.
+	 *
+	 * **The row's mark is the bar's record** (`@stores/bar::mark_of`, the fold the
+	 * list page and the bar itself ask): while this hand has cast the album to a
+	 * screen, the room's reading is what is on, and the queue's index is not — the
+	 * mark and the bar cannot name two records.
 	 */
 	import { tick } from "svelte";
-	import { begin, begin_at, queue$, track_of } from "@stores/queue";
+	import { bar$ as bar, mark_of } from "@stores/bar";
+	import { sound } from "@stores/sound";
+	import { begin, begin_at, queue$ } from "@stores/queue";
 	import { duration_pretty } from "@utils/media";
 	import { HEARD, MORE, PLAY, PLUS } from "@comps/marks.js";
 	import { tracks_of } from "./browse.js";
@@ -43,8 +50,11 @@
 	/** `＋ Add to a list` — the picker, directly (`Menu.svelte`'s second step) */
 	export let on_picker = () => {};
 
-	$: current = $queue$ ? track_of($queue$) : undefined;
 	$: tracks = tracks_of(opened);
+	/** **The record the bar is on** — the room's while a cast stands, this hand's
+	 *  element's otherwise (one fold, `@stores/bar::mark_of`, the list page's too).
+	 *  The mark follows that id, never the queue's index. */
+	$: on_id = mark_of($bar, $queue$, $sound);
 
 	/** **The found row, scrolled into view once** (§3.2b): the island's own
 	 *  scroller (`.rilti .scroll`) is the nearest scrolling ancestor, so the
@@ -85,14 +95,14 @@
 
 <ol class="songs" bind:this={list} title={TRACKS_NOTE} data-album={opened.key}>
 	{#each tracks as track (track.id)}
-		<li class:on={current?.id === track.id} class:found={reveal === track.id} data-id={track.id}>
+		<li class:on={!!on_id && on_id === track.id} class:found={reveal === track.id} data-id={track.id}>
 			<button
 				class="song"
 				on:click={() => begin_at(opened, track.no - 1)}
 				title={`Play from “${track.title}”`}
 			>
 				<span class="no">
-					{#if current?.id === track.id}
+					{#if on_id === track.id}
 						<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
 							><path d={HEARD} /></svg
 						>

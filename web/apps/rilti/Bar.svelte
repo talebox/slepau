@@ -62,7 +62,6 @@
 		attached$,
 		begin_at,
 		drop_after,
-		finished,
 		item_of,
 		next,
 		place_of,
@@ -73,7 +72,7 @@
 		track_of,
 		waiting_of,
 	} from "@stores/queue";
-	import { bar$ as bar } from "@stores/bar";
+	import { bar$ as bar, on_bar_of } from "@stores/bar";
 	import { duration_pretty, time_readout } from "@utils/media";
 	import { session_key } from "../talebox/session.js";
 	import {
@@ -136,84 +135,63 @@
 	/** **The screen's reading**, folded once (`cue.js::strip_of_bar`); `null`
 	 *  while the bar is this hand's own sound — there is no screen to describe. */
 	$: strip = strip_of_bar($bar);
-	/** **The name for a record the row names and does not describe** — a screen's
-	 *  film, or the single record a cast pinned: the `stage` row carries the record
-	 *  and its kind, never its tags, so its name is the facts door's, one ask per id
-	 *  (the owner: *"rilti's player itself goes blank and weird with a strange id"*).
-	 *  `@stores/bar` names what its own row carries; this is the one answer a strip
-	 *  needs that a fold cannot ask for it. */
+	/** **The name for a record this page cannot name** — a screen's film, the
+	 *  single record a cast pinned, or a record the hand's queue does not hold:
+	 *  the `stage` row carries the record and its kind, never its tags, so its name
+	 *  is the facts door's, one ask per id (the owner: *"rilti's player itself goes
+	 *  blank and weird with a strange id"*). **The box's own word is the fallback
+	 *  only**: a record `on_bar.local` names is said with the page's tags, and this
+	 *  ask is not even spent. */
 	let named_for = "";
 	let named = null;
-	let remote_named_for = "";
-	let remote_named = null;
-	$: name_wanted = strip?.id ?? "";
-	$: if (name_wanted && name_wanted !== remote_named_for) {
-		remote_named_for = name_wanted;
-		remote_named = null;
-		facts_of(name_wanted).then((f) => {
-			if (remote_named_for === name_wanted) remote_named = f?.name ?? null;
-		});
-	}
-	/** …and the element's own record, named the same way when the queue is not it
-	 *  (`$sound.title` is the record's own tag, which a streamed sound often has
-	 *  not). */
-	$: if ($sound.id && $sound.id !== named_for) {
-		named_for = $sound.id;
+	/** **What the bar is on** (`@stores/bar::on_bar_of`) — the room's record while a
+	 *  reading stands, the hand's element's otherwise, and the record's own tags
+	 *  when the hand's queue holds its id. One fold, the same one rilti's pages mark
+	 *  their rows with, so the bar and a row cannot name two records. */
+	$: on_bar = on_bar_of($bar, $queue$, $sound);
+	$: name_wanted = !on_bar?.local && on_bar?.id ? on_bar.id : "";
+	$: if (name_wanted !== named_for) {
+		named_for = name_wanted;
 		named = null;
-		facts_of($sound.id).then((f) => {
-			if (named_for === $sound.id) named = f?.name ?? null;
-		});
+		if (name_wanted)
+			facts_of(name_wanted).then((f) => {
+				if (named_for === name_wanted) named = f?.name ?? null;
+			});
 	}
-	/** **The one record the element holds, when the queue is not it** — a sound
-	 *  streamed on its own with no album behind it. `undefined` once a body has
-	 *  played out (`@stores/queue`'s `finished`): a record at its end is nothing to
-	 *  hold, so the bar goes with it. */
-	$: streamed =
-		$sound.src && !finished($sound)
-			? {
-					id: $sound.id,
-					title: as_named($sound.title, $sound.id) || as_named(named, $sound.id),
-				}
-			: undefined;
+	/** **The title the bar says**: the page's own tag for the record
+	 *  (`on_bar.local.title`), then the room's word, then — only for a record the
+	 *  page cannot name — the box's file name (`facts_of`). */
+	$: on_name = on_bar
+		? on_bar.local?.title || on_bar.title || as_named(named, on_bar.id)
+		: "";
 	/** **A screen that hears nothing has no transport to lend** (§7.1): `landing`
 	 *  and `quiet` are rows about a screen, and a press at them would be a press
 	 *  into the void — the reason rilti used to draw a live bar over a dead
 	 *  television and write into it. */
 	$: live = pose === "own" || (!!strip && strip.transport);
-	/** **What the bar is on** (§7.2, §7.3): the screen's record while a reading
-	 *  stands (a film's included — `bar$` gives the film's own clock), the hand's
-	 *  queue's track, or the record the one element is holding on its own. A bar
-	 *  with nothing on it is nothing to draw; a screen holding nothing is the
-	 *  screen's name (`landing`/`quiet`) or where it rests (`blank`). */
-	$: on_bar = strip
-		? strip.id
-			? {
-					id: strip.id,
-					title: as_named(strip.title, strip.id) || as_named(remote_named, strip.id),
-				}
-			: { id: "", title: strip.blank ? strip.home_said : strip.name }
-		: pose !== "own"
-			? { id: "", title: $bar.name }
-			: on_queue
-				? current
-				: streamed;
 
-	/** **The line under the title** — the room's own fold (`strip.over_said`,
-	 *  `strip.place`) so the two bars describe one screen one way; this hand's
-	 *  queue's name and artist while the bar is its own; and the sentences a
-	 *  screen owes: an act in flight or lost, another hand's takeover, a refusal,
-	 *  and the age of a screen that stopped answering.
+	/** **The line under the title** — the record's own album and artist
+	 *  (`on_bar.local`: the page's tags, and a queue's own two words only when the
+	 *  queue *is* the album), else the room's `strip.over_said`/`artist`; this
+	 *  hand's queue's line while the bar is its own; and the sentences a screen
+	 *  owes: an act in flight or lost, another hand's takeover, a refusal, and the
+	 *  age of a screen that stopped answering.
+	 *
+	 *  **The place is not on this line** (§3.9): `.at` draws it once, and the line
+	 *  drew it a second time (the owner's *"the clock and the place are drawn
+	 *  twice"*).
 	 *
 	 *  **A record queued from another album says that album's name** (§7 C12):
 	 *  the tail's entry carries its own `artist`/`album` (`menu.js::queued`), so
 	 *  a hand that put *Venus* after *Night Ferry* reads *ARTPOP · Lady Gaga*
-	 *  under it — the album the record is from, never the one that ran out. An
-	 *  album's own track carries neither and is the queue's, as it always was. */
+	 *  under it — the album the record is from, never the one that ran out. */
 	$: album_line = strip
 		? strip.blank
 			? strip.name
 			: strip.transport
-				? [strip.over_said, strip.artist, strip.place].filter(Boolean).join(" · ")
+				? [strip.over_said, on_bar?.local?.album, on_bar?.local?.artist || strip.artist]
+						.filter(Boolean)
+						.join(" · ")
 				: // **a still is words, not a clock** (§7.3): the room's own word for what
 					// is up (`strip.still`: *a picture*, *a note*) — never a fourth state word
 					strip.still || strip.over_said || strip.home_said
@@ -221,13 +199,8 @@
 			? QUIET_SAID
 			: pose === "landing"
 				? LANDING_SAID
-				: on_queue
-					? [
-							current?.album ?? $queue$?.title,
-							current?.artist ?? $queue$?.artist,
-						]
-							.filter(Boolean)
-							.join(" · ")
+				: on_bar?.local
+					? [on_bar.local.album, on_bar.local.artist].filter(Boolean).join(" · ")
 					: [$sound.album, $sound.artist].filter(Boolean).join(" · ");
 	$: screen_said = claim_said({ quiet: pose === "quiet", taken: $bar.taken, held_by: $bar.held_by });
 	$: sending = pending_said($bar.pending);
@@ -542,9 +515,9 @@
 				aria-expanded={own ? open : undefined}
 				aria-live="polite"
 			>
-				<strong>{on_bar.title}</strong>
+				<strong>{on_name}</strong>
 				<!-- **one line, and every sentence on it is the room's own** (§7.13):
-				     the bar's fold (`strip.over_said`, `strip.place`), what a press is
+				     the bar's fold (`strip.over_said`, `on_bar.local`), what a press is
 				     owed (`cue.js::pending_said` — including an act the screen never
 				     took), the takeover a hand is owed (`claim_said`), and the screen's
 				     own refusal (`strip.error_said`). A bar over a screen that hears

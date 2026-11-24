@@ -136,7 +136,7 @@ test("the bar's hooks are the queue's numbers and the element's clock", () => {
 		'class="progress"',
 		'<i style:width=',
 		'class="what"',
-		"<strong>{on_bar.title}</strong>",
+		"<strong>{on_name}</strong>",
 		'class="at"',
 		'class="clock"',
 		'class="place"',
@@ -190,7 +190,7 @@ test("the panel is the bar expanded: one sleeve, one name, one clock, one transp
 	// may be written twice: the sleeve, the name, the reading's two numbers and the
 	// three transport glyphs are each here once
 	assert.equal(count(/<Cover /g), 1, "one sleeve");
-	assert.equal(count(/<strong>\{on_bar\.title\}<\/strong>/g), 1, "the name once");
+	assert.equal(count(/<strong>\{on_name\}<\/strong>/g), 1, "the name once");
 	assert.equal(count(/class="clock"/g), 1, "one clock");
 	assert.equal(count(/class="place"/g), 1, "one place");
 	assert.equal(count(/class="main"/g), 1, "one play/pause");

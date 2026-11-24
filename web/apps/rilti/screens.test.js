@@ -513,6 +513,54 @@ test("a list's page is the place its row opened (C11)", () => {
 	assert.doesNotMatch(LIST_PAGE, /aria-label="Move up"/, "the arrows take their word from the row's own acts");
 });
 
+test("a page's mark is the record the bar names, never the queue's place", () => {
+	// **the owner's screenshot, 2026-11-30**: the list page marked row 1, the bar
+	// named 7, and the screen played 3 — three currents in one moment. The pages
+	// marked off `$queue$`'s index while the bar read the room's echo; both ask one
+	// fold now (`@stores/bar::mark_of`, over `on_bar_of`, driven in
+	// `common/stores/bar.test.js`).
+	for (const page of [LIST_PAGE, TRACKS]) {
+		has_all(page, [
+			'import { bar$ as bar, mark_of } from "@stores/bar"',
+			"on_id = mark_of($bar, $queue$, $sound)",
+			"class:on={!!on_id && on_id === track.id}",
+			"{#if on_id === track.id}",
+		]);
+		assert.doesNotMatch(page, /track_of\(\$queue\$\)/, "no private spelling of \"what is playing\"");
+	}
+	// …and the bar itself reads the same fold, so the two names cannot disagree
+	has_all(BAR, ["on_bar_of($bar, $queue$, $sound)", "{on_name}"]);
+});
+
+test("the place is drawn once, and it is the lane's `.at .place`", () => {
+	// **defect 3**: `album_line` joined `strip.place` while the `.at` column drew
+	// it again (the owner: *"the clock and the place are drawn twice"*). The lane
+	// reads `data-place` and `.at .place` (§9), so those stay and the line's copy
+	// goes.
+	has_all(BAR, [
+		".at .place",
+		"data-place={place}",
+		'<span class="place">{place}</span>',
+		"[strip.over_said, on_bar?.local?.album, on_bar?.local?.artist || strip.artist]",
+	]);
+	assert.doesNotMatch(BAR, /strip\.over_said[^;]*strip\.place/, "the faint line repeats no place");
+	const drawn = BAR.replace(/data-place=\{place\}/g, "");
+	assert.equal((drawn.match(/\{place\}/g) ?? []).length, 1, "the place has one drawing");
+});
+
+test("the bar's name is the page's tag, and the box's file name only the fallback", () => {
+	// **defect 2**: the box names a record by its file name (`07 Take My Pain
+	// Away.flac`); the row says the tag. The bar asks `on_bar.local` (the hand's
+	// queue, by id) first, and spends the facts door's ask only for a record this
+	// page cannot name.
+	has_all(BAR, [
+		"on_bar.local?.title || on_bar.title || as_named(named, on_bar.id)",
+		"name_wanted = !on_bar?.local && on_bar?.id ? on_bar.id : \"\"",
+		"on_bar?.local?.album",
+		"on_bar?.local?.artist || strip.artist",
+	]);
+});
+
 test("the delete is a confirm, and the honest sentence follows (C11, §5.1)", () => {
 	has_all(INDEX, [
 		"Delete “{list_confirm.name}”?",
@@ -747,4 +795,14 @@ test("the two row-title sentences are not a form's (§4)", () => {
 	// screen's voice — `Already first.`, not `It is the first track.`
 	has_all(LIST_PAGE, ['"Already first."', '"Already last."']);
 	assert.doesNotMatch(LIST_PAGE, /It is the first track\.|It is the last track\./);
+});
+
+test("the ranker's seed is the element's word, never the queue's place", () => {
+	// **the same disease, one store over**: `refresh()` told the box the queue's
+	// track was *playing*, so a fresh page with a restored queue braked an album
+	// nobody was hearing (`docs/vidni.md` §7: a queue standing on a track is not
+	// the track playing). The seed is `$sound.playing` and `$sound.id` — the one
+	// element's own two words.
+	has_all(INDEX, ['playing: $sound.playing ? $sound.id : ""']);
+	assert.doesNotMatch(INDEX, /playing: track_of\(\$queue\$\)/);
 });

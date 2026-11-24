@@ -262,6 +262,13 @@ export const reason_of = (said) =>
  * The playlist as slice 1's queue wants an album (`@stores/queue`): the tracks the
  * library still has, in the playlist's order. A gone id is drawn by the list
  * but never handed to the player — it has no bytes to ask kurji for.
+ *
+ * **Each record carries its own tags** (`artist`, `album`, `duration` — §3.9's
+ * bar says the record's album and artist, never the list's): before this the
+ * queue knew only `{id, title}`, so a playlist's bar read `Favorites · rubend`
+ * — the list's name and its author — instead of `Burnout · The Pretty
+ * Reckless`. The queue's shape is unchanged (`@stores/queue`'s header); only the
+ * per-track fields grow.
  */
 export const album_of = (playlist, rows) => ({
 	key: `playlist:${playlist.id}`,
@@ -270,5 +277,5 @@ export const album_of = (playlist, rows) => ({
 	cover: null,
 	tracks: resolved(playlist, rows)
 		.filter((track) => !track.missing)
-		.map(({ id, title }) => ({ id, title })),
+		.map(({ id, title, artist, album, duration }) => ({ id, title, artist, album, duration })),
 });

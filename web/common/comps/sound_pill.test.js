@@ -133,7 +133,7 @@ test("home's pill is the store's held item, with the shell's props and its finis
 	// beyond play — skip — all of it the caller's (`@stores/bar`, one derivation)
 	assert.match(mount(home), /\bscreen=\{\$bar\.remote \? \$bar\.name \|\| \$bar\.device : ""\}/);
 	assert.match(mount(home), /\bplace=\{\$bar\.remote \? \$bar\.place : ""\}/);
-	assert.match(mount(home), /\bskip=\{\$bar\.remote && !!\$bar\.place\}/);
+	assert.match(mount(home), /\bskip=\{\$bar\.remote && !\$bar\.film && !!\$bar\.place\}/);
 
 	// **The finish rule is the sound's, not the page's.** A finished item is
 	// nobody's six seconds later — but a page is destroyed by a crossing while a

@@ -35,7 +35,7 @@
  * write, in a row of its own ([`POSE`]).
  */
 import { PICTURE_STAGE_Q, POSTER_Q, poster_at } from "../../common/utils/media.js"
-import { bed_under, present_row, word_of } from "./stage.js"
+import { bed_under, exclusive_of, present_row, word_of } from "./stage.js"
 import { expected_at } from "./session.js"
 
 /**
@@ -397,6 +397,21 @@ export function act_of(verb, { at = Date.now(), by = "", row = null, record = ""
 		}
 		case "dismiss":
 			return { ...act, show: null }
+		// **a film's own transport is a patch too** (§7.3): a hand has no element
+		// to press, so its pause/play and ±10 s are the `show` group's clock —
+		// where the film was when the hand pressed, so it never jumps backwards
+		// by the age of the sample it read
+		case "present_toggle": {
+			const show = row?.show
+			if (!show || !exclusive_of(show.kind)) return null
+			return { ...act, show: { playing: !show.playing, position: expected_at(show, when) } }
+		}
+		case "present_step": {
+			const show = row?.show
+			if (!show || !exclusive_of(show.kind) || position == null) return null
+			const to = Math.max(0, expected_at(show, when) + Number(position))
+			return { ...act, show: { position: to, playing: !!show.playing } }
+		}
 		case "name":
 			return name ? { ...act, name: String(name) } : null
 		// **A pin says what the idle is *and* takes the screen with it** (§7.5): the
@@ -404,9 +419,11 @@ export function act_of(verb, { at = Date.now(), by = "", row = null, record = ""
 		case "pin":
 			return home == null ? null : { ...act, idle: home_of(home), bed: { ...NO_BED }, show: null }
 		// **§7.10's way out**: a hand asks the device to become a pose word, and the
-		// device writes its own row when it hears it (`pose/{device}`)
+		// device writes its own word when it hears it. The row is `Pose` on the
+		// wire — `{word, at, by}` (slepau/chunk's `db/cue.rs`) — so the act says
+		// `word`, never a pre-migration `pose` field the box would refuse.
 		case "pose":
-			return POSE_WORDS.includes(String(pose ?? "")) ? { ...act, pose: String(pose) } : null
+			return POSE_WORDS.includes(String(pose ?? "")) ? { ...act, word: String(pose) } : null
 		default:
 			return null
 	}
@@ -462,6 +479,17 @@ export function holder_of(row, device = "", now = Date.now()) {
 export const up = (row, now, window = STAGE_FRESH_MS) =>
 	!!row && Number.isFinite(row.at) && now - row.at <= window
 
+/** **Is a hand's claim still on a screen that is up?** (§7.1, §7.4) — [`up`]
+ *  asked by the claim rather than by the picker. A deleted row (`null`) is never
+ *  a screen, and a row past `STAGE_FRESH_MS` is one that went quiet: the claim
+ *  fails, the hand's bar is its own palm's again, and the card says [`QUIET_SAID`]
+ *  instead of counting up a television that is off. */
+export const claim_up = (row, now = Date.now()) => up(row, now)
+
+/** **The one sentence a failed claim leaves** (§7.13) — a state, not a
+ *  diagnostic: the screen is gone and the hand is owed no machinery. */
+export const QUIET_SAID = "The screen went quiet."
+
 /** **The rows of a picker's list that are still screens that are up** — [`up`]
  *  applied to the box's answer, on this page's own clock. The box pings the
  *  `stage` roster only when the answer changes (`db/cue.rs::StageWrite`), so a
@@ -498,7 +526,10 @@ const witness_of = (row, group) => {
  */
 export function pending_of(last, row) {
 	const at = Number(last?.at) || 0
-	if (!at) return null
+	// **a row that is gone answers nothing**: without it there is no group clock
+	// to wait on, and "sending…" would stand for ever (the surface audit,
+	// 2026-11-27)
+	if (!at || !row) return null
 	const groups = Array.isArray(last.groups) ? last.groups : []
 	const owed_by_the_row = groups.some((group) => witness_of(row, group) < at)
 	return owed_by_the_row ? { verb: String(last.verb ?? ""), at, title: String(last.title ?? "") } : null
@@ -561,13 +592,20 @@ export function shown_of(request, truth = {}) {
 		}
 	}
 	if (kind === NOTE) {
+		const title = String(truth.title ?? "")
+		const body = String(truth.body ?? "")
+		// **a note with no words is not a black rectangle** (the surface audit,
+		// 2026-11-27): the stage draws its absence the way `unknown` is drawn —
+		// the id and one sentence, and no title/body frame around nothing.
 		return {
 			mode: "note",
 			item: {
 				key: `note:${record}`,
 				id: record,
-				title: String(truth.title ?? ""),
-				body: String(truth.body ?? ""),
+				title,
+				body,
+				said:
+					title.trim() || body.trim() ? "" : "Nothing is written on this note.",
 			},
 		}
 	}
@@ -698,11 +736,23 @@ export function strip_of_bar(bar) {
 
 /**
  * **The word a pose row asks this device to become**, or `null` — the closed
- * vocabulary, and nothing the row only implies.
+ * vocabulary, and nothing the row only implies. The row is `pose/{device}`'s
+ * own shape (`Pose` on the wire): `{word, at, by}`. It is **not** the stage
+ * row's `pose` field — reading that here was the split that made every ask
+ * look like nothing (`docs/vidni.md` §7.10).
  */
 export function pose_word_of(row) {
-	const state = row_of(row)
-	return state?.pose ? state.pose : null
+	let state = row
+	if (typeof state === "string") {
+		try {
+			state = JSON.parse(state)
+		} catch {
+			return null
+		}
+	}
+	if (!state || typeof state !== "object") return null
+	const word = String(state.word ?? "")
+	return POSE_WORDS.includes(word) ? word : null
 }
 
 /**

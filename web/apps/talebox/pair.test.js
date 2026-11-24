@@ -76,9 +76,17 @@ test("a pair lives until the box's sixty seconds are up, then it is not a pair",
 })
 
 test("the QR carries the code and the box's own origin", () => {
-	assert.equal(pair_url("bcd-fgh", "https://north.example"), "https://north.example/app?pair=BCDFGH")
-	assert.equal(pair_url("BCDFGH", "https://north.example/"), "https://north.example/app?pair=BCDFGH")
-	assert.equal(pair_url("", "https://north.example"), "https://north.example/app?pair=")
+	// **the square lands on the family page, which is the only reader of `?pair=`**
+	// — `/app` alone is the launcher and reads nothing (the dead end this cell pins)
+	assert.equal(
+		pair_url("bcd-fgh", "https://north.example"),
+		"https://north.example/app/auth/fed?pair=BCDFGH"
+	)
+	assert.equal(
+		pair_url("BCDFGH", "https://north.example/"),
+		"https://north.example/app/auth/fed?pair=BCDFGH"
+	)
+	assert.equal(pair_url("", "https://north.example"), "https://north.example/app/auth/fed?pair=")
 	assert.equal(code_from_search("?pair=bcd-fgh"), "BCDFGH")
 	assert.equal(code_from_search("?pair=BCDFG0"), "")
 	assert.equal(code_from_search(""), "")

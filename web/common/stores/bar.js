@@ -16,6 +16,14 @@
  * room was playing another. rilti's bar was right because it already read the
  * echo. One derivation, three call sites, no fourth copy.
  *
+ * **The top channel is the bar's truth** (§7.3, the surface audit 2026-11-27):
+ * while a **film** owns the screen (`stage.js::exclusive_of`), its own
+ * `show.position`/`playing`/`duration` are the bar's transport and clock, not
+ * the bed's — the bed is paused under a film, and a phone that clocked the
+ * music while a film played named the wrong thing and could not pause it. A
+ * **still** (a note, a picture) keeps the bed's transport and clock: the music
+ * is still playing under it, and the still has no clock of its own.
+ *
  * **A record's kind says which door has its face** (`apps/talebox/stage.js`):
  * audio, video and the pictures are kurji's, and a presentation of one of them
  * is named by its own `/{id}` and `/{id}/facts`; a **note** is chunk's record
@@ -34,7 +42,7 @@
  * unchanged.
  */
 import { derived, writable } from "svelte/store"
-import { chunk_owned } from "../../apps/talebox/stage.js"
+import { chunk_owned, exclusive_of } from "../../apps/talebox/stage.js"
 import { sound } from "./sound.js"
 
 /** **The attached screen's echo, as a bar draws it** — `null` when no cast
@@ -58,6 +66,8 @@ export const empty_bar = () => ({
 	pending: null,
 	refused: null,
 	present: null,
+	// which channel the transport and clock belong to: a film's own, or the bed's
+	film: false,
 	home: "gear",
 	error: "",
 })
@@ -82,6 +92,11 @@ export const bar$ = derived([remote$, sound], ([$remote, $sound]) => {
 		// and its words are drawn on the screen by `Note.svelte`, so the bar
 		// falls back to the bed — the record that is playing.
 		const presents = !!present && !chunk_owned(present_kind)
+		// **the top channel owns the transport while it is exclusive** — a film
+		// (§7.3). A still keeps the words (`presents`) but no transport: what it
+		// shows has no clock, and the music under it is still the bed's to pause.
+		const film = presents && exclusive_of(present_kind)
+		const clock = film ? $remote.present : $remote
 		const named = presents ? present : String($remote.id ?? "")
 		const kind = presents ? present_kind : String($remote.kind ?? "")
 		const id = named && !chunk_owned(kind) ? named : ""
@@ -107,13 +122,14 @@ export const bar$ = derived([remote$, sound], ([$remote, $sound]) => {
 			src: id ? `/kurji/kurji/${id}` : "",
 			title: word,
 			under: word,
-			playing: !!$remote.playing,
-			position: Number($remote.position) || 0,
-			duration: Number($remote.duration) || 0,
+			playing: !!clock.playing,
+			position: Number(clock.position) || 0,
+			duration: Number(clock.duration) || 0,
 			place: $remote.place ?? "",
 			pending: $remote.pending ?? null,
 			refused: null,
 			present: $remote.present ?? null,
+			film,
 			// **the home and the echo's refusal** (§7.5, §7.6): the card's own
 			// lines, read off this one derivation rather than off `stage` again
 			home: $remote.home ?? "gear",
@@ -135,6 +151,7 @@ export const bar$ = derived([remote$, sound], ([$remote, $sound]) => {
 		pending: null,
 		refused: $sound.error ?? null,
 		present: null,
+		film: false,
 		home: "gear",
 		error: "",
 	}

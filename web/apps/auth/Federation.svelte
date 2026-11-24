@@ -350,7 +350,7 @@
 								{/if}
 							</dd>
 							{#if node.pins?.length}
-								<dt>Pins</dt>
+								<dt>Extra copies</dt>
 								<dd>
 									{#each node.pins as p (p.dataset)}
 										<div class="row">
@@ -446,7 +446,7 @@
 		</details>
 
 		<details class="slice">
-			<summary><b>Pins</b> <span class="hint">extra copies</span></summary>
+			<summary><b>Extra copies</b></summary>
 			<Pins {doc} {refresh} />
 		</details>
 

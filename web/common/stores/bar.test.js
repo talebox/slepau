@@ -200,6 +200,61 @@ test("a note over the bed is drawn nowhere by the bar — the bed keeps the pill
 	assert.equal(bar.present.record, "tadok_lifap", "the card still says the note is up (§7.13)")
 })
 
+// **The top channel owns the transport** (the surface audit, 2026-11-27): while
+// a film is up, the bed is paused and the film's `show` clock is what a hand
+// reads — the phone used to clock the *music* while a film played, and had no
+// press that could pause the film.
+test("a film's own clock is the bar's, and it says the transport is the film's", () => {
+	reset()
+	remote$.set({
+		device: "nunup-batum",
+		name: "Kitchen",
+		session: "album:k",
+		index: 1,
+		id: "babab_daccc",
+		title: "Slack Tide",
+		artist: "",
+		place: "2 of 3",
+		of: 3,
+		// the bed's own sample: paused under the film, at its frozen second
+		position: 40,
+		duration: 200,
+		playing: false,
+		at: 1_700_000_000_000,
+		pending: null,
+		present: {
+			record: "babab_dafilm",
+			kind: "video",
+			at: 1_700_000_000_000,
+			until: 0,
+			position: 62,
+			duration: 600,
+			playing: true,
+		},
+	})
+	const bar = get(bar$)
+	assert.equal(bar.film, true, "the bar says the transport is a film's")
+	assert.equal(bar.id, "babab_dafilm", "the film is what the bar names")
+	assert.equal(bar.position, 62, "the film's clock, not the paused bed's")
+	assert.equal(bar.duration, 600)
+	assert.equal(bar.playing, true)
+	// a still keeps the bed's clock — it has no clock of its own
+	remote$.set({
+		device: "nunup-batum",
+		name: "Kitchen",
+		id: "babab_daccc",
+		title: "Slack Tide",
+		position: 40,
+		duration: 200,
+		playing: true,
+		present: { record: "babab_dapic", kind: "raster", at: 1_700_000_000_000 },
+	})
+	const still = get(bar$)
+	assert.equal(still.film, false)
+	assert.equal(still.position, 40, "the music under a picture is still the clock")
+	assert.equal(still.playing, true)
+})
+
 // **The spy**: the pill asks `@stores/peaks`/`@stores/facts` with `bar.id` and
 // the ear parses `bar.src` — those are kurji's record doors, so a note's id must
 // never reach `fetch` through the bar.

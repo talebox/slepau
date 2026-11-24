@@ -87,7 +87,7 @@
 	import Identity from "@comps/Identity.svelte";
 	import SoundPill from "@comps/SoundPill.svelte";
 	import { bar$ as bar } from "@stores/bar";
-	import { cast as cast_at } from "@stores/screens";
+	import { cast as cast_at, present_step, present_toggle } from "@stores/screens";
 	import { toggle_card } from "./cast.js";
 	import UserImg from "@comps/UserImg.svelte";
 	import Safety from "./Safety.svelte";
@@ -181,19 +181,27 @@
 	$: held = !!$bar.remote || !!$bar.src;
 	/** **A transport press goes where the bar's truth is** (§7.2): the screen's
 	 *  echo takes `play`/`pause` and `seek` as cues while attached; only a
-	 *  detached hand's pill moves its own element. */
+	 *  detached hand's pill moves its own element. **The top channel wins** (the
+	 *  surface audit, 2026-11-27): a film's own clock while it owns the screen,
+	 *  the bed's otherwise — the bed cannot act under a film. */
 	const bar_toggle = () =>
-		$bar.remote
-			? cast_at($bar.device, $bar.playing ? "pause" : "play").catch(() => {})
-			: sound_toggle();
+		$bar.film
+			? Promise.resolve(present_toggle($bar.device)).catch(() => {})
+			: $bar.remote
+				? cast_at($bar.device, $bar.playing ? "pause" : "play").catch(() => {})
+				: sound_toggle();
 	const bar_seek = (detail) =>
-		$bar.remote
-			? cast_at($bar.device, "seek", { position: detail }).catch(() => {})
-			: sound_seek(detail, true);
+		$bar.film
+			? Promise.resolve(present_step(Number(detail) - $bar.position, $bar.device)).catch(() => {})
+			: $bar.remote
+				? cast_at($bar.device, "seek", { position: detail }).catch(() => {})
+				: sound_seek(detail, true);
 	/** **Skip is the session's next item** (§7.3) — a session exists only while
 	 *  the hand is attached to one, so a detached palm has no next. */
 	const bar_skip = () =>
-		$bar.remote ? cast_at($bar.device, "skip").catch(() => {}) : Promise.resolve();
+		$bar.remote && !$bar.film
+			? cast_at($bar.device, "skip").catch(() => {})
+			: Promise.resolve();
 	/**
 	 * **…and a finished item retires itself**, six seconds after the end — the
 	 * shell's own rule, and now the sound's to keep: `@stores/sound`'s `retire`
@@ -322,7 +330,7 @@
 						refused={$bar.refused}
 						screen={$bar.remote ? $bar.name || $bar.device : ""}
 						place={$bar.remote ? $bar.place : ""}
-						skip={$bar.remote && !!$bar.place}
+						skip={$bar.remote && !$bar.film && !!$bar.place}
 						open="Cast on a screen"
 						on:toggle={bar_toggle}
 						on:seek={(e) => bar_seek(e.detail)}

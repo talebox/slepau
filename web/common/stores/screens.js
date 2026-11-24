@@ -60,6 +60,7 @@ import {
 	STAGE_BEAT_MS,
 	act_of,
 	bed_of,
+	claim_up,
 	contested,
 	fresh_rows,
 	holder_of,
@@ -69,6 +70,7 @@ import {
 	obey_pose,
 	owed,
 	pending_of,
+	pose_word_of,
 	row_of,
 	shown_of,
 	stale,
@@ -304,12 +306,14 @@ export const me = () => get(device$)
 function press(device, verb, opts = {}) {
 	const act = act_of(verb, { ...opts, at: Date.now(), by: me(), row: rows_of[device] ?? null })
 	if (!act) return Promise.resolve(null)
-	if (!("pose" in act)) {
+	// **a pose ask is its own row** (`cue.js::act_of` says `word`, the wire's
+	// `Pose` field): it is not a stage act, and it never joins the pending groups
+	if (!("word" in act)) {
 		const groups = ["bed", "show", "idle", "name"].filter((group) => group in act)
 		acts[device] = { at: act.at, verb: String(verb ?? ""), groups, title: String(opts.title ?? "") }
 		publishers[device]?.()
 	}
-	const resource = "pose" in act ? CHUNK.pose(device) : CHUNK.stage(device)
+	const resource = "word" in act ? CHUNK.pose(device) : CHUNK.stage(device)
 	return new Promise((resolve, reject) =>
 		db.send(
 			{ resource, value: JSON.stringify(act) },
@@ -425,32 +429,47 @@ route_music((device, verb, queue) =>
 export function claim(device) {
 	if (!device) return () => {}
 	let state = null
+	/** **Has the screen gone quiet?** — its row was deleted, or aged past
+	 *  `STAGE_FRESH_MS` on this page's clock (`cue.js::claim_up`). A quiet claim
+	 *  is not the bar's truth: `remote$` clears, the palm's own sound is the
+	 *  bar's again, nothing is "sending…", and the card says [`QUIET_SAID`]. */
+	let quiet = false
+	/** Did the subscription ever answer? The first `undefined` is "not yet",
+	 *  never "deleted" — only a `null` answer or an aged row fails the claim. */
+	let heard = false
 	const publish = () => {
-		rows_of[device] = state
-		const want = pending_of(acts[device], state)
+		rows_of[device] = quiet ? null : state
+		const want = quiet ? null : pending_of(acts[device], state)
 		if (acts[device] && !want) delete acts[device]
 		const seen = spoke[device]
+		// **a holder is another hand, never the reader** (§7.4): the row's `by` is
+		// whoever last wrote it, so once this hand has pressed anything the row
+		// names it — and the card would tell the hand to take the screen from
+		// itself. Filtered here, where `held_by` is derived.
+		const held_by = seen && contested(seen) && seen.from !== me() ? seen.from : ""
 		claimed$.set({
 			device,
 			// the row, under both names the surfaces know: `row` was the hand's
 			// cue before the swap, `stage` the screen's echo — one row now
-			row: state,
-			stage: state,
-			mine: !!state && state.by === me(),
+			row: quiet ? null : state,
+			stage: quiet ? null : state,
+			mine: !quiet && !!state && state.by === me(),
 			taken: !!taken[device],
-			held_by: seen && contested(seen) ? seen.from : "",
+			quiet,
+			held_by,
 			// §7.2 has no mirror: no expectation, no drift, no corrections
 			corrections: null,
 			drift: null,
 			expect: null,
 			// the list the bed is on, when the row names one
-			session: state?.bed?.source ?? "",
+			session: quiet ? "" : state?.bed?.source ?? "",
 			pending: want,
 		})
 		// **Attached means the bar is the screen's, even before a row names a
 		// bed** (§7.2): a hand that cast to a screen still at its gear must show
-		// the screen's nothing — never fall back to its own queue.
-		if (get(attached$) !== device || !state) return remote$.set(null)
+		// the screen's nothing — never fall back to its own queue. A quiet
+		// screen has no bar to lend: the palm's own sound stands.
+		if (quiet || get(attached$) !== device || !state) return remote$.set(null)
 		const bed = state.bed
 		const list = listed(bed) ? held_list(device, bed) : null
 		const item = list ? item_of(list, bed.index) : null
@@ -458,6 +477,11 @@ export function claim(device) {
 		// still don't show cover for cast music”*): a single record has no list to
 		// name it with, and the row's own `record` is the id the bar wears.
 		const id = String(item?.id ?? bed.record ?? "")
+		// **the top channel's own clock** (§7.3): a film owns the screen and the
+		// bar's transport, so its `show` sample is carried beside the record —
+		// `@stores/bar` reads it only while `exclusive_of(kind)` says a film is up.
+		const show = state.show
+		const film = !!show && exclusive_of(show.kind)
 		remote$.set({
 			device,
 			name: state.name || device,
@@ -479,8 +503,17 @@ export function claim(device) {
 			pending: want,
 			id,
 			kind: String(item?.kind || (bed.record ? "audio" : "")),
-			present: state.show
-				? { record: state.show.record, kind: state.show.kind, at: state.show.at, until: state.show.until }
+			present: show
+				? {
+						record: show.record,
+						kind: show.kind,
+						at: show.at,
+						until: show.until,
+						// a film's own clock, extrapolated on this page's tick like the bed's
+						position: film ? bar_at(null, show, Date.now()) : 0,
+						duration: film ? Number(show.duration) || 0 : 0,
+						playing: film ? !!show.playing : false,
+					}
 				: null,
 			// **where a released screen lands, and why nothing played** (§7.5,
 			// §7.6): the row's own `idle` and `error`, so the card says them off
@@ -492,7 +525,23 @@ export function claim(device) {
 	const sub = db.subscribeTo(CHUNK.stage(device), { init_with: undefined })
 	const stop = sub.subscribe((raw) => {
 		const row = row_of(raw)
-		if (!row) return
+		// **A screen that went quiet is not a screen a hand is on** (§7.1): a
+		// deleted row (`null`) or one past the freshness window fails the claim —
+		// it used to return here and keep counting up a television that was off.
+		if (!row) {
+			if (raw === null || (heard && !claim_up(state, Date.now()))) {
+				quiet = true
+				publish()
+			}
+			return
+		}
+		heard = true
+		if (!claim_up(row, Date.now())) {
+			quiet = true
+			publish()
+			return
+		}
+		quiet = false
 		state = row
 		const held = holder_of(row, device)
 		if (held.from) spoke[device] = { from: held.from, at: held.at }
@@ -525,7 +574,19 @@ export function claim(device) {
 	// sample, and a strip that only moved when a row landed would be as stale as
 	// the beat is slow. No frame is sent, and the tick is cleared with the claim.
 	const tick = setInterval(() => {
-		if (state?.bed?.playing) publish()
+		// **the claim's own liveness question**, on the same page tick as the
+		// clock: a row that aged out fails it now, not on the next wire ping that
+		// never comes because the screen is off.
+		if (!quiet && state && !claim_up(state, Date.now())) {
+			quiet = true
+			publish()
+			return
+		}
+		if (quiet) return
+		// the top channel ticks the bar: the bed while it plays, a film while it
+		// does (the bed is paused under one, so `bed.playing` alone would freeze it)
+		const film = !!state?.show && exclusive_of(state.show.kind) && state.show.playing
+		if (state?.bed?.playing || film) publish()
 	}, CLOCK_TICK_MS)
 	// **Coming back asks for the row again** (`docs/vidni.md` §6): a hidden page
 	// can miss a ping; the row is state, so a re-read is the repair — and it
@@ -848,17 +909,19 @@ function heard(raw) {
 
 /** **A pose row heard** (§7.10): the hand only asks, and the pose never stops
  *  being this device's truth — so the one act here is this device's own turn,
- *  and a row this page already obeyed is state (§7.2.1). */
+ *  and a row this page already obeyed is state (§7.2.1). **The row is
+ *  `pose/{device}`'s own shape** — `{word, at, by}` — so the word is read off
+ *  `word` (`cue.js::pose_word_of`), never the stage row's `pose` field. */
 function heard_pose(raw) {
-	const state = row_of(raw)
-	if (!state?.pose || state.pose === applied_pose) return
-	applied_pose = state.pose
+	const word = pose_word_of(raw)
+	if (!word || word === applied_pose) return
+	applied_pose = word
 	if (get(pose$) !== "screen") return
 	// **A pose is applied at a load** (§1): the app settles the answer in
 	// `device.json`, the browser keeps the word in `localStorage`, and both shells
 	// mount their half at boot — so the device's way back into the hand's shell is
 	// the load itself.
-	obey_pose(state, turn_pose).then((word) => {
+	obey_pose(raw, turn_pose).then((word) => {
 		if (word && typeof location !== "undefined" && location.reload) location.reload()
 	})
 }
@@ -1449,14 +1512,21 @@ export function release_picture(node) {
 /** **The film's own transport** (§7.3: "a film's transport is the film's") —
  *  the room's three controls press this while one owns the screen, and the bed's
  *  element is not touched. The act is an element event, so the row follows it
- *  through [`picture_element`]'s listeners. */
-export function present_toggle() {
+ *  through [`picture_element`]'s listeners.
+ *
+ * **A hand has no element** — the film is on the television — so the same press,
+ * given the screen's `device`, is an act at that screen instead
+ * (`cue.js::act_of`'s `present_toggle`/`present_step`: the `show` group's own
+ * clock as a patch). The device obeys it through [`film_clock`]. */
+export function present_toggle(device = "") {
+	if (device) return cast(device, "present_toggle")
 	if (!picture_el) return
 	if (picture_el.paused) picture_el.play?.().catch(() => {})
 	else picture_el.pause()
 }
 
-export function present_step(seconds = 10) {
+export function present_step(seconds = 10, device = "") {
+	if (device) return cast(device, "present_step", { position: Number(seconds) || 0 })
 	if (!picture_el) return
 	const top = Number.isFinite(picture_el.duration) ? picture_el.duration : 0
 	const to = Math.max(0, picture_el.currentTime + (Number(seconds) || 0))

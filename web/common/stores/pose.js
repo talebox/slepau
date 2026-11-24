@@ -21,15 +21,17 @@
  * is the load itself). The pixel lane also runs the bundle in chromium, so the
  * word is what a shot sets. The app answers the file; a browser, only itself.
  * The table itself is Rust's, tested in `core::vidni`, and is not spelled a
- * second time here.
+ * second time here: the three words are `cue.js::POSE_WORDS` (the wire's closed
+ * vocabulary, which `db/cue.rs` owns), read and not copied.
  */
 import { get, writable } from "svelte/store";
+import { POSE_WORDS } from "../../apps/talebox/cue.js";
 import { app_info, device_word, in_app } from "./bridge";
 import { mint_id } from "../../apps/tavla/lib/ids.js";
 
 /** This device's word, in a browser's own store. */
 export const KEY = "talebox:pose";
-export const WORDS = ["auto", "screen", "hand"];
+export const WORDS = POSE_WORDS;
 
 /**
  * **This device's name**, in a browser's own store — the id a cue is

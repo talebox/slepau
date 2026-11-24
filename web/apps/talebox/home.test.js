@@ -60,6 +60,23 @@ test("no conflict badge is invented from an absent box either", () => {
 	)
 })
 
+test("a finished item's retirement is the sound's timer, never home's", () => {
+	// Home is an island: a crossing destroys it (`@stores/islands`) while a
+	// `setTimeout` it armed is not destroyed with it. Six seconds after a voice
+	// note played out, home's timer called `sound_stop()` — on whatever the
+	// *next* island had started, so a record pressed in rilti had its `src`
+	// cleared and its pill vanish mid-track. The store owns the timer now
+	// (`@stores/sound::retire`), and any transport press cancels it.
+	assert.match(
+		src,
+		/import \{[^}]*\bretire as sound_retire\b[^}]*\} from "@stores\/sound"/,
+		"home arms the store's retirement",
+	)
+	assert.match(src, /\$: if \(finished\) sound_retire\(\);/, "…and only while an item is finished")
+	assert.doesNotMatch(src, /setTimeout\(/, "home owns no timer")
+	assert.doesNotMatch(src, /\bretiring\b/, "…and none to clear")
+})
+
 test("home still compiles clean", () => {
 	const { warnings } = compile(src, { generate: "dom", filename: "./Home.svelte" })
 	assert.ok(

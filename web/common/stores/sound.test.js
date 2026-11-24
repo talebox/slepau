@@ -128,7 +128,7 @@ const shell = {
 };
 globalThis.__talebox__ = shell;
 
-const { sound, measured, play, reload, resume, toggle, pause, seek, stop, adopt, release, toggle_mute, measure, EMPTY } =
+const { sound, measured, play, reload, resume, toggle, pause, seek, stop, retire, adopt, release, toggle_mute, measure, EMPTY } =
 	await import("./sound.js");
 
 const state = () => get(sound);
@@ -642,4 +642,113 @@ test("a sound is said to the phone, and the phone's keys press the same transpor
 	assert.deepEqual(said, [], "a browser has no shell to tell");
 	// Leave the file as it was found (the fake is module state, like the element)
 	globalThis.__talebox__ = shell;
+});
+
+// ── an interrupted ask is not a refusal ────────────────────────────────
+// The owner's report: tap a record while its body is still buffering, tap
+// another one (or pause) inside that window — and the *new* record wore "the
+// browser would not start it", with the clock replaced by `unavailable`, while
+// it was playing perfectly well. Re-pointing the element rejects the previous
+// `play()` with `AbortError` and leaves `e.error` null, so `refuse_play` took
+// the *autoplay* branch and wrote that refusal onto the newer item.
+test("a play() another ask interrupted is not the browser refusing the new one", async () => {
+	stop();
+	fake.error = null;
+	const was_play = fake.play;
+	/** every in-flight `play()`, resolved or rejected by the cell by hand */
+	const pending = [];
+	fake.play = () => {
+		fake.paused = false;
+		fake.emit("play");
+		return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+	};
+	const aborted = (what) => Object.assign(new Error(`The play() request was interrupted by ${what}`), { name: "AbortError" });
+	try {
+		const first = play({ src: "/kurji/kurji/slow?audio", kind: "audio", title: "A" });
+		const second = play({ src: "/kurji/kurji/mine?audio", kind: "audio", title: "B" });
+		assert.equal(pending.length, 2, "both asks are in flight");
+		assert.equal(state().id, "mine", "the newer item is the one held");
+
+		// the second ask starts; the first is rejected by the re-point
+		pending[1].resolve();
+		await second;
+		pending[0].reject(aborted("a new load request"));
+		await first;
+		assert.equal(state().error, null, "an interruption is no refusal at all");
+		assert.equal(state().playing, true, "the record that is playing says it is");
+		assert.equal(state().id, "mine", "…and it is still the one held");
+
+		// **…even when the ask is the same generation**: a retry re-asks in place
+		// (`reload`), which aborts the call it interrupted without another `play`
+		const third = play({ src: "/kurji/kurji/mine?type=audio/mpeg", kind: "audio", title: "B" });
+		reload();
+		assert.equal(pending.length, 3);
+		pending[2].reject(aborted("a call to load()"));
+		await third;
+		assert.equal(state().error, null, "a `load()` interrupting a play is no refusal either");
+	} finally {
+		fake.play = was_play;
+		fake.error = null;
+	}
+});
+
+// ── a retirement belongs to the sound, not to the page ─────────────────
+// Home is an island (`@stores/islands`), so a crossing destroys it — and a
+// `setTimeout` it armed outlived it: a voice note heard out on home's strip,
+// rilti opened within six seconds, another record pressed, and six seconds
+// after the note ended `sound_stop()` took the *new* sound away mid-track.
+test("a retirement is the sound's timer: a later play cancels it, nothing else does", async () => {
+	stop();
+	await play({ src: "/kurji/kurji/note?audio", kind: "audio", title: "note" });
+	fake.duration = 2;
+	fake.emit("loadedmetadata");
+	fake.currentTime = 2;
+	fake.emit("timeupdate");
+	fake.emit("ended");
+	assert.equal(state().ended, true, "the note played out");
+
+	// home armed the retirement and is gone; the next island starts a record
+	retire(20);
+	await play({ src: "/kurji/kurji/later?audio", kind: "audio", title: "later" });
+	await new Promise((r) => setTimeout(r, 60));
+	assert.equal(state().src, "/kurji/kurji/later?audio", "the newer sound was not retired by a timer it never asked for");
+	assert.equal(state().id, "later");
+	assert.equal(fake.paused, false, "…and it is still playing");
+
+	// armed and left alone, it does let the item go — that is the rule
+	retire(10);
+	await new Promise((r) => setTimeout(r, 50));
+	assert.equal(state().src, "", "a finished item retires itself");
+	assert.deepEqual(state(), EMPTY);
+});
+
+// ── "played out" is the element's word, never a clock at the length ────
+// `queue.js::finished` used to infer it from `position >= duration - 0.25`,
+// which cannot tell a body that ran out from one that was *put* at its end:
+// pausing a track and pressing `End` on its wave (or the strip's right edge)
+// started the next track by itself, with a `done` fact for a track nobody
+// heard out.
+test("`ended` is set by the element's own ending, and a seek clears it", async () => {
+	stop();
+	await play({ src: "/kurji/kurji/chime?audio", kind: "audio", title: "chime" });
+	fake.duration = 8;
+	fake.emit("loadedmetadata");
+	assert.equal(state().ended, false, "a fresh play has not played out");
+
+	pause();
+	seek(8);
+	assert.equal(state().playing, false);
+	assert.equal(state().position, 8, "put at the end, where `End` on the wave puts it");
+	assert.equal(state().ended, false, "…which is not an ending");
+
+	fake.currentTime = 8;
+	fake.emit("timeupdate");
+	fake.emit("ended");
+	assert.equal(state().ended, true, "the element's own ending is");
+	assert.equal(state().position, 8);
+
+	await resume();
+	assert.equal(state().ended, false, "asking again is not an ending");
+	seek(3);
+	assert.equal(state().ended, false, "…and neither is a seek");
 });

@@ -135,17 +135,17 @@ test("home's pill is the store's held item, with the shell's props and its finis
 	assert.match(mount(home), /\bplace=\{\$bar\.remote \? \$bar\.place : ""\}/);
 	assert.match(mount(home), /\bskip=\{\$bar\.remote && !!\$bar\.place\}/);
 
-	// **The finish rule, copied on purpose.** A finished item is nobody's six
-	// seconds later; home draws the same pill, so it retires it the same way.
-	// `sound_stop()` is idempotent, so the shell's timer and this one can both
-	// fire on home without a second thought. Comparing the block, not its
-	// pieces: the day one of them is tuned, the other has to be tuned with it.
-	const retire = (src) =>
-		(src.match(/\$: finished =[\s\S]*?else clearTimeout\(retiring\);/) ?? [""])[0]
-			.replace(/\s+/g, " ")
-			.trim();
-	assert.equal(retire(home), retire(shell), "home copies the shell's finish/retire block");
-	assert.match(retire(home), /setTimeout\(\(\) => sound_stop\(\), 6000\)/);
+	// **The finish rule is the sound's, not the page's.** A finished item is
+	// nobody's six seconds later — but a page is destroyed by a crossing while a
+	// `setTimeout` it armed outlives it, so home's copy of the timer stopped
+	// whatever the *next* island had started (a voice note heard out on home,
+	// rilti opened, another record pressed, and its pill gone mid-track). The
+	// timer lives in `@stores/sound::retire` now; home arms it and any transport
+	// press cancels it. `Shell.svelte`'s own block is the launcher's, mounted
+	// once for the session, so its `else clearTimeout` re-runs on the same
+	// `$bar` change that starts the next sound.
+	assert.match(home, /\$: if \(finished\) sound_retire\(\);/, "home arms the store's timer");
+	assert.doesNotMatch(home, /retiring|setTimeout\(/, "home owns no timer to outlive it");
 });
 
 test("the guest door draws no transport: a guest is never handed a sound", () => {

@@ -76,6 +76,7 @@
  *     pause()
  *     seek(seconds)  absolute, clamped to the item when its length is known
  *     stop()       pause and forget (an app letting go of its own result)
+ *     retire(ms)   let a finished item go after `ms`; any press cancels it
  *     adopt(node)  put the element in a view's box; `release(node)` takes it out
  *     measure(src)  load metadata for a length a strip wants before a play
  *     set_volume(v) / toggle_mute()
@@ -111,6 +112,9 @@ export const EMPTY = {
 	volume: 1,
 	muted: false,
 	error: null,
+	/** did the body play out? the element's own word (`ended` below), which
+	 *  `queue.js::finished` reads instead of guessing from the clock */
+	ended: false,
 };
 
 /** The one state every view reads. */
@@ -210,7 +214,7 @@ function element() {
 		media_update();
 	});
 	el.addEventListener("ended", () => {
-		set({ playing: false, waiting: false, position: el.duration || 0 });
+		set({ playing: false, waiting: false, position: el.duration || 0, ended: true });
 		// Played to its end is *over*: the card comes down with the sound
 		// (`NowPlaying.kt`'s `clear`), the way `stop()` takes it down.
 		now_playing_clear();
@@ -487,7 +491,15 @@ export async function play(item = {}) {
 		preload: item.preload ?? "auto",
 	};
 	const e = element();
-	gen += 1;
+	// **This call's own generation.** `play()` is one element, so every call
+	// supersedes the one before it: an answer that arrives after another ask is
+	// about a body nobody is holding any more, and `refuse_play` below keeps a
+	// refusal for the ask that got it (a re-pointed element rejects the older
+	// call with `AbortError` and no `e.error` — the *autoplay* branch would then
+	// paint "the browser would not start it" over the record that is playing).
+	const g = ++gen;
+	// a person pressing play cancels any retirement (`retire`)
+	retire(0);
 	const current = get(sound);
 	// A body nothing can name (`blob:`, a live stream) is still an item by its
 	// src; anything a record names is that record, however it is spelled.
@@ -526,7 +538,7 @@ export async function play(item = {}) {
 		// reject, and the refusal below would blame the browser's play policy for
 		// a decode or an HTTP failure.
 		if (current.error) re_ask(load_src || current.src, next);
-		set({ ...next, kind: current.kind, src: current.src, id, error: null });
+		set({ ...next, kind: current.kind, src: current.src, id, error: null, ended: false });
 	}
 	session_metadata({ ...next, position: undefined });
 	// The card's own words change here too (a new title, or the same record
@@ -535,7 +547,9 @@ export async function play(item = {}) {
 	try {
 		await e.play();
 	} catch (err) {
-		refuse_play(e, err);
+		// Only this ask's refusal: one that arrives after another ask is the
+		// interruption the other ask caused.
+		if (g === gen) refuse_play(e, err);
 	}
 }
 
@@ -543,6 +557,12 @@ export async function play(item = {}) {
  *  (a decode or an HTTP failure is about the body, not about a gesture), and
  *  the browser's play policy only when it does not. */
 function refuse_play(e, err) {
+	// **An interrupted ask is not a refusal.** A `src` that replaces the one a
+	// pending `play()` was waiting on rejects that call with `AbortError` and
+	// leaves `e.error` null — the gesture was fine, the answer is just about a
+	// body this element no longer holds, so blaming the play policy would be a
+	// lie about a record that is playing.
+	if (err?.name === "AbortError") return;
 	if (e.error) return refuse_element(e);
 	refuse(
 		"autoplay",
@@ -564,11 +584,16 @@ export async function resume() {
 	const s = get(sound);
 	if (!s.src) return;
 	const e = element();
+	// Asking again is a new ask: this answer is the wanted one, and an older
+	// `play()` this call interrupted says nothing (see `play`).
+	const g = ++gen;
+	retire(0);
+	set({ ended: false });
 	if (e.error) re_ask(s.src);
 	try {
 		await e.play();
 	} catch (err) {
-		refuse_play(e, err);
+		if (g === gen) refuse_play(e, err);
 	}
 }
 
@@ -586,7 +611,10 @@ export function seek(seconds, absolute = true) {
 	const want = absolute ? Number(seconds) : el.currentTime + Number(seconds);
 	const to = Math.max(0, top > 0 ? Math.min(want, top) : want);
 	el.currentTime = to;
-	set({ position: to });
+	// A body put somewhere by hand is not a body that played out (`ended`), and
+	// a person moving the clock is a person wanting the sound.
+	set({ position: to, ended: false });
+	retire(0);
 	session_position();
 }
 
@@ -597,10 +625,36 @@ export function seek(seconds, absolute = true) {
 export const back = (seconds = 10) => seek(-Math.abs(Number(seconds) || 10), false);
 export const forward = (seconds = 10) => seek(Math.abs(Number(seconds) || 10), false);
 
+/** **A finished item retires itself** — the shell's rule, and the sound's to
+ *  keep: `ms` after a body played out the item is let go (`stop`), so a strip
+ *  does not stand on a track nobody is listening to. `ms <= 0` disarms.
+ *
+ *  It lives here because **a page cannot own this timer**. A page (island) is
+ *  destroyed by a crossing (`@stores/islands`), and a `setTimeout` a component
+ *  armed outlives it: six seconds later its `stop()` landed on whatever the
+ *  *next* island had started — a voice note heard out on home, rilti opened,
+ *  another record pressed, and its pill vanished mid-track. The sound outlives
+ *  the island, so its timer must too.
+ *
+ *  **Any transport press cancels it** (`play`, `resume`, `seek`, `stop`): a
+ *  button someone pressed is the sound being wanted, and a timer must never
+ *  take back a thing a person asked for. */
+let retiring = 0;
+export function retire(ms = 6000) {
+	clearTimeout(retiring);
+	retiring = 0;
+	if (!(ms > 0)) return;
+	retiring = setTimeout(() => {
+		retiring = 0;
+		stop();
+	}, ms);
+}
+
 /** Pause and forget the item. An app that owns its result lets go with this;
  *  a crossing never calls it, which is what lets sound outlive the island. */
 export function stop() {
 	gen += 1;
+	retire(0);
 	if (el) {
 		el.pause();
 		load_src = "";

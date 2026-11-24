@@ -82,6 +82,7 @@
 	import { screen_door } from "@stores/screen_door";
 	import { duration_pretty } from "@utils/media";
 	import { SCREEN } from "@comps/marks.js";
+	import { dip } from "@utils/dip";
 
 	/** **The attach mark** — the let-go drawn the other way round: the let-go is a
 	 *  screen with an arrow *leaving* it, this is the same screen with the arrow
@@ -109,6 +110,7 @@
 		QUIET_SAID,
 		rest_of,
 		room_pose,
+		seen_at,
 		title_of,
 		transport_of,
 	} from "./cue.js";
@@ -266,7 +268,25 @@
 	 *  opportunistically like an attached one"*). So `now` is a parameter here and
 	 *  the markup passes it, which is what makes the row a sample rather than a
 	 *  once-rendered number. */
-	const at_of = (row, now) => (transport_of(row) ? bar_at(null, channel_of(row), now) : 0);
+	/** **The page instant this page read the row** — `cue.js::seen_at`'s answer,
+	 *  which is an instant and does not move while the row does not. `0` for a
+	 *  row this page has never had (a press's answer, before the roster names
+	 *  that screen): such a row has no page instant at all, and its sample's own
+	 *  clock is the only anchor there is (`session.js::bar_at`'s own reading). */
+	const read_at = (row, now) => (Number(row?.heard_at) > 0 ? seen_at(row, now) : 0);
+	/** **The row's clock is the page's, and its anchor is an instant on it.** A
+	 *  row's sample is `{position, playing, sampled_at}`, and the second is
+	 *  extrapolated from **an age turned into an instant** (`cue.js::seen_at`),
+	 *  never from the device's own stamp subtracted from this page's clock
+	 *  (`docs/vidni.md` §6): a screen whose clock is a minute off still counts
+	 *  the seconds it has played, so the strip drawn from this (`@comps/Waveform`'s
+	 *  drawing clock) is smooth *and* true. */
+	const at_of = (row, now) => {
+		if (!transport_of(row)) return 0;
+		const sample = channel_of(row);
+		const read = read_at(row, now);
+		return bar_at(null, read ? { ...sample, sampled_at: read } : sample, now);
+	};
 	const clock_of = (row, now) => duration_pretty(Math.floor(at_of(row, now))) ?? "0:00";
 	const peaks_of_row = (row) => face[word(row, "record")]?.peaks ?? null;
 	const secs_of_row = (row) =>
@@ -489,9 +509,11 @@
 				     stopped room is words, and its row says what kind of thing it is
 				     (the owner: *"the seeker is still visible even for an unsekable
 				     media kind? … does the screen state not say what kind of media it
-				     has?"*, 2026-11-27) -->
+				     has?"*, 2026-11-27). **The floor arrives and leaves as ink**
+				     (`@utils/dip`): the drawing plays its own intro and this host the
+				     outro — a component cannot, so its box is where it goes. -->
 				{#if transport_of(row)}
-					<span class="wave" aria-hidden="true">
+					<span class="wave" aria-hidden="true" out:dip>
 						<Waveform
 							pose="strip"
 							peaks={peaks_of_row(row)}

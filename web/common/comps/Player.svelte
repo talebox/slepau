@@ -106,6 +106,7 @@
 	// own, so it wears the loopback origin (`@utils/origin::media_url`); the body
 	// it covers is the shell's element, mapped there.
 	import { media_url } from "@utils/origin";
+	import { dip } from "@utils/dip";
 	import {
 		sound,
 		measured,
@@ -497,8 +498,10 @@
 			{#if ring_face}
 				<!-- **The viewer's face**: the same buckets round a dial, and the
 				     transport in its hollow — play, the two clocks and the download
-				     are the *drawing's* guests, not a row beside it. -->
-				<div class="wavebox ringbox">
+				     are the *drawing's* guests, not a row beside it. It leaves as ink
+				     (`@utils/dip`): Svelte 4 cannot outro a component, so the box that
+				     holds the dial plays the out. -->
+				<div class="wavebox ringbox" out:dip>
 					<Waveform
 						pose="ring"
 						peaks={face?.peaks ?? null}

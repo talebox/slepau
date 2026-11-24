@@ -1,0 +1,1349 @@
+# rilti — the listening room, designed
+
+> **Status: design, for the owner's veto — 2026-11-29.** Nothing in this file is
+> built. No pixel moves until §10's four questions are answered (silence takes
+> the answer written there).
+>
+> It reads with `docs/rilti.md` (§3's arithmetic and §5's screens are the
+> authority it extends, and it changes none of their decisions except where §10
+> says so), `docs/ui/plan.md` (the system: one hue, `oklch`, `em`, marks drawn
+> from paths, no icon font), `docs/ui/chrome.md` (the serration, the visiting
+> gear, the notch discipline, the ladder) and `docs/ui/atlas.md` (the screens as
+> built).
+>
+> **The baseline is the lane's own shots** — `.tmp/pixels/rilti-albums/` and
+> `.tmp/pixels/rilti-library/`, the 2026-11-23 run, 390×844 and 1600×1000 — plus
+> the owner's pasted 566×969 Play tab of the current build. Where the build
+> has moved since the shots (the Play tab's lead card, the bar's panel #220) the
+> finding cites the code, and says which. The numbers quoted are the lane's own
+> `measurements.json` (`rilti-library/measurements.json`), because they were
+> measured at the same sizes this document is drawn at.
+>
+> **What this document is not.** It is not a mock. It does not pick hexes, it
+> does not draw SVGs, and it does not re-argue the system: every colour is a
+> `water.css` token, every size is in `em` off the house's root (17px at 390,
+> 19px at 1600), and every mark is a path in `@comps/marks.js` — three new ones
+> are named in §3 and none of them is an icon font.
+
+---
+
+## 0. The whole thing in twenty lines
+
+1. **Rilti is three places and one surface.** *Play* (what to play now), *Artists*
+   (the library: artists → albums → an album), *Playlists* (the family's lists →
+   a list) — and the **bar**, which is the room's one player at every size and
+   grows into the panel. The bar is the surface; it is never a fourth tab.
+2. **Every object gets its verbs where it is.** An album's verbs live on the
+   album; a track's live on the track; a list's live on the list. Today the only
+   verb anywhere is *play*, and *add to a list* has no home — that is the root
+   cause of the toy feeling, not the spacing.
+3. **An album becomes a page**: its sleeve, its facts, `▶ Play`, `＋ Add to a
+   list`, then its records. A track row grows a `⋯`. **That `⋯` is the whole of
+   the new machinery**: one menu, two poses (a menu at the desk, a sheet on the
+   phone), and it holds *play next*, *add to a list*, *go to the album*.
+4. **A playlist becomes a place**: the tab draws lists as rows (sleeve, name,
+   whose, how many, how long, ▶); a list opens onto its own page with the
+   tracks, `▶ Play`, `＋ Add tracks`, and *Rename* / *Delete*.
+5. **You can make an empty list, by name, and put a track in it.** The box already
+   allows both (`slepau/rilti/src/playlist.rs::Change`: a create is
+   `{id, name, tracks, at}` and `tracks: []` is valid; only a tombstone may leave
+   `name` empty — `ends.rs::playlist`). It was never the box's gap.
+6. **The Play tab's dead half gets a fact**: *Lately*, the last albums played,
+   from the door that already records them (`GET /rilti/history`), resolved
+   against the shelf the page already holds. No box change.
+7. **The reasons get a second line and a when.** *you finished it last night*.
+   The ranker already knows the `at`; §7's C8 is the one box change in the 20%.
+8. **The panel says what is after the album** — *Then it ends.* — and, once a
+   hand puts something there, the thing itself with a ✕.
+9. **The corner door joins the bar.** The owner asked for it *"when rilti
+   doesn't have its player out"*: a floating pill over a list is a row nobody can
+   press, and the bar already carries the same door (`Bar.svelte`'s `.attach`).
+10. **The tab strip stops being a web nav** without leaving the house: marks,
+    words, counts, a plate instead of an underline — and a refusal, with numbers,
+    of the bottom tab bar everybody reaches for first (§10, Q1).
+11. **Every control is 44px**, including the ones that are 25.7px today
+    (`measurements.json`: `.keep` 85×25.7 at 390).
+12. **A screen reader hears the reason**, the refusal, and the row's verbs; today
+    the card's `aria-label` swallows the ranker's sentence.
+13. **Nothing starts a sound by surprise.** Browsing never plays; the ▶ marks
+    what plays; the rail's whole card plays because the whole card *is* the offer.
+14. **The 20%**: eleven S-sized changes with no box (C1–C7, C14–C17) and one box
+    file (C8). Two or three days of work; they close fourteen of §1's
+    twenty-one findings. Everything else is the layer that makes it feel
+    grown-up.
+15. **The lane keeps its hooks**: every selector its walks click or read is the
+    same name on the same object, except the Playlists tab's tracks, which move
+    one level down — a stated, four-edit patch (§9).
+16. **What I did not design**, with reasons: download (§8), a history screen,
+    favourites, autoplay refill, drag-and-drop, a darkroom pose, the shell
+    search source, addresses, and more.
+
+---
+
+## 1. The baseline, established
+
+### 1.1 What is there today (the inventory, measured at 390 and 1600)
+
+- **The shell of the app**: `main.rilti` is `position: absolute; inset: 0`, a
+  flex column: `.scroll` (the island's own scroller) over `Bar.svelte`. The
+  column is `.page`, max 68em, `--pad` 1.15em → **351px** of content at 390 and
+  **1248px** at 1600, x = 19.5 / 175.8. A header block (`.notch-clear`), then
+  `nav.tabs` (42.5px at 390, 47.5 at 1600, one full-width bottom rule, three
+  text lenses, the active one bold + a `--selection` underline), then the tab's
+  body. `main[data-level]` is `play` | `playlists` | `artists` | `albums` |
+  `tracks`.
+- **Play**: `<ol class="shelf rail">` — a lead card (6.2em sleeve, `▶` mark on
+  the sleeve, name 1.15em/700, artist 0.86em muted, the reason 0.92em italic, the
+  facts `6 tracks · 18 min` 0.8em) and up to four rows (3.1em sleeve, name
+  0.98em/600, artist, reason 0.86em). One press anywhere plays the album
+  (`@stores/queue::begin`). `PICKS = 5`.
+- **Artists**: three levels — artists (a 2-up `cards`-grammar grid of borrowed
+  sleeves, `2 albums` under each), one artist's albums (cards: sleeve, ▶ 2.2em
+  on its corner, name/artist, foot = `9 tracks` · `34 min` · `＋ playlist`), and
+  the album's track list (`Tracks.svelte`: `1.9em | minmax(0,1fr) | auto` rows,
+  number, title, `m:ss`; a tap starts the album *there*).
+- **Playlists**: one card per list: a head (a 1.8em ▶ disc, the name, `alice ·
+  9 tracks`, a ✕) and every track as a row with a number, title, album, and
+  **↑ ↓ ✕** (`Lists.svelte`). Nine tracks = 27 controls.
+- **The bar** (rebuilt #220, 2026-11-28): one `.now` box, its top 2px the
+  *track's* progress (draggable), the strip (sleeve 2.35em, title + one faint
+  line, `.at` = clock over place, `.acts` = ⏮ ▶/⏸ ⏭ ■ and the screen door), and
+  below it — only while open and only for this hand's own queue — the panel: a
+  `Waveform` at `strip` pose with the clock at its two ends, the album's records,
+  and the screen door in words at the foot. #220's rebuild kept the *two-row*
+  strip at 390, which the lane's `rilti-library` run measured at **116.5px (13.8%
+  of the screen)** and at **70.6px** at 1600. Its numbers are the smallest type in it:
+  `.at` is 0.78em (**13.26px**) and `.place` 0.9em of that (**~11.9px**) against
+  a title at 0.95em (16.15px).
+- **The corner door** (`@comps/ScreenDoor`): one fixed pill per listed screen,
+  `bottom: 0.8rem + bar_h`, right 0.8rem — a 44px disc at 390 that floats over
+  the page's last rows.
+- **The states**: one `.said` line in the body for loading (*Reading the
+  library…*), empty (five different sentences), partial (*This isn't the whole
+  library…*) and refused (a sentence + a `Try again` pill).
+- **What is not there**: any verb but play; search; an up-next list; a history
+  surface; a download state; a rename; an add.
+
+### 1.2 What is wrong — twenty-one findings, each with its shot
+
+Each line is a *thing*, not an adjective, and the shot is the proof the owner can
+open. `alb/` = `.tmp/pixels/rilti-albums/`, `lib/` = `.tmp/pixels/rilti-library/`.
+
+**F1. The Play tab's lower half is dead paper.** `alb/background-390x844.png`:
+two offers end at y≈360 and the bar starts at y≈730 — **370px of nothing** on a
+844 screen (the owner's 566×969 paste is worse). `alb/play-1600x1000.png`: at the
+desk the artist level ends at y≈590 and the bar at y≈929 — 340px of paper under
+two cards. *Why*: the tab is one list and the app has no second thing to say.
+A recommendation screen that runs out of things to say reads as an unfinished
+screen, not as a considered one.
+
+**F2. Two albums cannot be told apart.** The owner's paste draws two rows both
+named *Save Rock and Roll*; in `alb/background-390x844.png` the identifying fact
+is a **14.6px muted artist line** under a 16.7px title, beside a **53px** sleeve.
+*Why*: the row's one job is "which of these is it", and the answer — the artist,
+the art — is the smallest thing on it.
+
+**F3. The reasons are captions, not sentences.** `alb/background-390x844.png`
+says *it's now* and *you heard it today*; `alb/next-390x844.png` says *it just
+played*; the paste says *you finish this one*, *you were just playing them*.
+*Why*: no *when*, and the one thing the box owns — its arithmetic — is set at
+0.86em italic, smaller than the album's name. A person cannot check a claim that
+does not say when.
+
+**F4. A row has exactly one action.** `Play.svelte`: the row's `.open` is
+`begin(pick)` and there is nothing else on it. *Why*: *add to a list*, *play
+next*, *queue*, *send to the phone*, *go to the album* — the owner's list — have
+nowhere to live, so they do not exist.
+
+**F5. Nothing says what is after the album, and at the end the player
+vanishes.** `alb/through-390x844.png`: the album ran out and **there is no bar**
+(`queue.js::step` → `halt()`; `docs/rilti.md` §5 pins that end). *Why*: the
+screen's last word about the music is a disappearing strip; "what happens next"
+is the one question a listening person has at 0:02 of the last track.
+
+**F6. The album page has no face and no play.** `alb/tracks-390x844.png`: the
+heading, the tabs, and nine numbered rows — **no sleeve, no ▶, no verbs**. To
+play the album through you must go *up* a level and press the card you just
+left. *Why*: this is the screen a person came for, and it is the plainest one in
+the app.
+
+**F7. A track row's only action is play-from-here.** `Tracks.svelte`: the row is
+one button; `begin_at`. *Why*: the three things a person does to a *track* (put
+it on a list, play it next, find its album) do not exist.
+
+**F8. A track cannot be added to a list, anywhere.** `Lists.svelte` offers ↑↓✕
+per track; `lists.js` exports `load/save/keep/move/drop/forget` — there is no
+`add`; `playlists.js::playlist_of` builds a list *from an album*. The only input
+to the family's lists is an album card's ＋ (`alb/albums-390x844.png`). *Why*: a
+list that can only hold a whole album is an album shortcut, not a list.
+
+**F9. A named, empty list cannot be made.** `lists.js::keep(album)` is the only
+create; the tab's own empty state says so: *No playlists yet — a list is made
+from an album.* *Why*: the box takes `tracks: []` with a name today
+(`playlist.rs`, `ends.rs`); the app has no affordance and no copy for the state
+it would produce.
+
+**F10. The Playlists tab is a spreadsheet.** `alb/playlist-390x844.png`: 27
+controls for nine tracks, two of them disabled arrows at the ends, the delete ✕
+for a *family* list at the head with no confirm and no undo. *Why*: editing
+controls standing in the flow of what you listen to; and a destructive press one
+thumb-width from the play press.
+
+**F11. A list has no name edit, no cover, no running time.** `playlists.js` has
+no rename caller; the head says `alice · 9 tracks` and nothing about how long,
+what it starts with, or how to change its name. *Why*: the box's `Change` takes a
+rename (same id, another `name`, same tracks) and nothing calls it.
+
+**F12. There is no search.** `lib/albums-1600x1000.png`: ten albums, ten sleeves,
+no field. `web/common/stores/registry.js`: rilti declares no `search` source, so
+the shell's ⌘K cannot find music either. *Why*: ten albums is luck; a hundred is
+the reason a library screen exists.
+
+**F13. The tabs read as a web nav.** `alb/artists-390x844.png`: one 42.5px band,
+three words, one underline, sitting at the top of the page where a thumb cannot
+reach, with no mark, no count and no state. *Why*: it is the house's *room* tab
+grammar (`apps/kurji/Tabs.svelte`) doing an app switcher's job; nothing on it
+says "a music app" or "you are here".
+
+**F14. The corner pill floats over content.** `alb/cover-390x844.png`: the 44px
+screen disc at bottom-right, over the page's own rows, above the bar; in
+`alb/playing-390x844.png` it stacks over the bar's round chevron — a column of
+circles in the corner a thumb reaches for. *Why*: a fixed thing over a list is a
+row nobody can press (the owner's own report, 2026-11-28), and the bar already
+draws the same door.
+
+**F15. The bar's two numbers are its smallest type.** `Bar.svelte` +
+`measurements.json`: `.at` is 0.78em (**13.26px**) and `.place` 0.9em *of that*
+(**~11.9px**) while the title is 0.95em/16.15px — the clock and the place, the two
+numbers the owner asked for by name, are the quietest words in the player. *Why*: hierarchy says the number you check is a glance, and a glance is
+bigger than the name you already know.
+
+**F16. A screen reader never hears the reason.** `Play.svelte` puts
+`aria-label="Play “Chromatica”"` on the card whose text is the ranker's sentence —
+an `aria-label` replaces the content, so the one thing this screen exists for is
+**not announced at all**. *Why*: accessibility is not a coat of paint; it is the
+same hierarchy expressed a second way.
+
+**F17. Every state is one grey sentence.** `Index.svelte`'s `.said`: *Reading the
+library…*, *No pick right now.*, *Nothing to play yet — the library has no albums
+in it.*, *No albums yet — the library has no tagged music.*, *No playlists yet — a
+list is made from an album.*, *This isn't the whole library.* Waiting, empty,
+partial and refused are the same size, the same place and the same ground; only a
+refusal gets a button (`alb/background-390x844.png` shows the shape). *Why*: a
+person cannot tell *wait* from *broken* from *empty*, and the first of those is
+the one that makes an app feel slow.
+
+**F18. The desk wastes its width.** `lib/albums-1600x1000.png`: four 299px sleeves
+in a 1248px column, ~330px under them. `alb/playlist-1600x1000.png`: one 640px
+list in the 1248px column with 600px of paper to its right. The Play rail is
+capped at 52em inside the 68em column (`Play.svelte`). *Why*: the desk has room
+for the queue beside the rail and for a list beside its own tracks, and spends it
+on margin.
+
+**F19. A level is not an address.** `drill.js` is the island's own (`docs/rilti.md`
+§5 keeps it that way), so browser Back leaves Rilti, a reload lands on Play, and
+an album cannot be sent to anyone. This one is the shell's shape, not a bug; it
+is listed because §2 has to say what *Back* does instead.
+
+**F20. One door, two homes.** The screen door is drawn twice (the corner pill and
+the bar's `.attach`), hidden in one place when the panel is up and never in the
+other; the panel's own toggle is a drawn chevron with no label. *Why*: two
+spellings of one press is the house's own definition of noise.
+
+**F21. The smallest press is the one you need most.** `measurements.json`: the
+album card's `＋ playlist` is **85×25.7px**, and the back chip is ~24px tall
+(`Index.svelte`'s `.back`). The two quiet controls a thumb must find on every
+library screen are the only two under the 44px floor. *Why*: a 25.7px pill is a
+miss on a hand, and a miss near a sleeve that *does* play is a surprise start.
+
+---
+
+## 2. The flow map
+
+### 2.1 The places, and the surface
+
+```
+                        ┌───────────────────────────────┐
+                        │  THE BAR  (the room's player) │  always at the bottom edge
+                        │  collapsed ──▶ the panel      │  the panel is not a place
+                        └───────────────────────────────┘
+   Play ◀────────────▶ Artists ◀────────────▶ Playlists          (the tab strip)
+    │                    │                        │
+    │                    │ artists root           │ lists
+    │                    ▼                        ▼
+    │                 an artist ──▶ an album    a list
+    │                                 │           │
+    │                                 └──▶ a track's ⋯ ──▶ “add to a list” ──▶ picker
+    │                                                   └──▶ “play next”
+    └── Lately (a strip) ──▶ plays an album        (a menu/sheet is not a place)
+```
+
+Three places, one surface, two overlays (a track's `⋯`, the list picker). Every
+overlay closes back onto the place that opened it; no overlay starts a sound
+(the picker and the menu have no play verbs except *play next*, which says so).
+
+### 2.2 Tap by tap
+
+`level` is `main[data-level]`; `❖` marks a press that starts a sound **on
+purpose**; `→` is a place change; `↩` is where you come back from.
+
+| # | standing in | press | lands | way back |
+|---|---|---|---|---|
+| 1 | anywhere | open the island | Play (`play`) | — |
+| 2 | Play | the lead card, anywhere ❖ | the album is the queue, playing; the bar appears (`1 of 9`) | the bar's ■, or the panel |
+| 3 | Play | a rail row, anywhere ❖ | that album plays | as above |
+| 4 | Play | a rail row's `⋯` | the **album menu**: *Add the album to a list…*, *Go to the album* | Escape / a press outside / the same `⋯` |
+| 5 | Play | a *Lately* sleeve ❖ | that album plays | as above |
+| 6 | Play | *Artists* / *Playlists* | that place, at its root | the tab strip |
+| 7 | Artists (root) | the search field, type | the root's list becomes the matches, grouped `Artists / Albums / Tracks`; `data-level` stays `artists` | `Clear`, or Escape, or emptying the field |
+| 8 | Artists (root) | the kind switch *Albums* / *Tracks* | the flat grid / the flat track list (`all-albums` / `all-tracks`); the h1 says the kind | the switch back — a flat kind wears **no back chip**, because the switch is still on the screen |
+| 9 | Artists (root) | an artist card (sleeve or name) | `→ albums`: that artist's page | `‹ Artists` |
+| 10 | an artist | an album card's sleeve or name | `→ tracks`: the album page | `‹ <artist>` |
+| 11 | an album | `▶ Play` ❖ | the album is the queue from track 1 | the bar / the panel |
+| 12 | an album | a track row ❖ | the album at that track (`3 of 9`) | as above |
+| 13 | an album | a track's `⋯` | the **track menu**: *Play next*, *Add to a list…*, *Go to the album* | Escape / a press outside |
+| 14 | an album | `＋ Add to a list` | the **picker**: *Add 9 tracks from “Night Ferry” to…* | *Done* / Escape; the list stays where it was |
+| 15 | a picker | a list's row | the album's tracks are added (a tick appears); the sheet stays open for a second list | *Done* |
+| 16 | a picker | *New list…* → a name → Enter | a new list holding the tracks, ticked; you stay in the picker | *Done* → the new list is in *Playlists* |
+| 17 | Playlists | `＋ New list` → a name → Enter | `→ list`: the new list's page, **empty** (`Nothing here yet…`) | `‹ Playlists` |
+| 18 | Playlists | a list's sleeve | `→ list`: the list page | `‹ Playlists` |
+| 19 | Playlists | a list's `▶` ❖ | the list plays (the bar says `playlist:<id>`, as today) | the bar |
+| 20 | Playlists | a list's `⋯` | *Rename…*, *Delete list…* | Escape |
+| 21 | a list | `▶ Play` ❖ / a track ❖ | the list plays / the list at that track | the bar |
+| 22 | a list | `＋ Add tracks` | the **library sheet**: search + every track, ticks, *Add 3 tracks* | *Cancel* / Escape |
+| 23 | a list | a track's `⋯` | *Move up*, *Move down*, *Take it off*, *Go to the album* | Escape |
+| 24 | a list | `⋯` → *Delete list…* | a confirm: *Delete “Night Ferry”? It's a family list — everyone loses it.* | *Keep it* |
+| 25 | a list | `⋯` → *Rename…* | the h1 becomes a field | Escape / Enter |
+| 26 | the bar | the title area (its `▸` turns) | the panel opens upward, the page gives way | the title area again, or Escape |
+| 27 | the panel | a record's row ❖ | the album at that record | — |
+| 28 | the panel | an *After this* row's ✕ | that item leaves the queue | — |
+| 29 | the panel | `▭ <screen>` | attach / let go (`@stores/screen_door`, as today) | the same row |
+| 30 | the bar | ⏮ / ▶ / ⏸ / ⏭ / ■ | as today (`@stores/queue`) | — |
+
+### 2.3 How you get *back*
+
+- **One chip, one level**: `‹ <the level it goes to>` sits above the h1 in the
+  header block, `44px` tall (today ~24px), in the notch block. It names its
+  destination — `Artists`, the artist's name, `Playlists` — never "Back".
+- **A tab press is a tab's root** (`drill.js::to_tab`, unchanged): pressing
+  *Artists* while deep in an album goes to the artists' root, and your old place
+  is not kept (a considered decision, `docs/rilti.md` §5).
+- **Overlays close to where they were opened**; Escape closes the top-most one
+  only (the house's modal rule, `docs/ui/chrome.md` §The ladder).
+- **Browser Back is not the app's Back** (F19). A level is not an address, so
+  Back leaves Rilti and Forward comes back to Play. The chip is the way up, and
+  this document does not add addresses — that is the shell's decision, not
+  Rilti's.
+
+### 2.4 The rule this map keeps
+
+**A tap never starts a sound by surprise** (`docs/rilti.md` §5's drill rule):
+browsing is inert; a ▶ or a card that *is* an offer plays; a row's own press
+plays. The one place a whole surface plays is the Play tab's lead and rail rows,
+and they carry a ▶ to say so. Every new verb in this document is inert.
+
+---
+
+## 3. The screens, drawn
+
+**How to read the drawings.** Each frame is the island's own box:
+`390 − 2×19.5 = 351px` of column at 390, `1248px` at 1600. `░` is the serration
+and the gear (the house's, drawn by the shell — Rilti draws neither). Numbers in
+`[brackets]` are sizes in `em` at the size named. Every control named in a box is
+a real element with a word or a mark; nothing is a decoration.
+
+Sizes the drawings use (add these to the app's own scale; no new tokens, no new
+fonts):
+
+| token | 390 | 1600 | where |
+|---|---|---|---|
+| `--tap` (the thumb floor) | 2.6em ≈ 44px | 2.4em ≈ 44px | every control |
+| row sleeve | 3.25em (55px) | 3.5em (66px) | a rail row, a track's album line |
+| card foot / verbs height | 2.6em (44px) | 2.4em (44px) | `.keep`, `▶ Play`, `＋ Add…` |
+| header sleeve (album) | 9.5em (161px) | 12em (228px) | the album page |
+| header sleeve (artist, list) | 7.5em (127px) | 8.5em (161px) | an artist, a list |
+| lately sleeve | 5.5em (94px) | 6.5em (124px) | Play's *Lately* |
+| section line | 0.82em / 600 | 0.82em / 600 | `Lately`, `Your lists`, `What's on`, `After this` |
+| reason (the ranker's), the lead | 0.95em italic, `--text-main` | 1em italic | the lead card |
+| reason, a row | 0.92em italic, `--text-main` | 1em italic | every rail row |
+| facts | 0.8em, `--text-muted`, tabular | 0.82em | `9 tracks · 34 min` |
+
+**Four marks to draw** (`@comps/marks.js`; the rest already exist — `PLAY`,
+`PAUSE`, `BACK`, `FORWARD`, `STOP`, `PLUS`, `UP`, `DOWN`, `CROSS`, `CHEVRON`,
+`HEARD`, `DISC_OUT`/`DISC_HOLE`, `SCREEN`):
+`MORE` (three dots on a 16×16 grid, `r=1.1`), `SEARCH` (a circle outline and a
+handle, `M8 2.6a4.6 4.6 0 1 0 0 9.2 4.6 4.6 0 0 0 0-9.2z` + a `M11 11l3 3`
+stroke), `LIST` (three 1.6px bars at y 4.2 / 8 / 11.8, x 3…13) and `TICK`
+(`M3.6 8.4 6.4 11.2 12.4 4.4`, stroked 2, round caps — the picker's tick, §3.8). `PLAY` is
+already drawn and is the *Play* place's mark; `DISC_OUT`+`DISC_HOLE` are the
+*Artists* place's (a record is the library); `LIST` is *Playlists*'.
+
+### 3.0 The tab strip — the places row (both sizes, and the same markup)
+
+It sits in the header block, under the lede, at both sizes (the house's top
+grammar, `apps/kurji/Tabs.svelte`); the *bottom* placement is refused with
+numbers in §10 Q1.
+
+```
+ 390 ─────────────────────────────────────────── 1600
+┌──────┬─────────┬───────────┐          ┌───────┬──────────┬────────────┐
+│ ▶    │ ◉       │ ≡         │          │ ▶     │ ◉        │ ≡          │
+│ Play │ Artists │ Playlists │          │ Play  │ Artists  │ Playlists  │
+│      │ 2       │ 3         │          │       │ 2        │ 3          │
+└──────┴─────────┴───────────┘          └───────┴──────────┴────────────┘
+  44px tall; each lens min-width 5.5em, mark 1.05em over a 0.82em word
+```
+
+- Each lens is a **column**: mark (1.05em), word (0.82em / 600; the active one
+  700 and `--text-bright`), count (0.72em, `--text-muted` — the number of
+  artists / lists the shelf and fold hold; *Play* has none).
+- **The active lens is a plate**: `--background-alt` ground, `inset 0 0 0 1px
+  var(--border)`, radius 8px, and the mark in `--serration`. No underline, and
+  the nav draws **no full-width rule** — the header block keeps the one hairline
+  under the lede instead (`nav.tabs { border-bottom: 0 }`).
+- Targets: the whole lens is 44px tall and at least 5.5em wide.
+- The marks are `aria-hidden`; the lens's text is its name (`Play`, `Artists`,
+  `Playlists`), the count is `aria-label`-appended (`Playlists, 3 lists`).
+
+### 3.1 Play — 390, and the desk's two columns
+
+What is above the fold: the header, the lead, **three** rail rows, the *Lately*
+section line and the first of its sleeves.
+
+```
+░ serration ░░░░░░░░░░░░░░░░░░░░░░░░░░░░ ◔ gear (top-left, 44×99.5)
+┌──────────────────────────────────────────────┐ 351 wide
+│ Play                                         │ header h1 1.9em (32px), .notch-clear
+│ Next, from what you've been listening to.    │ header p 0.95em
+│ ┌──────┬──────────┬───────────┐              │
+│ │ ▶    │ ◉        │ ≡         │              │ the places row (3.0)
+│ │ Play │ Artists  │ Playlists │              │
+│ │      │ 2        │ 3         │              │
+│ └──────┴──────────┴───────────┘              │
+│                                              │
+│ ┌──────────────────────────────────────────┐ │ LEAD (padding .85em, r 14,
+│ │ ┌────────┐ Chromatica                    │ │  --background-alt + 1px border)
+│ │ │        │ Lady Gaga · 6 tracks · 18 min │ │ sleeve 6.2em (105px)
+│ │ │  ▶     │ you finished it last night    │ │ name 1.15em/700
+│ │ └────────┘                               │ │ by+facts 0.86em muted
+│ └──────────────────────────────────────────┘ │ why 0.95em italic --text-main
+│ ┌──────────────────────────────────────────┐ │
+│ │ ┌─────┐ ART POP                    ⋯     │ │ ROW: 64px tall; sleeve 3.25em
+│ │ │     │ Lady Gaga · 5 tracks · 21 min    │ │ name 1.02em/700; facts .8em;
+│ │ └─────┘ you skip it after 12 s           │ │ why .92em italic; ⋯ 44×44
+│ └──────────────────────────────────────────┘ │ ( --tap )
+│ ┌──────────────────────────────────────────┐ │
+│ │ ┌─────┐ Born This Way               ⋯    │ │
+│ │ │     │ Lady Gaga · 6 tracks · 24 min    │ │
+│ │ └─────┘ you play it around this hour     │ │
+│ └──────────────────────────────────────────┘ │
+│ ┌──────────────────────────────────────────┐ │
+│ │ ┌─────┐ Joanne                     ⋯     │ │
+│ │ │     │ Lady Gaga · 6 tracks · 27 min    │ │
+│ │ └─────┘ you haven't played it yet        │ │
+│ └──────────────────────────────────────────┘ │
+│                                              │
+│ Lately                                       │ section line .82em/600
+│ ┌──────┐┌──────┐┌──────┐┌──────┐             │ sleeves 5.5em (94px),
+│ │      ││      ││      ││      │             │ 4 visible, overflow scrolls
+│ └──────┘└──────┘└──────┘└──────┘             │
+│ Chromatica Born…  A Star… Joanne             │ name .78em, one line ellipsis
+│ today     mon     last wk  mon               │ when .72em muted
+│                                              │
+├──────────────────────────────────────────────┤
+│  ┌────┐ Sour Candy            0:08 / 2:38 ▸  │ THE BAR (the house's)
+│  │    │ Chromatica · Lady Gaga   1 of 6      │ 116.5px, unchanged structure
+│  └────┘ ⏮  ⏸  ⏭  ■  ▭                       │ (lane hooks, §9)
+└──────────────────────────────────────────────┘
+```
+
+Rules this screen keeps:
+
+- **One press, one offer.** The lead card and each rail row play the album
+  (`begin`). The lead's sleeve carries the `▶`; every row carries a `▶` in its
+  sleeve's corner too (2.2em, `--tap` on the row) so the row's meaning is not
+  guesswork.
+- **The `⋯` is the only other press on a row** (44×44 at the row's right end,
+  outside the row's play button). It opens the album menu (§3.7): *Add the album
+  to a list…*, *Go to the album*.
+- **The facts line is the identity line.** `artist · N tracks · length` on every
+  row (today only the lead has the count) — this is F2's fix.
+- **The reason is a sentence in the reading ink**, the box's own words verbatim
+  (the lane holds the DOM to the box's `why`, §9) and §7's C8 makes it carry
+  *when*.
+- **Lately** is a horizontal strip of the last 8 albums played (newest first),
+  each sleeve a play press, the album's name and the day under it. One album:
+  the strip draws it and the line beside it says *One so far.* Nothing played:
+  see §6's cold state.
+- **The bar is untouched** except that its corner door is now the only door
+  (§3.9).
+
+**Desk (1600): two columns.** The header, the places row and the bar are the
+page's; the body is a 2-column grid, `40em | 1fr` (760 + 456 + 2em gap = 67em,
+inside 68em):
+
+```
+┌──────────────────────────────────────────────────────────────────────────┐ 1248
+│ Play                                                                     │
+│ Next, from what you've been listening to.                                │
+│ [▶ Play] [◉ Artists 2] [≡ Playlists 3]                                   │
+│ ┌────────────────────────────────────┐  ┌─────────────────────────────┐ │
+│ │ LEAD  (sleeve 8em, 3 facts)        │  │ Lately                      │ │
+│ │ ┌─────┐ Chromatica                 │  │ ┌────┐┌────┐┌────┐┌────┐    │ │
+│ │ │     │ Lady Gaga · 6 · 18 min     │  │ └────┘└────┘└────┘└────┘    │ │
+│ │ └─────┘ you finished it last night │  │ ┌────┐┌────┐                │ │
+│ └────────────────────────────────────┘  │ └────┘└────┘                │ │
+│ ┌────────────────────────────────────┐  │ ┌─────────────────────────┐ │ │
+│ │ ART POP   Gaga · 5 · 21 min   ⋯    │  │ │ Your lists              │ │ │
+│ └────────────────────────────────────┘  │ │ ┌────┐ Night Ferry      │ │ │
+│ ┌────────────────────────────────────┐  │ │ │    │ alice · 9 · 34m  │ │ │
+│ │ Born This Way  Gaga · 6 · 24m  ⋯   │  │ │ └────┘                   │ │ │
+│ └────────────────────────────────────┘  │ │ ┌────┐ Sunday           │ │ │
+│ ┌────────────────────────────────────┐  │ │ │    │ alice · 4 · 15m  │ │ │
+│ │ Joanne         Gaga · 6 · 27m  ⋯   │  │ │ └────┘                   │ │ │
+│ └────────────────────────────────────┘  │ │ all 3 lists ›           │ │ │
+│ ┌────────────────────────────────────┐  │ └─────────────────────────┘ │ │
+│ │ A Star Is Born Gaga · 5 · 21m  ⋯   │  │                             │ │
+│ └────────────────────────────────────┘  │                             │ │
+├──────────────────────────────────────────────────────────────────────────┤
+│ the bar (70.6px, unchanged)                                              │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+- The right column is **Lately** (a 4-up grid; 8 at most) and then **Your
+  lists**: three rows a door each (the sleeve and the facts; a row opens the
+  list's page) and `all 3 lists ›`, which presses the *Playlists* lens.
+- **No transport and no "now playing" in the column.** The bar is on the same
+  screen and the panel is one press away; a second strip of transports is the
+  owner's *"two players, two transports"* (the 2026-11-28 report) wearing a
+  column. The page's right column is **facts and doors**; the playing is the
+  bar's.
+
+> **Refused at the desk**: a third column for the artist drill. Two columns are
+> a *rail and a fact*, a third would be a wall.
+
+### 3.2 Artists — the root, 390, and the desk's masthead
+
+```
+░ serration ░░░░░░░░░░░░░░░░░░░░░░░░ ◔
+┌──────────────────────────────────────────────┐
+│ Artists                                      │ h1 1.9em
+│ The library — 2 artists, 10 albums, 44       │ p 0.95em (a fact, not a spec)
+│ tracks.                                      │
+│ ┌──────────┬─────────┬──────────┐            │
+│ │ ▶ Play   │ ◉ Artists│ ≡ Playl. │            │ places row
+│ └──────────┴─────────┴──────────┘            │
+│ ┌──────────────────────────────────────────┐ │ SEARCH (2.6em / 44px tall,
+│ │ ⌕  Find an album, an artist, a track      │ │  radius 999, --background-alt,
+│ └──────────────────────────────────────────┘ │  1px --border, ⌕ 1em muted)
+│ Artists 2    Albums 10    Tracks 44          │ the KIND SWITCH (.kinds,
+│ ───────                                      │  0.88em; active 700 bright + a
+│                                              │  2px rule under its own width)
+│ ┌────────────────┐┌────────────────┐         │ the shelf: 2-up, 15.3px gap
+│ │                ││                │         │ sleeve 167.8
+│ │      ◉         ││      ◉         │         │ li.on ring (the queue's artist)
+│ │                ││                │         │
+│ └────────────────┘└────────────────┘         │
+│ Lady Gaga          Tony Bennett              │ name 1em/600
+│ 8 albums           2 albums                  │ by 0.86em muted
+│ └────────────────┘└────────────────┘         │
+│                                              │
+│ ── above the fold ends about here ──         │
+└──────────────────────────────────────────────┘
+├──────────────────────────────────────────────┤ the bar
+```
+
+- **The search field sits under the places row**, full column width at 390; it
+  filters in place (no submit). While it holds text the shelf is replaced by
+  the matches (§3.2b) and the h1 stays the place.
+- **The kind switch** is three counted words, not a second tab strip: `.kinds`
+  `.kind`, active = `--text-bright` / 700 with a 2px `--selection` rule hugging
+  its own width. Its h1 is the kind (`Artists` / `Albums` / `Tracks`), and
+  `data-level` is `artists` / `all-albums` / `all-tracks` (never `albums` or
+  `tracks`, which are the drill's two levels — §9).
+- **The artist card** is unchanged in grammar: a borrowed sleeve (the first of
+  the artist's albums with a picture), the name, `N albums`. No ▶, no foot (a
+  card that plays would have to pick an album). One addition: the sleeve's
+  `li.on` ring marks the artist whose album is on the bar.
+- **Nothing here plays.**
+
+**3.2b The same screen while searching** (`data-level` stays `artists`)
+
+```
+│ ⌕  born                                  ✕  │ the field holds the words; ✕ clears
+│ 5 matches                                    │ a count line, .82em muted
+│ Artists                                      │ group line (only kinds present)
+│ ┌────────────────┐                           │
+│ │      ◉         │                           │ (an artist card, as above)
+│ └────────────────┘                           │
+│ Albums                                       │
+│ ┌────────────────┐┌────────────────┐         │ cards, as the shelf
+│ └────────────────┘└────────────────┘         │
+│ Tracks                                       │
+│ ┌──────────────────────────────────────────┐ │ a flat row: sleeve 2.6em,
+│ │ ┌──┐ Born This Way        Lady Gaga 3:41 │ │ title, artist · album, length;
+│ └──┴──────────────────────────────────────┘ │  the row opens its album at
+│                                              │  that track's page (marked)
+```
+
+- Search matches **the start of any word**, case folded, on album title, artist
+  and track title (`@utils/match`'s rule, the house's one — the same rule the
+  shell's search uses). Pure, in `search.js`, tested without a DOM.
+- A **track** result opens its album's page with that row marked and scrolled
+  into view (an inert reveal — nothing plays).
+- Empty: §6's *Nothing matches “born”.*
+
+**Desk (1600)**: the header is a masthead — the h1 and its fact line on the
+left, the search field (20em) at the right of the same band, the places row
+under both, and the kind switch under that. The drawing:
+
+```
+│ Artists            2 artists, 10 albums, 44 tracks.     ┌──────────────┐ │
+│                                                          │ ⌕ Find…      │ │
+│ [▶ Play] [◉ Artists 2] [≡ Playlists 3]                  └──────────────┘ │
+│ Artists 2   Albums 10   Tracks 44                                        │
+│ ┌─────────┐┌─────────┐┌─────────┐┌─────────┐    the shelf: 4-up, 299.3   │
+│ └─────────┘└─────────┘└─────────┘└─────────┘                             │
+```
+
+### 3.3 An artist — 390 and 1600
+
+```
+ 390                                        1600
+┌────────────────────────────────────────┐ ┌──────────────────────────────────┐
+│ ‹ Artists                              │ │ ‹ Artists                        │
+│ ┌────────┐ Lady Gaga                   │ │ ┌───────┐ Lady Gaga              │
+│ │ sleeve │ 8 albums · 44 tracks ·      │ │ │       │ 8 albums · 44 tracks  │
+│ │ 7.5em  │ 5 h 12 min                  │ │ └───────┘ · 5 h 12 min           │
+│ └────────┘                              │ │                                  │
+│ ┌────────────────┐┌────────────────┐   │ │ ┌───────────┐┌───────────┐       │
+│ │  sleeve        ││  sleeve        │   │ │ ┌───────────┐┌───────────┐       │
+│ │        ▶       ││        ▶       │   │ │ │           ││           │       │
+│ └────────────────┘└────────────────┘   │ │ │     ▶     ││     ▶     │       │
+│ A Star Is Born…    ARTPOP              │ │ └───────────┘└───────────┘       │
+│ Lady Gaga          Lady Gaga           │ │ A Star Is Born  ARTPOP           │
+│ 5 tracks · 21 min  5 tracks · 21 min   │ │ …                                │
+│ [＋ list]          [＋ list]            │ │ [＋ list]                        │
+└────────────────────────────────────────┘ └──────────────────────────────────┘
+```
+
+- The **artist header** is new: borrowed sleeve 7.5em / 8.5em, the name (h1),
+  one fact line (`8 albums · 44 tracks · 5 h 12 min` — summed from the shelf's
+  durations, `browse.js`'s `length_of`). Above the fold at 390: the header + two
+  cards.
+- The **album card** is today's, with three fixes: the foot's `＋ list` grows to
+  44px (F21), the facts read `5 tracks · 21 min` — the count stays its own
+  `.count` element and the length rides the `.length` sibling beside it, because
+  the lane reads `.count` as the tracks' number and nothing else — and the
+  sleeve's `▶` is 2.75em (44px) in the corner. The sleeve and the name are one press (they may stay two buttons, as
+  today); the ▶ and ＋ are their own buttons and are never nested inside the
+  press — one focusable control per button, always.
+- The artist page has **no other content**: an artist with two albums is a short
+  page, and that is honest. (A *Top songs* block derived from the history is a
+  later, optional change — §7 C21.)
+
+### 3.4 An album — 390 and 1600 (the page that does not exist today)
+
+```
+ 390 (a 351 column)                          1600 (a 1248 column)
+┌────────────────────────────────────┐  ┌───────────────────────────────────────┐
+│ ‹ Lady Gaga                        │  │ ‹ Lady Gaga                           │
+│ Night Ferry                        │  │ ┌────────────┐ Night Ferry            │
+│ Lady Gaga · 9 tracks · 34 min      │  │ │            │ Lady Gaga · 9 tracks ·  │
+│        ┌───────────────┐           │  │ │   sleeve   │ 34 min                  │
+│        │               │           │  │ │   12em     │ ┌───────┐┌──────────────┐│
+│        │    sleeve     │           │  │ │            │ │▶ Play ││＋ Add to a list││
+│        │    9.5em      │           │  │ └────────────┘ └───────┘└──────────────┘│
+│        └───────────────┘           │  │ ┌──────────────────────────────────────┐│
+│   [▶ Play] [＋ Add to a list]       │  │ │ 1  Windward                    0:02 ⋯││
+│ ┌────────────────────────────────┐ │  │ │ 2  Slack Tide                  0:02 ⋯││
+│ │ 1  Windward              0:02 ⋯│ │  │ │ …                                    ││
+│ │ 2  Slack Tide            0:02 ⋯│ │  │ └──────────────────────────────────────┘│
+│ │ …                              │ │  │                                       │
+│ └────────────────────────────────┘ │  └───────────────────────────────────────┘
+└────────────────────────────────────┘
+```
+
+- **Header** (the lane's block, `header`): `.back`, `h1` = the album's title,
+  `p` = `artist · N tracks · length`. Unchanged hooks (§9).
+- **The portrait**: the album's sleeve at `9.5em` (161px) on the phone, centred
+  in the column, `12em` (228px) at the desk, inside a new `.album` block: below
+  the facts at 390, beside them at 1600. It wears the `li.on` ring and the `HEARD`
+  mark when it is the queue.
+- **The verbs**: `▶ Play` (a filled pill: `--background-alt` + 1px `--border`,
+  or the `--serration` ink at 1.02em/600; 44px tall, 8.5em wide) and
+  `＋ Add to a list` (a quiet pill, the same height). They are **the album's own
+  two verbs**; no `⋯` on the album (the artist is one chip away, and a menu with
+  one row is a lie).
+- **The track list** (`.songs`, unchanged hooks): rows 48px tall. The song
+  button keeps today's `1.9em | minmax(0,1fr) | auto` — `.no` (the number, or the
+  `HEARD` mark when that row is on), `.title`, `.time` — and the `.more` (the
+  `⋯`, 2.6em) is a **sibling** beside it, outside the button (never a button in a
+  button). **The row's press is play-from-here.**
+- The album page has no closing line: its list is the page, and a sentence
+  after it would repeat what the facts already said.
+
+### 3.5 Playlists — 390 and 1600
+
+```
+ 390                                           1600
+┌────────────────────────────────────────┐ ┌────────────────────────────────────┐
+│ Playlists                        ＋    │ │ Playlists                       ＋  │
+│ The family's lists — 3 lists, 27       │ │ 3 lists, 27 tracks, 1 h 48 min.    │
+│ tracks, 1 h 48 min.                    │ │ ┌──────────────────────────┐┌─────┐ │
+│ ┌────────────────────────────────────┐ │ │ │ Night Ferry        ▶  ⋯  ││ …   │ │
+│ │ ┌────┐ Night Ferry        ▶    ⋯   │ │ │ └──────────────────────────┘└─────┘ │
+│ │ │    │ alice · 9 tracks · 34 min    │ │ │ (two columns, 1.1em gap)           │
+│ │ └────┘                             │ │ │                                     │
+│ └────────────────────────────────────┘ │ │                                     │
+│ ┌────────────────────────────────────┐ │ │                                     │
+│ │ ┌────┐ Sunday              ▶    ⋯   │ │ │                                     │
+│ │ │    │ alice · 4 tracks · 15 min    │ │ │                                     │
+│ │ └────┘                             │ │ │                                     │
+│ └────────────────────────────────────┘ │ │                                     │
+│                                        │ │                                     │
+│ ── while a name is being made: ──      │ │                                     │
+│ ┌────────────────────────────────────┐ │ │                                     │
+│ │ Name this list                  ⏎  │ │ │                                     │
+│ └────────────────────────────────────┘ │ │                                     │
+└────────────────────────────────────────┘ └────────────────────────────────────┘
+```
+
+- **`＋ New list`** sits in the header's right, a 44px `＋` with
+  `aria-label="New list"`. Pressing it grows the name field in place (a
+  `--background-alt` row, 44px, focus in it, `Enter` creates, `Escape`/a press
+  away cancels). It is **not a modal**: naming one thing is one line.
+- **A list row**: the sleeve (2.9em; the first track's picture, or the `DISC`
+  blank) **opens the list's page**; the name and the `▶` (44px) **play** the list,
+  as they do today (`Lists.svelte`'s whole head is the play press, and
+  `playlists.js::album_of` is unchanged); `whose · N tracks · length` sits under
+  the name; and a `⋯` (44px) holds *Rename…*, *Delete list…*.
+- The tab draws **no tracks** (F10). Nine rows of arrows become a page.
+- The desk is two columns of rows (the tab's existing `column-count: 2` habit,
+  kept).
+
+### 3.6 A list — 390 and 1600
+
+```
+ 390                                        1600
+┌────────────────────────────────────────┐ ┌──────────────────────────────────────┐
+│ ‹ Playlists                            │ │ ‹ Playlists                          │
+│ Night Ferry                            │ │ ┌──────────────┐ Night Ferry         │
+│ alice · 9 tracks · 34 min              │ │ │              │ alice · 9 tracks ·   │
+│ ┌──────────────┐                       │ │ │  (sleeve     │ 34 min               │
+│ │              │                       │ │ │   7.5em)     │ ┌────────┐┌────────┐ │
+│ │   sleeve     │                       │ │ │              │ │ ▶ Play ││＋ Add  │ │
+│ └──────────────┘                       │ │ └──────────────┘ └────────┘└────────┘ │
+│      [▶ Play]  [＋ Add tracks]   ⋯     │ │              ⋯                         │
+│ ┌────────────────────────────────────┐ │ │ ┌────────────────────────────────────┐ │
+│ │ 1  Slack Tide   Night Ferry     ⋯  │ │ │ │ 1  Slack Tide   Night Ferry    ⋯   │ │
+│ │ 2  Windward     Night Ferry     ⋯  │ │ │ │ …                                  │ │
+│ │ …                                  │ │ │ │                                    │ │
+│ │ 9  Landfall     Night Ferry     ⋯  │ │ │ │ 9  Landfall     Night Ferry    ⋯   │ │
+│ └────────────────────────────────────┘ │ │ └────────────────────────────────────┘ │
+└────────────────────────────────────────┘ └──────────────────────────────────────┘
+```
+
+- `‹ Playlists` is the way back; the **name is editable in place** (press the
+  h1 → it becomes a field; `Enter` saves as a rename `Change` with the same
+  tracks, `Escape` cancels; the page never shows the new name as saved before
+  the box's fold answers — the tab's existing rule, `lists.js`).
+- The verbs: `▶ Play`, `＋ Add tracks` (the library sheet, §3.8b), `⋯` (*Rename…*,
+  *Delete list…* — the confirm's words are §5).
+- A row's `⋯`: *Move up*, *Move down* (disabled with a `title` at the ends —
+  disabled is fine in a menu, it is not standing in the flow), *Take it off*,
+  *Go to the album*. **No arrows in the rows** (F10). At the desk the arrows
+  *also* appear on hover/focus at the row's right, because a mouse makes two
+  presses cheaper than a menu.
+- A missing record (an id the library no longer names) keeps the row, italic
+  `no longer in the library`, and its `⋯` says *Take it off*.
+- An **empty list**: the rows are gone and one block says
+  `Nothing here yet. Press ＋ Add tracks, or open any album and press ＋ on a track.`
+  It is the *only* place the app says how a track gets into a list, so it says
+  both ways.
+
+### 3.7 A track's `⋯` — the menu on a desk, the sheet on a hand
+
+**Desk: anchored at the press** (`--z-menu`, the house's menu grammar —
+`MsgMenu`'s mark + word rows, `apps/tavla/MsgMenu.svelte`):
+
+```
+┌───────────────────────────────┐
+│ “Bell Buoy” · Night Ferry     │  .72em muted, the subject
+│ ▶  Play next                  │  44px rows, mark 1em + word .95em
+│ ＋  Add to a list…            │
+│ ◉  Go to the album            │  (not while you stand on it)
+└───────────────────────────────┘
+```
+
+**Hand: a sheet from the bottom** (`--z-sheet`, the ladder's *a panel that covers
+part of the island* — the house has no bottom-sheet component, so this is one new
+`Menu.svelte` in Rilti with two poses, not a second `Drawer`), the same rows 52px
+tall, the subject as its head, a grab rule 2em wide:
+
+```
+┌────────────────────────────────────────┐
+│              ▬▬▬                       │
+│ “Bell Buoy” · Night Ferry              │
+│ ────────────────────────────────────── │
+│ ▶   Play next                          │
+│ ＋   Add to a list…                     │
+│ ◉   Go to the album                    │
+│ ────────────────────────────────────── │
+│              Cancel                    │
+└────────────────────────────────────────┘
+```
+
+- **The album's variant** is the same surface with two rows: the subject is
+  `“Night Ferry” · 9 tracks`, and the rows are `＋ Add to a list…` and
+  `◉ Go to the album`. **No album card grows a `⋯`**: a card's foot is already
+  three things and the album's page is one press away; the rail's `⋯` is the
+  album's menu because a rail row has room for nothing else.
+
+- One component, two poses (`pose="menu" | "sheet"`), the house's own habit.
+- **`Play next`** puts the track after the one on the bar (`@stores/queue`'s
+  `after`, §7 C12); its words when it has nothing to follow:
+  `Nothing is on. Play the album to start from here.` and the row is disabled
+  with that `title`.
+- **`Add to a list…`** moves the same surface to the picker step (§3.8) — one
+  surface, two steps; Escape/back goes one step.
+- **`Go to the album`** is absent while you are already standing in that album's
+  page.
+- Nothing in the menu plays except *play next*, which says so.
+
+### 3.8 The picker — *which list?* (390; the desk is the same rows as a modal)
+
+```
+┌────────────────────────────────────────┐
+│              ▬▬▬                       │
+│ Add “Bell Buoy” to…                    │  the subject, with the count:
+│                                        │  “Add 9 tracks from “Night Ferry”
+│ ✓  Night Ferry                         │  to…” for an album
+│    alice · 9 tracks · 34 min           │  a listed row: tick, name, facts
+│    Sunday                              │  (the track is already on it:
+│    alice · 4 tracks · 15 min           │   the tick is filled and the
+│ ＋  New list…                           │   line says “on it”)
+│ ────────────────────────────────────── │
+│                         Done           │
+└────────────────────────────────────────┘
+```
+
+- A press on a row **toggles** the track (or the album's tracks) on that list:
+  one `Change` carrying the whole `tracks` array, in order — the box's one shape
+  (`playlist.rs`), no new door.
+- The tick is a drawn path — a `✓` is a glyph the reader's font owns (the
+  house's own lesson, `marks.js`'s header). `TICK` is named in §3's four.
+- *New list…* grows the name field at the sheet's foot; `Enter` creates a list
+  whose `tracks` are the subject's and whose tick is already set. The family's
+  list still appears in *Playlists* when the sheet closes.
+- **Nothing is lost on a refusal**: the sheet stays, the row un-ticks, and the
+  refusal is said at the foot in `--tone-bad` (§5).
+- An empty family: `No lists yet. Name one and this track starts it.` with the
+  field already open.
+
+**The picker at the desk** is the same list as a `Modal` (`--z-modal`, the top
+layer — a menu cannot nest a second decision, `docs/ui/chrome.md` §The ladder),
+28em wide, centred, the rows 44px, the foot `＋ New list…` at the left and `Done`
+at the right:
+
+```
+            ┌──────────────────────────────┐
+            │ Add “Bell Buoy” to…          │
+            │ ✓  Night Ferry               │
+            │    alice · 9 tracks · on it  │
+            │    Sunday                    │
+            │    alice · 4 tracks · 15 min │
+            │ ＋  New list…                 │
+            │                    Done      │
+            └──────────────────────────────┘
+```
+
+**3.8b The library sheet** (`＋ Add tracks` on a list; a takeover, `--z-modal`)
+
+```
+┌────────────────────────────────────────┐
+│ Add tracks to “Night Ferry”       ✕    │
+│ ┌────────────────────────────────────┐ │
+│ │ ⌕  Find a track                     │ │
+│ └────────────────────────────────────┘ │
+│ Night Ferry                            │ group line .8em muted
+│ ☐  Windward                    0:02    │ 44px rows, a box at the left
+│ ☑  Slack Tide                  0:02    │ (already on the list: ticked,
+│ ☐  Bell Buoy                   0:02    │  and it cannot be unticked here —
+│ ARTPOP                                 │  taking it off is the list's row
+│ ☐  Venus                       0:02    │  menu, where the ✕ means something)
+│ ────────────────────────────────────── │
+│ [Cancel]              Add 2 tracks     │ the count is the press's own word;
+└────────────────────────────────────────┘  nothing ticked: “Pick something”
+```
+
+- One write on *Add*: the list's `tracks` with the chosen ones appended in the
+  library's order. The sheet closes on success; the page's rows grow.
+- This sheet is the **one L** in §7: it needs the same shelf the page already
+  holds, a search field, and a selection model. It can ship after everything
+  else; until it does, §3.6's empty state names the other way in.
+
+### 3.9 The bar, and its panel (both sizes; the house's, kept)
+
+**Collapsed** — unchanged in structure and in height (the lane reads it):
+
+```
+ 390 ──────────────────────────────────────────
+│▒▒▒▒ the track's own progress (2px, grabbable) ▒▒▒│
+│ ┌────┐ Sour Candy                   0:08/2:38  ▸ │  ▸ = the panel, on the
+│ │    │ Chromatica · Lady Gaga        1 of 6      │  title's press (the
+│ └────┘ ⏮  ⏸  ⏭  ■  ▭                           │  chevron turns over)
+```
+
+- **The clock is bigger.** `.at` goes from 0.78em to **0.86em**, its `.clock`
+  to 1.14em *of that* (**16.7px** — the second-loudest word in the bar after the
+  title) in `--text-bright`, and `.place` stays 0.9em of `.at` (**13.6px**) in
+  muted ink. A number you check is bright; a number you glance at is faint. This
+  is F15, and it keeps the lane's `.at .clock` / `.at .place` hooks.
+- **`1 of 6` becomes `1 of 6 + 2`** when two tracks wait in *After this* (and
+  only then).
+- **The corner door is the bar's** while the bar is up: `Bar.svelte`'s `.attach`
+  is drawn (it already is), and `Index.svelte` draws the floating pill **only
+  when the bar is not on screen** (`{#if !player_open && !on_air}`). One door,
+  one home. The pill's copy is the shell's (`Attach to <screen>`); the bar's
+  arrow is the same.
+
+**Open: the panel** (the bar grown upward; nothing floats; the page gives way):
+
+```
+ 390 ──────────────────────────────────────────
+│ Sour Candy                     ▾  (the head, unchanged)
+│ Chromatica · Lady Gaga   1 of 6 + 2
+│ ⏮  ⏸  ⏭  ■                     ▭ jokik_tajas  │ ← the door stays in the strip
+│ ───────────────────────────────────────────── │
+│ 0:01  ~~~~~~ the wave, the seeker ~~~~~ 2:38  │  the clock at its two ends
+│ ───────────────────────────────────────────── │
+│ What's on                                     │  section line .78em muted
+│  1  Sour Candy                        2:38    │
+│ ▍2  Stupid Love                       3:14 ▍  │  the on-row wears the meter
+│  3  Rain On Me                        3:02    │  in the accent where its number
+│ …                                             │  was (today's mark)
+│ ───────────────────────────────────────────── │
+│ After this                                    │  section line
+│  Venus · ARTPOP                           ✕   │  44px rows, ✕ 44×44
+│  Then it ends.                                │  when the list is empty:
+│                                               │  muted, 0.86em
+```
+
+- **`What's on` / `After this` are section lines, not labels**: 0.82em,
+  `--text-muted`, 600 — a reading aid, once each. The panel's body is the only
+  place the words *What's on* and *After this* appear.
+- The panel is `own` only (this hand's queue, no screen owning it) — unchanged
+  (`Bar.svelte`'s gate, #220).
+- **The `After this` rows are the queue's `after` list** (C12): each with the
+  record's name and its album, and a ✕ that removes it. Empty, the line is
+  `Then it ends — the album runs out.` (the album's end is a fact, and it is the
+  fact the `through` checkpoint pins).
+**The panel at the desk** — the same head, one row (the strip is one row at
+1600), the body in two columns so the panel is not a ribbon under a wide bar:
+
+```
+┌──────────────────────────────────────────────────────────────────────────┐ 1248
+│ ┌────┐ Sour Candy            0:01 / 2:38  ⏮ ⏸ ⏭ ■  ▭ jokik_tajas   ▾     │
+│ │    │ Chromatica · Lady Gaga                 1 of 6 + 2                 │
+│ └────┘                                                                    │
+│ ~~~~~~ the wave (full width, the clock at its two ends) ~~~~~~~~~~~~~~~~~ │
+│ What's on                              │ After this                        │
+│  1  Sour Candy                   2:38  │  Venus · ARTPOP              ✕    │
+│ ▍2  Stupid Love                  3:14  │                                   │
+│  3  Rain On Me                   3:02  │  Then it ends.                    │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+- The records take the left 2/3, *After this* the right 1/3; both are the queue's
+  own facts, and the panel's head is the bar's row, never a second copy of it.
+
+### 3.10 The two overlays' *shapes* are the difference
+
+A menu, a sheet, a takeover and a page are four levels of the house's ladder and
+the design uses them for four different jobs, not four skins of one job:
+
+| surface | level | why it is that shape |
+|---|---|---|
+| the `⋯` menu (desk) | `--z-menu` | anchored at the press; a row's verbs |
+| the `⋯` sheet (hand) | `--z-sheet` | the thumb's own half of the glass; `Menu.svelte`'s second pose |
+| the picker / the library sheet | `--z-modal` (top layer) | it holds a second decision, and a menu cannot nest one (the ladder's own argument) |
+| a page (album, artist, list) | the island | a place, with a chip back to the place it came from |
+
+---
+
+## 4. The objects and their actions
+
+One table per object: **what you can do to it**, **from where**, and **what it
+says**. `[box]` marks a press that needs the box; `[later]` marks a press whose
+store does not exist yet and which is therefore **not drawn** (the house's rule:
+a control that cannot act is not quiet, it is broken).
+
+### 4.1 Album
+
+| action | from | says |
+|---|---|---|
+| play it through | the rail card, the album card's ▶, the album page's `▶ Play` | the album becomes the queue, track 1; the bar appears |
+| play from a track | a track row | starts the album *there* (`3 of 9`) |
+| add the whole album to a list | the album page's `＋ Add to a list`; the rail row's `⋯` | the picker, `Add 9 tracks from “Night Ferry” to…` |
+| go to the album | a rail row's `⋯`; a list row's `⋯`; a search result | its page (a rail row's own press plays, so opening the album from the rail is the `⋯`'s job) |
+| go to the artist | the album page's back chip `‹ Lady Gaga` | the artist's page |
+| make a list from it | the album card's `＋ list` (kept — the lane's `.keep`) | a new list named after the album, and you land in *Playlists* (today's behaviour, kept whole) |
+| keep it on this phone | — | `[later]` (slice 5, `docs/rilti.md` §4) — the row appears in the album page's verbs only when the pin store answers; the words are `Keep on this phone` / `Kept · 34 min on this phone` |
+
+### 4.2 Artist
+
+| action | from | says |
+|---|---|---|
+| open their albums | the artist card (sleeve or name) | their page |
+| play one of their albums | that album's card ▶ | as 4.1 |
+| nothing else | — | an artist has no verb of its own: no play-all (a queue is one album or one list, `@stores/queue`), no add-all (a list of everything by one artist is a list, made from an album) |
+
+### 4.3 Track
+
+| action | from | says |
+|---|---|---|
+| play from here | the row | the album at that track |
+| play next | the row's `⋯` | puts it after the one on the bar; the bar's place says `+ 1` |
+| add it to a list | the row's `⋯` → the picker | `Add “Bell Buoy” to…` |
+| go to the album | the row's `⋯` when you are not on its page | its album's page |
+| take it off a list | a list row's `⋯` | it leaves that list only (`Take it off`) |
+| move it in a list | a list row's `⋯` (or hover at the desk) | `Move up` / `Move down`, disabled at the ends |
+| keep it on this phone | — | `[later]`, slice 5 |
+| everything else (share, send to the phone) | — | **not designed**: a link needs an address (F19) and a cast is the shell's door (§3.9), not a row's verb |
+
+### 4.4 Playlist
+
+| action | from | says |
+|---|---|---|
+| open it | the row's sleeve | its page |
+| play it | the row's ▶, the page's `▶ Play` | the list plays, `playlist:<id>` on the bar (unchanged) |
+| play from a track | a track row on the page | the list at that track |
+| make an empty one | `＋ New list` in the tab's head; *New list…* in the picker | `Name this list` |
+| rename it | the page's h1; the row's `⋯` → *Rename…* | a name field; `Enter` saves |
+| add tracks | the page's `＋ Add tracks` (the library sheet); any track's `⋯` | `Add 3 tracks`, `Add “Bell Buoy” to…` |
+| reorder | a row's `⋯` (and hover at the desk) | `Move up` / `Move down` |
+| delete it | the page's `⋯` → *Delete list…* | `Delete “Night Ferry”? It's a family list — everyone loses it.` then `Deleted “Night Ferry”. Undo` |
+| who made it, how long | the row and the page | `alice · 9 tracks · 34 min` |
+
+### 4.5 A queue item (the panel's rows, and *After this*)
+
+| action | from | says |
+|---|---|---|
+| play it | the row (an album or list record) | the queue moves there (`begin_at`) |
+| drop it | an *After this* row's ✕ | it leaves the queue; the album's records cannot be dropped (the album is the queue) |
+| the album's own end | — | `Then it ends.`; the bar goes (the lane's `through`) |
+
+### 4.6 The bar / the panel (the surface's own acts)
+
+| action | says |
+|---|---|
+| open / close the panel | the title area (`aria-expanded`), Escape |
+| play / pause | ⏸ / ▶ (the room's `bar_toggle`) |
+| previous / next | ⏮ / ⏭ |
+| stop the album | ■ (`Stop the album`) |
+| seek | the top hairline (this hand's own queue), the wave (in the panel) |
+| attach / let go | `▭ <screen>` (the bar's arrow, the panel's named foot) |
+| the sound stopped | the line under the title: `The sound stopped — the box isn't answering.` (▶ retries) |
+
+---
+
+## 5. The copy
+
+The house writes sentences (`docs/ui/chrome.md`: the bar says *Let go*, the card
+says *you skip it after 12 s*). Lowercase is the **box's** voice for a reason
+and the **screen's** voice for a sentence: the ranker's clauses stay exactly as
+`rank.rs` sends them (§9 holds the DOM to them); everything the screen says is a
+sentence with a capital and a full stop.
+
+### 5.1 The new controls
+
+| where | the words | note |
+|---|---|---|
+| the rail row's `⋯` | `More about “ART POP”` | `aria-label` + `title`; the mark is `MORE` |
+| the track row's `⋯` | `More for “Bell Buoy”` | ditto |
+| the list row's `⋯` | `More for “Night Ferry”` | ditto |
+| the album page's verbs | `Play` · `Add to a list` | the marks are `PLAY` and `PLUS` |
+| the list page's verbs | `Play` · `Add tracks` · `More for “Night Ferry”` | |
+| the header's new-list press | `New list` | a `＋`, `aria-label="New list"` |
+| the new list's field | placeholder `Name this list`; hint `Enter to make it` | |
+| the search field | placeholder `Find an album, an artist, a track`; the clear press `Clear the search` | |
+| the kind switch | `Artists 2` · `Albums 10` · `Tracks 44` | the count is a fact, not a badge |
+| a picker's head | `Add “Bell Buoy” to…` / `Add 9 tracks from “Night Ferry” to…` | |
+| a picker's row, already on | `on it` | under the facts, 0.8em muted |
+| a picker's foot | `New list…` · `Done` | |
+| the library sheet's head | `Add tracks to “Night Ferry”` | |
+| the library sheet's press | `Add 1 track` / `Add 3 tracks`; nothing picked: `Pick something` | the count is the press's own word |
+| the confirm | `Delete “Night Ferry”?` / `It's a family list — everyone loses it.` / `Keep it` · `Delete` | not `Yes`/`No`: two words that mean the thing |
+| the undo line | `Deleted “Night Ferry”. Undo` | 8 s, then gone; the undo is a create at the same id with a newer `at` |
+| the menu's `Play next` with nothing on | `Nothing is on. Play the album to start from here.` | disabled, with that `title` |
+| the rail row's facts | `Lady Gaga · 5 tracks · 21 min` | the count and the length: F2 |
+| the album page's facts | `Lady Gaga · 9 tracks · 34 min` | |
+| the artist page's facts | `8 albums · 44 tracks · 5 h 12 min` | |
+| the list page's facts | `alice · 9 tracks · 34 min` | |
+| the places' counts | the artists and lists the app holds | `Play` has none |
+| the desk's lists door | `all 3 lists ›` | the count is the fact; the arrow is `CHEVRON`, turned |
+
+### 5.2 The empty and cold states
+
+| screen | the words |
+|---|---|
+| Play, nothing played yet | the lede (kept): `Nothing played yet — so these come from the shape of your library.` |
+| Play, *Lately*, nothing played | `Nothing played yet — as you listen, this fills with what you played.` |
+| Play, one in *Lately* | `One so far.` (beside the sleeve) |
+| Play, the ranker refused | `The box didn't answer with a pick.` + `Try again` (kept) |
+| Play, no offers at all | `No pick right now.` (kept — it is the box's silence, not the library's) |
+| the library is empty (any place) | `The library has no music in it yet.` + `Open kurji` (a door, `app_href`) |
+| the library has rows but no albums | `Nothing tagged as an album yet. Untagged music is a later slice.` |
+| Artists, a search with no match | `Nothing matches “born”.` + `Clear the search` |
+| Playlists, no lists | `No lists yet.` / `A list can start from an album's ＋, from any track's ⋯ — or right here.` / `＋ New list` |
+| a list, no tracks | `Nothing here yet.` / `Press ＋ Add tracks, or open any album and press ＋ on a track.` |
+| the panel, no after-items | `Then it ends — the album runs out.` |
+| the desk's *Your lists*, no lists | `No lists yet.` / `Make one ›` (which presses the *Playlists* lens) |
+
+### 5.3 The refusals, and the states in flight
+
+| moment | the words | where |
+|---|---|---|
+| the shelf read in flight | `Reading the library…` (kept) + the level's shape drawn as three quiet plates | the body |
+| the shelf refused | `The box didn't answer — <reason>.` + `Try again` | the body, `--tone-bad` |
+| a partial shelf | `This isn't the whole library: <said>.` (kept, one line) | the Play and Artists bodies |
+| the playlists refused | `<reason>.` + `Try again` (kept: `$lists.said`) | the Playlists body |
+| a list write refused | `The box didn't take that — <reason>. Try again.` | in the surface where the press was (the picker's foot, the page's head) |
+| a play fact lost | **nothing** (best effort by design; the music never stops for it) | — |
+| the sound stopped | `The sound stopped — the box isn't answering.` + ▶ retries | the bar's faint line, `--tone-bad` |
+| the queue's end | no sentence: `Then it ends` already said it, and the bar going *is* the end (the lane's `through`) | — |
+| a screen that hears nothing | the room's own words (`quiet`/`landing`, `cue.js`) — untouched | the bar |
+
+---
+
+## 6. The states, per screen
+
+**What the thumb hits** is the same everywhere: every press is **44px** in its
+short dimension (2.6em at 390, 2.4em at 1600), the bar's five acts are 44px
+(today's are ~44.7 at the desk and ~58 at the phone — they already pass), and a
+row's `⋯` is 44×44 **not** overlapping its row's play press (the lane clicks at
+an element's centre, §9).
+
+| screen | loading | nothing here | nothing played yet (cold) | the box didn't answer | one | many |
+|---|---|---|---|---|---|---|
+| **Play** | three quiet plates at the lead's and rows' boxes, the lede says *Reading the library…* | the empty-library sentence + the kurji door | the cold lede + the rail (the ranker's shape picks) + *Lately*'s own empty line | `The box didn't answer with a pick.` + `Try again`; the rail absent, never empty | the lead card + no rows; *Lately*: one sleeve, `One so far.` | 5 picks (lead + 4); *Lately* 8, scrolls horizontally at 390 |
+| **Artists (root)** | 4 plate boxes at the cards' places | `The library has no music in it yet.` + `Open kurji` | indifferent (no history is read here) | the refusal + `Try again` | one artist card, and the grid stays 2-up (a lone card does not stretch) | 2-up at 390, 3-up ≥42rem, 4-up ≥64rem |
+| **Artists (search)** | — (it filters what is held) | `Nothing matches “x”.` + `Clear the search` | — | — | one match, the groups with one line each | the groups scroll; the field stays at the head |
+| **an artist** | the header + plates | n/a (a card exists only with albums) | — | the refusal + `Try again` | the header + one card (no stretch) | 2-up / 3 / 4; the dead half is the page's own end (F1's desk case is `Play`'s, not here) |
+| **an album** | the header, a sleeve box, plates for the rows | n/a | — | the refusal + `Try again` | a one-track album: one row, no "and more" | 9 rows: the page scrolls a little at 390 (≈736px of page in 728) |
+| **Playlists** | plates at the rows | `No lists yet.` + the three ways + `＋ New list` | — | the refusal + `Try again` | one row | 2 columns at the desk; rows scroll |
+| **a list** | the head + plates | `Nothing here yet.` + both ways in | — | the refusal + `Try again` | one row | 9 rows + the sheet's 44 rows |
+| **the panel** | — | *Then it ends.* | — | the sound's refusal line | one record | 9 + n after |
+| **the picker** | the rows are already held (no ask) | `No lists yet. Name one and this track starts it.` | — | `The box didn't take that — <why>.` at the foot | one list | the sheet scrolls; the *New list…* row is the last, always reachable |
+
+**One more state the design deliberately has**: the **partial library** is said
+once, in the body, in muted ink with the reason (`said`), on Play and Artists —
+never as a badge and never as a colour (green is quiet, red is the only loud
+colour, `docs/ui/plan.md` §rules).
+
+---
+
+## 7. The ranked change list
+
+**Size** is the implementer's: **S** ≤ half a day, **M** ≤ two days, **L** more.
+**Box** says whether a `slepau` crate changes. The rank is *toy-feeling removed
+per unit of work*, not importance in the abstract.
+
+| # | change | fixes | size | box | lane | why here |
+|---|---|---|---|---|---|---|
+| **C1** | **The rail's identity**: every row carries `artist · N tracks · length`; the sleeve 3.25em; the name 1.02em/700 over a 0.92em *reading-ink* reason (0.95em on the lead); the `▶` mark on every row's sleeve | F2, F3 (half), F4 (half) | S | — | shots only | the app's one opinion gets believable for the cheapest possible work |
+| **C2** | **The `⋯` and its menu** on every rail row, track row and list row — one component, two poses | F4, F7 | S | — | shots (a new button on rows) | every verb gets its first home; nothing can be added later without it |
+| **C3** | **Add a track (or an album) to a list** — the picker, one `Change` with the tracks appended | F8, the owner's #2 | S | — | shots | the first of the owner's two named gaps |
+| **C4** | **A named, empty list** — `＋ New list` in the tab, *New list…* in the picker, the empty page's state | F9, the owner's #1 | S | — | shots | the second named gap, and it is one field and one `Change` |
+| **C5** | **The album page**: sleeve, facts, `▶ Play`, `＋ Add to a list`, then the records | F6 | S | — | no assertion changes (`.songs`, `header h1/p/back` kept) | the plainest screen becomes the best one |
+| **C6** | **The corner door joins the bar**: the pill only while the bar is not on screen | F14, F20 | S | — | none | one press, one home; the owner's own condition ("when rilti doesn't have its player out") |
+| **C7** | **The panel says what is after the album**: `What's on`, `After this`, *Then it ends.* | F5 | S | — | none (`through` untouched) | the question a listening person actually has |
+| **C8** | **The reasons carry when**: `you finished it last night`, `you skipped it after 12 s, last night`, `you heard it this morning` — the ranker has `at` and `now` | F3 | S | **yes** (`rank.rs` + its tests) | `next` still holds (lowercase, complete, the DOM verbatim) | the one box change that is worth its own crate build |
+| **C9** | ***Lately*** on the Play tab: the last 8 albums from `GET /rilti/history`, resolved to shelf albums by their `(artist, album)` pair | F1, and the log's missing surface | M | — | shots (a new strip) | fills the dead half with a fact and gives the log its only surface |
+| **C10** | **The desk's Play tab, two columns**: the rail 40em \| *Lately* + *Your lists* 24em | F18, F1 (desk) | M | — | shots | the desk stops being a phone screenshot in a big window |
+| **C11** | **Lists become places**: rows in the tab, a page per list with Rename/Delete/Add tracks, no arrows in rows | F10, F11 | M | — | **patch, §9** | the biggest "toy" screen in the app; the one change that dares the lane |
+| **C12** | **Play next / After this**: `@stores/queue`'s `after` (items, not an album), `track_of`/`next`/`place_of` read it, the panel drops a row with ✕ | F5's second half | M | — | none (the walk never adds one, so `through` still ends) | "up next" is what a music app is; the shared store is the cost |
+| **C13** | **The library's search + kind switch** (`search.js`, pure; `all-albums` / `all-tracks`) | F12 | M | — | none (the walk never types or switches) | with 10 albums it is a courtesy; with 100 it is the screen |
+| **C14** | **The places row**: marks, counts, a plate instead of an underline | F13 | S | — | none (`.tabs .lens` texts and order kept) | the cheapest "not a web nav" there is (the bottom bar is refused, §10 Q1) |
+| **C15** | **The states get shapes**: loading as the level's own plates, empty as a sentence **and** the next step, refusal red + `Try again`, partial in one muted line | F17 | S | — | none | waiting/broken/empty stop looking identical |
+| **C16** | **The thumb floor**: `.keep` 25.7 → 44px, the back chip 24 → 44px, the card's ▶ 2.75em, the row's `⋯` 44 | F21 | S | — | shots only | cheap, and it is the difference between a demo and a tool |
+| **C17** | **The reason is heard**: no `aria-label` swallowing the card's text; the card's label = `Play “X”, by Y, Z tracks. <the reason>`; the bar's title line `aria-live="polite"` | F16 | S | — | none | the same hierarchy, said twice |
+| **C18** | **The sound's failure line** in the bar | the missing "box is down" state | S | — | none | silence is not an answer |
+| **C19** | **The library sheet** (`＋ Add tracks` complete: search + ticks + one write) | F8's long tail | L | — | none | the one L; it can land last and the empty state names the way in until it does |
+| **C20** | **Rilti as the shell's search source** (registry + a door) | F12's second half | M | **yes** | none | ⌘K finding music is the house's promise; a later slice |
+| **C21** | **Download / keep on this phone** (the pin store, an album's and a track's verb, the state's words) | the absent §4 slice | L | **yes** (app) | none | a whole slice (`docs/rilti.md` §5, slice 5) and a near-irreversible cost: the owner's Q3 |
+| **C22** | **A *Top songs* block on an artist page**, from the history | F18's artist case (optional) | M | — | none | nice, not needed; a small library's artist page is short and that is honest |
+
+### The 20% that matters
+
+**C1–C7, C14–C17** — eleven S-sized changes with **no box** and **no lane
+break** — plus **C8**, one file in `slepau/rilti`. Together they close
+**fourteen of §1's twenty-one findings** and every one of the owner's named gaps
+but search and the memory of what was played. Two to three days.
+
+The second tier is one decision each: **C9/C10** (the Play tab becomes a page at
+both sizes), **C11** (the lists become places, and the lane is patched), **C12**
+(the queue can hold something after the album). These are the "grown-up layer".
+
+**C13, C19, C20, C21, C22** are the long tail, in that order.
+
+---
+
+## 8. What I deliberately did not design
+
+- **Download / keep on this phone** — slice 5's pin store does not exist
+  (`docs/rilti.md` §4). The verb has a named seat (§4.1, §4.3) and the state's
+  words, and **no control is drawn** until the store answers: a control that
+  cannot act is broken, not quiet.
+- **A history screen** — the log is a strip (*Lately*) and the ranker's input.
+  A screen of one's own listening is a place to feel bad about one's taste; the
+  strip is the fact without the ledger.
+- **Favourites / a liked button** — a new fact shape and a new fold on the box,
+  and the owner has not asked; the ranker's terms are already tuned.
+- **Autoplay / an endless refill** — `docs/rilti.md` §5 pins *it stops at the
+  album's end* and the lane's `through` is that decision written as a test.
+  Changing it is the owner's, not a designer's.
+- **Drag and drop reorder** — a trap on touch (long-press vs scroll), and a
+  keyboard's worse. The `⋯`'s two rows and the desk's hover arrows are the same
+  act with an undoable step.
+- **Addresses / deep links / browser Back inside the drill** — the shell owns
+  URLs (F19); a level is not an address. If the owner wants `rilti/album/<key>`
+  it is a shell decision, and this document does not fake one.
+- **Sending a track to a screen from a row** — the cast is the room's door
+  (`@stores/screen_door`, the bar, the corner pill); a second door on a row
+  would be a second claim on one screen.
+- **A share sheet / a copyable link** — no address exists to share.
+- **The shell's ⌘K source** — C20, a slice of its own (registry + a door).
+- **All music / untagged rows** — the shelf drops them (`shelf.rs`); showing
+  them is a box slice, not a screen.
+- **A darkroom for rilti** (`dark: true`, kurji's pose) — a hue and legibility
+  decision for the owner; this design is ground-agnostic by construction (every
+  colour is a token).
+- **Lyrics, volume, an equaliser, crossfade, gapless** — none of them is what is
+  wrong with the app, and each is a slice.
+- **A second player, a mini-player inside a list, a floating queue** — the
+  house has one bar and one element; this document adds none.
+- **Tag editing** — kurji's job, and `docs/rilti.md` §5 refuses it here.
+- **Multi-select** — the library sheet is a multi-select for one purpose (adding
+  tracks); a generic selection mode is a desktop file manager's idiom in a music
+  app.
+- **The pixel values** — every colour token, every radius, every shadow: the
+  implementer draws it in the house's system (`water.css`, `docs/ui/plan.md`).
+  This document names sizes and order, not pixels.
+
+---
+
+## 9. The lane's cost
+
+`web/e2e/pixels/rilti.mjs` is the acceptance test. It clicks **at an element's
+own centre** (`cdp.mjs::click_expr` — a real hit-tested click), reads the DOM by
+class, and holds the DOM's words to the box's own answers. Below: every
+checkpoint, what this design does to it, and — where something breaks — the
+patch, named.
+
+### Unchanged (the hooks are the same object with the same name)
+
+| checkpoint | what it holds | what changes |
+|---|---|---|
+| `artists` | `data-level="artists"`, the tab strip's three texts and order, `h1` *Artists* with no `.back`, one artist card with `by` = `2 albums`, no `.play`/`.foot` on it | the card's boxes and type (shots only). The root keeps `h1 = "Artists"` — **no rename**, see §10 Q4. |
+| `albums` | two cards, `by` = the artist, `.count` exactly `N tracks`, `.play` with `aria-label="Play “X”"`, `.keep` present, `.foot` present, the sleeve's `.cover`/`img`/`.blank`, order | `.count` stays **only** the count (the length is the `.length` sibling — I keep `Drill.svelte`'s existing split); `.keep` grows to 44px (a shot, no assertion) |
+| `tracks` | `header h1` = the album, `header p` = the facts, `.back` = the artist's name, `ol[data-album]`, one `<li>` per track with `.no` (text, no svg), `.title`, `.time`, and the row click playing from there | the sleeve and the verbs are **outside** `.songs` and outside the header's `h1/p/back`; the page's `p` gains `· 34 min` (not asserted) |
+| `notch` | `header h1`, `header p`, `header .back` clear of the gear and below the serration; `.tabs` recorded | the places row stays under the lede at both sizes, so `.tabs` is still in the band and still clear |
+| `cover`, `play`, `tap`, `playing`, `skip`, `background`, `next`, `stream`, `cast` | `.shelf li .open .cover`, the card's `.play`, `li.on`/`.mark`, the bar's `data-*`, `.now .what/.at/.acts`, the five `aria-label`s, `through`'s *the bar goes at the album's end* | none of them reads a selector this design removes. `through` holds because `after` is empty unless a hand adds something |
+
+### Three small, named changes (do them with the build)
+
+1. **`.now .at`'s size** 0.78em → 0.86em, its `.clock` 1em → 1.14em of that
+   (16.7px), `.place` 0.9em of it unchanged. No assertion reads a font size; the
+   `bar_holds` gap test still passes — `.at`'s left edge only moves left, and the
+   words still end before it.
+2. **`1 of 6 + 2`** — `place_of` is untouched; the bar composes the `+ n` only
+   when `after.length > 0`. The walk never adds one, so `place` still reads
+   `1 of 9`.
+3. **`ScreenDoor`'s `bottom`** gains the places row's height (it is 0 at the
+   desk): `Index.svelte` passes `bar_h + nav_h`. A prop, not a checkpoint.
+
+### The one real break: `playlist` (C11)
+
+The tab no longer draws tracks; a list is a page. **Four edits** (and one
+`data-level` string no assertion reads) plus one new wait, all mechanical:
+
+| the walk's line | today | after |
+|---|---|---|
+| the clean-slate delete loop | `list_of(name).querySelector(".drop")` | open the row's `⋯` (`list_of(name).querySelector(".head .more")`) → the menu's `.drop` → the confirm's `Delete` press |
+| *tapping it plays it* | `list_of(name).querySelector(".head .open")` | **unchanged**: a list row's name and ▶ keep the `.head .open` play press (as today). The page opens from `.head .sleeve` |
+| the tracks' order and the order after a reload | `.lists .tracks li .title` | the same selector on the page: `list_of(name).querySelector(".head .sleeve")`, then `page.wait_for(... level === "list")` (after the reload: `lens("Playlists")` → the row → the sleeve first) |
+| the reorder | `.lists li:nth-child(1) button[aria-label="Move down"]` | the page's first row's `⋯` (`document.querySelector(".rilti .songs .more")`) and then the menu's `button[aria-label="Move down"]` — the menu is the phone's only path, so the walk takes it at both sizes |
+| `data-level` | `playlists` | `list` on a page (`playlists` on the tab) |
+
+If the owner would rather not touch the lane this round: **C11 can ship as a
+restyle only** — the tracks stay in the tab, the arrows stay in the rows (their
+look changes, not their place), the head gains a sleeve, a ▶ and a `⋯` for
+*Rename…* / *Delete list…*, and the walk is untouched. That is the fallback: it
+fixes the list's head (F11) and leaves F10's twenty-seven controls standing.
+
+### What the walk will see that it did not before (shots, not assertions)
+
+The places row's marks and counts; the album page's sleeve and verbs; the rail's
+facts line and its `⋯`; *Lately*; the picker and the sheet when a checkpoint
+happens to leave one open (none does); the bar's larger clock. **No checkpoint
+asserts a picture**, so a shot changing is not a lane failure — but the owner
+will read the new pictures, and that is the point of the lane.
+
+---
+
+## 10. The four calls I need the owner's word on
+
+**Q1 — The tab strip: top (this design) or bottom (what every phone music app
+does)?**
+This document keeps the house's top grammar (`apps/kurji/Tabs.svelte`) and makes
+it not-a-web-nav with marks, counts and a plate. The honest alternative is a
+**bottom** bar, and I refused it with numbers: at 390 the bar is **116.5px** and
+a bottom nav is 48px more, **165px = 19.5% of an 844 screen**, and the bar cannot
+shrink without losing the five acts the lane presses. *If you want it:* the bar
+must lose its second row first (⏮ and ■ into the panel), which is a bar
+decision and a lane change; then the nav can be 48px and the page keeps its
+height. **Silence: top, as drawn.**
+
+**Q2 — The lists become pages (C11), and the lane is patched?**
+The spreadsheet is the worst screen in the app, and the fix is a page. It costs
+the `playlist` checkpoint five mechanical edits (§9) that **you** run. The
+fallback keeps the tracks in the tab (half the fix, zero lane edits). **Silence:
+pages, patched.**
+
+**Q3 — May the ranker's sentences change (C8)?**
+*you finish this one* → *you finished it last night* is `rank.rs` and its
+witnesses, and it is the app's one opinion — the thing you have tuned twice. It
+also touches the walk's `next`, which compares the DOM's `why` to the box's
+answer verbatim (the comparison survives: the words change on both sides). **The
+new table** (the term → the sentence):
+
+| term | today | proposed |
+|---|---|---|
+| a play that ran out | `you finish this one` | `you finished it last night` / `…yesterday` / `…in March` |
+| a stop | `you stop it partway` | `you stopped it partway, last night` |
+| a skip | `you skip it after 12 s` / `at 2:10` | `you skipped it after 12 s, last night` |
+| affinity | `you've played them 12 times` | `you've played them 12 times this month` |
+| the run | `you were just playing them` | `you were playing them an hour ago` |
+| time of day | `you play it around this hour` | `you play it around this hour, most days` |
+| returning | `nothing from them in a week` | `nothing from them in three weeks` |
+| repetition | `you just heard this` / `you heard it today` | `you heard this last night` / `you heard it this morning` |
+| a list | `it's on your Sunday list` | unchanged |
+| the shape | `your library keeps 8 of their albums` | unchanged |
+| the seed | `it's on now` / `it just played` | `it's on the bar` / `it just ended` |
+| nothing | `you haven't played it yet` | unchanged |
+
+**Silence: C8 ships as tabled.**
+
+**Q4 — The names stay: `Play`, `Artists`, `Playlists`.**
+I considered `Listen` / `Library` / `Lists` — *Artists* is narrower than what is
+behind it now (artists, albums, tracks, search) — and refused it: the three
+words are honest, two of them are already the objects' names, and the lane pins
+all three strings. **Silence: keep the three words.**
+
+---
+
+*The end. The next hand is the implementer's: build C1–C8 first, in that order,
+and the screens are already better than the ones this document was written
+against.*

@@ -15,7 +15,9 @@
  *
  * The value is parsed, not grepped: `2 * 60 * 1000` is twenty thousand years'
  * worth of arithmetic nobody should hand-simplify, and `["media", "unknown"]`
- * is a list. Only literal integer arithmetic is understood — anything else is
+ * is a list. A leading `b` before a double-quoted literal is Rust's **byte
+ * string** (`b"…"`, how a `&[u8]` const is written) and parses as that same
+ * string. Only literal integer arithmetic is understood — anything else is
  * refused loudly, because a cell that silently gives up is the drift it was
  * written to catch.
  */
@@ -35,7 +37,8 @@ export function rust_const(source, name, where = "the source") {
 	return value_of(found[1].trim(), `\`${name}\` in ${where}`)
 }
 
-/** One Rust value expression: `[a, b, c]`, a quoted string, or integer maths. */
+/** One Rust value expression: `[a, b, c]`, a quoted string (a `b"…"` byte
+ *  string is the same string), or integer maths. */
 function value_of(expr, where) {
 	if (expr.startsWith("[")) {
 		if (!expr.endsWith("]")) throw new Error(`${where} opens a list that does not close: ${expr}`)
@@ -43,6 +46,7 @@ function value_of(expr, where) {
 		if (!body) return []
 		return body.split(",").map((item) => value_of(item.trim(), where))
 	}
+	if (expr.startsWith('b"')) return value_of(expr.slice(1), where)
 	if (expr.startsWith('"')) {
 		try {
 			return JSON.parse(expr)

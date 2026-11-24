@@ -102,6 +102,11 @@ export const tracks_of = (album) =>
 /** `2 albums`, `1 album` — the one plural the artists level says. */
 export const albums_said = (n) => `${n} album${n === 1 ? "" : "s"}`;
 
+/** `2 artists` — the *Artists* lens's own count, appended to its name for a
+ *  screen reader (`docs/ui/rilti.md` §3.0: *Artists, 2 artists*); the visible
+ *  number is the same fact drawn under the word. */
+export const artists_said = (n) => `${n} artist${n === 1 ? "" : "s"}`;
+
 /**
  * **How long an album runs**, summed from the lengths kurji measured — `0`
  * when the shelf carried none, which is an honest unknown and never a `0:00`.

@@ -55,3 +55,13 @@ export const DISC_HOLE = "M8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z";
 export const SCREEN = "M2.2 3.1h11.6v7.2H2.2zM3.4 4.3v4.8h9.2V4.3zm5.9 7.2h1.5l.8 1.4H4.4l.8-1.4h1.5z";
 /** The mark on the sleeve that is on: three bars, the level meter. */
 export const HEARD = "M2.4 7.2h2.2v6.4H2.4V7.2zm5-5h2.2v11.4H7.4V2.2zm5 6.6h2.2v4.8h-2.2V8.8z";
+/** ⋯ — a row's own verbs (`Menu.svelte`): three dots on the 16×16 grid,
+ *  `r = 1.1`, so the mark reads at a row's size without becoming a texture. */
+export const MORE =
+	"M3.1 8a1.1 1.1 0 1 1 2.2 0 1.1 1.1 0 0 1-2.2 0zm3.8 0a1.1 1.1 0 1 1 2.2 0 1.1 1.1 0 0 1-2.2 0zm3.8 0a1.1 1.1 0 1 1 2.2 0 1.1 1.1 0 0 1-2.2 0z";
+/** ≡ — *Playlists*' own mark (`docs/ui/rilti.md` §3): three 1.6px bars, so the
+ *  places row says which room of the three this is without a word doing it. */
+export const LIST = "M3 3.4h10v1.6H3zm0 3.8h10v1.6H3zm0 3.8h10v1.6H3z";
+/** ✓ — the picker's tick. A glyph the reader's font owns, so it is drawn: a
+ *  stroke, round caps, 2px, on the same 16×16 grid as the rest. */
+export const TICK = "M3.6 8.4 6.4 11.2 12.4 4.4";

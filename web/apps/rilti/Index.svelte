@@ -9,8 +9,11 @@
 	 * - `drill.js` — where the drill is standing and the words it says;
 	 * - `playlists.js` / `lists.js` — the family's lists: the pure rules, and
 	 *   the store and door that write them;
+	 * - `menu.js` / `Menu.svelte` / `Picker.svelte` — a row's `⋯`: one surface,
+	 *   two poses (a menu at a desk, a sheet on a hand) and two steps (the
+	 *   verbs, then *which list?* — `docs/ui/rilti.md` §3.7–§3.8);
 	 * - `Play.svelte`, `Drill.svelte` / `Tracks.svelte`, `Lists.svelte` — the
-	 *   three tabs' shapes;
+	 *   three tabs' shapes (the album's own page is `Tracks.svelte`'s, §3.4);
 	 * - `Bar.svelte` — the room's one player strip, its facts and its transport;
 	 * - `@comps/ScreenDoor.svelte` + `@stores/screen_door` — the screens a hand
 	 *   could attach to, and the one owner of attach/detach and its claim.
@@ -51,33 +54,38 @@
 	 *
 	 * **Three tabs, three shapes** — the house's own grammar, read off
 	 * `apps/kurji` and `apps/chunk`: the Play tab is a *rail* (one row per
-	 * offer, its sleeve, and the ranker's sentence under it), the Artists tab is
-	 * a *drill* (sleeves down to a numbered track list), and the Playlists tab
+	 * offer, its sleeve, its identity line and the ranker's sentence under it),
+	 * the Artists tab is a *drill* (sleeves down to an album's own page — its
+	 * face, its two verbs, then a numbered track list), and the Playlists tab
 	 * is a *list of rows* (a list's name, then its tracks, each moveable in
-	 * place). One strip at the bottom is the room's only player, at both sizes.
+	 * place). Above them is the **places row** (§3.0): the three rooms with
+	 * their marks and counts, a plate on the one you are in. One strip at the
+	 * bottom is the room's only player, at both sizes.
 	 *
 	 * Deliberately absent (`docs/rilti.md` §"The slices"): a history screen,
 	 * download, search, tag editing, a liked button, a second player, music with
 	 * no album tag, and playlists on more than one screen.
 	 */
-	import { onDestroy } from "svelte";
+	import { onDestroy, tick } from "svelte";
 	import Gate from "@comps/Gate.svelte";
 	import Notifications from "@comps/Notifications.svelte";
 	import ScreenDoor from "@comps/ScreenDoor.svelte";
-	import { CHEVRON } from "@comps/marks.js";
+	import { CHEVRON, DISC_HOLE, DISC_OUT, LIST, PLAY, PLUS } from "@comps/marks.js";
 	import { user_assert_logged_in } from "@stores/user";
 	import { screen_door } from "@stores/screen_door";
+	import { app_href } from "@stores/registry";
 	import { last$, queue$, track_of } from "@stores/queue";
 	import { fetchJson } from "@utils/network";
 	import { load_shelf } from "./shelf.js";
 	import { ask_of, cold_of, now_s, picks_of, quiet_of } from "./suggest.js";
-	import { album_of as shelf_album_of, artist_of, artists_of } from "./browse.js";
+	import { album_of as shelf_album_of, artist_of, artists_of, artists_said } from "./browse.js";
 	import {
 		at_rest,
 		blurb_of,
 		into_album,
 		into_artist,
 		level_of,
+		lists_said,
 		title_of,
 		to_tab,
 		up_of,
@@ -87,6 +95,7 @@
 	import Bar from "./Bar.svelte";
 	import Drill from "./Drill.svelte";
 	import Lists from "./Lists.svelte";
+	import Menu from "./Menu.svelte";
 	import Play from "./Play.svelte";
 
 	/** **Where the drill is standing** (`drill.js`): the tab, the artist tag
@@ -126,8 +135,28 @@
 	 *  the album's list is a row nobody can press. The sheet carries the same
 	 *  press, named, at its foot instead (the owner, 2026-11-28). */
 	let player_open = false;
+	/** **The bar is on screen** — bound from the bar (`Bar.svelte`), the room's
+	 *  own `on_bar`. The corner's pills are drawn only while it is not
+	 *  (`docs/ui/rilti.md` §7 C6): the owner asked for them *"when rilti doesn't
+	 *  have its player out"*, and while the bar is up it already carries the
+	 *  same door (`Bar.svelte`'s `.attach`) — one press, one home. */
+	let on_air = false;
 	/** The family's lists (`lists.js`): the fold, and the acts that change it. */
 	const lists = make_lists({ refresh: () => refresh() });
+	/**
+	 * **The row's `⋯`, and the surface it opens** (`Menu.svelte`, `docs/ui/
+	 * rilti.md` §3.7–§3.8): what the press is about, the `⋯` that was pressed
+	 * (the desk's pose is anchored at it) and which step the surface starts on —
+	 * a row opens the menu, an album's `＋ Add to a list` opens the picker
+	 * directly. The page owns it because two surfaces open the same one (the
+	 * rail and an album's list), and one surface is the ladder's rule.
+	 */
+	let menu = null;
+	/** The Playlists tab's own `＋ New list` (`docs/ui/rilti.md` §7 C4): the
+	 *  field grows in the header, Enter makes the list, Escape closes it. */
+	let naming = false;
+	let list_name = "";
+	let list_field = null;
 	/** **The one hold on a screen** (`@stores/screen_door`): the corner's pills
 	 *  and the bar's own attach press share it, so a press never leaves a second
 	 *  claim behind. */
@@ -157,6 +186,74 @@
 	const on_tab = (name) => (place = to_tab(place, name));
 	const on_artist = (entry) => (place = into_artist(place, entry));
 	const on_album = (album) => (place = into_album(place, album));
+	/** **A rail row's *Go to the album*** (`docs/ui/rilti.md` §3.7): the album
+	 *  page lives in the artists' drill, so the press moves the tab with it —
+	 *  the one place the rail sends a hand to a page it does not own. */
+	const on_go_album = (album) =>
+		(place = into_album({ ...place, tab: "artists", artist: album.artist }, album));
+
+	/** The page's one surface for a row's `⋯` (`Menu.svelte`). */
+	const open_more = (subject, anchor) => (menu = { subject, anchor, step: "actions" });
+	/** …and the album's `＋ Add to a list`, which opens the same surface on its
+	 *  picker step (`§3.8`): one press, one question, no menu in between. */
+	const open_picker = (subject) => (menu = { subject, anchor: null, step: "picker" });
+
+	/** **The Playlists tab's `＋ New list`** (§7 C4): the field grows where the
+	 *  press was, `Enter` makes the list (`lists.create`, one `Change` with an
+	 *  empty `tracks`), `Escape` puts the field away. */
+	async function open_naming() {
+		naming = true;
+		await tick();
+		list_field?.focus();
+	}
+	async function make_list() {
+		if (!list_name.trim()) return;
+		const made = await lists.create(list_name);
+		if (!made) return;
+		list_name = "";
+		naming = false;
+	}
+	function naming_esc(e) {
+		if (e.key !== "Escape") return;
+		e.stopPropagation();
+		naming = false;
+		list_name = "";
+	}
+
+	/** **The places row** (`docs/ui/rilti.md` §3.0, §7 C14): the three places,
+	 *  their marks, and the count each one holds — `Play` has none. The count is
+	 *  the lens's `aria-label` (`Artists, 2 artists`), never a second text node
+	 *  inside the button: the lane finds a lens by its word (`§9`). */
+	$: places = [
+		{ tab: "play", name: "Play", said: "Play", count: null },
+		{
+			tab: "artists",
+			name: "Artists",
+			count: artists.length,
+			said: artists.length ? `Artists, ${artists_said(artists.length)}` : "Artists",
+		},
+		{
+			tab: "playlists",
+			name: "Playlists",
+			count: $lists.lists.length,
+			said: $lists.lists.length
+				? `Playlists, ${lists_said($lists.lists.length)}`
+				: "Playlists",
+		},
+	];
+
+	/** **An empty library says which nothing it is** (`docs/ui/rilti.md` §5.2,
+	 *  §7 C15): no music at all is a door to kurji; rows with no album tag is a
+	 *  fact about this slice, not a bug in the screen. */
+	$: empty = albums.length
+		? null
+		: rows.length
+			? { said: "Nothing tagged as an album yet. Untagged music is a later slice.", door: false }
+			: { said: "The library has no music in it yet.", door: true };
+
+	/** The level's own shape while the shelf is read (`§5.3`, §6): the rail's
+	 *  rows or the artists' card grid, drawn as three quiet plates. */
+	$: plates = place.tab === "artists" ? "cards" : "rows";
 
 	load();
 
@@ -279,44 +376,84 @@
 							<span>{up_word}</span>
 						</button>
 					{/if}
-					<h1>{title}</h1>
+					<div class="head">
+						<h1>{title}</h1>
+						<!-- **The tab's one create** (`docs/ui/rilti.md` §3.5, §7 C4): a
+						     44px `＋` at the header's right; the press grows the name
+						     field where it was rather than opening a dialog, because
+						     naming one thing is one line. -->
+						{#if place.tab === "playlists" && !naming}
+							<button class="new" on:click={open_naming} aria-label="New list" title="New list">
+								<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+									><path d={PLUS} /></svg
+								>
+							</button>
+						{/if}
+					</div>
 					<p>{blurb}</p>
+					{#if place.tab === "playlists" && naming}
+						<form class="name-it" on:submit|preventDefault={make_list}>
+							<input
+								bind:this={list_field}
+								bind:value={list_name}
+								on:keydown={naming_esc}
+								type="text"
+								placeholder="Name this list"
+								aria-label="Name this list"
+							/>
+							<span class="hint">Enter to make it</span>
+						</form>
+					{/if}
 				</header>
 
-				<!-- The house's tab grammar (`apps/kurji/Tabs.svelte`): a segment of
-				     one bottom rule, never a box; the active one is bright, bold and
-				     underlined. -->
+				<!-- **The places row** (`docs/ui/rilti.md` §3.0, §7 C14): the house's
+				     top grammar without being a web nav — a mark, a word and a count
+				     each, the active one a plate instead of an underline, and no
+				     full-width rule (the header keeps the one hairline). The count is
+				     the lens's `aria-label`, never a second text node in the button:
+				     the lane finds a lens by its word (`§9`). -->
 				<nav class="tabs" aria-label="Rilti">
-					<button
-						class="lens"
-						class:active={place.tab === "play"}
-						on:click={() => on_tab("play")}
-					>
-						Play
-					</button>
-					<button
-						class="lens"
-						class:active={place.tab === "artists"}
-						on:click={() => on_tab("artists")}
-					>
-						Artists
-					</button>
-					<button
-						class="lens"
-						class:active={place.tab === "playlists"}
-						on:click={() => on_tab("playlists")}
-					>
-						Playlists
-					</button>
+					{#each places as one (one.tab)}
+						<div class="lens-box">
+							<button
+								class="lens"
+								class:active={place.tab === one.tab}
+								aria-label={one.said}
+								on:click={() => on_tab(one.tab)}
+							>
+								<svg class="mark" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+									{#if one.tab === "play"}
+										<path d={PLAY} />
+									{:else if one.tab === "artists"}
+										<path d={DISC_OUT} /><path d={DISC_HOLE} />
+									{:else}
+										<path d={LIST} />
+									{/if}
+								</svg>
+								<span class="word">{one.name}</span>
+							</button>
+							{#if one.count !== null}
+								<span class="count" aria-hidden="true">{one.count}</span>
+							{/if}
+						</div>
+					{/each}
 				</nav>
 
 				{#if refused}
+					<!-- **A refusal is loud and has a door** (`docs/ui/rilti.md` §5.3, §7
+					     C15): the screen's own words in `--tone-bad`, and one press that
+					     asks again — never a grey line that reads like an empty shelf. -->
 					<p class="said bad">
 						{refused}
 						<button class="try" on:click={load}>Try again</button>
 					</p>
 				{:else if loading}
+					<!-- **Waiting has the level's shape** (§5.3, §6, §7 C15): the tab's
+					     three plates, quiet, under the sentence it has always said. -->
 					<p class="said">Reading the library…</p>
+					<div class="plates" class:cards={plates === "cards"} aria-hidden="true">
+						<span></span><span></span><span></span>
+					</div>
 				{:else if place.tab === "play"}
 					{#if !complete}
 						<!-- The rail is ranked over what this page could read; a partial
@@ -331,18 +468,22 @@
 							<button class="try" on:click={refresh}>Try again</button>
 						</p>
 					{/if}
-					{#if !albums.length}
+					{#if empty}
 						<p class="said">
-							Nothing to play yet — the library has no albums in it.
+							{empty.said}{#if empty.door}
+								<a class="try" href={app_href("kurji", "/app/kurji")}>Open kurji</a>{/if}
 						</p>
 					{:else if picks.length || quiet}
-						<Play {picks} {quiet} />
+						<Play {picks} {quiet} on_more={open_more} on_album={on_go_album} />
 					{:else if !ask_said}
 						<p class="said">No pick right now.</p>
 					{/if}
 				{:else if place.tab === "artists"}
-					{#if !albums.length}
-						<p class="said">No albums yet — the library has no tagged music.</p>
+					{#if empty}
+						<p class="said">
+							{empty.said}{#if empty.door}
+								<a class="try" href={app_href("kurji", "/app/kurji")}>Open kurji</a>{/if}
+						</p>
 					{:else}
 						{#if level === "artists" && !complete}
 							<p class="said">
@@ -357,19 +498,32 @@
 							on_into_artist={on_artist}
 							on_into_album={on_album}
 							on_keep={keep}
+							on_more={open_more}
+							on_picker={open_picker}
 						/>
 					{/if}
 				{:else}
 					{#if $lists.said}
-						<p class="said bad">{$lists.said}</p>
+						<p class="said bad">
+							{$lists.said}
+							<button class="try" on:click={() => lists.load()}>Try again</button>
+						</p>
 					{/if}
 					{#if !$lists.lists.length}
-						<!-- An empty tab owes the next step, not a shrug: a list is
-						     made from an album, and the albums are one press away. -->
+						<!-- **No lists yet** (`docs/ui/rilti.md` §5.2, §7 C15): the state owes
+						     the next step, not a shrug — and the step is here as well as in
+						     the header, because a sentence that names a door is a door. -->
+						<p class="said">No lists yet.</p>
 						<p class="said">
-							No playlists yet — a list is made from an album.
-							<button class="try" on:click={() => on_tab("artists")}>Browse artists</button>
+							A list can start from an album's “Add to a list”, from any track's
+							“More” — or right here.
 						</p>
+						<button class="try" on:click={open_naming}>
+							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+								><path d={PLUS} /></svg
+							>
+							<span>New list</span>
+						</button>
 					{:else}
 						<Lists store={lists} {rows} />
 					{/if}
@@ -377,21 +531,35 @@
 			</div>
 		</div>
 
+		<!-- **The row's `⋯` and its picker** (`Menu.svelte`, `docs/ui/rilti.md`
+		     §3.7–§3.8) — one surface, drawn only while a press has it open. It is
+		     mounted here because the rail and an album's list open the same one,
+		     and the page owns the store the picker writes through. -->
+		{#if menu}
+			<Menu
+				subject={menu.subject}
+				anchor={menu.anchor}
+				step={menu.step}
+				store={lists}
+				on_close={() => (menu = null)}
+			/>
+		{/if}
+
 		<!-- **The screens out there, in the corner** — the door the owner asked
 		     for while the page is scrolling, or when nothing is playing here at
 		     all. It reads the picker's own list and presses the page's one hold.
 
-		     **And never over the player's panel.** The corner is `position:
-		     fixed`, so it floats above whatever the list is doing — and a fixed
-		     pill over the album's last row is a row nobody can press (the owner,
-		     2026-11-28, with the screenshot). While the panel is up the sheet
-		     says which screen it would play on, in words, at its own foot: one
-		     door, drawn once. -->
-		{#if !player_open}
+		     **And never over the player.** Two conditions, and they are the
+		     owner's own two: the panel is up (a fixed pill over a list is a row
+		     nobody can press, 2026-11-28, with the screenshot), or the bar is on
+		     screen at all — *"when rilti doesn't have its player out"* (§7 C6).
+		     While the bar is up it carries the same door (`Bar.svelte`'s
+		     `.attach`): one press, one home. -->
+		{#if !player_open && !on_air}
 			<ScreenDoor {bar_h} {hold} />
 		{/if}
 
-		<Bar bind:bar_h bind:open={player_open} {hold} />
+		<Bar bind:bar_h bind:open={player_open} bind:on_air {hold} />
 	</main>
 </Gate>
 
@@ -432,10 +600,23 @@
 	}
 	/* The one line above the tabs. Its left margin is `.notch-clear`'s (the
 	   notch discipline), and `margin-block` is here only so the block's own air
-	   does not quietly take that indent away. */
+	   does not quietly take that indent away. **Its bottom is the page's one
+	   hairline** (`docs/ui/rilti.md` §3.0, §7 C14): the places row below it draws
+	   no full-width rule of its own, so the header keeps the one the house has
+	   always had under the lede. */
 	header {
 		display: grid;
 		gap: 0.3em;
+		padding-bottom: 0.7em;
+		border-bottom: 1px solid var(--border);
+	}
+	/* the h1 and the tab's one create share a line: the heading takes what it
+	   needs, the press sits at the column's right edge */
+	.head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.6em;
 	}
 	header h1 {
 		margin-block: 0;
@@ -449,6 +630,63 @@
 		color: var(--text-muted);
 		font-size: 0.95em;
 	}
+	/* **The tab's one create** (§3.5, §7 C4): a 44px `＋` at the header's right,
+	   quiet until pressed — naming one thing is one line, not a dialog. */
+	.new {
+		display: grid;
+		place-items: center;
+		flex: none;
+		width: 2.6rem;
+		height: 2.6rem;
+		padding: 0;
+		border: 0;
+		border-radius: 999px;
+		background: color-mix(in srgb, var(--text-muted) 10%, transparent);
+		color: var(--text-main);
+		cursor: pointer;
+	}
+	.new svg {
+		width: 1em;
+		height: 1em;
+	}
+	.new:hover {
+		color: var(--text-bright);
+		background: color-mix(in srgb, var(--text-muted) 18%, transparent);
+	}
+	/* …and the field it grows: a `--background-alt` row, 44px, the caret in it,
+	   `Enter` creates (`§3.5`). */
+	.name-it {
+		display: flex;
+		align-items: center;
+		gap: 0.5em;
+		box-sizing: border-box;
+		min-height: 2.6rem;
+		margin-top: 0.2em;
+		padding: 0.2em 0.6em;
+		border-radius: 8px;
+		background: var(--background-alt);
+		box-shadow: inset 0 0 0 1px var(--border);
+	}
+	.name-it input {
+		flex: 1;
+		min-width: 0;
+		padding: 0.35em 0.2em;
+		border: 0;
+		background: none;
+		color: var(--text-bright);
+		font: inherit;
+	}
+	.name-it input:focus {
+		outline: none;
+	}
+	.name-it input::placeholder {
+		color: var(--text-muted);
+	}
+	.hint {
+		flex: none;
+		color: var(--text-muted);
+		font-size: 0.72em;
+	}
 	/* **The drill's way up**: a quiet chip above the heading, wearing the name
 	   of the level it goes back to. It sits *inside* the `.notch-clear` block,
 	   so the chevron starts where the h1 does and neither owes the gear a
@@ -459,8 +697,14 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 0.25em;
+		/* **the thumb floor** (`docs/ui/rilti.md` §6, §7 C16): the chip was ~24px
+		   tall, and it is the quiet control a thumb must find on every library
+		   level. 3em of the chip's own 0.86em ≈ 44px, written in its own units
+		   so the type size can move without the target moving with it. */
+		box-sizing: border-box;
+		min-height: 3em;
 		margin-top: -0.15em;
-		padding: 0.2em 0.55em 0.2em 0.3em;
+		padding: 0.2em 0.7em 0.2em 0.35em;
 		border: 0;
 		border-radius: 999px;
 		background: none;
@@ -500,6 +744,8 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 0.35em;
+		box-sizing: border-box;
+		min-height: 2.6rem;
 		padding: 0.35em 0.7em;
 		border: 1px solid transparent;
 		border-radius: 999px;
@@ -508,49 +754,127 @@
 		font: inherit;
 		font-size: 0.82em;
 		line-height: 1;
+		text-decoration: none;
 		cursor: pointer;
 	}
 	.try:hover {
 		color: var(--text-bright);
 		background: color-mix(in srgb, var(--text-muted) 18%, transparent);
 	}
+	/* an svg in a pill is a mark, not the UA's 300×150 box */
+	.try svg {
+		flex: none;
+		width: 0.95em;
+		height: 0.95em;
+	}
 	.try:active {
 		transform: scale(0.97);
 	}
 
-	/* The bar's one grammar (`apps/kurji/Tabs.svelte`): one height, one
-	   baseline, one gap scale; a tab is a segment of the bar's bottom rule. */
+	/* **The places row** (`docs/ui/rilti.md` §3.0, §7 C14): a column per place —
+	   mark, word, count — the active one a plate (`--background-alt`, a 1px
+	   inset ring, radius 8px) instead of an underline, and **no full-width
+	   rule**: the header block keeps the one hairline (`header` above). The
+	   count-out-of-the-button trick is the lane's: §9 finds a lens by its own
+	   word, and a count *inside* the button would make its `textContent`
+	   “Artists2” and the walk would find no place at all. So the count is a
+	   sibling drawn over the button's lower band (and `pointer-events: none`,
+	   so the whole lens is still one press); its accessible name is the lens's
+	   `aria-label` (*Artists, 2 artists*). */
 	.tabs {
 		display: flex;
-		gap: 2px;
-		height: 2.5em;
-		border-bottom: 1px solid var(--border);
+		gap: 0.4em;
+	}
+	.lens-box {
+		position: relative;
+		display: flex;
 	}
 	.lens {
-		display: flex;
-		align-items: center;
-		flex: none;
-		margin-bottom: -1px;
-		padding: 0 0.85em;
+		display: grid;
+		place-items: center;
+		grid-template-rows: auto auto;
+		gap: 0.1em;
+		box-sizing: border-box;
+		min-width: 5.5em;
+		min-height: 2.6rem;
+		padding: 0.3em 0.6em 0.95em;
 		border: 0;
-		border-bottom: 2px solid transparent;
-		border-radius: 0;
+		border-radius: 8px;
 		background: none;
 		color: var(--text-muted);
 		font: inherit;
-		line-height: 1;
+		line-height: 1.05;
 		white-space: nowrap;
 		cursor: pointer;
+		transition:
+			color 0.12s ease,
+			background 0.12s ease;
+	}
+	.lens .mark {
+		width: 1.05em;
+		height: 1.05em;
+	}
+	.lens .word {
+		font-size: 0.82em;
+		font-weight: 600;
 	}
 	.lens:hover {
 		color: var(--text-bright);
 	}
 	.lens.active {
+		background: var(--background-alt);
+		box-shadow: inset 0 0 0 1px var(--border);
 		color: var(--text-bright);
-		font-weight: 700;
-		border-bottom-color: var(--selection);
 	}
-	.lens:active {
-		transform: none;
+	.lens.active .word {
+		font-weight: 700;
+	}
+	.lens.active .mark {
+		color: var(--serration);
+	}
+	.count {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0.3em;
+		color: var(--text-muted);
+		font-size: 0.72em;
+		font-variant-numeric: tabular-nums;
+		line-height: 1;
+		text-align: center;
+		pointer-events: none;
+	}
+	.lens.active + .count {
+		color: color-mix(in srgb, var(--text-main) 80%, transparent);
+	}
+
+	/* **Waiting has the level's shape** (§5.3, §6, §7 C15): three quiet plates at
+	   the row's or the card's own boxes. No colour and no motion — a wait is not
+	   an event, and the sentence above already says what it is. */
+	.plates {
+		display: flex;
+		flex-direction: column;
+		gap: 0.5em;
+		max-width: 52em;
+	}
+	.plates span {
+		display: block;
+		height: 3.2em;
+		border-radius: 10px;
+		background: var(--background-alt);
+		box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border) 70%, transparent);
+	}
+	.plates.cards {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 1.2em 0.9em;
+	}
+	.plates.cards span {
+		height: auto;
+		aspect-ratio: 1;
+		border-radius: 10px;
+	}
+	.plates.cards span:nth-child(3) {
+		display: none;
 	}
 </style>

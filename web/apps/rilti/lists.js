@@ -14,7 +14,17 @@
 import { writable } from "svelte/store";
 import { user_claims } from "@stores/user";
 import { fetchJson } from "@utils/network";
-import { change_of, deleted_of, lists_of, moved, playlist_of, without } from "./playlists.js";
+import {
+	change_of,
+	deleted_of,
+	lists_of,
+	moved,
+	new_list,
+	playlist_of,
+	pulled,
+	pushed,
+	without,
+} from "./playlists.js";
 import { now_s } from "./suggest.js";
 
 /** The house's errors are strings a view renders; a refusal that is not one is
@@ -61,13 +71,50 @@ export function make_lists({ refresh = () => {} } = {}) {
 		}
 	}
 
+	/** **A fresh id's token**: the browser's uuid when it has one, the second and
+	 *  a random tail otherwise — the same rule `keep` mints its ids by, so two
+	 *  members' lists never collide. */
+	const token_of = (at) =>
+		globalThis.crypto?.randomUUID?.() ?? `${at}-${Math.random().toString(36).slice(2)}`;
+
 	/** Make a playlist from an album: its tracks, in the album's own order. */
 	function keep(album) {
 		const at = now_s();
-		const token =
-			globalThis.crypto?.randomUUID?.() ?? `${at}-${Math.random().toString(36).slice(2)}`;
-		save(playlist_of(album, { owner: user_claims.user || "member", at, token }));
+		save(playlist_of(album, { owner: user_claims.user || "member", at, token: token_of(at) }));
 	}
+
+	/**
+	 * **A named, empty list** — the owner's first named gap (*can't … make my own
+	 *  named empty playlist*), and the box has always taken it
+	 *  (`playlists.js::new_list`): a create is `{id, name, tracks: [], at}`, and an
+	 *  empty `tracks` with a name is a valid list (`slepau/rilti/src/ends.rs::
+	 *  playlist` refuses only a blank name). One `Change`, then the fold again.
+	 *
+	 * `false` for a blank name: the surface keeps its field open instead of
+	 *  writing a list the box would answer with a refusal.
+	 */
+	function create(name) {
+		const at = now_s();
+		const body = new_list(name, { owner: user_claims.user || "member", at, token: token_of(at) });
+		if (!body) return Promise.resolve(false);
+		return save(body);
+	}
+
+	/**
+	 * **Put tracks on a list** — the owner's second named gap (*can't add a track
+	 *  to a playlist*). One `Change` carrying the whole `tracks` array with the
+	 *  chosen ids appended, in the order they were handed in: the box's one shape
+	 *  (`playlist.rs`), no new door, and nothing is presented as saved before the
+	 *  fold answers (`save` reloads it).
+	 */
+	const add = (list, ids) =>
+		save(change_of(list, now_s(), { tracks: pushed(list.tracks, ids) }));
+
+	/** …and **take them off** again: the picker's filled tick is a toggle
+	 *  (`docs/ui/rilti.md` §3.8), so the same press means the other way when the
+	 *  list already carries the tracks. */
+	const take = (list, ids) =>
+		save(change_of(list, now_s(), { tracks: pulled(list.tracks, ids) }));
 
 	/** Move one track up or down: a new whole list at a new version. */
 	const move = (list, at, by) =>
@@ -79,5 +126,5 @@ export function make_lists({ refresh = () => {} } = {}) {
 	/** Delete the whole list: a tombstone fact, never an absence. */
 	const forget = (list) => save(deleted_of(list, now_s()));
 
-	return { subscribe: state.subscribe, load, save, keep, move, drop, forget };
+	return { subscribe: state.subscribe, load, save, keep, create, add, take, move, drop, forget };
 }

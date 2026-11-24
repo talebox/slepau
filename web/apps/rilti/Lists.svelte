@@ -93,6 +93,18 @@
 					</li>
 				{/each}
 			</ol>
+			{#if !list.tracks.length}
+				<!-- **A list with no tracks yet** (`docs/ui/rilti.md` §7 C4, the
+				     owner's first named gap): the page that will hold this sentence is
+				     C11's; until then the row says it, and it says how a track gets here
+				     with the two doors that exist — an album's `＋ Add to a list` and a
+				     track's `⋯` (§3.8). The design's *＋ Add tracks* is the library
+				     sheet, C19, and a sentence may not name a control that is not
+				     drawn. -->
+				<p class="nothing">
+					Nothing here yet. Press ＋ Add to a list on any album, or use a track's ⋯.
+				</p>
+			{/if}
 		</li>
 	{/each}
 </ul>
@@ -256,6 +268,14 @@
 	.tracks .missing .title {
 		color: var(--text-muted);
 		font-style: italic;
+	}
+	/* The empty list's own line — the one place the app says how a track gets
+	   onto one (§3.6, §5.2). Quiet, and inside the card it belongs to. */
+	.nothing {
+		margin: 0.5em 0 0.3em;
+		color: var(--text-muted);
+		font-size: 0.86em;
+		line-height: 1.35;
 	}
 	.moves {
 		display: flex;

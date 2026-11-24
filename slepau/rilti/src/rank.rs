@@ -799,8 +799,13 @@ fn when_of(at: u64, now: u64, tz_offset: i32) -> String {
 		return format!("{} days ago", age / DAY);
 	}
 	if age < MONTH {
-		// Floored at one: a week old is never *0 weeks ago*.
-		return format!("{} weeks ago", (age / WEEK).max(1));
+		// Floored at one, and *one* is a word: *a week ago*, never *1 weeks*.
+		let weeks = (age / WEEK).max(1);
+		return if weeks == 1 {
+			"a week ago".to_string()
+		} else {
+			format!("{weeks} weeks ago")
+		};
 	}
 	// The month, from the day number alone: Howard Hinnant's `civil_from_days`
 	// (era/doe/yoe/doy arithmetic), exact for the proleptic Gregorian calendar
@@ -1680,7 +1685,7 @@ mod tests {
 		// whole weeks (floored at one), and the month's name.
 		assert_eq!(when_of(NOW - 30 * HOUR, NOW, 0), "yesterday");
 		assert_eq!(when_of(NOW - 3 * DAY, NOW, 0), "3 days ago");
-		assert_eq!(when_of(NOW - 8 * DAY, NOW, 0), "1 weeks ago");
+		assert_eq!(when_of(NOW - 8 * DAY, NOW, 0), "a week ago");
 		assert_eq!(when_of(NOW - 2 * WEEK, NOW, 0), "2 weeks ago");
 		assert_eq!(when_of(NOW - 40 * DAY, NOW, 0), "in October");
 		// …and the year only when the month is not the ask's own.

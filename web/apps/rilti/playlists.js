@@ -60,6 +60,50 @@ export const change_of = (list, at, patch = {}) => ({
 	...patch,
 });
 
+/**
+ * **A named, empty list** — the box's own create (`playlist.rs::Change`: an
+ * `id`, a `name`, `tracks: []` and an `at`; only a tombstone may leave the
+ * name empty, `ends.rs::playlist`). The owner's first gap: *can't make my own
+ * named empty playlist*. `null` for a blank name, because the box would refuse
+ * it and a form is not a place to find that out.
+ *
+ * The id, the owner and the token are handed in the way [`playlist_of`] takes
+ * them, so the rule stays pure and the test owns the clock.
+ */
+export const new_list = (name, { owner, at, token }) => {
+	const said = String(name ?? "").trim();
+	if (!said) return null;
+	return { id: id_of(owner, token), name: said, tracks: [], at };
+};
+
+/** **Is every one of these tracks on the list?** The picker's tick: a track's
+ *  row says *on it* while this is true, and an album's row asks it of the
+ *  whole album (part of an album is not the album). */
+export const carries = (tracks, ids) => {
+	const have = new Set(tracks);
+	return ids.every((id) => have.has(id));
+};
+
+/** **The list with these tracks appended**, in the order they are handed in —
+ *  a track already on it is not added twice (a list is a list, not a count). */
+export const pushed = (tracks, ids) => {
+	const have = new Set(tracks);
+	const out = [...tracks];
+	for (const id of ids) {
+		if (have.has(id)) continue;
+		have.add(id);
+		out.push(id);
+	}
+	return out;
+};
+
+/** **The list without these tracks** — taking one off a list touches nothing
+ *  else (a missing id removes nothing). */
+export const pulled = (tracks, ids) => {
+	const gone = new Set(ids);
+	return tracks.filter((id) => !gone.has(id));
+};
+
 /** The tombstone: the same verb shape, `deleted: true` saying which way. */
 export const deleted_of = (list, at) => ({
 	id: list.id,

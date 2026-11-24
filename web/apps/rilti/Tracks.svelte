@@ -1,25 +1,73 @@
 <script>
 	/**
-	 * **The album, opened** — its tracks in the shelf's order, numbered from
-	 * one, each with the length kurji measured. A tap starts the album *there*,
-	 * the whole album still the queue (`@stores/queue::begin_at`), so the bar
-	 * says `3 of 9` and the rest follows; the row that is playing wears the
-	 * meter where its number was.
+	 * **The album, opened** — the page `docs/ui/rilti.md` §3.4 draws and §7 C5
+	 * builds: its sleeve, its facts (the heading block's line, `drill.js::
+	 * identity_said`), `▶ Play`, `＋ Add to a list`, then its records in the
+	 * shelf's order, numbered from one, each with the length kurji measured.
+	 *
+	 * **This used to be a plain numbered list** (F6): no sleeve, no ▶, no
+	 * verbs — to play the album through you went *up* a level and pressed the
+	 * card you had just left. Now the two verbs are the album's own, where the
+	 * album is: `▶ Play` is the whole record into the queue from track 1
+	 * (`@stores/queue::begin`), and `＋ Add to a list` asks the picker the one
+	 * question it has (`Menu.svelte`/`Picker.svelte`, §3.8).
+	 *
+	 * **A row's tap is still play-from-here** (`begin_at`), the whole album
+	 * still the queue, so the bar says `3 of 9` and the rest follows; the row
+	 * that is playing wears the meter where its number was. A row's `⋯` is the
+	 * record's verbs — *Add to a list…* — a sibling *beside* the play button,
+	 * never a button in a button (§3.4, and the lane clicks at a button's own
+	 * centre).
+	 *
+	 * The lane's hooks are the block's: `header h1/p/back` stay the page's
+	 * (`Index.svelte`), and the records stay `ol.songs` with one `li` per
+	 * track — `.no`, `.title`, `.time` — exactly as the `tracks` checkpoint
+	 * reads them.
 	 */
-	import { begin_at, queue$, track_of } from "@stores/queue";
+	import { begin, begin_at, queue$, track_of } from "@stores/queue";
 	import { duration_pretty } from "@utils/media";
-	import { HEARD } from "@comps/marks.js";
+	import { HEARD, MORE, PLAY, PLUS } from "@comps/marks.js";
 	import { tracks_of } from "./browse.js";
 	import { TRACKS_NOTE } from "./drill.js";
+	import { album_subject, track_subject } from "./menu.js";
+	import Cover from "./Cover.svelte";
 
 	/** the album the drill opened */
 	export let opened;
+	/** the page's `⋯` (`Menu.svelte`): the record and the `⋯` that was pressed */
+	export let on_more = () => {};
+	/** `＋ Add to a list` — the picker, directly (`Menu.svelte`'s second step) */
+	export let on_picker = () => {};
 
 	$: current = $queue$ ? track_of($queue$) : undefined;
+	$: tracks = tracks_of(opened);
 </script>
 
+<div class="album">
+	<span class="portrait">
+		<Cover src={opened.cover} lit={$queue$?.key === opened.key} lazy={false} />
+	</span>
+	<div class="verbs">
+		<!-- **The album's own two verbs** (§3.4): a filled pill for the play, a
+		     quiet one for the question. No `⋯` on the album: a menu with one row
+		     is a lie, and the artist is one chip away. -->
+		<button class="play" on:click={() => begin(opened)} title={`Play “${opened.title}”`}>
+			<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d={PLAY} /></svg>
+			<span>Play</span>
+		</button>
+		<button
+			class="add"
+			on:click={() => on_picker(album_subject(opened))}
+			title={`Add “${opened.title}” to a list`}
+		>
+			<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d={PLUS} /></svg>
+			<span>Add to a list</span>
+		</button>
+	</div>
+</div>
+
 <ol class="songs" title={TRACKS_NOTE} data-album={opened.key}>
-	{#each tracks_of(opened) as track (track.id)}
+	{#each tracks as track (track.id)}
 		<li class:on={current?.id === track.id} data-id={track.id}>
 			<button
 				class="song"
@@ -38,16 +86,105 @@
 				<span class="title">{track.title}</span>
 				<span class="time">{duration_pretty(track.duration) ?? ""}</span>
 			</button>
+			<button
+				class="more"
+				on:click={(e) => on_more(track_subject(opened, track), e.currentTarget)}
+				aria-label={`More for “${track.title}”`}
+				title={`More for “${track.title}”`}
+			>
+				<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d={MORE} /></svg>
+			</button>
 		</li>
 	{/each}
 </ol>
 
 <style>
+	/* ── the album's face and its two verbs ──────────────────────────────── */
+
+	/* At 390 the sleeve is 9.5em and centred in the column, the verbs under
+	   it; at the desk it is 12em with the verbs beside it (§3.4's drawing). */
+	.album {
+		display: grid;
+		gap: 0.8em;
+		justify-items: center;
+	}
+	.portrait {
+		display: block;
+		width: 9.5em;
+	}
+	.verbs {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: center;
+		gap: 0.6em;
+	}
+	.verbs button {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.45em;
+		box-sizing: border-box;
+		min-height: 2.6rem;
+		padding: 0.5em 1em;
+		border-radius: 999px;
+		font: inherit;
+		font-size: 1.02em;
+		font-weight: 600;
+		line-height: 1;
+		cursor: pointer;
+	}
+	.verbs button svg {
+		width: 1em;
+		height: 1em;
+		flex: none;
+	}
+	/* The play is the album's one loud press; the question is quiet beside it
+	   — the same grammar the album card's foot uses. */
+	.play {
+		min-width: 8.5em;
+		border: 1px solid color-mix(in srgb, var(--serration) 55%, transparent);
+		background: color-mix(in srgb, var(--serration) 14%, var(--background-alt));
+		color: var(--text-bright);
+	}
+	.play svg {
+		color: var(--serration);
+	}
+	.play:hover {
+		background: color-mix(in srgb, var(--serration) 22%, var(--background-alt));
+	}
+	.add {
+		border: 1px solid transparent;
+		background: color-mix(in srgb, var(--text-muted) 10%, transparent);
+		color: var(--text-main);
+	}
+	.add:hover {
+		color: var(--text-bright);
+		background: color-mix(in srgb, var(--text-muted) 18%, transparent);
+	}
+	.verbs button:active {
+		transform: scale(0.97);
+	}
+	@media (min-width: 42rem) {
+		.album {
+			grid-template-columns: 12em minmax(0, 1fr);
+			align-items: end;
+			gap: 1.6em;
+			justify-items: start;
+		}
+		.portrait {
+			width: 12em;
+		}
+		.verbs {
+			justify-content: flex-start;
+		}
+	}
+
 	/* ── the drill's track list: number, title, length ───────────────────── */
 
-	/* A reading column of rows, one tap each: the number, the title, the length
-	   — the album's own order down the page, and the same three facts the
-	   filename could once only imply. */
+	/* A reading column of rows, one play each: the number, the title, the
+	   length — the album's own order down the page — and the row's `⋯` beside
+	   the play button, never inside it (§3.4). */
 	.songs {
 		display: flex;
 		flex-direction: column;
@@ -57,6 +194,9 @@
 		list-style: none;
 	}
 	.songs li {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: center;
 		border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
 	}
 	.songs li:first-child {
@@ -68,6 +208,7 @@
 		align-items: center;
 		gap: 0.7em;
 		width: 100%;
+		min-height: 2.8em;
 		padding: 0.5em 0.4em;
 		border: 0;
 		border-radius: 8px;
@@ -106,6 +247,33 @@
 		color: var(--text-muted);
 		font-size: 0.8em;
 		font-variant-numeric: tabular-nums;
+	}
+	/* **A row's verbs**: the `⋯`, 44×44, at the row's right end and outside the
+	   play button — the lane clicks at a button's own centre, and a nested
+	   press would be a press on the row (§6). */
+	.songs .more {
+		display: grid;
+		place-items: center;
+		flex: none;
+		width: 2.6rem;
+		height: 2.6rem;
+		padding: 0;
+		border: 0;
+		border-radius: 999px;
+		background: none;
+		color: var(--text-muted);
+		cursor: pointer;
+		transition:
+			color 0.12s ease,
+			background 0.12s ease;
+	}
+	.songs .more svg {
+		width: 1.05em;
+		height: 1.05em;
+	}
+	.songs .more:hover {
+		color: var(--text-bright);
+		background: color-mix(in srgb, var(--text-muted) 14%, transparent);
 	}
 	.songs li.on .no {
 		color: var(--serration);

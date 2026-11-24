@@ -6,90 +6,53 @@
 	 * room's television, and everything here is either watchable from a sofa or
 	 * one of the three controls a hand sends.
 	 *
-	 * **Nothing playing** is the machine's own gear (`@utils/gears/core::gear`)
-	 * — the solver's path, not a logo file — an **outline** in white on black
-	 * (a stroke, never a filled disc: the room's ink is a line, and a filled
-	 * gear is a white plate on a television in a dark room), turning on the
-	 * machine's clock (`--phi`, transform only; `Gears.svelte` and
-	 * `gears/Rack.svelte` say why nothing in `gears/` owns a timeline). A still
-	 * white shape left on a television for hours is a burn-in, so it turns;
-	 * `prefers-reduced-motion` stands it still, which is the lane's second shot.
+	 * **The room's job is the parts that change the room**: the two channels'
+	 * layer arithmetic (`vidni.js::next_layers`/`top_of`), the transport's shape
+	 * and clock, the keymap (the arrows are the timeline, the vertical axis walks
+	 * the strip), the pointer gesture, and **the way out** (§7.10 — a hold on the
+	 * ground, a sheet, ten seconds of nothing). It draws the room's own ground and
+	 * composes four drawings that each own one thing:
 	 *
-	 * **A bed and the gear are one shape, cross-faded** (§7.3): the same centre
-	 * and the same diameter, the gear's silhouette going to 0 while the ring
-	 * player comes up at the same rate on the house's one clock
-	 * (`--vidni-fade`, 2 s, 0 under `prefers-reduced-motion`). The gear keeps
-	 * turning while it goes — its `--phi` clock is the page's rAF and does not
-	 * stop for a fade — and the ring it becomes does not turn, because the dial's
-	 * angle *is* the seek position: a turning dial would move the playhead.
+	 * - `VidniStage.svelte` — the layers: cover, scrim, note, image, video, unknown;
+	 * - `VidniGear.svelte` — the machine's outline gear and its own clock;
+	 * - `VidniTransport.svelte` — one set of three buttons in all three shapes;
+	 * - `VidniSheet.svelte` — the way out's one small sheet.
+	 *
+	 * **What this file does not own**: how a layer is drawn (the stage), what the
+	 * buttons look like (the transport), how the gear turns (its own rAF), or the
+	 * sheet's markup (the sheet). It owns the state they read and the acts their
+	 * events become. The house's tokens are the `--vidni-*` custom properties and
+	 * `--room-dial`; nothing here invents a second vocabulary.
 	 *
 	 * **The stage has two channels since slice C** (§7.3): a **bed** (the cover,
 	 * blurred, and the music) and a **presentation** over it — a note, an image,
-	 * a video. The record's own kind decides which, and what the room wears:
-	 *
-	 * - a **sound** — the ring player at the room's centre (`@comps/Waveform`'s
-	 *   dial, the transport in its hollow) over the blurred cover, which wears a
-	 *   **50% black scrim** whenever it is the bed's own face (§7.3);
-	 * - a **note** — its words over the *dimmed* cover, the music still playing,
-	 *   and the transport faded to a **hairline** at the bottom of the room;
-	 * - an **image** — full-bleed, until something replaces it or a hand
-	 *   dismisses it (a cast has no clock, §7.3);
-	 * - a **video** — full-bleed with no cover behind it, wearing its poster
-	 *   until frame one, and the bed paused until it ends; its own transport is
-	 *   a strip at the bottom of the room, away while it plays and back on a
-	 *   gesture (`stage.js::transport_shown`, §7.3);
-	 * - an **`unknown`** — the record's id and one sentence, **no element at
-	 *   all** (§4: an element handed bytes it cannot draw is the crash of
-	 *   2026-11-16).
-	 *
-	 * **The fade is two layers over one stage, on each channel**
-	 * (`apps/talebox/vidni.js`) — and the gear is the bed's own "nothing", so idle
-	 * and playing cross-fade in place: the arriving layer at opacity 0, the leaving one
-	 * going to 0, one `opacity 2s ease-in-out`. The cover's `filter: blur(...)`
-	 * is on a still element — never on the animating layer — because a filter in
-	 * an animating layer is re-evaluated every frame (`gears/Rim.svelte` paid to
-	 * learn it). **The dim under a note is a scrim of its own and not a
-	 * `brightness()`**, for the same reason: an `opacity` transition on a flat
-	 * layer is the compositor's, a filter transition is the GPU's every frame —
-	 * and it has to fade, because the cover coming back into the light is the
-	 * same 2 s as everything else (§7.3).
+	 * a video. The record's own kind decides which (`stage.js::drawn`), and what
+	 * the room wears: the **ring** over a bed, a **hairline** under a note or a
+	 * picture, a **video's own strip**, or the **gear** for nothing. Each change
+	 * is the house's one 2 s fade (`--vidni-fade`); `prefers-reduced-motion`
+	 * makes it a cut. The gear is the bed's own "nothing", so idle and playing
+	 * cross-fade in place. A **video** is away by default and comes back on a
+	 * gesture for `STRIP_MS` (`stage.js::transport_shown`).
 	 */
 	import { onMount, tick } from "svelte";
-	import { fade } from "svelte/transition";
 	import {
 		showing$,
 		present$,
-		adopt_picture,
-		release_picture,
 		present_toggle,
 		present_step,
 		rewind,
 		skip,
 	} from "@stores/screens";
-	import { sound, toggle, back, forward, seek, adopt, release } from "@stores/sound";
+	import { sound, toggle, seek } from "@stores/sound";
 	import { peaks_of } from "@stores/peaks";
-	import Waveform from "@comps/Waveform.svelte";
 	import { turn as turn_pose } from "@stores/pose";
 	import { drawn, transport_shown, STRIP_MS } from "./stage.js";
-	import Note from "./Note.svelte";
 	import { FADE, next_layers, top_of } from "./vidni.js";
 	import { on_ground, press_hold } from "./hold.js";
-	import { gear, turn } from "@utils/gears/core";
-
-	/** The machine's own solver, at room size. `turn` is its speed convention —
-	 *  teeth per cycle — so the idle gear turns the way every gear here does. */
-	const TEETH = 17;
-	const PATH = gear(TEETH, 0, [0, 0]);
-	const SPIN = turn(TEETH, 1);
-	/** the path's own reach, with breathing room for the viewBox */
-	const REACH = TEETH / 2 + 2;
-	/** **The gear's line, in the path's own units** — 0.3 of a module unit is
-	 *  ~8 px on the 1600x1000 room's 560 px gear (a hair under 1% of the
-	 *  room's height: ~5 mm on a 55-inch set, read from three metres) and ~3 px
-	 *  on the phone's 218 px one. Proportional, so the shape is the same drawing
-	 *  at every size; not `non-scaling-stroke`, which would be a thread on a
-	 *  television. */
-	const INK = 0.3;
+	import VidniStage from "./VidniStage.svelte";
+	import VidniGear from "./VidniGear.svelte";
+	import VidniTransport from "./VidniTransport.svelte";
+	import VidniSheet from "./VidniSheet.svelte";
 
 	/** one entry per drawing; at most one live per channel, plus what is fading */
 	let layers = [];
@@ -107,9 +70,13 @@
 		touched: touched || null,
 		now: performance.now(),
 	});
-	// **nothing invisible keeps the focus** (§7.3): the moment the strip goes, a
-	// ring left on one of its buttons is a focus nobody can see or find again
-	$: if (!shown && strip && strip.contains(document.activeElement)) document.activeElement.blur();
+	/** **Is the bed on a session?** (§7.9) — an album, a playlist, a reel, against
+	 *  a single record cast on its own. The two skips mean the session's items
+	 *  when it is, and the strip's ⏮/⏭ say so; with no session they are the only
+	 *  two things left (+10 s and the start) and the buttons say *that* instead.
+	 *  The fact is published with the stage (`screens.js::publish_stage`), so the
+	 *  words cannot disagree with the act. */
+	$: songs = !!$showing$.session;
 	/** is a note or an image over the cover? then the cover is dimmed under it */
 	let dim = false;
 	/** the key of the layer the room's centre shows (the presentation, else the
@@ -118,6 +85,7 @@
 	/** the dial's numbers, per record (`@stores/peaks`): `null` until they land,
 	 *  which `@comps/Waveform` draws as a flat line, never as a wait */
 	let face = null;
+	/** the record whose face is on the dial */
 	let face_of = null;
 
 	/** **The bed's dial is asked for per record** (`@stores/peaks` — one ask per
@@ -156,11 +124,9 @@
 		transport === "full" &&
 		layers.some((l) => l.channel === "bed" && l.arrived);
 	let still = false;
-	let phase = 0;
-	let gearing;
 	let stale;
-	/** the transport's strip, bound: the one focusable thing a room has */
-	let strip;
+	/** the transport, bound: its element is where a remote's vertical axis walks */
+	let transport_el;
 
 	/** **The arrows are the timeline, and the walk is the vertical axis**
 	 *  (`docs/vidni.md` §7.3; the owner, 2026-11-25: *pressing right/left on the
@@ -205,36 +171,26 @@
 		const one_of = { ArrowDown: 1, ArrowUp: -1 };
 		const step = one_of[e.key];
 		if (step === undefined) return;
-		const buttons = strip ? [...strip.querySelectorAll("button")] : [];
-		if (!buttons.length) return;
-		e.preventDefault();
-		const land = () => {
-			const at = buttons.indexOf(document.activeElement);
-			// nothing in the row yet (a boot, or a hand back from a sheet): the
-			// room's own play is where a remote lands
-			if (at < 0) {
-				(buttons.find((b) => b.classList.contains("go")) ?? buttons[0]).focus();
-				return;
-			}
-			buttons[(at + step + buttons.length) % buttons.length].focus();
-		};
 		// **a strip that is away is not a place focus can land** (§7.3): the same
 		// arrow brings it back and moves focus once it is drawn — a button under
 		// `visibility: hidden` refuses focus, and one that took it would be a ring
 		// nobody can see
 		if (transport === "video" && !shown) {
+			e.preventDefault();
 			reveal();
-			tick().then(land);
+			tick().then(() => transport_el?.walk(step));
 			return;
 		}
-		land();
+		// the strip only takes the key if it had a row to walk (a room with no
+		// transport at all leaves the arrow to the page)
+		if (transport_el?.walk(step)) e.preventDefault();
 	}
 
 	/**
 	 * **The way out** (`docs/vidni.md` §7.10): a hold on the ground opens one
 	 * small sheet, and *Switch to hand* writes this device's own pose word. The
 	 * rules are `hold.js`'s; this file owns the listeners, the clock and the
-	 * sheet.
+	 * sheet's state (`VidniSheet.svelte` draws it).
 	 *
 	 * **A remote has only arrows and OK**, so the same gesture is read from the
 	 * keyboard: a held Enter/Space on the ground is a hold, and with the sheet up
@@ -243,9 +199,6 @@
 	 * unread: the sheet is one action and a close, not a menu.
 	 */
 	const SHEET_MS = 10_000;
-	/** the sheet's own fade — not the stage's 2 s; a sheet is chrome, and it
-	 *  arrives quickly. `prefers-reduced-motion` makes it zero (§7.10). */
-	const QUICK = 180;
 	const HOLD_KEYS = new Set(["Enter", " ", "Spacebar"]);
 	/** the keys a remote has, for the strip's own gesture (§7.3) */
 	const REMOTE_KEYS = new Set([
@@ -413,15 +366,6 @@
 		remote_key(e);
 	}
 
-
-	/** A video's layer is the presentation channel's box: its own one element is
-	 *  adopted into it (`@stores/screens::adopt_picture`), so a crossing never
-	 *  mints a second. */
-	function picture(node) {
-		adopt_picture(node);
-		return { destroy: () => release_picture(node) };
-	}
-
 	/** Drop a landed leaving layer. Under reduced motion the cut is one frame. */
 	function prune() {
 		// read the live answer: the media query's change event can land a frame
@@ -467,21 +411,8 @@
 			top_key = top_of(layers);
 		});
 
-		let last = performance.now();
-		let raf = requestAnimationFrame(function tick(now) {
-			const dt = now - last;
-			last = now;
-			if (!still) {
-				phase = (phase + dt / 9000) % 1;
-				// the machine's own idiom: one property, written on the node
-				gearing?.style.setProperty("--phi", String(phase));
-			}
-			raf = requestAnimationFrame(tick);
-		});
-
 		return () => {
 			stop();
-			cancelAnimationFrame(raf);
 			clearTimeout(stale);
 			mq.removeEventListener("change", on_mq);
 		};
@@ -501,195 +432,49 @@
 	on:pointerdown={on_pointerdown}
 	on:pointermove={on_pointermove}
 >
-	{#if layers.length}
-		<div class="stage">
-			{#each layers as layer (layer.channel + ":" + layer.key)}
-				<div
-					class="layer"
-					class:arrived={layer.arrived}
-					class:leaving={layer.leaving}
-					data-vidni-layer={layer.leaving
-						? "leaving"
-						: layer.key === top_key
-							? "top"
-							: "under"}
-					data-vidni-channel={layer.channel}
-					data-vidni-mode={layer.mode}
-				>
-					{#if layer.mode === "sound"}
-						<!-- the cover, blurred once, on the back — a still element — and
-						     dimmed while a note or a picture stands over it -->
-						<img class="cover" src={layer.item.cover} alt="" />
-						<!-- **the cover's own scrim** (§7.3): 50% black while the ring is
-						     the bed's face — the owner's "slight darker tint" behind the
-						     player — and 58% under a note or a picture, which is the
-						     note's own scrim and not this one. One element, one
-						     `opacity` transition, so both levels fade on the house's 2 s
-						     (a `brightness()` filter would darken the room's white ink too,
-						     and re-run every frame while it faded). -->
-						<div class="scrim" class:on={dim} class:tint={!dim && transport === "full"}></div>
-					{:else if layer.mode === "video"}
-						<!-- the presentation channel's one <video>, adopted here; its
-						     own `poster` is the record's rung until frame one lands (§3) -->
-						<div class="picture" use:picture></div>
-					{:else if layer.mode === "note"}
-						<!-- **The note, rendered** (`docs/vidni.md` §7.12): the house
-						     renderer's own output through `Note.svelte` — the preview's
-						     policy, a room's reading size, and a crawl when the body is
-						     taller than the room. Its title is pinned and the body moves. -->
-						<Note title={layer.item.title} body={layer.item.body} {still} />
-					{:else if layer.mode === "image"}
-						<!-- full-bleed: the picture fills the room, and a *cast* stays until
-						     something replaces it or a hand dismisses it (§7.3's modes; only a
-						     reel advances on its own clock) -->
-						<img class="image" src={layer.item.cover} alt={layer.item.title || ""} />
-					{:else}
-						<!-- `unknown`: the id and one sentence, and no element (§4) -->
-						<div class="unknown">
-							<code>{layer.item.id}</code>
-							<p>{layer.item.said}</p>
-						</div>
-					{/if}
-				</div>
-			{/each}
-		</div>
-	{/if}
+	<VidniStage {layers} {top_key} {dim} {transport} {still} />
 
-	<!-- the machine's own gear: **an outline**, white, centred, on black, and the
-	     room's "nothing" — it fades out under the ring when a bed arrives and back
-	     in when the bed stops (§7.3), one 2 s cross-fade in place. It stays
-	     mounted at 0 so its clock never restarts: a gear that jumped back to its
-	     first tooth every pause would be a second kind of motion. -->
-	<svg
-		class="gear"
-		class:up={gear_up}
-		bind:this={gearing}
-		viewBox={`${-REACH} ${-REACH} ${REACH * 2} ${REACH * 2}`}
-		style={`--turn:${SPIN}deg; --ink:${INK}`}
-		aria-hidden="true"
-		data-vidni-gear={gear_up ? "up" : "down"}
-	>
-		<path d={PATH} />
-	</svg>
-	<!-- **One transport for the room** (§7.3): the bed's own is the **ring** —
-	     `@comps/Waveform`'s dial at the gear's own diameter, the three controls in
-	     its hollow, play/pause where the gear's centre was — and the *same* three
-	     buttons are the hairline's under a note and the video's own. One
-	     transport, never two: this strip is what a hand presses and what
-	     `remote_key` walks, whichever shape it wears.
+	<!-- the machine's own gear: the room's "nothing", raised whenever no layer is
+	     live — it fades out under the ring when a bed arrives and back in when the
+	     bed stops (§7.3), one 2 s cross-fade in place. -->
+	<VidniGear up={gear_up} {still} />
 
-	     **A video's is away by default** (#154): a gesture brings it back for
-	     `STRIP_MS`, and a paused picture keeps it (`stage.js::transport_shown`).
-	     Hidden means hidden: `inert`/`aria-hidden`, `tabindex="-1"` and no
-	     pointer, so a tap, a D-pad and a focus ring all miss it. -->
+	<!-- **One transport for the room** (§7.3): the bed's own is the ring,
+	     `Waveform`'s dial at the gear's own diameter, the three controls in its
+	     hollow; the *same* three buttons are the hairline's under a note or a
+	     picture and the video's own. -->
 	{#if transport !== "none" || bed_here}
-		<div
-			class="transport"
-			class:hairline={transport === "hairline"}
-			class:video={transport === "video"}
-			class:ring={ring_shape}
-			class:up={ring_up}
-			class:away={!shown}
-			data-vidni-transport={transport}
-			aria-hidden={shown ? undefined : "true"}
-			inert={shown ? undefined : true}
-			bind:this={strip}
-		>
-			{#if ring_shape}
-				<!-- **the ring**: the family's own dial (`pose="ring"` — the same
-				     drawing the viewer's player wears), in the gear's own box, so the
-				     cross-fade is in place and the rim lands where the teeth were. The
-				     dial's angle *is* the seek position (its arc and head are the
-				     progress), which is why the ring does not turn: a turning dial
-				     would move the playhead. -->
-				<div class="dial" data-vidni-ring={ring_up ? "up" : "down"}>
-					<Waveform
-						pose="ring"
-						peaks={face?.peaks ?? null}
-						secs={dial_secs}
-						position={$sound.position}
-						playing={$sound.playing}
-						on:seek={(e) => seek(e.detail)}
-					/>
-				</div>
-			{/if}
-			<div class="row">
-				<button
-					tabindex={shown ? 0 : -1}
-					aria-label="Skip back 10 seconds"
-					on:click={() => (transport === "video" ? present_step(-10) : back())}
-				>
-					<svg viewBox="0 0 24 24" aria-hidden="true">
-						<path d="M11 6 5 12l6 6M19 6l-6 6 6 6" />
-					</svg>
-				</button>
-				<button
-					class="go"
-					tabindex={shown ? 0 : -1}
-					aria-label={transport === "video"
-						? $present$.playing
-							? "Pause"
-							: "Play"
-						: $sound.playing
-							? "Pause"
-							: "Play"}
-					on:click={() => (transport === "video" ? present_toggle() : toggle())}
-				>
-					{#if transport === "video" ? $present$.playing : $sound.playing}
-						<!-- Two bars, **stroked**: this path has no area, so a filled
-						     one is an invisible button (seen on WebKitGTK 2026-11-21) —
-						     `.bars` turns the fill off and the stroke on. -->
-						<svg class="bars" viewBox="0 0 24 24" aria-hidden="true">
-							<path d="M8 5v14M16 5v14" />
-						</svg>
-					{:else}
-						<svg viewBox="0 0 24 24" aria-hidden="true">
-							<path d="M7 4l13 8-13 8z" />
-						</svg>
-					{/if}
-				</button>
-				<button
-					tabindex={shown ? 0 : -1}
-					aria-label="Skip forward 10 seconds"
-					on:click={() => (transport === "video" ? present_step(10) : forward())}
-				>
-					<svg viewBox="0 0 24 24" aria-hidden="true">
-						<path d="M13 6l6 6-6 6M5 6l6 6-6 6" />
-					</svg>
-				</button>
-			</div>
-		</div>
+		<VidniTransport
+			bind:this={transport_el}
+			{transport}
+			{shown}
+			{ring_shape}
+			{ring_up}
+			{songs}
+			sound_playing={$sound.playing}
+			present_playing={$present$.playing}
+			position={$sound.position}
+			peaks={face?.peaks ?? null}
+			secs={dial_secs}
+			on:seek={(e) => seek(e.detail)}
+			on:toggle={() => (transport === "video" ? present_toggle() : toggle())}
+			on:back={() => (transport === "video" ? present_step(-10) : rewind())}
+			on:forward={() => (transport === "video" ? present_step(10) : skip())}
+		/>
 	{/if}
+
+	<!-- **The way out** (§7.10): one small sheet on the ground a hold found. A tap
+	     elsewhere puts it away (on `pointerdown`, so the press that opened it —
+	     whose pointer is still down — cannot dismiss it on the way out), as do
+	     Escape and its own close; ten seconds of nothing does the same by itself.
+	     `prefers-reduced-motion` makes it a cut. -->
 	{#if sheet}
-		<!-- **The way out** (§7.10): one small sheet on the ground a hold found.
-		     A tap elsewhere puts it away (on `pointerdown`, so the press that
-		     opened it — whose pointer is still down — cannot dismiss it on the
-		     way out), as do Escape and its own close; ten seconds of nothing does
-		     the same by itself. `prefers-reduced-motion` makes it a cut. -->
-		<!-- svelte-ignore a11y-no-static-element-interactions -->
-		<div
-			class="veil"
-			transition:fade={{ duration: still ? 0 : QUICK }}
-			on:pointerdown|stopPropagation={dismiss}
-		></div>
-		<div
-			class="sheet"
-			role="dialog"
-			aria-modal="true"
-			aria-label="This device is a screen"
-			tabindex="-1"
+		<VidniSheet
 			bind:this={sheet_el}
-			data-vidni-sheet
-			transition:fade={{ duration: still ? 0 : QUICK }}
-		>
-			<p class="said" data-vidni-said>This device is a screen</p>
-			<div class="row">
-				<button class="switch" data-vidni-switch on:click={switch_to_hand}>
-					Switch to hand
-				</button>
-				<button class="close" aria-label="Close" on:click={dismiss}>Close</button>
-			</div>
-		</div>
+			{still}
+			on:switch={switch_to_hand}
+			on:dismiss={dismiss}
+		/>
 	{/if}
 </section>
 
@@ -697,7 +482,7 @@
 	/* The house's darkroom, pinned: a room that keeps its lights down in both
 	   themes (`common/optics/styles/water.css`'s `.darkroom`). **Pinned to black
 	   and not to the theme's own ground** — a screen stands in a room, not in a
-	   member's chosen colours, and the transport below is white on purpose: read
+	   member's chosen colours, and the transport is white on purpose: read
 	   off `--background-body` it went near-white on a light theme and the
 	   controls disappeared into it (the pixel lane's first `fade` shot, 2026-11-16). */
 	.vidni {
@@ -710,7 +495,8 @@
 		overflow: hidden;
 		/* **the room's one diameter** (§7.3): the gear's own box, and the ring's,
 		   so idle → playing is a cross-fade *in place* and not a resize. The ring
-		   lands its rim where the gear's teeth were. */
+		   lands its rim where the gear's teeth were. Inherited by the gear and the
+		   transport, which draw inside it. */
 		--room-dial: min(56vmin, 42rem);
 		/* **The room takes the pointer** (`#chrome` is transparent to it by
 		   decree): the ground is where §7.10's hold begins, and the transport
@@ -719,437 +505,5 @@
 		/* the cover's scale(1.12) is deliberate (no blur edge); paint containment
 		   keeps that overflow out of the page's own scrollable width */
 		contain: paint;
-	}
-
-	/* **The gear is an outline** — a stroke on the solver's own silhouette, never
-	   a fill: a filled white gear is a white plate on a dark-room television.
-	   `--ink` is 0.3 of the path's units (the number and why, `INK` in the
-	   script): ~8 px at 1600x1000, ~3 px on the phone, proportional because it is
-	   the drawing's own weight. It turns on the page's `--phi` clock and fades
-	   on the house's one duration like every other layer; `prefers-reduced-motion`
-	   stands it still and makes the fade a cut (the block at the bottom). */
-	.gear {
-		width: var(--room-dial);
-		height: var(--room-dial);
-		fill: none;
-		stroke: currentColor;
-		stroke-width: var(--ink, 0.3);
-		stroke-linejoin: round;
-		stroke-linecap: round;
-		opacity: 0;
-		transition: opacity var(--vidni-fade, 2000ms) ease-in-out;
-		transform: rotate(calc(var(--phi) * var(--turn)));
-	}
-
-	.gear.up {
-		opacity: 1;
-	}
-
-	.stage {
-		position: absolute;
-		inset: 0;
-	}
-
-	/* one drawing on one channel, fading as one layer */
-	.layer {
-		position: absolute;
-		inset: 0;
-		opacity: 0;
-		transition: opacity var(--vidni-fade, 2000ms) ease-in-out;
-	}
-
-	.layer.arrived {
-		opacity: 1;
-	}
-
-	.layer.leaving {
-		opacity: 0;
-		pointer-events: none;
-	}
-
-	/* a note and a picture are looked at, not pressed: the room's own controls
-	   stay the ones a hand sent (`@stores/screens`) */
-	.layer[data-vidni-channel="present"] {
-		pointer-events: none;
-	}
-
-	/* the cover's blur lives on a still element — the fade is the layer's */
-	.cover {
-		position: absolute;
-		inset: 0;
-		width: 100%;
-		height: 100%;
-		object-fit: cover;
-		filter: blur(48px);
-		transform: scale(1.12);
-	}
-
-	/* **the cover's scrim, at two levels** (§7.3): 50% over the cover while the
-	   ring is the bed's face (the owner's darker tint behind the player, which is
-	   what keeps white ink legible on a pale cover) and 58% under a note — the
-	   note's own scrim, not this one. Black at an `opacity`, so the *compositor*
-	   fades it: a `brightness()` filter would darken the room's white ink as well
-	   and re-evaluate every frame of the 2 s. */
-	.scrim {
-		position: absolute;
-		inset: 0;
-		background: #000;
-		opacity: 0;
-		transition: opacity var(--vidni-fade, 2000ms) ease-in-out;
-	}
-
-	.scrim.on {
-		opacity: 0.58;
-	}
-
-	.scrim.tint {
-		opacity: 0.5;
-	}
-
-	/* the presentation channel's one element, full-bleed in the stage's box */
-	.picture {
-		position: absolute;
-		inset: 0;
-	}
-
-	.picture :global(video) {
-		width: 100%;
-		height: 100%;
-		object-fit: contain;
-		background: #000;
-	}
-
-	/* a picture cast to a screen: the whole room, cropped to nothing */
-	.image {
-		position: absolute;
-		inset: 0;
-		width: 100%;
-		height: 100%;
-		object-fit: contain;
-		background: #000;
-	}
-
-	/* what a screen says about a record it must not draw (§4) */
-	.unknown {
-		position: absolute;
-		inset: 0;
-		display: flex;
-		flex-direction: column;
-		gap: 1em;
-		align-items: center;
-		justify-content: center;
-		padding: clamp(2rem, 8vmin, 6rem);
-		text-align: center;
-	}
-
-	.unknown code {
-		font-size: clamp(1.1rem, 2vmin, 1.8rem);
-		opacity: 0.6;
-	}
-
-	.unknown p {
-		margin: 0;
-		font-size: clamp(1.3rem, 2.4vmin, 2.2rem);
-		max-width: 40ch;
-	}
-
-	.transport {
-		position: absolute;
-		inset: 0;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		gap: clamp(1.5rem, 5vw, 3.5rem);
-		/* the strip is the whole room so the group can sit on its centre; only
-		   the controls take a press (`@stores/screens`' hairline is under a note) */
-		pointer-events: none;
-	}
-
-	/* **The row is the same three buttons in every shape** — `display: contents`
-	   leaves them the strip's own flex items, so the hairline, the video's strip
-	   and the ring's hollow lay out from the rules below and never from a second
-	   copy of the markup. */
-	.transport .row {
-		display: contents;
-	}
-
-	/* **The ring** (§7.3): the dial fills the gear's own box, and the transport
-	   sits in its hollow — the skips just outside the rim, the way the house puts
-	   them either side of the middle. It fades on the same 2 s as the gear it
-	   replaces, and its hidden state must not be pressable (an invisible button
-	   is the worst of both). */
-	.transport.ring {
-		--go: clamp(5rem, 11vmin, 7rem);
-		--skip: clamp(2.2rem, 7vmin, 4rem);
-		/* the rim's own half, less the control's: the row is centred on the room, so
-		   each gap places a skip just past the band (measured: the four-fifths bound
-		   the lane holds is met at both sizes) */
-		gap: calc(var(--room-dial) / 2 - var(--go) / 2 - 8px);
-		opacity: 0;
-		transition: opacity var(--vidni-fade, 2000ms) ease-in-out;
-	}
-
-	.transport.ring.up {
-		opacity: 1;
-	}
-
-	.transport.ring:not(.up) button {
-		pointer-events: none;
-	}
-
-	.transport .dial {
-		position: absolute;
-		inset: 0;
-		margin: auto;
-		width: var(--room-dial);
-		height: var(--room-dial);
-		/* the dial's *band* is a scrub surface of its own (its grip opts back in);
-		   the black around it stays the room's ground */
-		pointer-events: none;
-	}
-
-	.transport.ring button {
-		width: var(--skip);
-		height: var(--skip);
-	}
-
-	.transport.ring .go {
-		width: var(--go);
-		height: var(--go);
-	}
-
-	.transport button {
-		pointer-events: auto;
-		display: grid;
-		place-items: center;
-		width: clamp(4rem, 10vmin, 7rem);
-		height: clamp(4rem, 10vmin, 7rem);
-		padding: 0;
-		border-radius: 999px;
-		border: 2px solid rgba(255, 255, 255, 0.65);
-		background: rgba(0, 0, 0, 0.38);
-		color: #fff;
-		cursor: pointer;
-	}
-
-	.transport button:hover,
-	.transport button:focus-visible {
-		background: rgba(0, 0, 0, 0.6);
-	}
-
-	/* **The focus ring, and it has to be seen from a sofa** (`docs/vidni.md` §1,
-	   §7.10): a television's only input is a remote, whose D-pad arrives as the
-	   arrow keys `remote_key` answers — and a ring you cannot find is the same as
-	   no focus at all. Ours, not the engine's hairline: Chromium's own is a 1px
-	   `auto` outline, which at three metres is invisible, so the width and the
-	   style here are both deliberate. The dark halo keeps the ring legible over a
-	   bright cover, where a bare white outline is not (§7.3's blur can be pale).
-	   `:focus-visible` and not `:focus` so a hand on the glass never sees it. */
-	.transport button:focus-visible {
-		background: rgba(0, 0, 0, 0.72);
-		outline: 3px solid #fff;
-		outline-offset: 4px;
-		box-shadow: 0 0 0 10px rgba(0, 0, 0, 0.55);
-	}
-
-	/* the hairline is a tenth of the strip's height, so its ring is drawn close */
-	.transport.hairline button:focus-visible {
-		outline-width: 2px;
-		outline-offset: 2px;
-		box-shadow: 0 0 0 6px rgba(0, 0, 0, 0.6);
-	}
-
-	.transport .go {
-		width: clamp(5.5rem, 14vmin, 9rem);
-		height: clamp(5.5rem, 14vmin, 9rem);
-	}
-
-	/* **The hairline** (`docs/vidni.md` §7.3, the owner's word): the bed's own
-	   ten-foot controls, thinned to a quiet strip along the bottom of the room
-	   while a note or a picture has the middle. Still tappable — a hand on the
-	   glass can still pause what is playing under the words — so the buttons are
-	   small, not absent, and a 1px rule says the strip is there. */
-	.transport.hairline {
-		inset: auto 0 0 0;
-		height: clamp(2.6rem, 5.6vmin, 3.4rem);
-		align-items: center;
-		gap: clamp(1rem, 3vw, 2rem);
-		background: linear-gradient(to top, rgba(0, 0, 0, 0.55), rgba(0, 0, 0, 0));
-	}
-
-	.transport.hairline::before {
-		content: "";
-		position: absolute;
-		left: 0;
-		right: 0;
-		top: 0;
-		height: 1px;
-		background: rgba(247, 247, 247, 0.22);
-	}
-
-	.transport.hairline button,
-	.transport.hairline .go {
-		width: clamp(1.9rem, 3.6vmin, 2.4rem);
-		height: clamp(1.9rem, 3.6vmin, 2.4rem);
-		border-width: 1px;
-		border-color: rgba(255, 255, 255, 0.34);
-		background: rgba(0, 0, 0, 0.3);
-		opacity: 0.82;
-	}
-
-	.transport.hairline .go {
-		width: clamp(2.2rem, 4.2vmin, 2.8rem);
-		height: clamp(2.2rem, 4.2vmin, 2.8rem);
-	}
-
-	/* **The video's own transport** (`docs/vidni.md` §7.3): the same three
-	   controls, on a strip along the bottom of the room — sofa-sized, not the
-	   hairline's thinned ten-foot row, because this is the film's only chrome.
-	   Its scrim is a gradient to black and it has **no 1px rule**: a rule is the
-	   hairline's word for "the bed is under a note or a picture", and a video has
-	   nothing under it. */
-	.transport.video {
-		inset: auto 0 0 0;
-		height: clamp(6.5rem, 16vmin, 9.5rem);
-		align-items: center;
-		gap: clamp(2rem, 6vw, 4.5rem);
-		background: linear-gradient(to top, rgba(0, 0, 0, 0.78), rgba(0, 0, 0, 0));
-		transition: opacity 200ms ease-in-out, visibility 0s;
-	}
-
-	/* **Away** (§7.3): not drawn, not pressed, not focused and not read. An
-	   `opacity: 0` alone is a button a tap still finds and a D-pad still walks
-	   — the owner's bug has a second half — so the strip goes
-	   `visibility: hidden` once its fade has run (`transition` holds it for the
-	   200ms), its buttons are `tabindex="-1"` and it carries
-	   `aria-hidden`/`inert` (`Vidni.svelte`). */
-	.transport.video.away {
-		opacity: 0;
-		visibility: hidden;
-		transition: opacity 200ms ease-in-out, visibility 0s 200ms;
-	}
-
-	/* **And not pressed.** `shell.scss` lets every control under #chrome opt back
-	   into the pointer with an ID (`#chrome :is(a[href], button)`), which no
-	   class-only rule can outrank — so this one names the chrome it is under, or
-	   an invisible strip would still take the tap. */
-	#chrome .transport.video.away button {
-		pointer-events: none;
-	}
-
-	.transport svg {
-		width: 46%;
-		height: 46%;
-		fill: none;
-		stroke: currentColor;
-		stroke-width: 2;
-		stroke-linecap: round;
-		stroke-linejoin: round;
-	}
-
-	.transport.hairline svg {
-		width: 54%;
-		height: 54%;
-		stroke-width: 2.2;
-	}
-
-	.transport .go svg {
-		fill: currentColor;
-		stroke: none;
-	}
-
-	/* The pause mark is two strokes, not a shape: filled, it draws nothing. */
-	.transport .go svg.bars {
-		fill: none;
-		stroke: currentColor;
-		stroke-width: 3;
-		stroke-linecap: round;
-	}
-
-	/* **The way out** (§7.10): a small sheet on the room's own black, wearing the
-	   same ink and hairline as the transport. Not a browser `dialog`: the app's
-	   font, the app's rounding, the app's one strong action. It is the only
-	   piece of chrome a screen ever draws, and only after a deliberate hold. */
-	.veil {
-		position: absolute;
-		inset: 0;
-		z-index: 2;
-		background: rgba(0, 0, 0, 0.58);
-	}
-
-	.sheet {
-		position: absolute;
-		z-index: 3;
-		left: 50%;
-		bottom: clamp(2rem, 9vmin, 7rem);
-		transform: translateX(-50%);
-		display: flex;
-		flex-direction: column;
-		gap: clamp(0.9rem, 2.4vmin, 1.4rem);
-		align-items: stretch;
-		width: min(26rem, 82vw);
-		padding: clamp(1.2rem, 3.2vmin, 2rem) clamp(1.4rem, 4vmin, 2.6rem);
-		border-radius: 1rem;
-		border: 1px solid rgba(247, 247, 247, 0.22);
-		background: #141414;
-		color: #f7f7f7;
-		box-shadow: 0 18px 60px rgba(0, 0, 0, 0.62);
-		outline: none;
-	}
-
-	.sheet .said {
-		margin: 0;
-		font-size: clamp(1.2rem, 2.6vmin, 1.9rem);
-		line-height: 1.3;
-		opacity: 0.86;
-	}
-
-	.sheet .row {
-		display: flex;
-		align-items: center;
-		gap: 0.8rem;
-	}
-
-	.sheet .switch,
-	.sheet .close {
-		font: inherit;
-		cursor: pointer;
-		border-radius: 999px;
-		padding: 0.65em 1.3em;
-		color: #fff;
-		white-space: nowrap;
-	}
-
-	.sheet .switch {
-		flex: 1;
-		border: 2px solid rgba(255, 255, 255, 0.72);
-		background: rgba(255, 255, 255, 0.14);
-		font-size: clamp(1rem, 2.1vmin, 1.35rem);
-		font-weight: 600;
-	}
-
-	.sheet .switch:hover,
-	.sheet .switch:focus-visible {
-		background: rgba(255, 255, 255, 0.26);
-	}
-
-	.sheet .close {
-		border: 1px solid rgba(255, 255, 255, 0.3);
-		background: transparent;
-		font-size: clamp(0.85rem, 1.7vmin, 1.05rem);
-		opacity: 0.8;
-	}
-
-	/* the cut: the fade is the only motion this cut removes — the layer, the
-	   gear and the ring it becomes, and the cover's scrim */
-	@media (prefers-reduced-motion: reduce) {
-		.layer,
-		.scrim,
-		.gear,
-		.transport.ring,
-		.transport.video,
-		.transport.video.away {
-			transition: none;
-		}
 	}
 </style>

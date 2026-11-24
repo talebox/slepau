@@ -189,7 +189,9 @@ test("a bar with nothing to press draws no glyph, no clock and no seek", () => {
 	assert.match(pill, /\{#if transport\}\s*\n\s*<span class="clock"/, "no clock without a clock");
 	// **no wavebox at all**: a seeker over a photograph is a control that cannot act
 	// (the owner: *"the seeker is still visible even for an unseekable media kind?"*)
-	assert.match(pill, /\{#if transport\}\s*\n\s*<div class="wavebox">/);
+	// …and the box plays the face's outro (`@utils/dip`: a component cannot outro
+	// itself), so the box is still exactly where the transport is
+	assert.match(pill, /\{#if transport\}\s*\n\s*<div class="wavebox" out:dip>/);
 	assert.doesNotMatch(pill, /class:still/, "the wave is not drawn and then hushed");
 	// …and it says what *kind* of thing it is: a picture's name is the file it was
 	// uploaded as, and the sleeve beside it already says which picture it is

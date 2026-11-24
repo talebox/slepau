@@ -56,6 +56,7 @@
 	import Waveform from "./Waveform.svelte";
 	import Download from "./Download.svelte";
 	import { SCREEN } from "./marks.js";
+	import { dip } from "@utils/dip";
 	import { id_of, peaks_of } from "@stores/peaks";
 	import { as_named, facts_of } from "@stores/facts";
 	import { duration_pretty } from "@utils/media";
@@ -257,8 +258,11 @@
 			<span class="skip" aria-hidden="true"></span>
 		</button>
 	{/if}
+	<!-- **The face arrives as ink and leaves as ink** (`@utils/dip`): the drawing
+	     plays its own intro, and this host plays the outro — Svelte 4 cannot outro
+	     a destroyed component, so the box that holds the face is where it goes. -->
 	{#if transport}
-		<div class="wavebox">
+		<div class="wavebox" out:dip>
 			<Waveform
 				pose="strip"
 				peaks={face?.peaks ?? null}

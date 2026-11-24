@@ -21,6 +21,7 @@
 	/** The film's clock, `0:07 / 0:44` — `cue.js::clock_of`, the house's readout
 	 *  (`@utils/media::duration_pretty`, floored at the call site). */
 	import { clock_of } from "./cue.js";
+	import { dip } from "@utils/dip";
 
 	/** `"full" | "hairline" | "video" | "none"` — the shape the strip wears. */
 	export let transport = "none";
@@ -98,8 +99,9 @@
 		     cross-fade is in place and the rim lands where the teeth were. The
 		     dial's angle *is* the seek position (its arc and head are the
 		     progress), which is why the ring does not turn: a turning dial
-		     would move the playhead. -->
-		<div class="dial" data-vidni-ring={ring_up ? "up" : "down"}>
+		     would move the playhead. It leaves as ink (`@utils/dip`): the box
+		     plays the out, and the drawing stays mounted for its length. -->
+		<div class="dial" data-vidni-ring={ring_up ? "up" : "down"} out:dip>
 			<Waveform
 				pose="ring"
 				{peaks}

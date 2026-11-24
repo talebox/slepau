@@ -177,7 +177,14 @@ test("a row is a sample, two lines, and a thumb's height", () => {
 	// row's clock and its wave take the tick as an argument — otherwise the row is
 	// drawn once and never moves while an attached bar (republished by the claim
 	// every second) does.
-	assert.match(ROOM, /const at_of = \(row, now\) => \(transport_of\(row\) \? bar_at\(null, channel_of\(row\), now\) : 0\)/);
+	// **and the anchor it is extrapolated from is a page instant** (`cue.js::seen_at`):
+	// the row's `age_ms` carried forward on this page's clock, never the device's
+	// `sampled_at` subtracted from it (`docs/vidni.md` §6) — a screen whose clock is
+	// a minute off still counts the seconds it has played, and the strip drawn from
+	// it (`@comps/Waveform`'s drawing clock) is smooth *and* true
+	assert.match(ROOM, /const read_at = \(row, now\) => \(Number\(row\?\.heard_at\) > 0 \? seen_at\(row, now\) : 0\)/);
+	assert.match(ROOM, /sampled_at: read \}/);
+	assert.match(ROOM, /bar_at\(null, read \? \{ \.\.\.sample, sampled_at: read \} : sample, now\)/);
 	assert.match(ROOM, /const clock_of = \(row, now\) =>/);
 	assert.match(ROOM, /<span class="clock">\{clock_of\(row, now\)\}<\/span>/);
 	assert.match(ROOM, /position=\{at_of\(row, now\)\}/);

@@ -1,6 +1,6 @@
 <script context="module">
-	// SVG ids (`clipPath`) are document-global, so every instance of this
-	// component needs its own: two strips on one page must not share a clip.
+	// SVG ids (`clipPath`, `mask`) are document-global, so every instance of
+	// this component needs its own: two strips on one page must not share a clip.
 	let n = 0;
 </script>
 
@@ -26,11 +26,30 @@
 	**What is cheap.** The path is derived from `peaks` alone, so it is built
 	once per payload — a five-second voice note is its own 200 buckets, folded to
 	the box's columns (or the box's points, for the ring) and then never touched
-	again. The played portion is **one attribute per frame**: a clip rect's width
-	over the strip, a wedge path over the ring — a two-line path, not the band.
-	Nothing here animates on its own: `position` is the shell's clock
-	(`@stores/sound`), the component follows it, and a sound that is not playing
-	costs no frames at all.
+	again. **The played portion is never a path and never a layout:** it is the
+	same drawing under a composited transform — the strip's window grows with one
+	`scaleX` (the copy inside it counter-scaled, so the wave does not stretch),
+	the dial's arc is a `stroke-dashoffset` sweep on a mask — and both heads are
+	one hairline moved by a transform. No `width`, no `d`, nothing laid out per
+	frame.
+
+	**A face follows a drawing clock.** `position` is the shell's fact
+	(`@stores/sound`, or a room row's sample) and arrives about once a second;
+	`@utils/ink` turns it into the fraction to draw **at the frame's own
+	instant**, so the played ink runs continuously while the sound plays instead
+	of jumping a second at a time. The clock is derived and disposable: it never
+	writes a position back, and the sample's instant is always this page's clock
+	(`apps/talebox/cue.js::seen_at` turns a room row's age into one before a
+	screen's row is ever drawn — `docs/vidni.md` §6). A sound that is not
+	playing costs **no frames at all**.
+
+	**It arrives and leaves as ink, not as a pop** (`@utils/dip`): the drawing
+	fades up where it is created, and the box a caller gave it fades out where
+	the caller takes it away — Svelte 4 cannot play an outro for a destroyed
+	component, so the out lives at the host (`SoundPill`, `Player`,
+	`VidniTransport`, `Screens`) and the in lives here. `prefers-reduced-motion`
+	cuts both, and **never the played ink**: the advance is the sound's data, not
+	an entrance.
 
 	**A face with no numbers is still a face.** `peaks = null` — a cold build, a
 	`404`, a store that has not answered — folds to zeroes and draws a flat
@@ -39,6 +58,12 @@
 	would be a worse bug than the silence. And the floor is not optional: a
 	*quiet* recording draws a hairline too, never a void — a blank strip must
 	mean "the face has not landed", not "this sound is silent".
+
+	**The hook the pixel lane reads**: `data-played` rides the scrub region
+	(`data-scrub`) in both poses — the fraction the ink is drawn at, six
+	decimals. On the strip it is on the `<svg>`; on the ring the scrub region is
+	the grip `<g>`, so it is there. Two reads 300 ms apart while playing differ
+	without `@stores/sound` having moved.
 -->
 <script>
 	import { createEventDispatcher } from "svelte";
@@ -46,7 +71,6 @@
 	import {
 		columns_used,
 		fold,
-		index_at,
 		ring_path,
 		ring_points,
 		ring_used,
@@ -54,18 +78,19 @@
 		strip_path,
 		turn_at,
 	} from "@utils/peaks";
+	import { dip } from "@utils/dip";
+	import { ink_at } from "@utils/ink";
 
 	/** The buckets (`Uint8Array`, sqrt-scaled peaks) — or `null` for none yet. */
 	export let peaks = null;
 	/** The length the buckets were built at, in seconds (the payload's own). */
 	export let secs = 0;
-	/** The shell's head, in seconds. */
+	/** The shell's head, in seconds — a *sample*, `@utils/ink`'s fact. */
 	export let position = 0;
-	/** Playing. The head owes it no motion (the strip's head is a hairline and the
-	 *  dial's is the same mark, radial — both move only because `position`
-	 *  moves), so this is the caller's state, not a switch this component throws:
-	 *  the ring's own answer to "is it going" is the played arc growing. Kept in
-	 *  the props because the callers name it. */
+	/** Playing — the caller's fact (`@stores/sound`'s element, or a room row's
+	 *  own state). It is what the drawing clock reads to know whether the ink
+	 *  may advance at all: a paused sample is a number, so a paused face costs
+	 *  no frames. */
 	export let playing = false;
 	/** `"strip"` (the wave) or `"ring"` (the dial). */
 	export let pose = "strip";
@@ -94,6 +119,9 @@
 	const R = 90;
 	const IN = 64;
 	const BAND = (R + IN) / 2;
+	/** The dial's sweep: the band's circle, as a length. One dash of this is
+	 *  the whole rim, so the played arc is its offset — no path, ever. */
+	const SPAN = 2 * Math.PI * BAND;
 	/** the dial's point count, measured the same way (per rim, not per width),
 	 *  and capped by the payload the same way */
 	let RING_N = 180;
@@ -102,7 +130,7 @@
 
 	const id = ++n;
 	const clip = `wf-clip-${id}`;
-	const wedge = `wf-wedge-${id}`;
+	const sweep = `wf-sweep-${id}`;
 	const tint = `wf-tint-${id}`;
 
 	/** **The line's colour is its level** (the owner, 2026-11-01): the highest
@@ -154,11 +182,15 @@
 	let watcher = null;
 	onMount(() => {
 		measure();
+		paint(Date.now());
 		if (typeof ResizeObserver === "undefined") return;
 		watcher = new ResizeObserver(measure);
 		if (box_el) watcher.observe(box_el);
 	});
-	onDestroy(() => watcher?.disconnect());
+	onDestroy(() => {
+		halt();
+		watcher?.disconnect();
+	});
 
 	// The shape: from the buckets only, so it is built once per payload and
 	// never on a clock tick.
@@ -166,26 +198,83 @@
 	$: strip_d = strip_path(columns);
 	$: band_d = ring_path(ring_points(fold(peaks, RING_N), R, IN));
 
-	// The head: a fraction of the clip, and the bucket it has reached.
-	$: frac = secs > 0 ? Math.min(1, Math.max(0, (Number(position) || 0) / secs)) : 0;
-	$: played_w = frac * W;
-	$: head_x = index_at(position, secs, W) + 0.5;
-	$: turn = frac * Math.PI * 2;
-	/** the head's direction on the dial: 12 o'clock is `-y`, and `turn` runs
-	 *  clockwise from there (the same reading `turn_at` takes back) */
-	$: way_x = Math.sin(turn);
-	$: way_y = -Math.cos(turn);
-	// The played wedge over the ring: centre, out, and one arc back. Two lines
-	// and a curve — which is the point: the 360-point band path is untouched
-	// while a sound plays.
-	$: wedge_d =
-		frac <= 0
-			? ""
-			: frac >= 1
-				? null
-				: `M0 0L0 ${-(R + PAD)}A${R + PAD} ${R + PAD} 0 ${frac > 0.5 ? 1 : 0} 1 ${(
-						Math.sin(turn) * (R + PAD)
-					).toFixed(2)} ${(-Math.cos(turn) * (R + PAD)).toFixed(2)}Z`;
+	// ── the drawing clock ─────────────────────────────────────────────────
+	//
+	// **Where the ink is, at the frame's instant** (`@utils/ink`): the fact is
+	// `position` (a sample, about once a second) and the motion is this clock,
+	// derived and never written back. Every pose reads the one fraction: the
+	// strip's clip, the dial's sweep and both heads. Nothing here rebuilds a
+	// path — `strip_d`/`band_d` belong to `peaks` and the box.
+
+	/** the page instant this face last saw the fact move, ms */
+	let sampled_at = 0;
+	/** the sample as `@utils/ink` reads it */
+	let sample = { position: 0, secs: 0, playing: false, sampled_at: 0 };
+	/** the drawing clock's last answer — what the next frame carries */
+	let clock = null;
+	/** the fraction the ink is drawn at: `data-played`, and every pose's transform */
+	let played = 0;
+
+	let seen_position = null;
+	let seen_secs = null;
+	let seen_playing = null;
+	// **The sample's instant is this page's own clock** (`docs/vidni.md` §6) —
+	// the moment this face saw `position` change. It is never a writer's stamp
+	// and never a subtraction of two machines' clocks: the shell's element
+	// reports its own `currentTime`, and a room's row reaches a caller through
+	// `cue.js::seen_at` (an age turned into a page instant) before it is drawn.
+	// A sample is therefore late by zero by construction.
+	$: if (position !== seen_position || secs !== seen_secs) {
+		seen_position = position;
+		seen_secs = secs;
+		sampled_at = Date.now();
+	}
+	// a play/pause is a sample too: the element's second is *now*, not when it
+	// last moved — a sound resumed an hour after its pause must not leap forward
+	$: if (playing !== seen_playing) {
+		seen_playing = playing;
+		sampled_at = Date.now();
+	}
+	$: sample = {
+		position: Number(position) || 0,
+		secs: Number(secs) || 0,
+		playing: !!playing,
+		sampled_at,
+	};
+
+	/** one frame: the fraction to draw, and the state the next frame needs */
+	function paint(now) {
+		clock = ink_at(sample, now, clock);
+		played = clock.frac;
+	}
+
+	let raf = 0;
+	function frame() {
+		raf = requestAnimationFrame(frame);
+		// **one clock**: `sampled_at` is `Date.now()`, so the frame asks the
+		// same clock — never `performance.now()`, which is a second clock
+		paint(Date.now());
+	}
+	function start() {
+		if (raf || typeof requestAnimationFrame !== "function") return;
+		raf = requestAnimationFrame(frame);
+	}
+	function halt() {
+		if (!raf) return;
+		cancelAnimationFrame(raf);
+		raf = 0;
+	}
+
+	/** **one place decides whether a frame is owed**: a playing face runs the
+	 *  drawing clock at the screen's rate; a paused one is a number and costs no
+	 *  frames at all. `prefers-reduced-motion` does not stop it — the played ink
+	 *  is the sound's data, not an entrance (`@utils/dip` is the entrance). */
+	$: run = !!playing && Number(secs) > 0;
+	$: if (run) start();
+	$: if (!run) halt();
+	// a paused face still owes a frame per sample: a seek while paused (the
+	// keyboard, a scrub) shows the second it was put at, and nothing after it
+	$: if (!run && sampled_at) paint(Date.now());
 
 	const box = () =>
 		box_el?.getBoundingClientRect?.() ?? { left: 0, top: 0, width: 0, height: 0 };
@@ -251,7 +340,7 @@
 	}
 </script>
 
-<div class="face" style={ink ? `color: ${ink}` : null}>
+<div class="face" style={ink ? `color: ${ink}` : null} in:dip>
 	{#if pose === "ring"}
 		<svg
 			bind:this={box_el}
@@ -266,7 +355,29 @@
 			on:keydown={key}
 		>
 			<defs>
-				<clipPath id={wedge}><path d={wedge_d} /></clipPath>
+				<!-- **The played arc is a sweep on a mask, not a wedge path.** One
+				     thick circle at the band's radius, dashed to a length of the
+				     whole rim; the offset is the fraction, so a frame is one number
+				     and no `d` is rebuilt. Its white is a stencil (1 = show), never
+				     an ink — that is why it is not `currentColor`: a light theme's
+				     near-black would mask the sound out. -->
+				<mask
+					id={sweep}
+					maskUnits="userSpaceOnUse"
+					x={-R - PAD}
+					y={-R - PAD}
+					width={2 * (R + PAD)}
+					height={2 * (R + PAD)}
+				>
+					<circle
+						class="swept"
+						r={BAND}
+						stroke-width={R - IN + 2}
+						stroke-dasharray={SPAN}
+						stroke-dashoffset={SPAN * (1 - played)}
+						transform="rotate(-90)"
+					/>
+				</mask>
 				<!-- the level as colour: the floor radius is the quiet hue and the
 				     loudest radius the warm one -->
 				<radialGradient id={tint} gradientUnits="userSpaceOnUse" cx="0" cy="0" r={R}>
@@ -281,6 +392,7 @@
 			     the frame that closes the viewer. -->
 			<g
 				data-scrub
+				data-played={played.toFixed(6)}
 				class="grip"
 				on:pointerdown={down}
 				on:pointermove={move}
@@ -290,15 +402,15 @@
 			>
 				<circle class="hit" r={BAND} stroke-width={R - IN + 26} />
 				<path class="quiet" d={band_d} stroke={ink ? "currentColor" : `url(#${tint})`} />
-				<!-- the played arc: the same line, clipped by the wedge — the stroke
-				     alone, so reduced motion has nothing to switch off. A finished
-				     clip has no wedge at all (`null`), which is *not* an empty one:
-				     an empty clip would erase the line it is marking. -->
+				<!-- the played arc: the same band, masked by the sweep — never a
+				     second path, and no `d` touched while a sound plays. The mask
+				     is always on: at `0` its dash is all gap (nothing shown) and at
+				     `1` all dash (the whole rim), so the ends need no branch. -->
 				<path
 					class="loud"
 					d={band_d}
+					mask="url(#{sweep})"
 					stroke={ink ? "currentColor" : `url(#${tint})`}
-					clip-path={wedge_d === null ? undefined : `url(#${wedge})`}
 				/>
 				<!-- **The head is the strip's head, bent** (owner, 2026-11-01: no
 				     dot on the dial, and nothing blinking). The strip marks the head
@@ -306,15 +418,16 @@
 				     the same mark, radial instead of vertical — a cursor laid across the
 				     rim, from inside the floor to a hair past the crest, so it reads as
 				     where the hand would put it and not as a bead riding the wave. It
-				     does not move by itself: `position` moves it, and a pause holds it
-				     where the ear is. -->
-				{#if frac > 0}
+				     is one fixed mark *turned* by a transform, never two recomputed
+				     coordinates. -->
+				{#if played > 0}
 					<line
 						class="head"
-						x1={way_x * (IN - 4)}
-						y1={way_y * (IN - 4)}
-						x2={way_x * (R + 4)}
-						y2={way_y * (R + 4)}
+						x1="0"
+						y1={-(IN - 4)}
+						x2="0"
+						y2={-(R + 4)}
+						style="transform: rotate({played * 360}deg)"
 					/>
 				{/if}
 			</g>
@@ -334,6 +447,7 @@
 			aria-valuenow={Math.round(position) || 0}
 			on:keydown={key}
 			data-scrub
+			data-played={played.toFixed(6)}
 			on:pointerdown={down}
 			on:pointermove={move}
 			on:pointerup={up}
@@ -341,7 +455,7 @@
 			on:lostpointercapture={up}
 		>
 			<defs>
-				<clipPath id={clip}><rect x="0" y="0" width={played_w} height={H} /></clipPath>
+				<clipPath id={clip}><rect x="0" y="0" width={W} height={H} /></clipPath>
 				<!-- the level as colour, down the band: the line's quiet end is the
 				     middle of the box, its loudest the top -->
 				<linearGradient id={tint} gradientUnits="userSpaceOnUse" x1="0" y1={H} x2="0" y2="0">
@@ -367,27 +481,35 @@
 				vector-effect="non-scaling-stroke"
 				stroke={ink ? "currentColor" : `url(#${tint})`}
 			/>
-			<!-- the played portion: the same line under a clip whose width is the
-			     only thing a tick changes -->
-			<path
-				class="loud"
-				class:risen={!!peaks}
-				d={strip_d}
-				vector-effect="non-scaling-stroke"
-				stroke={ink ? "currentColor" : `url(#${tint})`}
-				clip-path="url(#{clip})"
-			/>
+			<!-- **The played portion is a composited window**, not a narrower
+			     clip: the group is clipped to the whole box and scaled from its left
+			     edge, and the copy inside is counter-scaled so the wave keeps its
+			     shape while the window grows. One transform per frame, and the
+			     path's `d` is the payload's business alone. -->
+			<g class="played" clip-path="url(#{clip})" style="transform: scaleX({played})">
+				<g class="copy" style="transform: scaleX({played > 0 ? 1 / played : 1})">
+					<path
+						class="loud"
+						class:risen={!!peaks}
+						d={strip_d}
+						vector-effect="non-scaling-stroke"
+						stroke={ink ? "currentColor" : `url(#${tint})`}
+					/>
+				</g>
+			</g>
 			{#if secs > 0}
 				<!-- the head is a *cursor*: a hairline of the caller's pixels, not of
 				     the drawing's stretched units (`vector-effect`), or a wide strip
-				     would wear a wide bar and a narrow one a thread -->
+				     would wear a wide bar and a narrow one a thread. It is the same
+				     mark at every instant, moved by one transform. -->
 				<line
 					class="head"
-					x1={head_x}
-					x2={head_x}
+					x1="0"
+					x2="0"
 					y1="0"
 					y2={H}
 					vector-effect="non-scaling-stroke"
+					style="transform: translateX({played * W}px)"
 				/>
 			{/if}
 		</svg>
@@ -439,17 +561,44 @@
 		stroke-linejoin: round;
 		stroke-linecap: round;
 	}
+	/* **The played strip is a window, not a narrower drawing.** Both groups are
+	   geometry only — a clip on the outer, the wave on the inner — and the
+	   transforms are pure `scaleX`, which the compositor can run without layout
+	   or a path rebuild. An SVG element's transform origin *is* the user space's
+	   `0 0` (it has no CSS box to centre on), which for this viewBox is the
+	   sound's first column: the window grows from the start, in every engine.
+	   `will-change` stays under reduced motion too: this transform is the
+	   *data*. */
+	.bar .played,
+	.bar .played .copy {
+		will-change: transform;
+	}
 	/* The head is a cursor, not a decoration: it does not move of its own
 	   accord, so there is nothing here for `prefers-reduced-motion` to take
 	   away. `vector-effect` on the element keeps it a hairline in *pixels*
 	   whatever the stretch (`Waveform`'s own note) — and on the dial the same
-	   mark is radial: one spelling of "the head" in both poses. */
+	   mark is radial: one spelling of "the head" in both poses, moved by one
+	   transform each. */
 	.head {
 		fill: none;
 		stroke: currentColor;
 		stroke-width: 1.5;
 		stroke-linecap: round;
 		opacity: 0.9;
+		will-change: transform;
+	}
+	/* The heads turn about the user space's `0 0` (an SVG element's default
+	   origin): the strip's is its left edge (a translate needs none) and the
+	   dial's viewBox is symmetric about (0, 0), so the mark pivots on the dial's
+	   own centre without a reference box to disagree about it. */
+	/* **The played arc is a sweep.** The mask's circle is one thick stroke at the
+	   band's radius; only its dash offset changes while a sound plays — a paint,
+	   never a layout and never a `d`. The white is a stencil (1 = show), so it is
+	   not an ink and must not follow `currentColor`. */
+	.dial .swept {
+		fill: none;
+		stroke: white;
+		stroke-linecap: butt;
 	}
 	/* **The strip stands up from its floor** (owner, 2026-11-02): a sound's face
 	   arrives growing out of the line it rests on, rather than appearing whole —
@@ -516,8 +665,8 @@
 		gap: 0.3em;
 		text-align: center;
 	}
-	/* A dial's head needs no motion of its own: `position` is the only thing that
-	   moves it, and reduced motion has nothing to take away. There is no spin
-	   anywhere on this ring — a rotating face would be decoration on top of a
-	   shape that is the point. */
+	/* A dial's head needs no motion of its own: the drawing clock is the only
+	   thing that moves it, and reduced motion has nothing to take away. There is
+	   no spin anywhere on this ring — a rotating face would be decoration on top
+	   of a shape that is the point. */
 </style>

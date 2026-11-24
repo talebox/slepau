@@ -87,12 +87,13 @@
 	import Identity from "@comps/Identity.svelte";
 	import SoundPill from "@comps/SoundPill.svelte";
 	import { bar$ as bar } from "@stores/bar";
-	import { bar_skip, bar_seek, bar_toggle } from "@stores/screens";
+	import { attach, bar_skip, bar_seek, bar_toggle, cast, claim, screens$ } from "@stores/screens";
+	import { attach_row } from "./cue.js";
 	import { toggle_card } from "./cast.js";
 	import UserImg from "@comps/UserImg.svelte";
 	import Safety from "./Safety.svelte";
 	import { sound, retire as sound_retire } from "@stores/sound";
-	import { finished as played_out } from "@stores/queue";
+	import { attached$, finished as played_out } from "@stores/queue";
 
 	/** true on the guest door: the train snaps to the top and fades below */
 	export let door = false;
@@ -180,6 +181,104 @@
 	 * because they are the same component with the same props (`sound_pill.test.js`).
 	 */
 	$: held = !!$bar.remote || !!$bar.src;
+	/**
+	 * **The attach row, under *you*** (the owner, on this page: *"when there's a
+	 * screen available shouldn't the player in rilti have a button to attach to
+	 * it, or … a row under the identity here that allows me to attach?"* — and
+	 * then *"only IF there's something actually playing on any of those
+	 * devices"*). A screen that is playing is a thing this page can put the sound
+	 * on, and until this row nothing here said so: the pill's slot is the cast
+	 * card's door, and an invisible door is not an affordance (§7.13).
+	 *
+	 * **Active, not merely up** (`cue.js::active_of`): a screen making a sound gets
+	 * the row; a passive one — paused, or showing a still — keeps the quieter door
+	 * every screen already has (the pill, then the card), so the row is worth
+	 * reading when it is there. The words are `cue.js::attach_row`'s, and the list
+	 * is the picker's own (`@stores/screens::screens$` — already the screens whose
+	 * row is inside `STAGE_FRESH_MS`, `cue.js::fresh_rows`, so nothing here
+	 * re-spells a window). One active screen is one press; two or more open the
+	 * card, because *which* screen is a question a one-line row may not answer and
+	 * the card is the one picker this house has.
+	 *
+	 * **Where it sits, and why.** A strip like its neighbours, directly under the
+	 * identity card and above the sound's — it is a fact about the player below it,
+	 * and the row it must not disturb is that player's: one line, never wrapped,
+	 * `min-height: 44px` (`kurji/Player`, `kurji/Scrub`), so it appears and
+	 * disappears as a screen starts and stops playing and the strips under it move
+	 * by one row and a gap — the same order of move the pill's own strip makes.
+	 *
+	 * **Subscribed in `onMount`, and never on the guest door.** `door` is a page
+	 * served without the shell (`home.js`): no card to open, and `@utils/base`'s
+	 * rule that a guest door drags no socket along with it.
+	 */
+	let screens_up = [];
+	/** the device this hand is attached to, `""` while it is not */
+	let on_screen = "";
+	/** the release of the claim this row took, `null` until it takes one */
+	let release_screen = null;
+	const let_go = () => {
+		release_screen?.();
+		release_screen = null;
+	};
+
+	/**
+	 * **One press** — the row's own. `attach` alone is only half of §7.2 on a page
+	 * that draws a bar: the bar becomes the screen's through `@stores/screens::
+	 * claim`, which is what writes `remote$` off the screen's row (the card's pick
+	 * claims too, that is why its press is whole). Attached without a claim, this
+	 * page's pill would keep drawing the hand's own paused song and its play
+	 * button would play *here*, while the row said *On …* — two surfaces in one
+	 * page disagreeing about where the sound is.
+	 *
+	 * So: claim, then attach. **Nothing is cast** — the screen keeps whatever it was
+	 * playing, this page's element goes quiet (that is `attach`'s own act), and a
+	 * press of the pill's play is a `play` written at the screen (`bar_toggle` reads
+	 * the bar, which is now the screen's).
+	 */
+	function attach_here() {
+		if (!attach_door) return;
+		if (attach_door.act !== "attach") return toggle_card();
+		let_go();
+		release_screen = claim(attach_door.device);
+		attach(attach_door.device);
+	}
+
+	/**
+	 * **The row's other press: pause what that screen is playing, without
+	 * attaching** (the owner: *"there should be some form of control over the
+	 * screens outside of actively attaching, say I want to pause music playing
+	 * upstairs without attaching"*). The act is `cue.js::control_of`'s — a film's
+	 * own toggle, else the bed's pause — and it goes to that device with the row it
+	 * was read off (`{ row }`, `@stores/screens::press`), so a pause lands at the
+	 * second the screen was at and not at zero. Nothing is claimed, nothing is
+	 * attached: this hand's bar stays its own.
+	 */
+	function attach_control() {
+		const ctl = attach_door?.control;
+		if (!ctl) return;
+		const row = screens_up.find((one) => String(one?.device) === String(attach_door.device));
+		const press =
+			ctl.act === "film"
+				? cast(attach_door.device, "present_toggle", { row })
+				: cast(attach_door.device, "pause", { row });
+		// a refused transport press is not news the house says (`@stores/screens::
+		// bar_toggle` swallows the same write): the screen's own row is where the
+		// truth of it is read
+		return press.catch(() => {});
+	}
+
+	onMount(() => {
+		if (door) return;
+		const stop_screens = screens$.subscribe((rows) => (screens_up = rows));
+		const stop_attached = attached$.subscribe((device) => (on_screen = device || ""));
+		return () => {
+			stop_screens();
+			stop_attached();
+			let_go();
+		};
+	});
+
+	$: attach_door = attach_row(screens_up, on_screen);
 	/**
 	 * **The pill's three presses are the store's** (§7.2, §7.3): which truth a
 	 * press goes to — a film's own clock, the screen's echo, or this page's own
@@ -290,6 +389,37 @@
 			     search field and the standalone doors mount in a drawer, so
 			     there is exactly one answer to "how do I get out". -->
 			<div class="strip"><Identity /></div>
+
+			<!-- **A screen that is playing, and the two presses it earns**
+			     (`cue.js::attach_row`,`cue.js::active_of`): under *you*, above the
+			     pill, because it is a fact about the player below it. The row's own
+			     press attaches; the transport beside it pauses what that screen is
+			     already playing *without* attaching (the owner: *"say I want to pause
+			     music playing upstairs without attaching"*). Several screens playing
+			     are one row and the card's list — home does not grow into a list.
+			     Nothing at all for no active screen: a passive one keeps the pill's
+			     quieter door. -->
+			{#if attach_door}
+				<div
+					class="strip line attach"
+					data-home-attach={attach_door.act}
+					data-home-attach-device={attach_door.device}
+				>
+					<button class="attach-say" on:click={attach_here} title={attach_door.say}>
+						<span class="say">{attach_door.say}</span>
+					</button>
+					{#if attach_door.control}
+						<button
+							class="attach-control"
+							data-home-control={attach_door.control.act}
+							title={`${attach_door.control.say} it without attaching`}
+							on:click={attach_control}>{attach_door.control.say}</button
+						>
+					{:else}
+						<span class="go" aria-hidden="true">→</span>
+					{/if}
+				</div>
+			{/if}
 
 			<!-- The sound, directly under *you* — the same order and the same
 			     component as the launcher's corner, mounted here as an island
@@ -540,6 +670,52 @@
 		background: none;
 		border-style: dashed;
 		opacity: 0.75;
+	}
+	/* **The attach row** — a door and a transport in one strip card, wearing the
+	   strip's own clothes rather than a second vocabulary. One line, always: the
+	   name takes an ellipsis, so no screen's name can wrap the row into two and
+	   move the sound's strip below it further than one row and a gap. `44px` is
+	   the tap target the house's own transports use (`kurji/Player`,
+	   `kurji/Scrub`), and it is the row's whole height at 390 — for the row and for
+	   each of its two presses. No fill of its own: the card is the surface (the
+	   same rule the sound strip's capsule follows). */
+	.strip.attach {
+		padding: 0;
+		gap: 0;
+		min-height: 44px;
+	}
+	.strip.attach button {
+		display: flex;
+		align-items: center;
+		gap: 0.4em;
+		min-height: 44px;
+		padding: 0.7em 1em;
+		border: none;
+		background: none;
+		font: inherit;
+		color: var(--text-main);
+		text-align: left;
+		cursor: pointer;
+	}
+	.strip.attach .attach-say {
+		flex: 1 1 auto;
+		min-width: 0;
+	}
+	.strip.attach .say {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.strip.attach .attach-control {
+		flex: 0 0 auto;
+		font-size: 0.9em;
+		opacity: 0.8;
+	}
+	.strip.attach button:hover {
+		background: var(--background-alt);
+	}
+	.strip.attach .go {
+		padding-right: 1em;
 	}
 	/* The family row: the faces wrap among themselves and the marks hold the
 	   right edge, so a phone gets two lines and not three. */

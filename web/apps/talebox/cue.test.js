@@ -43,6 +43,10 @@ import {
 	shown_of,
 	stale,
 	strip_of_bar,
+	shown_said,
+	active_of,
+	attach_row,
+	control_of,
 	up,
 } from "./cue.js"
 
@@ -550,6 +554,186 @@ test("only a fresh row is a screen a hand may pick", () => {
 	const rows = [{ device: "a", at }, { device: "b", at: at - STAGE_FRESH_MS - 1 }]
 	assert.deepEqual(fresh_rows(rows, now).map((r) => r.device), ["a"])
 	assert.deepEqual(fresh_rows(null, now), [])
+})
+
+test("an *active* screen is one making a sound — the owner's split, off the row's own kinds", () => {
+	// **Active** — the screens a hand is owed more visibility for (`Home.svelte`'s
+	// attach row, the owner: *"only IF there's something actually playing on any of
+	// those devices"*). The bed playing, and the bed a sound's: music, a voice.
+	assert.equal(active_of(state({ bed: record_bed({ kind: "audio" }) })), true, "a record playing")
+	assert.equal(active_of(state({ bed: list_bed() })), true, "an album (a music list) playing")
+	assert.equal(
+		active_of(state({ bed: list_bed({ kind: "playlist" }) })),
+		true,
+		"a playlist is music too",
+	)
+	// a film carries its own clock *and* its own sound, and the bed is paused under
+	// it (§7.3) — the case the card's old `shown` got wrong
+	assert.equal(
+		active_of(
+			state({
+				bed: record_bed({ kind: "audio", playing: false }),
+				show: { record: "film_rekad", kind: "video", playing: true },
+			}),
+		),
+		true,
+		"a film playing",
+	)
+	// **Passive** — the screens the pill's quieter door keeps: paused, silent by
+	// kind, or a still.
+	assert.equal(
+		active_of(state({ bed: record_bed({ kind: "audio", playing: false }) })),
+		false,
+		"a paused bed makes no sound",
+	)
+	assert.equal(
+		active_of(state({ bed: record_bed({ kind: "" }) })),
+		false,
+		"a bed whose kind nobody can read is not evidence of a sound",
+	)
+	assert.equal(
+		active_of(state({ bed: record_bed({ kind: "raster" }) })),
+		false,
+		"a bed that is a picture is silent",
+	)
+	assert.equal(
+		active_of(
+			state({
+				bed: record_bed({ kind: "audio", playing: false }),
+				show: { record: "tadok_lifap", kind: "note", playing: true },
+			}),
+		),
+		false,
+		"a note is drawn, not played",
+	)
+	assert.equal(
+		active_of(
+			state({
+				bed: record_bed({ kind: "audio", playing: false }),
+				show: { record: "nukok_fodol", kind: "raster", playing: true },
+			}),
+		),
+		false,
+		"a picture is silent",
+	)
+	// …and a still over a bed that *is* playing is the bed's sound, so still active
+	assert.equal(
+		active_of(state({ show: { record: "nukok_fodol", kind: "raster", playing: true } })),
+		true,
+		"a still over a playing bed is audible — it is the bed one hears",
+	)
+	assert.equal(active_of(null), false, "no row is not a sound")
+})
+
+test("a picker's row says a film is playing — one derivation, the attach row's own", () => {
+	// the card's three words stay three; *playing* is the active answer, whichever
+	// group carries the sound
+	assert.equal(shown_said(state({ bed: record_bed({ kind: "audio" }) })), "playing")
+	assert.equal(
+		shown_said(
+			state({
+				bed: record_bed({ kind: "audio", playing: false }),
+				show: { record: "film_rekad", kind: "video", playing: true },
+			}),
+		),
+		"playing",
+		"a film playing is not `nothing playing` — it is the sound of the room",
+	)
+	assert.equal(
+		shown_said(state({ bed: record_bed({ kind: "audio", playing: false, position: 12 }) })),
+		"paused",
+		"held somewhere past its start",
+	)
+	assert.equal(
+		shown_said(
+			state({
+				bed: record_bed({ kind: "audio", playing: false }),
+				show: { record: "film_rekad", kind: "video", playing: false, position: 40 },
+			}),
+		),
+		"paused",
+		"a film paused at its own second is paused too",
+	)
+	assert.equal(shown_said(state({ bed: null })), "nothing playing")
+	assert.equal(
+		shown_said(state({ bed: null, show: { record: "nukok_fodol", kind: "raster", playing: false } })),
+		"nothing playing",
+		"a still is a picture, not a sound — nothing is playing",
+	)
+})
+
+test("the attach row reads the *active* screens, and nothing else", () => {
+	const playing = (device, name = "") => ({
+		device,
+		name,
+		bed: { kind: "audio", record: "tadok_lifap", playing: true },
+	})
+	const paused = (device, name = "") => ({
+		device,
+		name,
+		bed: { kind: "audio", record: "tadok_lifap", playing: false },
+	})
+	const film = (device, name = "") => ({
+		device,
+		name,
+		bed: { kind: "audio", record: "tadok_lifap", playing: false },
+		show: { record: "film_rekad", kind: "video", playing: true },
+	})
+	// none playing → no row at all: a passive screen keeps the pill's quieter door
+	assert.equal(attach_row([], ""), null)
+	assert.equal(attach_row([paused("porog")], ""), null, "a paused screen is not worth a line")
+	// one playing → its name, the one press that attaches to it, and that screen's
+	// own transport beside it (`control_of`: pause it without attaching)
+	assert.deepEqual(attach_row([playing("kitchen", "Kitchen")], ""), {
+		say: "Attach to Kitchen",
+		act: "attach",
+		device: "kitchen",
+		control: { say: "Pause", act: "bed" },
+	})
+	// the house's habit when nobody has named it (§7.4): the id stands in
+	assert.equal(attach_row([playing("kitchen")], "").say, "Attach to kitchen")
+	// a paused screen beside the playing one is not offered — one playing is one press
+	assert.equal(
+		attach_row([paused("porog", "Porch"), playing("kitchen", "Kitchen")], "").device,
+		"kitchen",
+	)
+	// two playing (a film is one) → the card's list, never a guess: a row per screen
+	// would be home's second list, and each of those rows already has its transport
+	// in the card
+	assert.deepEqual(attach_row([playing("kitchen", "Kitchen"), film("hall", "Hall")], ""), {
+		say: "2 screens are playing",
+		act: "card",
+		device: "",
+		control: null,
+	})
+	// attached → no second line: the pill already leads with the screen's name
+	assert.equal(attach_row([playing("kitchen", "Kitchen")], "kitchen"), null)
+})
+
+test("a screen's transport is for a screen making a sound, and a film's is the film's", () => {
+	// the owner's control *outside* attachment: only what is audible can be paused,
+	// and since active *is* playing, the one word is `Pause`
+	const playing_row = {
+		device: "kitchen",
+		bed: { kind: "audio", record: "tadok_lifap", playing: true },
+	}
+	assert.deepEqual(control_of(playing_row), { say: "Pause", act: "bed" })
+	assert.deepEqual(
+		control_of({
+			device: "hall",
+			bed: { kind: "audio", record: "tadok_lifap", playing: false },
+			show: { record: "film_rekad", kind: "video", playing: true },
+		}),
+		{ say: "Pause", act: "film" },
+		"a film's transport is a show act — the bed's pause cannot act under it (§7.3)",
+	)
+	// **passive rows have none**: nothing audible is nothing to control
+	assert.equal(control_of({ device: "porog", bed: { kind: "audio", playing: false } }), null)
+	assert.equal(
+		control_of({ device: "porog", show: { record: "nukok_fodol", kind: "raster", playing: true } }),
+		null,
+		"a picture is not a sound",
+	)
 })
 
 // ── what a hand's strip reads ───────────────────────────────────────────

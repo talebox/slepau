@@ -35,8 +35,8 @@
  * write, in a row of its own ([`POSE`]).
  */
 import { PICTURE_STAGE_Q, POSTER_Q, duration_pretty, poster_at } from "../../common/utils/media.js"
-import { bed_under, exclusive_of, present_row, word_of } from "./stage.js"
-import { expected_at } from "./session.js"
+import { BED_KINDS, bed_under, exclusive_of, present_row, word_of } from "./stage.js"
+import { KINDS as SESSION_KINDS, expected_at } from "./session.js"
 
 /**
  * A chunk note's family word. A note is the one record that is not kurji's, so
@@ -498,6 +498,128 @@ export const QUIET_SAID = "The screen went quiet."
  *  roster no longer sends. */
 export const fresh_rows = (rows, now = Date.now()) =>
 	(Array.isArray(rows) ? rows : []).filter((row) => up(row, now))
+
+/** **The kinds a screen can be making a sound with, on the bed** — music is the
+ *  one bed kind (`stage.js::BED_KINDS`), and a *list* on the bed is a music list
+ *  by the row's own vocabulary: `session.js::KINDS`' album and playlist. A reel
+ *  is the one kind there that is never a bed (`session.js` says so): a slideshow
+ *  is pictures, and it is silent. */
+const AUDIBLE_BEDS = [...BED_KINDS, ...SESSION_KINDS.filter((kind) => kind !== "reel")]
+
+/**
+ * **Is this screen *active*?** — the owner's word for the screens worth more
+ * visibility in a hand than the others (`Home.svelte`'s attach row): one that is
+ * **actually playing audio right now**. Read off its `stage` row, in one place,
+ * off the kinds this file and `stage.js` already own — never a second list:
+ *
+ * - its **bed is playing** and the bed is a sound's (`AUDIBLE_BEDS`: a lone
+ *   record of an audio kind, or the album/playlist a music list is) — music, a
+ *   voice, a song;
+ * - or its **show is playing and the show is a film** (`stage.js::exclusive_of`)
+ *   — a video carries its own clock *and* its own sound, and the bed is paused
+ *   under it (§7.3).
+ *
+ * **Everything else is passive**: a paused bed (however loud the record is), a
+ * still — a note, a picture, a silent slideshow — over a bed that is not
+ * playing. A still over a *playing* bed is active, because what is coming out of
+ * the screen is the bed.
+ */
+export function active_of(row) {
+	const bed = bed_of(row?.bed)
+	if (bed.playing && AUDIBLE_BEDS.includes(String(bed.kind))) return true
+	const show = show_of(row?.show)
+	return !!show && show.playing && exclusive_of(show.kind)
+}
+
+/**
+ * **The attach row's one line** — the door home draws under *you* while an
+ * **active** screen is up (the owner: *"when there's a screen available
+ * shouldn't the player … have a button to attach to it"*, and then *"only IF
+ * there's something actually playing on any of those devices"*). The list is the
+ * picker's own — `@stores/screens::screens$`, already filtered by [`fresh_rows`]
+ * — and the row is a reading of the **active** ones ([`active_of`]) and nothing
+ * else:
+ *
+ * - **no active screen** → `null`: a row about nothing is a row that takes up a
+ *   line, and a passive screen keeps the quieter door every screen already has
+ *   (the pill's, then the card's, §7.13).
+ * - **one** → `Attach to <its name>` (plus that screen's own transport,
+ *   [`control_of`]) and `act: "attach"`: the name press, and the bar is that
+ *   screen's (§7.2). The name is the row's, then the device's — the house's habit
+ *   wherever a screen is named (`Cast.svelte::name_of`, `@stores/bar`). **Not
+ *   *what* it plays**: the row carries no title (§7.2 — the words belong to the
+ *   list's owner), and a door does not ask a catalogue to name itself.
+ * - **more than one** → `<n> screens are playing` and `act: "card"`: *which*
+ *   screen, and which of them to pause, is a question a one-line row may not
+ *   answer — home does not grow into a list, it opens the one list this house has
+ *   (§7.13), where every active row carries its own transport.
+ * - **attached** → `null`, deliberately: the pill below already leads with the
+ *   screen's name and the place in its session (`@comps/SoundPill`'s `on_wall`,
+ *   off `@stores/bar`), so a second line would be one fact said twice.
+ *
+ * `{say, act, device, control}` or `null` — `device` is `""` whenever the press is
+ * the card's, and `control` is `null` when there is nothing audible to pause.
+ */
+/**
+ * **What a picker's row says a screen is showing** — the card's own three words
+ * (`Cast.svelte`), off the same question the attach row asks ([`active_of`]):
+ * `playing` is *a sound is coming out of it*, whichever group carries it. The
+ * bed's alone used to answer, so a screen playing a film said `nothing playing`
+ * or `paused` while its audio was the film's (§7.3: a film's clock and sound are
+ * its own `show` group, and the bed is paused under it).
+ *
+ * A screen that is not making a sound is `paused` when either channel is held
+ * somewhere past its start, and `nothing playing` when neither is — a still over
+ * a stopped room included: nothing *is* playing, and the words stay the card's
+ * three rather than growing a fourth for a picture.
+ */
+export function shown_said(row) {
+	if (active_of(row)) return "playing"
+	const bed = bed_of(row?.bed)
+	const show = show_of(row?.show)
+	return Number(show?.position) > 0 || bed.position > 0 ? "paused" : "nothing playing"
+}
+
+/**
+ * **The one press a screen's row carries without being attached to it** — the
+ * owner: *"there should be some form of control over the screens outside of
+ * actively attaching, say I want to pause music playing upstairs without
+ * attaching"*. Only an **active** screen has one ([`active_of`]: nothing audible
+ * is nothing to control), and since active *is* playing, the word is always
+ * `Pause` — where the press goes names which clock it is:
+ *
+ * - `"film"` — a film playing: its own transport is a `show` act
+ *   (`@stores/screens::present_toggle`, §7.3), the same one the attached bar's
+ *   play/pause sends;
+ * - `"bed"` — the music: a `pause` cue at the screen (§7.2).
+ *
+ * `null` for everything else. The caller sends it at the device and **does not
+ * attach** — this is the list you can touch, not the door you go through.
+ */
+export function control_of(row) {
+	if (!active_of(row)) return null
+	const show = show_of(row?.show)
+	return {
+		say: "Pause",
+		act: show?.playing && exclusive_of(show.kind) ? "film" : "bed",
+	}
+}
+
+export function attach_row(rows, attached = "") {
+	if (attached) return null
+	const list = (Array.isArray(rows) ? rows : []).filter((row) => row?.device && active_of(row))
+	const name_of = (row) => String(row.name || row.device)
+	if (list.length === 1)
+		return {
+			say: `Attach to ${name_of(list[0])}`,
+			act: "attach",
+			device: String(list[0].device),
+			control: control_of(list[0]),
+		}
+	if (list.length > 1)
+		return { say: `${list.length} screens are playing`, act: "card", device: "", control: null }
+	return null
+}
 
 /**
  * **The clock of one group, as a witness** — `bed.at`/`show.at` when the group is

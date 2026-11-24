@@ -62,7 +62,7 @@
 		watch_holders,
 	} from "@stores/screens";
 	import { cast_of } from "./stage.js";
-	import { QUIET_SAID, dismissable_of, home_said_of, strip_of_bar } from "./cue.js";
+	import { QUIET_SAID, control_of, dismissable_of, home_said_of, shown_said, strip_of_bar } from "./cue.js";
 	import { session_of } from "./session.js";
 	import { ask$, card$, close_card, open_card, toggle_card } from "./cast.js";
 
@@ -236,11 +236,19 @@
 		});
 	}
 
-	/** Cast to a screen, start watching its row, and ask for a name if nobody
-	 *  has named it yet (§7.4). **A nomination changes what the cast is, not
-	 *  where it goes** (§7.12): the same press that would play the hand's queue
-	 *  presents the record the page bound, and the nomination is spent. */
-	function pick(next, { play = true, ask_name = true, stay = false } = {}) {
+	/** **Cast to a screen, and start watching its row** (asks for a name if nobody
+	 *  has named it yet, §7.4).
+	 *
+	 *  **A pick attaches; it does not send** (the owner: *"the default should be
+	 *  attaching NOT sending what's currently playing on the hand there"*). The bar
+	 *  becomes the screen's and the screen keeps playing what it was — attaching
+	 *  *joins*, and only a **nomination** (a record's own Cast press, `./cast.js`'s
+	 *  ask, which is a person naming the thing they want on the screen) or this
+	 *  card's own `Cast` press on row 2 (`send_current`) puts something on it. It
+	 *  used to also send what the hand held, which made picking a screen a
+	 *  takeover of whatever was already playing there.
+	 */
+	function pick(next, { ask_name = true, stay = false } = {}) {
 		const row = $screens$.find((r) => r.device === next);
 		const want = nom;
 		close();
@@ -258,9 +266,27 @@
 		// **A cast starts attached** (§7.2): the hand's bar is the screen's from
 		// here, and its own element goes quiet.
 		attach(next);
-		if (!play) return;
 		if (want) send_named(want).then((ok) => ok && drop_nomination());
-		else send_current();
+	}
+	/** **A screen's own transport, without attaching to it** (the owner: *"say I
+	 *  want to pause music playing upstairs without attaching"*): the row's one
+	 *  press (`cue.js::control_of`), sent at that device — a film's own toggle, or
+	 *  the bed's pause — with the row it was read off, so a pause lands at the
+	 *  second that row was at rather than at zero (`@stores/screens::press`).
+	 *  Nothing is claimed and nothing is attached: this is the list you can touch.
+	 */
+	function control_screen(row) {
+		const ctl = control_of(row);
+		if (!ctl) return;
+		busy = true;
+		const press = () =>
+			ctl.act === "film"
+				? cast(row.device, "present_toggle", { row })
+				: cast(row.device, "pause", { row });
+		return Promise.resolve(press())
+			.then(() => (said = ""))
+			.catch((e) => (said = e?.message ?? "The box wouldn't take that."))
+			.finally(() => (busy = false));
 	}
 
 	/**
@@ -273,7 +299,7 @@
 	async function pin_screen(next) {
 		const home = pin_home;
 		// the card stays: its `home:` line is where the press lands (§7.5)
-		pick(next, { play: false, ask_name: false, stay: true });
+		pick(next, { ask_name: false, stay: true });
 		await send("pin", { home });
 		drop_nomination();
 	}
@@ -305,11 +331,12 @@
 		return send("dismiss", { present: $claimed$?.stage?.show?.record || "" });
 	}
 
-	/** What a picker row says a screen is showing, in the row's own words — the
-	 *  bed's clock is the row's `bed` group (`docs/vidni.md` §7.1: one row, four
-	 *  groups). */
-	const shown = (row) =>
-		row.bed?.playing ? "playing" : row.bed?.position > 0 ? "paused" : "nothing playing";
+	/** **What a picker row says a screen is showing** — `cue.js::shown_said`'s
+	 *  three words, off the same derivation home's attach row reads
+	 *  (`cue.js::active_of`): the bed alone answered before, so a screen whose
+	 *  *film* was playing read `nothing playing` — a film's clock and its sound are
+	 *  its own `show` group, and the bed is paused under it (§7.3). */
+	const shown = shown_said;
 
 	/** The row's name, or its id — a screen a hand has named is that name. */
 	const name_of = (row) => row.name || row.device;
@@ -601,9 +628,9 @@
 			{/if}
 			{#if said}<p class="said">{said}</p>{/if}
 			{#each $screens$ as row (row.device)}
-				<!-- **The screen's row** (§7.10): pick it to play on it, pin it to what
-				     the hand holds, or ask it to become a hand again. *Forget this
-				     screen* is the family page's (§7.9). -->
+				<!-- **The screen's row** (§7.10): pick it to attach to it, pause what it is
+				     already playing, pin it to what the hand holds, or ask it to become a hand
+				     again. *Forget this screen* is the family page's (§7.9). -->
 				<div class="screen-row" data-cast-screen={row.device}>
 					<button class="screen" on:click={() => pick(row.device)}>
 						<span class="name">{name_of(row)}</span>
@@ -615,6 +642,21 @@
 						{/if}
 					</button>
 					<div class="row-acts">
+						<!-- **A screen that is playing can be paused from here, without
+						     attaching to it** (the owner: *"say I want to pause music playing
+						     upstairs without attaching"*). `cue.js::control_of` decides: only an
+						     active screen has a transport — nothing audible is nothing to
+						     control — and the press is sent at that device, which is why the
+						     hand's own bar stays its own. -->
+						{#if control_of(row)}
+							<button
+								class="control"
+								data-cast-control={control_of(row).act}
+								title={`${control_of(row).say} ${name_of(row)} without attaching`}
+								on:click={() => control_screen(row)}
+								disabled={busy}>{control_of(row).say}</button
+							>
+						{/if}
 						<!-- **Two honest words** (§7.5): with nothing held the press un-pins
 						     the screen to its gear, and it says so — the old `Pin` could mean
 						     either. -->
@@ -803,6 +845,10 @@
 		width: 100%;
 	}
 
+	/* **The row's transport, first in the row's own vocabulary** — the same
+	   shape as Pin/Switch to hand, and before them because it is the one press a
+	   person reaches for on a screen that is talking at them. */
+	.control,
 	.pin,
 	.pose {
 		flex: none;
@@ -818,6 +864,8 @@
 		white-space: nowrap;
 	}
 
+	.control:hover,
+	.control:focus-visible,
 	.pin:hover,
 	.pin:focus-visible,
 	.pose:hover,

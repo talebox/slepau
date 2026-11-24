@@ -17,6 +17,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { compile } from "svelte/compiler"
+import { attach_row } from "./cue.js"
 
 const src = readFileSync(new URL("./Home.svelte", import.meta.url), "utf8")
 
@@ -75,6 +76,157 @@ test("a finished item's retirement is the sound's timer, never home's", () => {
 	assert.match(src, /\$: if \(finished\) sound_retire\(\);/, "…and only while an item is finished")
 	assert.doesNotMatch(src, /setTimeout\(/, "home owns no timer")
 	assert.doesNotMatch(src, /\bretiring\b/, "…and none to clear")
+})
+
+/** A picker's row as `@stores/screens::screens$` hands it over: its `device`, the
+ *  name a hand gave it (§7.4), and its state — enough for `cue.js::active_of`,
+ *  which is the one place "is it making a sound" is answered. */
+const up_row = (device, name = "", groups = {}) => ({
+	device,
+	name,
+	at: 1_700_000_000_000,
+	...groups,
+})
+const playing = (device, name = "") =>
+	up_row(device, name, { bed: { kind: "audio", record: "tadok_lifap", playing: true } })
+const paused = (device, name = "") =>
+	up_row(device, name, { bed: { kind: "audio", record: "tadok_lifap", playing: false } })
+
+/**
+ * **The attach row** — the owner's door on the page where the music plays: *"when
+ * there's a screen available shouldn't the player in rilti have a button to
+ * attach to it, or … a row under the identity here that allows me to attach?"* —
+ * narrowed the same day to *"only IF there's something actually playing on any of
+ * those devices"*. The words, the count and the press are `cue.js::attach_row`'s;
+ * these cells are what home draws and what a press does.
+ */
+test("a screen that is *playing* gets a row under *you*, and a quiet house gets none", () => {
+	// 0 active — no row at all. A passive screen (paused, or a still posing as one)
+	// keeps the quieter door every screen already has: the pill, then the card.
+	assert.equal(attach_row([], ""), null, "no screens, no row")
+	assert.equal(attach_row([paused("porog", "Porch")], ""), null, "a paused screen is not a door")
+
+	// 1 active — the screen's own name (§7.4), falling back to its id the way the
+	// card and the bar name one (`name_of`, `@stores/bar`), the press is that
+	// device's, and the row carries that screen's own transport beside it
+	// (`cue.js::control_of`): pause it, without attaching.
+	assert.deepEqual(attach_row([playing("kitchen", "Kitchen")], ""), {
+		say: "Attach to Kitchen",
+		act: "attach",
+		device: "kitchen",
+		control: { say: "Pause", act: "bed" },
+	})
+	assert.equal(attach_row([playing("kitchen")], "").say, "Attach to kitchen")
+
+	// …and a passive screen standing beside it is not offered: one playing is one press
+	assert.deepEqual(attach_row([paused("porog", "Porch"), playing("kitchen", "Kitchen")], ""), {
+		say: "Attach to Kitchen",
+		act: "attach",
+		device: "kitchen",
+		control: { say: "Pause", act: "bed" },
+	})
+})
+
+test("several screens playing are one row and the card's list, never home's second list", () => {
+	// the owner's control *outside* attachment ("pause music playing upstairs")
+	// needs a press per screen — and a press per screen is the card's picker, which
+	// already has one. Home says how many are playing and opens it.
+	const two = attach_row(
+		[
+			playing("kitchen", "Kitchen"),
+			up_row("hall", "Hall", {
+				bed: { kind: "audio", record: "tadok_lifap", playing: false },
+				show: { record: "film_rekad", kind: "video", playing: true },
+			}),
+		],
+		"",
+	)
+	assert.deepEqual(two, { say: "2 screens are playing", act: "card", device: "", control: null })
+})
+
+test("a screen playing a film is paused by the film's own toggle, not the bed's", () => {
+	// `bar_toggle`'s rule, at a screen nobody is attached to (§7.3): the bed is
+	// paused under a film and its `pause` cannot act
+	const film = up_row("hall", "Hall", {
+		bed: { kind: "audio", record: "tadok_lifap", playing: false },
+		show: { record: "film_rekad", kind: "video", playing: true },
+	})
+	assert.deepEqual(attach_row([film], "").control, { say: "Pause", act: "film" })
+})
+
+test("attached, the row stands down — the pill already says which screen it is", () => {
+	// the press claims the screen (`attach_here`), so `@stores/bar`'s `remote`
+	// carries its name and place into the pill below this row (§7.13: a surface
+	// says a fact once). Nothing here, and no words that could go stale.
+	assert.equal(attach_row([playing("kitchen", "Kitchen")], "kitchen"), null)
+})
+
+test("the row stands under the identity strip, above the sound's", () => {
+	const strips = src.slice(src.indexOf('<div class="strips">'))
+	const identity = strips.indexOf("<Identity />")
+	const row = strips.indexOf("data-home-attach")
+	const sound = strips.indexOf("<SoundPill")
+	assert.ok(identity > -1 && row > identity, "the attach row is under *you*")
+	assert.ok(row < sound, "…and above the pill, which it is a fact about")
+	// a screen that is playing is the whole condition: `cue.js::attach_row` reads
+	// the active list, and home re-spells neither the window nor the kinds
+	assert.match(src, /\$: attach_door = attach_row\(screens_up, on_screen\);/)
+	assert.match(src, /\{#if attach_door\}/)
+	assert.doesNotMatch(src, /Date\.now\(\)/, "home re-spells no clock for the list")
+	assert.doesNotMatch(src, /BED_KINDS|IMAGE_KINDS|exclusive_of/, "…and no kind table")
+})
+
+test("the row's two presses: the name attaches and writes nothing, the transport pauses where it is", () => {
+	// **the difference between this row and the card's pick** (the owner: *"the
+	// default should be attaching NOT sending what's currently playing on the hand
+	// there"*): `Cast.svelte::pick` attaches — it sends too only when a record's own
+	// Cast press nominated one (`send_named(want)`). Home's row has no nomination:
+	// it joins the screen that is already playing, and takes nothing over.
+	const attach_press = src.slice(src.indexOf("function attach_here()"), src.indexOf("function attach_control()"))
+	assert.match(attach_press, /if \(attach_door\.act !== "attach"\) return toggle_card\(\);/)
+	assert.match(attach_press, /release_screen = claim\(attach_door\.device\);/)
+	assert.match(attach_press, /attach\(attach_door\.device\);/, "one press on one screen attaches")
+	assert.doesNotMatch(attach_press, /\bcast\(|send_current|send_named/, "…and writes nothing to the wire")
+	// **the transport beside it acts at that device, and never claims or attaches**
+	// (the owner: *"I want to pause music playing upstairs without attaching"*):
+	// the row it was read off goes with the press, so a pause names the second the
+	// screen was at (`@stores/screens::press`'s `opts.row`)
+	const control_press = src.slice(src.indexOf("function attach_control()"), src.indexOf("$: attach_door"));
+	assert.match(control_press, /cast\(attach_door\.device, "present_toggle", \{ row \}\)/)
+	assert.match(control_press, /cast\(attach_door\.device, "pause", \{ row \}\)/)
+	assert.doesNotMatch(control_press, /\battach\(|\bclaim\(|send_current/, "…and this hand's bar stays its own")
+	// **…and the attach press claims the screen**, because `attach` alone is only half
+	// of §7.2 on a page that draws a bar: `@stores/screens::claim` is what writes
+	// `remote$` off the screen's row. Without it this page's pill would keep drawing
+	// the hand's own paused song and its play button would play *here*, while the row
+	// (and the owner's model) said the bar was the screen's.
+	assert.match(
+		src,
+		/import \{[^}]*\bclaim\b[^}]*\} from "@stores\/screens"/,
+		"the press claims the screen it attaches to",
+	)
+})
+
+test("a guest door opens no socket: the row is the shell's", () => {
+	// `door` is the page served without the shell (`home.js`): there is no card to
+	// open and no screen to hear — and `@utils/base`'s rule is that a guest door
+	// drags no store and no websocket along with it.
+	assert.match(src, /onMount\(\(\) => \{\s*if \(door\) return;\s*const stop_screens = screens\$\.subscribe/)
+	assert.match(src, /return \(\) => \{\s*stop_screens\(\);\s*stop_attached\(\);\s*let_go\(\);/)
+})
+
+test("the row is one strip: one line, the strip's own clothes, a 44px tap target", () => {
+	// the pill's strip is under it, so the row must not grow with a screen's name:
+	// one nowrap line with an ellipsis, and a height the neighbours' vocabulary
+	// gives it (`kurji/Player`, `kurji/Scrub`'s 44px) — for the row and for each of
+	// its two presses.
+	assert.match(src, /<div\s*\n?\s*class="strip line attach"/)
+	const css = src.slice(src.indexOf(".strip.attach {"), src.indexOf("</style>"))
+	assert.match(css, /min-height: 44px/)
+	assert.match(css, /font: inherit/, "the card's ink and size, not a button's")
+	assert.match(css, /text-align: left/)
+	assert.match(src, /\.strip\.attach \.say \{[^}]*white-space: nowrap/)
+	assert.match(src, /\.strip\.attach \.say \{[^}]*text-overflow: ellipsis/)
 })
 
 test("home still compiles clean", () => {

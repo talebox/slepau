@@ -796,7 +796,16 @@
 	.lens-box {
 		position: relative;
 		display: flex;
-		flex: none;
+		/* **a hand's three plates share the row** (§3.0's drawing): at 390 they
+		   fill the column; at a desk they are content-sized, because a 1248px
+		   row of three stretched plates is a web nav again. */
+		flex: 1 1 0;
+		min-width: 0;
+	}
+	@media (min-width: 42rem) {
+		.lens-box {
+			flex: none;
+		}
 	}
 	.lens {
 		display: grid;
@@ -804,6 +813,7 @@
 		grid-template-rows: auto auto;
 		gap: 0.1em;
 		box-sizing: border-box;
+		width: 100%;
 		min-width: 5.5em;
 		min-height: 2.6rem;
 		padding: 0.3em 0.6em 0.95em;
@@ -829,6 +839,11 @@
 	}
 	.lens:hover {
 		color: var(--text-bright);
+	}
+	@media (min-width: 42rem) {
+		.lens {
+			width: auto;
+		}
 	}
 	.lens.active {
 		background: var(--background-alt);

@@ -6777,10 +6777,13 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	await sleep(1200)
 	const pill_echo = await pill_hand.eval(CAST_AND_BAR)
 	const pill = await pill_hand.eval(PILL)
+	const pill_under = String(pill?.under ?? "")
 	add(
 		"the_home_pill_is_the_screens_bar",
-		pill?.under === THREE_ALBUM.tracks[0].title && pill?.under !== OTHER.tracks[0].title,
-		`home's pill says "${pill?.under}" (the palm holds "${OTHER.tracks[0].title}", the screen is on ` +
+		// the pill's title line is `screen · place · title` (the surface audit's
+		// "the subject", #199): the *screen's* title is in it, the palm's is not
+		pill_under.includes(THREE_ALBUM.tracks[0].title) && !pill_under.includes(OTHER.tracks[0].title),
+		`home's pill says "${pill_under}" (the palm holds "${OTHER.tracks[0].title}", the screen is on ` +
 			`"${THREE_ALBUM.tracks[0].title}")`,
 	)
 	add(

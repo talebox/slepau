@@ -21,11 +21,6 @@ import { STAGE_BEAT_MS, STAGE_LATE_MS, age_of } from "./cue_age.js"
  *  second time here; this is only the wire's closed vocabulary. */
 export const POSE_WORDS = ["auto", "screen", "hand"]
 
-/** The pose row's own address — `pose/{device}` (`docs/vidni.md` §1, §7.10).
- *  Spelled here because it is the one resource the browser writes that the
- *  generated table (`@stores/resources/chunk.ts`) does not carry yet: the box's
- *  half owns the table, and this is the name it will publish. */
-
 /** **The closed set of words a row's `error` may carry** (`docs/vidni.md`
  *  §7.6) — the box refuses any other (`db/cue.rs::ERRORS`). Both are words the
  *  tree already speaks: `media` is `@stores/sound`'s word for a body the element

@@ -111,7 +111,7 @@ export const contested = (mine, now = Date.now()) =>
  *  time this page has held the row. A screen whose clock is behind the reader
  *  used to age out of the room while it was playing; it cannot now. */
 export const up = (row, now, window = STAGE_FRESH_MS) =>
-	!!row && Number.isFinite(Number(row.at)) && age_of(row, now) <= window
+	!!row && Number(row.at) > 0 && Number.isFinite(Number(row.at)) && age_of(row, now) <= window
 
 /** **Is a hand's claim still on a screen that is up?** (§7.1, §7.4) — [`up`]
  *  asked by the claim rather than by the picker. A deleted row (`null`) is never

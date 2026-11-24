@@ -654,6 +654,12 @@ test("only a fresh row is a screen a hand may pick", () => {
 	assert.equal(up({ at, age_ms: STAGE_FRESH_MS, heard_at: at }, at), true, "the edge is inside")
 	assert.equal(up({ at, age_ms: STAGE_FRESH_MS + 1, heard_at: at }, at), false)
 	assert.equal(up(null, now), false)
+	// **a row with no clock is not a row** (`row_of` refuses it first), so the
+	// picker's judge and the stale judge agree about `at: 0` — `stale` always
+	// refused it, `up` used to read it as "as old as the page's hold", which let a
+	// malformed roster row through as a screen that was up
+	assert.equal(up({ at: 0, age_ms: 0, heard_at: now }, now), false)
+	assert.equal(claim_up({ at: 0, age_ms: 0, heard_at: now }, now), false)
 	// **a screen with an hour of skew is still up**: the box served its row a second
 	// ago, and freshness is that age, not a difference between the screen's clock
 	// and this page's

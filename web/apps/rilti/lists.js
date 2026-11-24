@@ -1,0 +1,83 @@
+/**
+ * **The family's playlists, as one store** — the fold the box answers
+ * (`GET /rilti/playlists`) and the one change shape that writes it back
+ * (`POST /rilti/playlist`). One owner, because two surfaces read these lists
+ * (the tab's rows, and the page's *make a playlist* press on an album card) and
+ * a reorder is never presented as saved before the box has said so
+ * (`docs/rilti.md` §1, slice 4).
+ *
+ * The rules are `playlists.js`'s (the ordering mirror, the change shape, the
+ * reorder arithmetic); this file is only the door and the store. `refresh` is
+ * handed in by the page: a saved list changes what's next, and the ranker is
+ * asked again — the playlist door knows nothing else about the Play tab.
+ */
+import { writable } from "svelte/store";
+import { user_claims } from "@stores/user";
+import { fetchJson } from "@utils/network";
+import { change_of, deleted_of, lists_of, moved, playlist_of, without } from "./playlists.js";
+import { now_s } from "./suggest.js";
+
+/** The house's errors are strings a view renders; a refusal that is not one is
+ *  still a sentence, and never an object on screen. */
+const why = (e) => (typeof e === "string" ? e : (e?.message ?? ""));
+
+/**
+ * **One page's lists**: `{subscribe}` of `{lists, said}`, and the acts that
+ * change them. A page makes one per mount — `lists` starts empty, exactly as
+ * the tab did — so a crossing back does not draw a stale family's lists.
+ */
+export function make_lists({ refresh = () => {} } = {}) {
+	const state = writable({ lists: [], said: "" });
+	const put = (lists, said = "") => state.set({ lists, said });
+
+	/**
+	 * **The fold, read again** (`GET /rilti/playlists`): one winner per list,
+	 * newest first. The tab draws this order and never guesses one locally.
+	 */
+	async function load() {
+		try {
+			const answer = await fetchJson("/rilti/playlists", {
+				method: "GET",
+				quiet: true,
+			}).then((r) => r.json());
+			put(lists_of(answer));
+		} catch (e) {
+			put([], why(e) || "The playlists didn't answer.");
+		}
+	}
+
+	/** One playlist change, then the fold again: the box is the truth, and a
+	 *  local reorder is never presented as saved before it is. */
+	async function save(body) {
+		try {
+			await fetchJson("/rilti/playlist", { body });
+			await load();
+			refresh();
+			return true;
+		} catch (e) {
+			// a refusal says why, and the lists it could not change stay as drawn
+			state.update((s) => ({ lists: s.lists, said: why(e) || "The playlist didn't save." }));
+			return false;
+		}
+	}
+
+	/** Make a playlist from an album: its tracks, in the album's own order. */
+	function keep(album) {
+		const at = now_s();
+		const token =
+			globalThis.crypto?.randomUUID?.() ?? `${at}-${Math.random().toString(36).slice(2)}`;
+		save(playlist_of(album, { owner: user_claims.user || "member", at, token }));
+	}
+
+	/** Move one track up or down: a new whole list at a new version. */
+	const move = (list, at, by) =>
+		save(change_of(list, now_s(), { tracks: moved(list.tracks, at, by) }));
+
+	/** Take one track off the list. */
+	const drop = (list, at) => save(change_of(list, now_s(), { tracks: without(list.tracks, at) }));
+
+	/** Delete the whole list: a tombstone fact, never an absence. */
+	const forget = (list) => save(deleted_of(list, now_s()));
+
+	return { subscribe: state.subscribe, load, save, keep, move, drop, forget };
+}

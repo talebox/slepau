@@ -574,6 +574,19 @@ export function active_of(row) {
  * `{say, act, device, control}` or `null` — `device` is `""` whenever the press is
  * the card's, and `control` is `null` when there is nothing audible to pause.
  */
+/** **The three words a screen's state is said in** — the card's own
+ *  ([`shown_said`], `Cast.svelte`), home's attach row and rilti's bar: a screen
+ *  making a sound is `playing`, one held somewhere past its start is `paused`,
+ *  and one holding nothing is `nothing playing`. One owner, because a fourth
+ *  spelling reads as a fourth state — the bar used to spell these three
+ *  itself, off the echo rather than off the row.
+ *
+ * `held` is where the screen stands, in whichever clock it has: a film's own
+ * second, or the bed's. `playing` is the question [`active_of`] asks.
+ */
+export const state_said = (playing, held = 0) =>
+	playing ? "playing" : Number(held) > 0 ? "paused" : "nothing playing"
+
 /**
  * **What a picker's row says a screen is showing** — the card's own three words
  * (`Cast.svelte`), off the same question the attach row asks ([`active_of`]):
@@ -588,10 +601,9 @@ export function active_of(row) {
  * three rather than growing a fourth for a picture.
  */
 export function shown_said(row) {
-	if (active_of(row)) return "playing"
 	const bed = bed_of(row?.bed)
 	const show = show_of(row?.show)
-	return Number(show?.position) > 0 || bed.position > 0 ? "paused" : "nothing playing"
+	return state_said(active_of(row), Math.max(Number(show?.position) || 0, bed.position))
 }
 
 /**

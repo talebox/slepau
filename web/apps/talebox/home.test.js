@@ -20,6 +20,9 @@ import { compile } from "svelte/compiler"
 import { attach_row } from "./cue.js"
 
 const src = readFileSync(new URL("./Home.svelte", import.meta.url), "utf8")
+/** **The one owner of the attach/detach pair and its claim**
+ *  (`@stores/screen_door`) — home, rilti's corner and bar, and the card. */
+const HOLD = readFileSync(new URL("../../common/stores/screen_door.js", import.meta.url), "utf8")
 
 test("the strips' fetch tells offline from refused and from unreachable", () => {
 	assert.match(src, /import \{ fetchE, is_offline \} from "@utils\/network"/)
@@ -161,9 +164,16 @@ test("attached, the row is the let-go — in the place the holding happened", ()
 	const door = attach_row([playing("kitchen", "Kitchen")], "kitchen")
 	assert.equal(door.act, "detach")
 	assert.equal(door.say, "Detach from Kitchen")
-	// …and home wires that act to the store's own let-go, releasing its claim too
-	assert.match(src, /if \(attach_door\.act === "detach"\) \{[\s\S]{0,120}?detach\(\);[\s\S]{0,120}?let_go\(\)/)
-	assert.match(src, /import \{[^}]*\bdetach\b[^}]*\} from "@stores\/screens"/)
+	// …and home wires that act to the one owner of the pair (`@stores/screen_door`):
+	// the claim and the attach are one press's two halves, and the claim is given
+	// back by the same press — one module, three surfaces
+	assert.match(src, /hold\.press\(attach_door\.act, attach_door\.device\)/)
+	assert.match(src, /import \{ screen_door \} from "@stores\/screen_door"/)
+	assert.match(
+		HOLD,
+		/const press = \(act, device = ""\) => \{\s*if \(act === "detach"\) return leave\(\);\s*if \(act === "attach"\) return take\(device\);/,
+	)
+	assert.match(HOLD, /const leave = \(\) => \{\s*let_go\(\);\s*detach\(\);/)
 })
 
 test("the row stands under the identity strip, above the sound's", () => {
@@ -188,9 +198,11 @@ test("the row's two presses: the name attaches and writes nothing, the transport
 	// Cast press nominated one (`send_named(want)`). Home's row has no nomination:
 	// it joins the screen that is already playing, and takes nothing over.
 	const attach_press = src.slice(src.indexOf("function attach_here()"), src.indexOf("function attach_control()"))
-	assert.match(attach_press, /if \(attach_door\.act !== "attach"\) return toggle_card\(\);/)
-	assert.match(attach_press, /release_screen = claim\(attach_door\.device\);/)
-	assert.match(attach_press, /attach\(attach_door\.device\);/, "one press on one screen attaches")
+	assert.match(
+		attach_press,
+		/if \(attach_door\.act !== "attach" && attach_door\.act !== "detach"\) return toggle_card\(\);/,
+	)
+	assert.match(attach_press, /hold\.press\(attach_door\.act, attach_door\.device\)/)
 	assert.doesNotMatch(attach_press, /\bcast\(|send_current|send_named/, "…and writes nothing to the wire")
 	// **the transport beside it acts at that device, and never claims or attaches**
 	// (the owner: *"I want to pause music playing upstairs without attaching"*):
@@ -204,12 +216,10 @@ test("the row's two presses: the name attaches and writes nothing, the transport
 	// of §7.2 on a page that draws a bar: `@stores/screens::claim` is what writes
 	// `remote$` off the screen's row. Without it this page's pill would keep drawing
 	// the hand's own paused song and its play button would play *here*, while the row
-	// (and the owner's model) said the bar was the screen's.
-	assert.match(
-		src,
-		/import \{[^}]*\bclaim\b[^}]*\} from "@stores\/screens"/,
-		"the press claims the screen it attaches to",
-	)
+	// (and the owner's model) said the bar was the screen's. The pair lives in one
+	// module (and asks the box for its list again first, the owner's 2026-11-27 ask).
+	assert.match(src, /const hold = screen_door\(\)/, "the press claims the screen it attaches to")
+	assert.match(HOLD, /let_go\(\);\s*refresh_screens\(\);\s*release = claim\(device\);\s*attach\(device\);/)
 })
 
 test("a guest door opens no socket: the row is the shell's", () => {
@@ -217,7 +227,7 @@ test("a guest door opens no socket: the row is the shell's", () => {
 	// open and no screen to hear — and `@utils/base`'s rule is that a guest door
 	// drags no store and no websocket along with it.
 	assert.match(src, /onMount\(\(\) => \{\s*if \(door\) return;\s*const stop_screens = screens\$\.subscribe/)
-	assert.match(src, /return \(\) => \{\s*stop_screens\(\);\s*stop_attached\(\);\s*let_go\(\);/)
+	assert.match(src, /return \(\) => \{\s*stop_screens\(\);\s*stop_attached\(\);\s*hold\.let_go\(\);/)
 })
 
 test("the row is one strip: one line, the strip's own clothes, a 44px tap target", () => {

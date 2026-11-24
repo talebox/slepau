@@ -1,0 +1,262 @@
+<script>
+	/**
+	 * **The Playlists tab** — a list of rows: a list's name, then its tracks,
+	 * each moveable in place (`docs/rilti.md` §1, slice 4). The tab draws the
+	 * fold the box answers (`lists.js`), resolves the list's stored ids against
+	 * the rows kurji still lists (`playlists.js::resolved`), and plays one
+	 * through the Play tab's queue.
+	 *
+	 * Reorder is a pair of arrows, deliberately not drag and drop, and every
+	 * change is a fact at the box (`lists.js`) — this component owns no list
+	 * state of its own.
+	 */
+	import { begin, queue$ } from "@stores/queue";
+	import { CROSS, DOWN, UP } from "@comps/marks.js";
+	import { album_of, resolved } from "./playlists.js";
+	import { count_said, LISTS_NOTE } from "./drill.js";
+
+	/** the page's playlist store (`lists.js`): `{lists, said}` and its acts */
+	export let store;
+	/** the shelf's rows — what a list's stored ids are resolved against */
+	export let rows = [];
+</script>
+
+<ul class="lists" title={LISTS_NOTE}>
+	{#each $store.lists as list (list.id)}
+		<li class:on={$queue$?.key === `playlist:${list.id}`}>
+			<div class="head">
+				<button
+					class="open"
+					on:click={() => begin(album_of(list, rows))}
+					title={`Play “${list.name}”`}
+				>
+					<span class="name">{list.name}</span>
+					<span class="by">
+						{list.author || "Unknown"} · {count_said(list.tracks.length)}
+					</span>
+				</button>
+				<button
+					class="drop"
+					on:click={() => store.forget(list)}
+					aria-label="Delete {list.name}"
+					title="Delete this list"
+				>
+					<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+						><path d={CROSS} /></svg
+					>
+				</button>
+			</div>
+			<ol class="tracks">
+				{#each resolved(list, rows) as track, i (`${track.id}:${i}`)}
+					<li class:missing={track.missing}>
+						<span class="no">{i + 1}</span>
+						<span class="what">
+							<span class="title">{track.title}</span>
+							<span class="album">
+								{track.missing ? "no longer in the library" : track.album}
+							</span>
+						</span>
+						<span class="moves">
+							<button
+								on:click={() => store.move(list, i, -1)}
+								disabled={i === 0}
+								aria-label="Move up"
+								title="Move up"
+							>
+								<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+									><path d={UP} /></svg
+								>
+							</button>
+							<button
+								on:click={() => store.move(list, i, 1)}
+								disabled={i === list.tracks.length - 1}
+								aria-label="Move down"
+								title="Move down"
+							>
+								<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+									><path d={DOWN} /></svg
+								>
+							</button>
+							<button
+								on:click={() => store.drop(list, i)}
+								aria-label="Remove from the list"
+								title="Remove from the list"
+							>
+								<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+									><path d={CROSS} /></svg
+								>
+							</button>
+						</span>
+					</li>
+				{/each}
+			</ol>
+		</li>
+	{/each}
+</ul>
+
+<style>
+	/* ── the lists: a name, then its tracks, each moveable in place ──────── */
+
+	.lists {
+		display: flex;
+		flex-direction: column;
+		gap: 1em;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+	/* On a desk a list is a column of its own, so the rows stay a reading
+	   measure instead of a sentence with its controls a screen away. */
+	@media (min-width: 64rem) {
+		.lists {
+			display: block;
+			column-count: 2;
+			column-gap: 1.1em;
+		}
+		.lists > li {
+			break-inside: avoid;
+			margin-bottom: 1.1em;
+		}
+	}
+	.lists > li {
+		padding: 0.75em 0.85em 0.25em;
+		border-radius: 10px;
+		background: var(--background-alt);
+		box-shadow: inset 0 0 0 1px var(--border);
+	}
+	.lists > li.on {
+		box-shadow: inset 0 0 0 1px var(--serration);
+	}
+	.head {
+		display: flex;
+		align-items: center;
+		gap: 0.5em;
+	}
+	.head .open {
+		display: grid;
+		gap: 0.1em;
+		flex: 1;
+		min-width: 0;
+		padding: 0;
+		border: 0;
+		background: none;
+		color: inherit;
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+	.head .open:active {
+		transform: none;
+	}
+	.name {
+		overflow: hidden;
+		color: var(--text-bright);
+		font-weight: 600;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.head .name {
+		font-size: 1.02em;
+	}
+	.by {
+		overflow: hidden;
+		color: var(--text-muted);
+		font-size: 0.86em;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.drop {
+		display: grid;
+		place-items: center;
+		flex: none;
+		width: 2.1em;
+		height: 2.1em;
+		padding: 0;
+		border: 0;
+		border-radius: 999px;
+		background: none;
+		color: var(--text-muted);
+		cursor: pointer;
+	}
+	.drop svg {
+		width: 0.85em;
+		height: 0.85em;
+	}
+	.drop:hover {
+		color: var(--tone-bad, var(--text-bright));
+		background: color-mix(in srgb, var(--tone-bad, var(--text-muted)) 12%, transparent);
+	}
+	.tracks {
+		margin: 0.5em 0 0;
+		padding: 0;
+		list-style: none;
+	}
+	.tracks li {
+		display: grid;
+		grid-template-columns: 1.7em minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 0.55em;
+		padding: 0.25em 0;
+		border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+	}
+	.tracks li:first-child {
+		border-top: 0;
+	}
+	.no {
+		color: var(--text-muted);
+		font-size: 0.8em;
+		font-variant-numeric: tabular-nums;
+		text-align: right;
+	}
+	.tracks .what {
+		display: grid;
+		min-width: 0;
+	}
+	.tracks .title,
+	.tracks .album {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.tracks .album {
+		color: var(--text-muted);
+		font-size: 0.78em;
+	}
+	.tracks .missing .title {
+		color: var(--text-muted);
+		font-style: italic;
+	}
+	.moves {
+		display: flex;
+		flex: none;
+		gap: 1px;
+	}
+	.moves button {
+		display: grid;
+		place-items: center;
+		width: 2em;
+		height: 2em;
+		padding: 0;
+		border: 0;
+		border-radius: 6px;
+		background: none;
+		color: var(--text-muted);
+		cursor: pointer;
+		transition:
+			color 0.12s ease,
+			background 0.12s ease;
+	}
+	.moves button svg {
+		width: 0.95em;
+		height: 0.95em;
+	}
+	.moves button:hover:not(:disabled),
+	.moves button:active:not(:disabled) {
+		color: var(--text-bright);
+		background: color-mix(in srgb, var(--text-muted) 14%, transparent);
+	}
+	.moves button:disabled {
+		opacity: 0.3;
+		cursor: default;
+	}
+</style>

@@ -46,7 +46,6 @@
 	import {
 		attach,
 		cast,
-		claim,
 		claimed$,
 		detach,
 		drop_nomination,
@@ -62,13 +61,17 @@
 		watch_holders,
 	} from "@stores/screens";
 	import { cast_of } from "./stage.js";
+	import { screen_door } from "@stores/screen_door";
 	import { QUIET_SAID, control_of, dismissable_of, home_said_of, shown_said, strip_of_bar } from "./cue.js";
 	import { session_of } from "./session.js";
 	import { ask$, card$, close_card, open_card, toggle_card } from "./cast.js";
 
-	/** The screen this hand most recently cast to, and the release of its row. */
+	/** The screen this hand most recently cast to. */
 	let device = "";
-	let releasing = null;
+	/** **The card's hold on a screen** (`@stores/screen_door`): a pick claims and
+	 *  attaches, and putting the card away gives the claim back — the one owner
+	 *  of that pair, shared with home's row and rilti's corner and bar. */
+	const hold = screen_door();
 	/** The sentence the hand is owed (a refusal, a takeover), and a write's latch. */
 	let said = "";
 	let busy = false;
@@ -253,7 +256,6 @@
 		const want = nom;
 		close();
 		device = next;
-		releasing = claim(next);
 		name_in = row?.name || next;
 		naming = ask_name && (!row?.name || row.name === next);
 		// **The card is the confirmation, not the choice** (§7.13): a pick closes
@@ -264,8 +266,9 @@
 		// cast, §7.5).
 		if (naming || stay) open_card();
 		// **A cast starts attached** (§7.2): the hand's bar is the screen's from
-		// here, and its own element goes quiet.
-		attach(next);
+		// here, and its own element goes quiet. The hold claims first, and asks the
+		// box for the picker's list again on the way (`@stores/screen_door`).
+		hold.take(next);
 		if (want) send_named(want).then((ok) => ok && drop_nomination());
 	}
 	/** **A screen's own transport, without attaching to it** (the owner: *"say I
@@ -312,12 +315,10 @@
 
 	/** Back to the list of screens that are up, keeping nothing. */
 	function another() {
-		releasing?.();
-		releasing = null;
+		hold.leave();
 		device = "";
 		said = "";
 		naming = false;
-		detach();
 		refresh_screens();
 		open_card();
 	}
@@ -439,14 +440,12 @@
 	/** Let go of everything this card holds — the card being destroyed, or the
 	 *  pose leaving. */
 	function close() {
-		releasing?.();
-		releasing = null;
+		// leaving the screen is letting go of its bar, and of the claim with it
+		hold.leave();
 		device = "";
 		said = "";
 		naming = false;
 		close_card();
-		// leaving the screen is letting go of its bar
-		detach();
 	}
 
 	onDestroy(close);

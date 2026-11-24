@@ -38,6 +38,11 @@ const STAGE = read("./stage.js")
 const CUE = read("./cue.js")
 const SCREENS = read("../../common/stores/screens.js")
 const BAR = read("../../common/stores/bar.js")
+/** **The one owner of attach/detach and its claim** — home, rilti's bar and this
+ *  card all press through it (`@stores/screen_door`). */
+const HOLD = read("../../common/stores/screen_door.js")
+/** rilti's bar: the third surface that says a screen's state in words. */
+const RILTI_BAR = read("../rilti/Bar.svelte")
 const SHELL = read("./Shell.svelte")
 const HOME = read("./Home.svelte")
 const PILL = read("../../common/comps/SoundPill.svelte")
@@ -159,10 +164,22 @@ test("the card lives in the machine's corner, and the sound slot is its door", (
 
 test("the card's row and home's attach row read one derivation of *playing*", () => {
 	// one named place owns *is this screen making a sound* (`cue.js::active_of`),
-	// and the card's three words are a fold of it (`cue.js::shown_said`) — so a
-	// film is `playing` in both, and no surface re-spells the kinds
+	// and the three words are a fold of it (`cue.js::state_said`, which
+	// `shown_said` and rilti's bar both read) — so a film is `playing` in both,
+	// and no surface re-spells the kinds
 	assert.match(CUE, /export function active_of\(row\)/)
-	assert.match(CUE, /export function shown_said\(row\) \{\s*if \(active_of\(row\)\) return "playing"/)
+	assert.match(CUE, /export const state_said = \(playing, held = 0\) =>/)
+	assert.match(
+		CUE,
+		/export function shown_said\(row\) \{[\s\S]{0,240}?state_said\(active_of\(row\), Math\.max\(/,
+	)
+	// …and the bar's own blank-screen line is that fold too, never a fourth
+	// spelling of the three words (it used to branch on `remote.playing` itself)
+	assert.match(
+		RILTI_BAR,
+		/state_said\(!!remote\.playing, Math\.max\(remote\.duration, remote\.position\)\)/,
+	)
+	assert.doesNotMatch(RILTI_BAR, /"nothing playing"/, "the bar spells no fourth state")
 	assert.match(CUE, /export function attach_row\(rows, attached = ""\)/)
 	assert.match(CUE, /\.filter\(\(row\) => row\?\.device && active_of\(row\)\)/)
 	assert.doesNotMatch(HOME, /BED_KINDS|IMAGE_KINDS|exclusive_of/, "home spells no kind table")
@@ -184,15 +201,21 @@ test("a pick attaches; only a nomination or the card's own Cast sends", () => {
 	assert.match(CAST, /function pick\(next, \{ ask_name = true, stay = false \} = \{\}\)/)
 	assert.match(CAST, /if \(want\) send_named\(want\)\.then\(\(ok\) => ok && drop_nomination\(\)\);/)
 	const pick = CAST.slice(CAST.indexOf("function pick("), CAST.indexOf("function control_screen("))
-	assert.match(pick, /attach\(next\);/)
+	assert.match(pick, /hold\.take\(next\);/)
 	assert.doesNotMatch(pick, /send_current|send\(\s*"(play|load|present)"/, "a bare pick writes no bed or show act")
 	// the two doors that still send are the card's own: the record it holds
 	assert.match(CAST, /function send_current\(\)/)
 	assert.match(CAST, /on:click=\{send_current\}/)
 	assert.match(CAST, /on:click=\{present_here\}/)
-	// and a pick's transport still acts at the device: `claim` publishes `remote$`,
-	// which is where `strip` and the card's pause/play read their truth (§7.2)
-	assert.match(pick, /releasing = claim\(next\);/)
+	// and a pick's transport still acts at the device: the pick's hold claims (and
+	// `@stores/screens::claim` is what publishes `remote$`, where `strip` and the
+	// card's pause/play read their truth) — one owner for that pair, not a third
+	// spelling of it here
+	assert.match(CAST, /const hold = screen_door\(\)/)
+	assert.match(
+		HOLD,
+		/const take = \(device\) => \{[\s\S]{0,160}?release = claim\(device\);[\s\S]{0,40}?attach\(device\);/,
+	)
 	assert.match(CAST, /function toggle_remote\(\) \{\s*return send\(strip\?\.playing \? "pause" : "play"\);/)
 	assert.match(CAST, /async function send\(verb, extra = \{\}\)[\s\S]*?await cast\(device, verb, extra\)/)
 })

@@ -87,7 +87,8 @@
 	import Identity from "@comps/Identity.svelte";
 	import SoundPill from "@comps/SoundPill.svelte";
 	import { bar$ as bar } from "@stores/bar";
-	import { attach, bar_skip, bar_seek, bar_toggle, cast, claim, detach, screens$ } from "@stores/screens";
+	import { bar_skip, bar_seek, bar_toggle, cast, screens$ } from "@stores/screens";
+	import { screen_door } from "@stores/screen_door";
 	import { attach_row } from "./cue.js";
 	import { toggle_card } from "./cast.js";
 	import UserImg from "@comps/UserImg.svelte";
@@ -214,12 +215,11 @@
 	let screens_up = [];
 	/** the device this hand is attached to, `""` while it is not */
 	let on_screen = "";
-	/** the release of the claim this row took, `null` until it takes one */
-	let release_screen = null;
-	const let_go = () => {
-		release_screen?.();
-		release_screen = null;
-	};
+	/** **The one hold on a screen** (`@stores/screen_door`): the claim and the
+	 *  attach are one press's two halves, and the module owns them for this page,
+	 *  rilti's bar and the card alike — it asks the box for its list again first.
+	 */
+	const hold = screen_door();
 
 	/**
 	 * **One press** — the row's own. `attach` alone is only half of §7.2 on a page
@@ -239,15 +239,8 @@
 		if (!attach_door) return;
 		// **the row's one press undoes itself** (`cue.js::attach_row`): attached, the
 		// same row is the detach — §7.2's let-go, in the place the holding happened
-		if (attach_door.act === "detach") {
-			detach();
-			let_go();
-			return;
-		}
-		if (attach_door.act !== "attach") return toggle_card();
-		let_go();
-		release_screen = claim(attach_door.device);
-		attach(attach_door.device);
+		if (attach_door.act !== "attach" && attach_door.act !== "detach") return toggle_card();
+		hold.press(attach_door.act, attach_door.device);
 	}
 
 	/**
@@ -281,7 +274,7 @@
 		return () => {
 			stop_screens();
 			stop_attached();
-			let_go();
+			hold.let_go();
 		};
 	});
 

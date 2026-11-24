@@ -520,7 +520,7 @@ export function claim(device) {
 		remote$.set({
 			device,
 			name: state.name || device,
-			// **the list, in the one spelling a bar compares** (`rilti/Index.svelte`'s
+			// **the list, in the one spelling a bar compares** (`rilti/Bar.svelte`'s
 			// `local_session`): `kind:key`, so a hand's own queue and the screen's list
 			// are the same word when they are the same album
 			session: list ? `${list.kind}:${list.key}` : "",

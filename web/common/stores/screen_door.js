@@ -1,0 +1,87 @@
+/**
+ * **The hand's hold on a screen** (`docs/vidni.md` §7.2) — one owner of the
+ * press that attaches, the press that lets go, and the claim that must be
+ * given back with it.
+ *
+ * Three surfaces draw this door: home's row under *you*, rilti's corner pills
+ * and its bar's screen button, and the cast card's picker. All three spelled
+ * the same two steps (`claim`, then `attach`) and the same give-back by hand,
+ * and the spellings had drifted: `attach` alone is only half of §7.2 on a page
+ * that draws a bar, because `claim` is what writes `remote$` off the screen's
+ * row — attached without a claim, the page keeps drawing its own paused song
+ * and its play button would play *here*, while the row said *On …*. And a page
+ * that claimed and never gave the claim back kept writing a bar after it left.
+ *
+ * **A press asks the box again** (the owner, 2026-11-27): the box pings the
+ * `stage` list only when its answer *changes*, so a hand that has been idle can
+ * hold a staler list than the room — and a press is the one moment that list is
+ * about to matter. `take` re-reads it before claiming, which is the same ask
+ * the picker makes when it opens (`@stores/screens::refresh_screens`).
+ *
+ * The whole API is four words: `take(device)` (the press), `let_go()` (the
+ * claim given back; the screen keeps playing), `leave()` (both — the bar is the
+ * hand's own again) and `press(act, device)` (a door row's one press, in
+ * `cue.js::attach_row`'s own vocabulary; `false` for the acts that row says are
+ * the card's question). A surface that draws more than one door makes **one**
+ * hold and shares it — two holds on one page would claim twice.
+ */
+import { attach, claim, detach, refresh_screens } from "./screens.js";
+
+/**
+ * **One hold, held by one surface.** The release it keeps is this page's to
+ * give back: the attachment itself is the session's (§7.2), and only the claim
+ * this door took is the door's to release.
+ */
+export function screen_door() {
+	/** the release of the claim this door holds, `null` until it takes one */
+	let release = null;
+
+	/** The claim given back — the screen keeps whatever it was playing. */
+	const let_go = () => {
+		release?.();
+		release = null;
+	};
+
+	/** **The press that attaches**: the box asked again, then claim, then
+	 *  attach — never a claim left standing behind a new one. */
+	const take = (device) => {
+		if (!device) return;
+		let_go();
+		refresh_screens();
+		release = claim(device);
+		attach(device);
+	};
+
+	/** The claim given back **and** the bar the hand's own again. */
+	const leave = () => {
+		let_go();
+		detach();
+	};
+
+	/** A door row's one press (`cue.js::attach_row`): attached, the same row is
+	 *  the detach; anything else is the attach. `card`/`null` acts are the
+	 *  caller's question and answer `false`. */
+	const press = (act, device = "") => {
+		if (act === "detach") return leave();
+		if (act === "attach") return take(device);
+		return false;
+	};
+
+	return { take, let_go, leave, press };
+}
+
+/**
+ * **The screens a corner can list** — the picker's own list (`@stores/screens::
+ * screens$`, already inside the box's freshness window) with one addition: the
+ * screen this hand is on stays a pill even after its row aged out of the picker
+ * (a box that stopped pinging, a screen whose page went quiet). Otherwise a
+ * hand that attached and detached a few times could end up with no door at all
+ * while the music was still playing (the owner, 2026-11-27). A row with no
+ * device is no screen.
+ */
+export function marks_of(rows, attached = "") {
+	const out = (Array.isArray(rows) ? rows : []).filter((row) => row?.device);
+	const on = String(attached ?? "");
+	if (!on || out.some((row) => String(row.device) === on)) return out;
+	return [...out, { device: on, name: "" }];
+}

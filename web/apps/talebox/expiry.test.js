@@ -140,7 +140,7 @@ test("the error is the device's own word, from the closed set, and the room fade
 	// one is the declaration (`let stage_error = ""`), and the other two are the
 	// drawings that are a new body: a bed, and a show
 	assert.equal((SCREENS.match(/stage_error = ""/g) ?? []).length, 3)
-	assert.match(SCREENS, /async function start_bed\(bed, gen\) \{[\s\S]{0,400}?\n\tstage_error = ""/)
+	assert.match(SCREENS, /async function start_bed_inner\(bed, gen\) \{[\s\S]{0,400}?\n\tstage_error = ""/)
 	assert.match(SCREENS, /async function start_show\(show, gen\) \{\n\tstage_error = ""/)
 	assert.doesNotMatch(SCREENS, /function draw_idle\([^)]*\)[\s\S]{0,400}stage_error = ""/, "the idle does not clear it")
 })

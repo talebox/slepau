@@ -792,6 +792,12 @@ let applied_pose = ""
  *  starts at its own zero (§7.3). One flag, read by [`film_clock`] and
  *  [`start_show`]. */
 let booting = true
+/** **How many drawings are still starting** — `echo()` is silent while one is
+ *  (`bed_start` plays the element from zero, so an echo in that window would
+ *  write second zero over the second this page reloaded at; the drawing's own
+ *  echo, after its seek, is the one that speaks). A counter, not a boolean: a
+ *  cancelled drawing and the one that replaced it overlap. */
+let starting = 0
 /** The identity of the bed and the show this page has drawn — a change is a new
  *  body (`skip`, a cast, a reel's next item) and reconciles the element; the same
  *  identity is only ever a clock. */
@@ -859,6 +865,10 @@ export function watch() {
 	const pose_sub = db.subscribeTo(CHUNK.pose(device), { init_with: undefined })
 	const stop_pose = pose_sub.subscribe((raw) => heard_pose(raw))
 	let was_playing = null
+	/** the element's own second, and the body it belongs to — a jump in one body
+	 *  is a seek, a change of body is a new sound (§7.1) */
+	let was_at = 0
+	let was_src = ""
 	const stop_sound = sound.subscribe((s) => {
 		if (get(pose$) !== "screen") return
 		// **the bytes will not play** (§7.6): the one element's own refusal, in the
@@ -869,6 +879,16 @@ export function watch() {
 			last_sound_error = s.error
 			if (s.error?.code === "media" && stage_error !== "media") failed_element(s.error)
 		}
+		// **a seek is a sample too** (§7.1): `play`/`pause` moved `playing` and
+		// echoed; a seek moves only the second, and the row then waited for the
+		// beat — up to 15 s of a hand reading a clock the room had left (the
+		// owner: *"seek events aren't setting state"*, 2026-11-27). The element's
+		// own tick is a quarter of a second, so a jump of more than a stride in
+		// the *same* body is somebody putting the sound somewhere.
+		const at = Number(s.position) || 0
+		const jumped = s.src === was_src && Math.abs(at - was_at) > 1.5
+		was_at = at
+		was_src = s.src
 		if (was_playing === null) {
 			was_playing = s.playing
 			return
@@ -876,7 +896,7 @@ export function watch() {
 		if (s.playing !== was_playing) {
 			was_playing = s.playing
 			echo()
-		}
+		} else if (jumped) echo()
 		advance_at_the_end(s)
 	})
 	// **One beat** — a playing screen and an idle one echo alike, every
@@ -898,6 +918,21 @@ export function watch() {
 	}
 	globalThis.document?.addEventListener?.("visibilitychange", refresh)
 	globalThis.addEventListener?.("focus", refresh)
+	// **A reload is not a gesture** (§7.6): a browser that nobody has touched
+	// since the reload refuses to start the sound, while the row's intent is still
+	// `playing` and the room is frozen on a play glyph it will not obey (the
+	// owner: *"hitting play then reloading and nothing"*, 2026-11-27). The room
+	// does not ask for a second press on the transport: the first touch of
+	// anything — a remote's key, a finger on the glass — starts the sound the row
+	// already asked for. It only ever acts on *that* refusal, never on a `404` or
+	// a codec's (those are `error`, and no gesture fixes a missing body).
+	const resume_on_gesture = () => {
+		const s = get(sound)
+		if (!want.playing || s.playing || s.error?.code !== "autoplay") return
+		sound_resume()
+	}
+	globalThis.addEventListener?.("pointerdown", resume_on_gesture, { passive: true })
+	globalThis.addEventListener?.("keydown", resume_on_gesture)
 	release = () => {
 		stop_row()
 		stop_pose_watch()
@@ -906,6 +941,8 @@ export function watch() {
 		clearInterval(beat)
 		globalThis.document?.removeEventListener?.("visibilitychange", refresh)
 		globalThis.removeEventListener?.("focus", refresh)
+		globalThis.removeEventListener?.("pointerdown", resume_on_gesture)
+		globalThis.removeEventListener?.("keydown", resume_on_gesture)
 		clearTimeout(reel_timer)
 		reel_timer = 0
 		stop_note()
@@ -920,6 +957,14 @@ export function watch() {
  *  that moved are drawn and the ones that did not are left alone — which is the
  *  whole of "an act is obeyed at most once", now that an act is state. */
 function heard(raw) {
+	// **`undefined` is "not yet", never "no row"** (§7.1): the subscription hands
+	// `undefined` until the box's first answer arrives, and a page that treated
+	// that as an empty room announced itself with `{position: 0, playing: false}`
+	// — writing second zero over the row it had not read yet, so a screen
+	// reloaded mid-song came back at the start, paused, no matter what it had
+	// saved (the owner's report and its socket log, 2026-11-27). A device cannot
+	// report a clock for a row it has not heard.
+	if (raw === undefined) return
 	const next = row_of(raw)
 	if (!next) {
 		// **no row at all**: this page is the room's first word, and saying so is
@@ -1017,6 +1062,7 @@ const show_key = (show) => (!show ? "" : show.list ? `list:${show.list.kind}:${s
  * restatement hack §7.1 removes.
  */
 function echo() {
+	if (starting) return
 	const device = me()
 	if (!device || get(pose$) !== "screen") return
 	// **before a row exists this page still has a clock to state**: an empty bed,
@@ -1136,6 +1182,15 @@ async function draw_bed(bed, gen) {
 /** Start the body a bed names: the list's item at its index (its owner says
  *  which record that is), or the record the row carries. */
 async function start_bed(bed, gen) {
+	starting++
+	try {
+		return await start_bed_inner(bed, gen)
+	} finally {
+		starting--
+	}
+}
+
+async function start_bed_inner(bed, gen) {
 	// **the next thing that plays clears the word** (§7.6): an `error` is about
 	// the last thing a hand asked for, and a body that plays is a new answer — a
 	// `stop`, a `release` or a `pin` leaves it, because the sentence is *why* the
@@ -1165,6 +1220,10 @@ async function start_bed(bed, gen) {
 	// mid-song carries on where it was, and a hand's `load` names 0
 	if (Number(bed.position) > 0.5) sound_seek(bed.position)
 	sync_element()
+	// **the drawing's own sample, after its seek** — the one echo of this start
+	// (`echo()` is silent while `starting` is up): the row keeps the position and
+	// play state this page reloaded on instead of the element's second zero.
+	echo()
 	return true
 }
 
@@ -1193,7 +1252,9 @@ async function bed_start(truth, record, said_kind, { clears = false } = {}) {
 		preload: "auto",
 	})
 	set_bed({ mode: "sound", item: state.item })
-	echo()
+	// **no echo here** (§7.1): the element has just started at zero, and the row's
+	// own second is applied by the caller after this returns (`start_bed`) — one
+	// sample per start, at the right second, instead of two racing ones
 	return true
 }
 
@@ -1622,6 +1683,26 @@ export const bar_seek = (detail) => {
 export const bar_skip = () => {
 	const bar = get(bar$)
 	return bar.remote && !bar.film ? cast(bar.device, "skip").catch(() => {}) : Promise.resolve()
+}
+
+/**
+ * **The room's own play/pause** (§7.3) — the screen's button, pressed on the
+ * screen itself.
+ *
+ * **A press on the room is the room's new intent.** The element is this page's,
+ * so pressing it must move `want` (what the row says the bed is asked to do) and
+ * tell the wire at once — the sound subscription's `echo()` reads `want`, and a
+ * pause that only touched the element was restated as `playing:true` by the very
+ * echo it triggered, then undone by the next `sync_element()`: the pause worked
+ * "sometimes", depending on whether the beat got there first (the owner's
+ * report, 2026-11-27). One press, one intent, one act.
+ */
+export function bed_toggle() {
+	const next = !get(sound).playing
+	want = { playing: next }
+	const acted = next ? sound_resume() : sound_pause()
+	echo()
+	return acted
 }
 
 /** Set the bed half of the stage and publish it — the cover's layer. */

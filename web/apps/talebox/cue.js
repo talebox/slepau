@@ -526,7 +526,21 @@ const AUDIBLE_BEDS = [...BED_KINDS, ...SESSION_KINDS.filter((kind) => kind !== "
  */
 export function active_of(row) {
 	const bed = bed_of(row?.bed)
-	if (bed.playing && AUDIBLE_BEDS.includes(String(bed.kind))) return true
+	// **a lone record is a sound too** (§7.2: a bed names a *list* or a record, never
+	// both): `kind` is the list's word, so a bed carrying only `record` has none —
+	// judging by kind alone made a screen playing a single song passive, and the
+	// hand's attach row vanished the moment the music came from one record (the
+	// owner: *"after hand detaches no more attach shown"*, 2026-11-27). A bed whose
+	// kind is a still's (`raster`, a note) is not a sound even if a record is named:
+	// pictures go on `show`, and a bed that holds one is silent.
+	const kind = String(bed.kind ?? "")
+	// a bed is a sound's when its kind is one of the bed's own words (`audio` for a
+	// record, `album`/`playlist` for a list), or when it names a record and carries
+	// no kind at all — which is exactly what `act_of("play")` writes (§7.2: a bed
+	// names a list *or* a record). A *still's* kind on a bed is a silent bed: a
+	// picture goes on `show`, and one that arrives on the bed makes no sound.
+	const silent = kind !== "" && kind !== "audio" && !AUDIBLE_BEDS.includes(kind)
+	if (bed.playing && !silent && (bed.record || AUDIBLE_BEDS.includes(kind))) return true
 	const show = show_of(row?.show)
 	return !!show && show.playing && exclusive_of(show.kind)
 }
@@ -606,9 +620,23 @@ export function control_of(row) {
 }
 
 export function attach_row(rows, attached = "") {
-	if (attached) return null
-	const list = (Array.isArray(rows) ? rows : []).filter((row) => row?.device && active_of(row))
+	const all = Array.isArray(rows) ? rows : []
 	const name_of = (row) => String(row.name || row.device)
+	// **the row is also where you let go** (the owner: *"once a screen is
+	// attached i can't detach from the same place i just attached?"*): while a
+	// screen is attached the row stays, named after it, and its one press is the
+	// detach — the same place, the same height, no trip through the card's `More…`
+	// for the act that undoes the act beside it.
+	if (attached) {
+		const row = all.find((one) => String(one?.device) === String(attached))
+		return {
+			say: `Detach from ${row ? name_of(row) : attached}`,
+			act: "detach",
+			device: String(attached),
+			control: null,
+		}
+	}
+	const list = all.filter((row) => row?.device && active_of(row))
 	if (list.length === 1)
 		return {
 			say: `Attach to ${name_of(list[0])}`,

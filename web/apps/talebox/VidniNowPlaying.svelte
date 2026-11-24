@@ -59,11 +59,15 @@
 	}
 
 	/* under the ring: the room's centre is the dial's own box, so the caption
-	   sits just below its rim — clear of the three controls either side */
+	   sits **below the band**, not just below the rim — the dial's waveform band
+	   and its tick are drawn on the ring itself, and a caption 2.4rem under the
+	   rim had the tick crossing the title whenever a track was near its end (the
+	   owner, 2026-11-27: "move the words lower so they don't clash"). The gap
+	   scales with the room, so a ten-foot screen and a laptop both clear it. */
 	.now:not(.corner) {
 		left: 50%;
 		transform: translateX(-50%);
-		bottom: calc(50% - var(--room-dial) / 2 - 2.4rem);
+		bottom: calc(50% - var(--room-dial) / 2 - clamp(3.6rem, 8vh, 5.4rem));
 	}
 
 	/* over a note or a picture: **the same now-playing line as the sound page,

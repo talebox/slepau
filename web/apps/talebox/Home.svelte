@@ -87,7 +87,7 @@
 	import Identity from "@comps/Identity.svelte";
 	import SoundPill from "@comps/SoundPill.svelte";
 	import { bar$ as bar } from "@stores/bar";
-	import { attach, bar_skip, bar_seek, bar_toggle, cast, claim, screens$ } from "@stores/screens";
+	import { attach, bar_skip, bar_seek, bar_toggle, cast, claim, detach, screens$ } from "@stores/screens";
 	import { attach_row } from "./cue.js";
 	import { toggle_card } from "./cast.js";
 	import UserImg from "@comps/UserImg.svelte";
@@ -237,6 +237,13 @@
 	 */
 	function attach_here() {
 		if (!attach_door) return;
+		// **the row's one press undoes itself** (`cue.js::attach_row`): attached, the
+		// same row is the detach — §7.2's let-go, in the place the holding happened
+		if (attach_door.act === "detach") {
+			detach();
+			let_go();
+			return;
+		}
 		if (attach_door.act !== "attach") return toggle_card();
 		let_go();
 		release_screen = claim(attach_door.device);

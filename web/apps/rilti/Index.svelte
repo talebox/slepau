@@ -62,6 +62,7 @@
 	 * download, search, tag editing, a liked button, a second player, music with
 	 * no album tag, and playlists on more than one screen.
 	 */
+	import { onDestroy } from "svelte";
 	import Gate from "@comps/Gate.svelte";
 	import Notifications from "@comps/Notifications.svelte";
 	import { user_assert_logged_in, user_claims } from "@stores/user";
@@ -74,9 +75,19 @@
 	 *  stands, this bar is the *screen's* bar — its item, its place and its clock —
 	 *  and the transport presses write intents at it rather than moving the
 	 *  hand's own element. */
-	import { cast as cast_at, remote$ } from "@stores/screens";
+	import {
+		attach,
+		cast as cast_at,
+		claim,
+		detach,
+		present_step,
+		present_toggle,
+		remote$,
+		screens$,
+	} from "@stores/screens";
 	import { attached$ } from "@stores/queue";
-	import { clock_of } from "../talebox/cue.js";
+	import { active_of, attach_row, clock_of } from "../talebox/cue.js";
+	import { exclusive_of } from "../talebox/stage.js";
 	/** **The queue is the shell's, not this island's** (`@stores/queue`): a track
 	 *  that plays out advances it with any island on screen, and coming back
 	 *  reads the queue that is *playing* rather than a fresh one. This screen
@@ -254,6 +265,24 @@
 	 *  `stop` there — a hand left it, not a skip — and this screen only asks. */
 	const open = (album) => begin(album);
 
+	/** **A film owns the screen, and therefore this bar** (§7.3, the owner: *"it
+	 *  should probably be able to hand any media not just songs so even a movie
+	 *  can be seeked"*). Its clock is the row's `show` group, not the bed's — the
+	 *  bed is paused underneath it — so everything the bar says about *what is
+	 *  playing* reads from `present` while this is true, and every transport press
+	 *  is the film's own act (`present_toggle` / `present_step`). */
+	$: film = !!remote?.present && exclusive_of(remote.present.kind);
+	$: film_record = film ? String(remote.present.record ?? "") : "";
+	/** the film's own second: the row's sample extrapolated by the store already
+	 *  (`@stores/bar` does the same arithmetic for the sound slot) */
+	$: film_clock = film
+		? {
+				position: Number(remote.present.position) || 0,
+				duration: Number(remote.present.duration) || 0,
+				playing: !!remote.present.playing,
+			}
+		: null;
+
 	/** **A transport press goes to the screen while a cast stands** (§7.2): one
 	 *  intent, and the echo comes back — the hand's bar is the screen's bar. */
 	async function remote_act(verb) {
@@ -266,11 +295,26 @@
 		}
 	}
 
-	/** Next/previous: the screen's session's next item while following, the
-	 *  hand's own queue otherwise. A session has no `previous` intent in B, so
-	 *  the back control is disabled while following. */
+	/** **The bar's one play/pause**, whatever it is on: the film's own clock when a
+	 *  film owns the screen, the screen's bed while following one, the hand's own
+	 *  element otherwise. */
+	function bar_press() {
+		if (film) return present_toggle(remote.device).catch((e) => (refused = e?.message ?? ""));
+		return remote ? remote_act(playing ? "pause" : "play") : toggle();
+	}
+
+	/** Next/previous: a film's own ±10 s when one owns the screen (it has no
+	 *  list), the screen's session's next item while following one, the hand's
+	 *  own queue otherwise. A session has no `previous` intent in B, so the back
+	 *  control is disabled while following. */
 	const go = (by) =>
-		remote ? (by > 0 ? remote_act("skip") : undefined) : step(by);
+		film
+			? present_step(by > 0 ? 10 : -10, remote.device).catch(() => {})
+			: remote
+				? by > 0
+					? remote_act("skip")
+					: undefined
+				: step(by);
 
 	/** **Stop, whichever thing the bar is on.** The queue's stop writes the `stop`
 	 *  fact and puts the album down (`@stores/queue`), and the element then lets go
@@ -398,11 +442,15 @@
 	 *  which is the honest word until the box says one. */
 	let remote_named = null;
 	let remote_named_for = null;
-	$: if (remote?.id && remote.id !== remote_named_for) {
-		remote_named_for = remote.id;
+	/** **Which record the bar needs a name for**: the screen's film while one owns
+	 *  it (its row carries the record and its kind, never its tags), else the bed's
+	 *  item. One ask, one answer — a film's title is kurji's, not the bed's. */
+	$: named_for = film ? film_record : remote?.id ?? "";
+	$: if (named_for && named_for !== remote_named_for) {
+		remote_named_for = named_for;
 		remote_named = null;
-		facts_of(remote.id).then((f) => {
-			if (remote_named_for === remote.id) remote_named = f?.name ?? null;
+		facts_of(named_for).then((f) => {
+			if (remote_named_for === named_for) remote_named = f?.name ?? null;
 		});
 	}
 	/** **The one record the element holds, when the queue is not it** — a sound
@@ -418,13 +466,20 @@
 	 *  record has an id and no title** (`@stores/screens`'s `remote$.id` is the
 	 *  echo's own `record`), so the bar asks the facts door for its name and says
 	 *  the screen's name only when there is no record at all (a blank screen). */
-	$: on_bar = remote
+	$: on_bar = film
+		? { id: film_record, title: as_named(remote_named, film_record) }
+		: remote
 		? remote.id
 			? {
 					id: remote.id,
 					title: as_named(remote.title, remote.id) || as_named(remote_named, remote.id),
 				}
-			: { id: "", title: remote.title || remote.name }
+			: // **a screen with nothing on it has no track** (§7.2): its empty remote's
+			  // `title` is the device id, and drawing that as a track put a machine's
+			  // name in the strong line over a flat wave (the owner: *"rilti's player
+			  // itself goes blank and weird with a strange id"*, 2026-11-27). The name
+			  // is the screen's; what it is doing is the line under it.
+			  { id: "", title: remote.name }
 		: on_queue
 			? current
 			: streamed;
@@ -435,8 +490,18 @@
 	 *  word there: the echo carries the record's id and kind, not its tags, so an
 	 *  album · artist line would be invented — while `name` really does answer
 	 *  *where* the record is playing, which is what this line means. */
-	$: album_line = remote
+	$: album_line = film
 		? remote.name
+		: remote
+		? remote.id
+			? remote.name
+			: // the screen is attached and playing nothing yet: say that, in the words
+			  // the card and home use (`cue.js::shown_said`'s three)
+			  remote.playing
+				? "playing"
+				: remote.duration > 0 || remote.position > 0
+					? "paused"
+					: "nothing playing"
 		: on_queue
 			? `${$queue$?.title ?? ""}${$queue$?.artist ? ` · ${$queue$.artist}` : ""}`
 			: [$sound.album, $sound.artist].filter(Boolean).join(" · ");
@@ -445,14 +510,16 @@
 	 *  place, and `1 of 1` would be one invented. A **screen on a single record**
 	 *  has no session at all, so it is the same `0`/`""`, even though its echo's
 	 *  `index` is an honest zero of nothing. */
-	$: in_queue = remote
+	$: in_queue = film
+		? 0
+		: remote
 		? remote.session
 			? remote.index + 1
 			: 0
 		: on_queue
 			? $queue$.index + 1
 			: 0;
-	$: of_queue = remote ? remote.of : on_queue ? $queue$.tracks.length : 0;
+	$: of_queue = film ? 0 : remote ? remote.of : on_queue ? $queue$.tracks.length : 0;
 	$: queue_key = remote ? remote.session : on_queue ? $queue$.key : "";
 	/** The cover is the hand's queue's, when the screen is on that same session. */
 	$: local_session = $queue$
@@ -471,31 +538,97 @@
 	 *  sleeve is only the right one when there really is a session both ends know
 	 *  — `local_session` alone is not enough, because a hand with no queue and a
 	 *  screen with no session are both `""`, and `null` is not a picture. */
-	$: cover = remote
-		? local_session && remote.session === local_session
-			? ($queue$?.cover ?? null)
-			: remote.id || null
-		: on_queue
-			? ($queue$?.cover ?? null)
-			: $sound.id || null;
+	$: cover = film
+		? film_record || null
+		: remote
+			? local_session && remote.session === local_session
+				? ($queue$?.cover ?? null)
+				: remote.id || null
+			: on_queue
+				? ($queue$?.cover ?? null)
+				: $sound.id || null;
 	/** …and which rung that record's picture lives at: a video's poster is asked a
 	 *  millisecond in and a sound's is not (`@utils/media`'s two keys — `500_2`
 	 *  alone is a key nothing builds for a video, and frame 0 is a black tile).
 	 *  A cast record's kind is the echo's own (`remote.kind`). */
-	$: cover_kind = remote ? remote.kind || "" : on_queue ? "" : $sound.kind;
+	$: cover_kind = film ? "video" : remote ? remote.kind || "" : on_queue ? "" : $sound.kind;
+	/** **The door to the screen that is playing** — the same row home draws under
+	 *  *you* (`cue.js::attach_row`), because a person listening on this page is the
+	 *  person who wants that sound on the screen (the owner: *"shouldn't devices
+	 *  also show up on rilti player while playing audio, shouldn't it have a button
+	 *  to attach?"*). One active screen is one press; attached, the same press lets
+	 *  go; more than one is the card's question and this bar has no card, so it
+	 *  says nothing rather than guessing. Nothing is cast either way — the screen
+	 *  keeps what it was playing (§7.2: attaching joins, casting asks). */
+	let release_screen = null;
+	/** the bar's own height, in px — the corner sits above it (`--bar-h`) */
+	let bar_h = 0;
+	const let_go = () => {
+		release_screen?.();
+		release_screen = null;
+	};
+	$: door = attach_row($screens$ ?? [], $attached$ ?? "");
+	/** **There is a screen out there, even when no player is** — the door the
+	 *  owner asked for while the page is scrolling (or when nothing is playing
+	 *  here at all): *"what if a screen is sharing when rilti doesn't have its
+	 *  player out? shouldn't rilti have a corner icon … to tell u that u can
+	 *  attach to any screen to play? active or passive"*. Any screen the picker
+	 *  lists is attachable — a passive one is where your next press will play —
+	 *  so this mark reads the whole list, not the audible half (`attach_row`), and
+	 *  its press opens the one card every surface shares (`@stores`'s `card$`,
+	 *  drawn by `Shell.svelte`): which screen, and which of them to pause, is the
+	 *  card's question, not a corner's. */
+	$: screens_out = ($screens$ ?? []).filter((row) => row?.device);
+	/** **The screen you are on is always a pill** — even after its row has aged out
+	 *  of the picker (a box that stopped pinging, a screen whose page went quiet):
+	 *  otherwise a hand that attached and detached a few times could end up with no
+	 *  door at all while the music was still playing (the owner, 2026-11-27). Its
+	 *  name is the last one the row gave, or its id. */
+	$: marks = $attached$ && !screens_out.some((row) => String(row.device) === String($attached$))
+		? [...screens_out, { device: String($attached$), name: "", gone: true }]
+		: screens_out;
+	const name_of = (row) => String(row?.name || row?.device || "");
+	/** **One mark's press**: the one you are on lets go, any other is the attach —
+	 *  one press, and nothing is cast (§7.2: attaching joins, casting asks). */
+	function mark_press(row) {
+		if (!row?.device) return;
+		if (String($attached$ ?? "") === String(row.device)) {
+			detach();
+			let_go();
+			return;
+		}
+		let_go();
+		release_screen = claim(row.device);
+		attach(row.device);
+	}
+	function door_press() {
+		if (!door || door.act === "card") return;
+		if (door.act === "detach") {
+			detach();
+			let_go();
+			return;
+		}
+		let_go();
+		release_screen = claim(door.device);
+		attach(door.device);
+	}
+	// crossing away is not a detach: the attachment is the session's (§7.2), and
+	// only the claim this row took is this page's to give back
+	onDestroy(let_go);
+
 	/** **The clock is the screen's while following** (§7.2) — never the paused
 	 *  element's, which is why a cast hand's bar still moves. */
-	$: playing = remote ? remote.playing : $sound.playing;
-	$: played = remote
-		? remote.duration > 0
-			? Math.min(100, (remote.position / remote.duration) * 100)
-			: 0
-		: $sound.duration > 0
-			? Math.min(100, ($sound.position / $sound.duration) * 100)
-			: 0;
+	$: playing = film ? !!film_clock?.playing : remote ? remote.playing : $sound.playing;
+	$: shown_at = film
+		? { position: film_clock.position, duration: film_clock.duration }
+		: remote
+			? { position: remote.position, duration: remote.duration }
+			: { position: $sound.position, duration: $sound.duration };
+	$: played =
+		shown_at.duration > 0 ? Math.min(100, (shown_at.position / shown_at.duration) * 100) : 0;
 	/** …and its clock, `0:07 / 0:44` (`@utils/media::time_readout`, the house's
 	 *  player readout, so this bar and a Player say a second the same way). */
-	$: clock = remote ? clock_of(remote.position, remote.duration) : time_readout($sound.position, $sound.duration);
+	$: clock = remote || film ? clock_of(shown_at.position, shown_at.duration) : time_readout($sound.position, $sound.duration);
 
 	$: title =
 		tab === "play"
@@ -580,6 +713,8 @@
 	 *  rather than a disc. An album with no picture is still an album, so it gets
 	 *  a sleeve that was chosen to be plain, not a broken image box. */
 	const DISC_OUT = "M8 1.6a6.4 6.4 0 1 0 0 12.8A6.4 6.4 0 0 0 8 1.6zm0 1.1a5.3 5.3 0 1 1 0 10.6A5.3 5.3 0 0 1 8 2.7z";
+	/** a screen's own mark: a frame with a stand, the shape `docs/vidni.md` draws */
+	const SCREEN = "M2.2 3.1h11.6v7.2H2.2zM3.4 4.3v4.8h9.2V4.3zm5.9 7.2h1.5l.8 1.4H4.4l.8-1.4h1.5z";
 	const DISC_HOLE = "M8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z";
 	/** …and the mark on the sleeve that is on: three bars, the level meter. */
 	const HEARD = "M2.4 7.2h2.2v6.4H2.4V7.2zm5-5h2.2v11.4H7.4V2.2zm5 6.6h2.2v4.8h-2.2V8.8z";
@@ -590,7 +725,9 @@
 	<!-- `#island` clips and does not scroll (`apps/talebox/shell.scss`), so this
 	     is the island's own scroller — and the strip below the column is the one
 	     thing that does not scroll with it. -->
-	<main class="rilti" data-level={tab === "artists" ? level : tab}>
+	<!-- `--bar-h` is the bar's own height, measured once per layout: the corner
+	     door sits above it, and the bar is a different height at 390 than on a TV -->
+	<main class="rilti" data-level={tab === "artists" ? level : tab} style:--bar-h={`${bar_h}px`}>
 		<div class="scroll">
 			<!-- The notch discipline, paid once for everything below:
 			     `.serration-pad` pays the top edge, and `--notch-inset` says how
@@ -920,6 +1057,36 @@
 						</ul>
 					{/if}
 				{/if}
+				<!-- **The screens out there, in the corner** — one pill per screen the
+				     picker lists, pinned above the bar (the owner: *"bottom right corner on
+				     that button and a bit more prominent plz. And the button should name the
+				     screen"*). An **active** one is full and breathes while it plays; a
+				     passive one is dimmed and still a door. A press attaches to *that*
+				     screen; the one you are on presses to let go. -->
+				{#if marks.length}
+					<div class="screen-marks" data-ritli-screens={marks.length}>
+						{#each marks as row (row.device)}
+							{@const live = active_of(row)}
+							{@const here = String($attached$ ?? "") === String(row.device)}
+							<button
+								class="screen-mark"
+								class:active={live}
+								class:breathing={live && row.bed?.playing !== false}
+								class:here
+								data-ritli-screen={row.device}
+								data-ritli-screen-live={live ? "active" : "passive"}
+								title={here ? `Detach from ${name_of(row)}` : `Attach to ${name_of(row)}`}
+								aria-label={here ? `Detach from ${name_of(row)}` : `Attach to ${name_of(row)}`}
+								on:click={() => mark_press(row)}
+							>
+								<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+									><path d={SCREEN} /></svg
+								>
+								<span class="name">{name_of(row)}</span>
+							</button>
+						{/each}
+					</div>
+				{/if}
 			</div>
 		</div>
 
@@ -937,6 +1104,7 @@
 			     `""`, and `data-track` is that record's own id. -->
 			<div
 				class="now"
+				bind:clientHeight={bar_h}
 				class:remote
 				class:pending={!!pending}
 				data-playing={playing}
@@ -946,8 +1114,9 @@
 				data-index={in_queue}
 				data-tracks={of_queue}
 				data-album={queue_key}
-				data-position={Math.round(remote ? remote.position : $sound.position)}
-				data-duration={Math.round(remote ? remote.duration : $sound.duration)}
+				data-position={Math.round(shown_at.position)}
+				data-duration={Math.round(shown_at.duration)}
+				data-film={film ? "1" : ""}
 				data-place={place}
 			>
 				<!-- The strip's own top edge is **this track's** clock: a hairline that fills
@@ -987,11 +1156,28 @@
 						<span class="place">{place}</span>
 					</span>
 					<span class="acts">
+						{#if door && door.act !== "card"}
+							<button
+								class="attach"
+								data-ritli-attach={door.act}
+								on:click={door_press}
+								aria-label={door.say}
+								title={door.say}
+							>
+								<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+									><path d={SCREEN} /></svg
+								>
+							</button>
+						{/if}
 						<button
 							on:click={() => go(-1)}
-							disabled={remote ? true : !on_queue || !previous($queue$)}
-							aria-label="Previous track"
-							title="Previous track"
+							disabled={film
+								? shown_at.position <= 0
+								: remote
+									? true
+									: !on_queue || !previous($queue$)}
+							aria-label={film ? "Back 10 seconds" : "Previous track"}
+							title={film ? "Back 10 seconds" : "Previous track"}
 						>
 							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
 								><path d={BACK} /></svg
@@ -999,7 +1185,7 @@
 						</button>
 						<button
 							class="main"
-							on:click={() => (remote ? remote_act(remote.playing ? "pause" : "play") : toggle())}
+							on:click={bar_press}
 							aria-label={playing ? "Pause" : "Play"}
 							title={playing ? "Pause" : "Play"}
 						>
@@ -1009,11 +1195,13 @@
 						</button>
 						<button
 							on:click={() => go(1)}
-							disabled={remote
-								? !remote.session || (!!remote.of && remote.index >= remote.of - 1)
-								: !on_queue || !next($queue$)}
-							aria-label="Next track"
-							title="Next track"
+							disabled={film
+								? shown_at.duration > 0 && shown_at.position >= shown_at.duration
+								: remote
+									? !remote.session || (!!remote.of && remote.index >= remote.of - 1)
+									: !on_queue || !next($queue$)}
+							aria-label={film ? "Forward 10 seconds" : "Next track"}
+							title={film ? "Forward 10 seconds" : "Next track"}
 						>
 							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
 								><path d={FORWARD} /></svg
@@ -1075,6 +1263,96 @@
 	header {
 		display: grid;
 		gap: 0.3em;
+	}
+	/* **the corner door**: one pill per screen, over the column's own measure, stuck
+	   to the bottom of the scroller — which is the bottom of the page, because the
+	   bar is its sibling underneath (`apps/chunk/Index.svelte`'s shape). A pill, not
+	   a glyph: it names the screen, and a name is what a person recognises across a
+	   room. */
+	/* **fixed to the page's corner, above the bar** (the owner: *"bottom right
+	   corner on that button"*): not sticky inside the column — a sticky element
+	   lives inside its content's box, and the corner a thumb reaches for is the
+	   viewport's, whatever the list is doing. `--bar-h` is the bar's own measured
+	   height, so the corner clears it at 390 and on a TV alike. */
+	.screen-marks {
+		position: fixed;
+		right: clamp(0.8rem, 2.5vw, 1.8rem);
+		bottom: calc(0.8rem + var(--bar-h, 0px));
+		display: flex;
+		flex-wrap: wrap-reverse;
+		justify-content: flex-end;
+		gap: 0.35rem;
+		z-index: 20;
+		pointer-events: none;
+	}
+	.screen-mark {
+		pointer-events: auto;
+		display: inline-flex;
+		align-items: center;
+		gap: 0.4rem;
+		max-width: 14rem;
+		padding: 0.35rem 0.7rem 0.35rem 0.5rem;
+		border: 1px solid color-mix(in srgb, var(--text-main) 14%, transparent);
+		border-radius: 999px;
+		background: color-mix(in srgb, var(--background) 88%, transparent);
+		backdrop-filter: blur(6px);
+		color: var(--text-main);
+		font: inherit;
+		font-size: 0.82rem;
+		line-height: 1.1;
+		box-shadow: 0 2px 10px rgb(0 0 0 / 18%);
+		cursor: pointer;
+		/* **a passive screen is a door, not a fact** (the owner, 2026-11-27): the
+		   list is always touchable, and only what is making a sound is drawn at full
+		   strength — a glance says which of these is playing right now */
+		opacity: 0.55;
+		transition: opacity 0.25s ease, border-color 0.25s ease;
+	}
+	.screen-mark .name {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.screen-mark.active {
+		opacity: 1;
+	}
+	/* the screen this hand is on: the pill wears the scene's own hue */
+	.screen-mark.here {
+		border-color: color-mix(in srgb, var(--sc, var(--text-main)) 60%, transparent);
+		opacity: 1;
+	}
+	.screen-mark:hover,
+	.screen-mark:focus-visible {
+		border-color: color-mix(in srgb, var(--text-main) 40%, transparent);
+		opacity: 1;
+	}
+	/* **breathing, one breath a bar** (the owner: *"active ones maybe pulsing based
+	   on … current play state"*): a playing screen moves, a paused one is still, so
+	   the pill answers "is it playing" without a word. Peaks are the room's own and
+	   live in another store; the corner's job is the state, and a breath says it. */
+	.screen-mark.breathing svg {
+		animation: breathe 2.4s ease-in-out infinite;
+	}
+	@keyframes breathe {
+		0%,
+		100% {
+			opacity: 1;
+			transform: scale(1);
+		}
+		50% {
+			opacity: 0.5;
+			transform: scale(0.86);
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.screen-mark.breathing svg {
+			animation: none;
+		}
+	}
+	.screen-mark svg {
+		width: 1rem;
+		height: 1rem;
+		flex: none;
 	}
 	header h1 {
 		margin-block: 0;

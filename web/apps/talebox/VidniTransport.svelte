@@ -248,8 +248,13 @@
 		height: var(--skip);
 		padding: 0;
 		border-radius: 999px;
-		border: 2px solid rgba(255, 255, 255, 0.65);
-		background: rgba(0, 0, 0, 0.38);
+		/* **no outline on the glass** (the owner, 2026-11-27): three white rings
+		   read as three buttons on a control panel, and the room is not one. The
+		   glyphs sit on the room; the primary keeps its own dark body so the
+		   play/pause is still the one you can find from a sofa, and the focus
+		   ring below is still drawn when a remote walks here. */
+		border: 0;
+		background: none;
 		color: #fff;
 		cursor: pointer;
 	}
@@ -306,8 +311,6 @@
 
 	.transport.hairline button,
 	.transport.hairline .go {
-		border-width: 1px;
-		border-color: rgba(255, 255, 255, 0.34);
 		background: rgba(0, 0, 0, 0.3);
 		opacity: 0.82;
 	}

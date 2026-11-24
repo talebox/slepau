@@ -585,8 +585,13 @@ test("a film that is playing is an ACTIVE screen — its sound is its own show g
 
 test("a paused bed is a PASSIVE screen, however loud the record is", () => {
 	assert.equal(active_of(bed_row({ kind: "audio", record: "tadok_lifap", playing: false })), false)
-	// and a bed whose kind nobody can read is not evidence of a sound either
-	assert.equal(active_of(bed_row({ kind: "", record: "tadok_lifap", playing: true })), false)
+	// **a bed that names a lone record and no kind is a sound**: `kind` is the
+	// list's word, and a single song has none — this is what `act_of("play")`
+	// writes, and calling it passive made the hand's row vanish once the music
+	// came from one record (the owner, 2026-11-27)
+	assert.equal(active_of(bed_row({ kind: "", record: "tadok_lifap", playing: true })), true)
+	// while a *still's* kind on the bed is a silent bed, record or no record
+	assert.equal(active_of(bed_row({ kind: "raster", record: "nukok_fodol", playing: true })), false)
 })
 
 test("a note or a picture with no audio is a PASSIVE screen", () => {
@@ -676,6 +681,14 @@ test("the attach row reads the *active* screens, and nothing else", () => {
 		bed: { kind: "audio", record: "tadok_lifap", playing: false },
 		show: { record: "film_rekad", kind: "video", playing: true },
 	})
+	// **a lone record is a sound** (§7.2: a bed names a list *or* a record): its
+	// `kind` is the list's word and a single song has none — judged by kind alone
+	// the row disappeared the moment the music came from one record (the owner:
+	// *"after hand detaches no more attach shown"*, 2026-11-27)
+	const lone = { device: "tv", bed: { record: "tadok_lifap", kind: "", position: 30, duration: 200, playing: true } }
+	assert.equal(active_of(lone), true, "a playing single record is active")
+	assert.equal(attach_row([lone], "").say, "Attach to tv")
+	assert.equal(active_of({ device: "tv", bed: { record: "tadok_lifap", playing: false } }), false, "paused is not")
 	// none playing → no row at all: a passive screen keeps the pill's quieter door
 	assert.equal(attach_row([], ""), null)
 	assert.equal(attach_row([paused("porog")], ""), null, "a paused screen is not worth a line")
@@ -703,8 +716,17 @@ test("the attach row reads the *active* screens, and nothing else", () => {
 		device: "",
 		control: null,
 	})
-	// attached → no second line: the pill already leads with the screen's name
-	assert.equal(attach_row([playing("kitchen", "Kitchen")], "kitchen"), null)
+	// attached → **the same row, and its press lets go** (the owner: *"once a screen
+	// is attached i can't detach from the same place i just attached?"*): the words
+	// name the screen it is on, and the act is the detach beside the attach
+	assert.deepEqual(attach_row([playing("kitchen", "Kitchen")], "kitchen"), {
+		say: "Detach from Kitchen",
+		act: "detach",
+		device: "kitchen",
+		control: null,
+	})
+	// a screen gone quiet is still the one this page is attached to: let go of the id
+	assert.equal(attach_row([], "kitchen").say, "Detach from kitchen")
 })
 
 test("a screen's transport is for a screen making a sound, and a film's is the film's", () => {

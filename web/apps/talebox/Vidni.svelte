@@ -38,12 +38,13 @@
 	import {
 		showing$,
 		present$,
+		bed_toggle,
 		present_toggle,
 		present_step,
 		rewind,
 		skip,
 	} from "@stores/screens";
-	import { sound, toggle, seek } from "@stores/sound";
+	import { sound, seek } from "@stores/sound";
 	import { peaks_of } from "@stores/peaks";
 	import { turn as turn_pose } from "@stores/pose";
 	import { drawn, transport_shown, STRIP_MS } from "./stage.js";
@@ -468,7 +469,7 @@
 			present_duration={$present$.duration}
 			present_title={$showing$.show?.item?.title ?? ""}
 			on:seek={(e) => seek(e.detail)}
-			on:toggle={() => (transport === "video" ? present_toggle() : toggle())}
+			on:toggle={() => (transport === "video" ? present_toggle() : bed_toggle())}
 			on:back={() => (transport === "video" ? present_step(-10) : rewind())}
 			on:forward={() => (transport === "video" ? present_step(10) : skip())}
 		/>

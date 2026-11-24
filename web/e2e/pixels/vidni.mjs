@@ -1966,11 +1966,16 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			}
 		}
 		await ensure_queue_hand()
+		// **attach first, then start** (the owner's rule, §7.2): a pick attaches and
+		// does not send, so an album started before the attach plays in the palm and
+		// stays there — the screen's bed is only ever the one the hand started *at*
+		// it. (It used to be the other way round: picking a screen pushed whatever
+		// the hand held onto it, which made every pick a takeover.)
+		await pick_screen(queue_hand, SCREEN)
+		await foreground(page)
 		await queue_hand.eval(
 			QUEUE(`queue.begin_at(${JSON.stringify(album_queue(which))}, ${index ?? 0})`),
 		)
-		await foreground(page)
-		await pick_screen(queue_hand, SCREEN)
 		await wait_for(page, draws(want.id), "the screen playing the session's item", 60000)
 		await foreground(page)
 		await wait_for(

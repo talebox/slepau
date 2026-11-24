@@ -154,11 +154,16 @@ test("a screen playing a film is paused by the film's own toggle, not the bed's"
 	assert.deepEqual(attach_row([film], "").control, { say: "Pause", act: "film" })
 })
 
-test("attached, the row stands down — the pill already says which screen it is", () => {
-	// the press claims the screen (`attach_here`), so `@stores/bar`'s `remote`
-	// carries its name and place into the pill below this row (§7.13: a surface
-	// says a fact once). Nothing here, and no words that could go stale.
-	assert.equal(attach_row([playing("kitchen", "Kitchen")], "kitchen"), null)
+test("attached, the row is the let-go — in the place the holding happened", () => {
+	// the owner, 2026-11-27: *"once a screen is attached i can't detach from the
+	// same place i just attached?"* — so the row stays, named after the screen,
+	// and its one press is `detach()` (`attach_here`'s `detach` branch, below).
+	const door = attach_row([playing("kitchen", "Kitchen")], "kitchen")
+	assert.equal(door.act, "detach")
+	assert.equal(door.say, "Detach from Kitchen")
+	// …and home wires that act to the store's own let-go, releasing its claim too
+	assert.match(src, /if \(attach_door\.act === "detach"\) \{[\s\S]{0,120}?detach\(\);[\s\S]{0,120}?let_go\(\)/)
+	assert.match(src, /import \{[^}]*\bdetach\b[^}]*\} from "@stores\/screens"/)
 })
 
 test("the row stands under the identity strip, above the sound's", () => {

@@ -67,14 +67,37 @@ export const change_of = (list, at, patch = {}) => ({
  * named empty playlist*. `null` for a blank name, because the box would refuse
  * it and a form is not a place to find that out.
  *
+ * **`tracks` is what the press was about** (`docs/ui/rilti.md` §2.2 #16): the
+ * picker's *New list…* names a list for a track or an album, and the sheet's
+ * own sentence — *Name one and this track starts it* — is only true if the
+ * create carries the subject's ids. Absent, it is the empty list §3.5 draws.
+ *
  * The id, the owner and the token are handed in the way [`playlist_of`] takes
  * them, so the rule stays pure and the test owns the clock.
  */
-export const new_list = (name, { owner, at, token }) => {
+export const new_list = (name, { owner, at, token, tracks = [] }) => {
 	const said = String(name ?? "").trim();
 	if (!said) return null;
-	return { id: id_of(owner, token), name: said, tracks: [], at };
+	return { id: id_of(owner, token), name: said, tracks: [...tracks], at };
 };
+
+/**
+ * **A list renamed** — the box's one change shape with another name, the same id
+ * and the same tracks (`docs/ui/rilti.md` §4.4's *rename it*). `null` for a
+ * blank name for [`new_list`]'s reason: a form does not discover the box's
+ * refusal.
+ */
+export const renamed = (list, name, at) => {
+	const said = String(name ?? "").trim();
+	if (!said) return null;
+	return change_of(list, at, { name: said });
+};
+
+/** **Who made the list** — the fold's `creator` (`playlist.rs::Listed`), the
+ *  hand that wrote its first change; a fold from before that field says the
+ *  winning change's hand instead, and a torn list says the blank's name
+ *  (`browse.js::UNKNOWN` has no say here — a list is not an artist). */
+export const who_of = (list) => String(list?.creator || list?.author || "Unknown");
 
 /** **Is every one of these tracks on the list?** The picker's tick: a track's
  *  row says *on it* while this is true, and an album's row asks it of the
@@ -129,7 +152,10 @@ export const moved = (tracks, from, by) => {
 export const without = (tracks, at) => tracks.filter((_, i) => i !== at);
 
 /** One audio row as the playlist screen names it — the same tags the shelf
- *  reads, and the filename when a tag is missing (`slepau/rilti/src/shelf.rs`). */
+ *  reads, and the filename when a tag is missing (`slepau/rilti/src/shelf.rs`).
+ *  The length rides along because the picker's rows and a list's facts say how
+ *  long a list runs (`docs/ui/rilti.md` §3.8, §5.1) and it is already in the
+ *  row kurji handed us. */
 const meta_of = (row) => {
 	const probe = row?.meta?.probe ?? {};
 	return {
@@ -137,6 +163,7 @@ const meta_of = (row) => {
 		title: probe.title ?? row.name ?? row.id,
 		artist: probe.artist ?? "",
 		album: probe.album ?? "",
+		duration: Number(probe.duration) > 0 ? Number(probe.duration) : null,
 	};
 };
 
@@ -156,10 +183,27 @@ export const resolved = (playlist, rows) => {
 				title: id,
 				artist: "",
 				album: "",
+				duration: null,
 				missing: true,
 			},
 	);
 };
+
+/** **How long a list runs**, in seconds — the lengths kurji measured for the ids
+ *  the library still names. A gone id adds nothing: the list's length is what
+ *  this phone could play, not a number invented for a record it cannot.
+ *  `browse.js::time_said` is how the screen says it (`34 min`). */
+export const run_of = (playlist, rows) =>
+	resolved(playlist, rows).reduce((n, track) => n + (Number(track.duration) > 0 ? Number(track.duration) : 0), 0);
+
+/** **A refusal as a reason, not a status line** (`docs/ui/rilti.md` §5.3): the
+ *  door's errors arrive as `400 A playlist needs a name (…)`, and an HTTP
+ *  status is not a sentence a person reads. The status goes, the reason stays,
+ *  and the surface wraps it in its own words. */
+export const reason_of = (said) =>
+	String(said ?? "")
+		.replace(/^\s*\d{3}\s+/, "")
+		.replace(/\s*\.\s*$/, "");
 
 /**
  * The playlist as slice 1's queue wants an album (`@stores/queue`): the tracks the

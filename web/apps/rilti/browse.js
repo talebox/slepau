@@ -64,6 +64,10 @@ export const artists_of = (albums) => {
 				albums: ordered,
 				cover: cover ?? null,
 				tracks: ordered.reduce((n, album) => n + (album.tracks?.length ?? 0), 0),
+				/* **how long the artist runs** — the sum of the lengths kurji measured
+				   for its albums (`docs/ui/rilti.md` §3.3's `5 h 12 min`), so the
+				   artist's header is one fact line and not a second fold */
+				seconds: ordered.reduce((n, album) => n + length_of(album), 0),
 			};
 		});
 };
@@ -119,17 +123,26 @@ export const length_of = (album) =>
 	);
 
 /**
- * **An album's own running time, said the way a sleeve says it** — `34 min`,
- * `1 h 12` — and `""` for an album nothing measured: the card prints no clock
- * at all rather than `0 min`.
+ * **A length of time, said the way a sleeve says it** — `34 min`, `1 h 12`,
+ *  `<1 min` — and `""` for nothing measured: the card prints no clock at all
+ *  rather than `0 min`.
  *
  * Minutes, never seconds: a track's clock is `@utils/media::duration_pretty`'s
  * (`4:21`), and an album's length is a count of records, not a place in one.
+ * **Under a minute is a number, not a zero** (audit row 10): the seeded lane's
+ * own two-second tracks read `0 min` on the rail and the album header, which is
+ * a wrong fact where the honest one is `<1 min`.
  */
-export const length_said = (album) => {
-	const secs = length_of(album);
+export const time_said = (secs) => {
 	if (!(secs > 0)) return "";
 	const mins = Math.round(secs / 60);
+	if (mins < 1) return "<1 min";
 	if (mins < 60) return `${mins} min`;
 	return `${Math.floor(mins / 60)} h ${String(mins % 60).padStart(2, "0")}`;
 };
+
+/**
+ * **An album's own running time** — [`time_said`] over the lengths kurji
+ * measured for its records; `""` for an album nothing measured.
+ */
+export const length_said = (album) => time_said(length_of(album));

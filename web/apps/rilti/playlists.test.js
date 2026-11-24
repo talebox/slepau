@@ -21,8 +21,12 @@ import {
 	playlist_of,
 	pulled,
 	pushed,
+	reason_of,
+	renamed,
 	resolved,
+	run_of,
 	sort_lists,
+	who_of,
 	without,
 } from "./playlists.js";
 
@@ -46,6 +50,7 @@ const rows = [
 				title: "First",
 				artist: "Lady Gaga",
 				album: "The Fame",
+				duration: 121.4,
 			},
 		},
 	},
@@ -57,6 +62,7 @@ const rows = [
 				title: "Second",
 				artist: "Lady Gaga",
 				album: "The Fame",
+				duration: 88,
 			},
 		},
 	},
@@ -160,6 +166,20 @@ test("a named, empty list is a create, and a blank name is no list at all", () =
 	assert.equal(new_list(undefined, { owner: "anna", at: 7, token: "t1" }), null);
 });
 
+test("a list made from a press holds what the press was about", () => {
+	// **The picker's *New list…*** (`docs/ui/rilti.md` §2.2 #16, §7 C3): the
+	// sheet's own sentence is *Name one and this track starts it*, so a list
+	// created from a subject's press is made **with** that subject, and its tick
+	// comes from the fold (`carries`) rather than a local guess.
+	const made = new_list("Sunday", { owner: "anna", at: 8, token: "t2", tracks: ["a", "b"] });
+	assert.deepEqual(made.tracks, ["a", "b"], "the create carries the ids it was made for");
+	assert.deepEqual(
+		new_list("Sunday", { owner: "anna", at: 8, token: "t2" }).tracks,
+		[],
+		"and naming one with nothing to put on it is still a list",
+	);
+});
+
 test("the picker's tick asks whether the whole subject is on the list", () => {
 	assert.equal(carries(["a", "b"], ["a"]), true);
 	assert.equal(carries(["a", "b"], ["b", "a"]), true, "the order is the list's, not the ask's");
@@ -204,6 +224,11 @@ test("a playlist's tracks resolve against the rows kurji still lists", () => {
 		found.map((track) => track.title),
 		["First", "Second"],
 	);
+	assert.deepEqual(
+		found.map((track) => track.duration),
+		[121.4, 88],
+		"each row keeps the length kurji measured, so a list can say how long it runs",
+	);
 
 	// An id the library no longer names is kept, and says so — a hand-made
 	// list is never silently shortened.
@@ -211,6 +236,52 @@ test("a playlist's tracks resolve against the rows kurji still lists", () => {
 	assert.equal(gone.length, 3);
 	assert.equal(gone[2].id, "gone");
 	assert.equal(gone[2].missing, true);
+});
+
+test("a list says how long it runs, and a gone id adds nothing", () => {
+	// **§3.8's picker rows and §5.1's facts** (`alice · 9 tracks · 34 min`): the
+	// length is resolved off the same rows the titles are, and a record the
+	// library no longer names is drawn but never counted — it has no length this
+	// phone can play.
+	assert.equal(run_of(sunday, rows), 209.4, "121.4 + 88 s, the rows' own durations");
+	assert.equal(run_of({ ...sunday, tracks: [...sunday.tracks, "gone"] }, rows), 209.4);
+	assert.equal(run_of(sunday, []), 0, "no rows, nothing measured");
+});
+
+test("who made a list is the fold's creator, not the last hand to touch it", () => {
+	// **§4.4's *who made it*** (audit row 16): the read shape carries the winning
+	// change's hand (`author`) *and* the hand that created the list (`creator`);
+	// a list bob reordered is still anna's list, and a fold that predates the
+	// field still says whose hand is on it.
+	assert.equal(who_of({ creator: "anna", author: "bob" }), "anna");
+	assert.equal(who_of({ author: "bob" }), "bob");
+	assert.equal(who_of({}), "Unknown");
+});
+
+test("a rename is one change with the same id and tracks", () => {
+	// **§4.4's *rename it*** (audit row 5): the page's or the row's name field is
+	// the box's one change shape with another name — and a blank name is refused
+	// here, because the box refuses it there and a form is not the place to find
+	// that out.
+	assert.deepEqual(renamed(sunday, "  Sunday best  ", 44), {
+		id: "anna/sunday",
+		name: "Sunday best",
+		tracks: ["babab_dabad", "babab_dabab"],
+		at: 44,
+	});
+	assert.equal(renamed(sunday, "   ", 44), null, "a blank name is no rename");
+});
+
+test("a refusal is a reason, not an HTTP status line", () => {
+	// **§5.3's refused write** (audit row 9): the door's errors arrive as
+	// `400 A playlist needs a name (…)`, and a status code is not a sentence a
+	// person reads. The status goes; the reason stays for the wrapper to say.
+	assert.equal(
+		reason_of("400 A playlist needs a name (only a delete may leave it empty)."),
+		"A playlist needs a name (only a delete may leave it empty)",
+	);
+	assert.equal(reason_of("The playlists didn't answer."), "The playlists didn't answer");
+	assert.equal(reason_of(""), "");
 });
 
 test("a playlist queues as slice 1's album, without the tracks that are gone", () => {

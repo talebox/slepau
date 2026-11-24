@@ -9,11 +9,24 @@
  * no box is told, and two phones cannot disagree about it because nobody is
  * asked. `browse.js` says what the shelf *is*; this says where a hand walks it.
  */
-import { albums_said, artist_name, length_said } from "./browse.js";
+import { albums_said, artist_name, length_said, time_said } from "./browse.js";
 
 /** `3 tracks`, `1 track` — the screen's one plural, wherever a track count is
  *  said (an album's card, its opened list's lede, a playlist's head). */
 export const count_said = (n) => `${n} track${n === 1 ? "" : "s"}`;
+
+/**
+ * **An artist's own facts** — `8 albums · 44 tracks · 5 h 12 min`
+ *  (`docs/ui/rilti.md` §3.3's artist header, §5.1's *the artist page's facts*),
+ *  each dropped when it has nothing to say (`time_said` is `""` for a shelf
+ *  nothing measured). The counts and the length are `browse.js::artists_of`'s
+ *  fold of the artist's own albums, so the header is one line about what the
+ *  page under it holds.
+ */
+export const artist_facts = (entry) =>
+	[albums_said(entry?.albums?.length ?? 0), count_said(entry?.tracks ?? 0), time_said(entry?.seconds)]
+		.filter(Boolean)
+		.join(" · ");
 
 /** `3 lists`, `1 list` — the places row's count on *Playlists* (`docs/ui/
  *  rilti.md` §3.0: the count is the number of lists the fold holds). */
@@ -78,6 +91,11 @@ export const title_of = (tab, level, opened, band) =>
  * like a manual: *grouped by the tags kurji read…*. A drilled level says only
  * what it is standing in: whose albums, which album's tracks and how many.
  *
+ * **The artist level wears its facts** (`docs/ui/rilti.md` §3.3, §5.1): the
+ * sleeve and the name are the header, and this is the one line under them —
+ * `8 albums · 44 tracks · 5 h 12 min` — not a sentence about how to press a
+ * card. (The card's ▶ and sleeve say that themselves, §3.3's drawing.)
+ *
  * **Play's line is the one that depends on the member.** With a thin history —
  * nothing played, or so little that the shelf's shape is still most of the
  * answer (`slepau/rilti/src/suggest.rs::COLD_PLAYS`) — the ranker cannot sound
@@ -95,7 +113,7 @@ export const blurb_of = (tab, level, opened, band, cold = false) =>
 			: level === "tracks"
 				? identity_said(opened)
 				: level === "albums"
-					? `${albums_said(band.albums.length)} — a tap opens one, ▶ plays it through.`
+					? artist_facts(band)
 					: "The library by artist — a tap lists their albums.";
 
 /** The tooltip on the artists' root. */

@@ -319,6 +319,7 @@ mod tests {
 			at: 0,
 			rev: 0,
 			author: "rubend".into(),
+			creator: "rubend".into(),
 		}];
 		let answer = suggest(
 			NOW,

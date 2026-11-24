@@ -25,6 +25,7 @@ import {
 	artists_said,
 	length_of,
 	length_said,
+	time_said,
 	tracks_of,
 } from "./browse.js";
 
@@ -150,7 +151,28 @@ test("an album says how long it runs, in the words a sleeve uses", () => {
 	assert.equal(length_said({ tracks: [] }), "");
 	assert.equal(length_said({}), "");
 
+	// **A short album is not `0 min`** (audit row 10): the seeded lane's own
+	// two-second records read *Mira Vane · 9 tracks · 0 min* on the rail and the
+	// album header, which is a wrong number; under a minute the honest fact is
+	// `<1 min`.
+	assert.equal(length_said({ tracks: [{ duration: 2 }] }), "<1 min");
+	assert.equal(time_said(29), "<1 min", "a length that rounds to zero is a length");
+	assert.equal(time_said(30), "1 min", "…and half a minute is the first minute");
+
 	// …and an album past the hour says both halves of it.
 	const long = { tracks: [{ duration: 3_600 }, { duration: 800 }] };
 	assert.equal(length_said(long), "1 h 13");
+});
+
+test("an artist carries its own running time for the header's facts", () => {
+	// **§3.3's `8 albums · 44 tracks · 5 h 12 min`** (audit row 17): the
+	// artist's length is the sum of its albums' measured durations, so the header
+	// is one line over what the page holds and not a second fold.
+	const [blank] = artists_of([
+		{ ...night, artist: "", title: "Night Ferry" },
+		{ ...night, artist: "", title: "Paper Sun", tracks: [{ id: "x", title: "Tin", duration: 88 }] },
+	]);
+	assert.equal(blank.seconds, 209.4 + 88, "the two albums' lengths, summed");
+	assert.equal(time_said(blank.seconds), "5 min");
+	assert.equal(artists_of([paper])[0].seconds, 0, "nothing measured is nothing added");
 });

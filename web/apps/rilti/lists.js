@@ -23,6 +23,8 @@ import {
 	playlist_of,
 	pulled,
 	pushed,
+	reason_of,
+	renamed,
 	without,
 } from "./playlists.js";
 import { now_s } from "./suggest.js";
@@ -37,8 +39,13 @@ const why = (e) => (typeof e === "string" ? e : (e?.message ?? ""));
  * the tab did — so a crossing back does not draw a stale family's lists.
  */
 export function make_lists({ refresh = () => {} } = {}) {
-	const state = writable({ lists: [], said: "" });
-	const put = (lists, said = "") => state.set({ lists, said });
+	const state = writable({ lists: [], said: "", write: false });
+	const put = (lists, said = "") => state.set({ lists, said: reason_of(said), write: false });
+	/** **The write a refusal is about** (`docs/ui/rilti.md` §5.3): the tab's
+	 *  *Try again* must retry the press that was refused, not re-read the fold and
+	 *  call that a retry. Only the newest refused write is kept — one surface
+	 *  shows the refusal, and its retry is that press. */
+	let refused_write = null;
 
 	/**
 	 * **The fold, read again** (`GET /rilti/playlists`): one winner per list,
@@ -61,12 +68,18 @@ export function make_lists({ refresh = () => {} } = {}) {
 	async function save(body) {
 		try {
 			await fetchJson("/rilti/playlist", { body });
+			refused_write = null;
 			await load();
 			refresh();
 			return true;
 		} catch (e) {
 			// a refusal says why, and the lists it could not change stay as drawn
-			state.update((s) => ({ lists: s.lists, said: why(e) || "The playlist didn't save." }));
+			refused_write = body;
+			state.update((s) => ({
+				lists: s.lists,
+				said: reason_of(why(e) || "The playlist didn't save."),
+				write: true,
+			}));
 			return false;
 		}
 	}
@@ -84,18 +97,27 @@ export function make_lists({ refresh = () => {} } = {}) {
 	}
 
 	/**
-	 * **A named, empty list** — the owner's first named gap (*can't … make my own
-	 *  named empty playlist*), and the box has always taken it
-	 *  (`playlists.js::new_list`): a create is `{id, name, tracks: [], at}`, and an
-	 *  empty `tracks` with a name is a valid list (`slepau/rilti/src/ends.rs::
-	 *  playlist` refuses only a blank name). One `Change`, then the fold again.
+	 * **A named list — empty, or holding what the press was about** — the owner's
+	 *  first named gap (*can't … make my own named empty playlist*), and the box
+	 *  has always taken it (`playlists.js::new_list`): a create is `{id, name,
+	 *  tracks, at}`, and an empty `tracks` with a name is a valid list
+	 *  (`slepau/rilti/src/ends.rs::playlist` refuses only a blank name). One
+	 *  `Change`, then the fold again. **The picker's *New list…* hands in the
+	 *  subject's ids** (`docs/ui/rilti.md` §2.2 #16): the sheet says *Name one and
+	 *  this track starts it*, so the list starts with it, and the tick is the
+	 *  fold's (`carries`) rather than a guess.
 	 *
 	 * `false` for a blank name: the surface keeps its field open instead of
 	 *  writing a list the box would answer with a refusal.
 	 */
-	function create(name) {
+	function create(name, ids = []) {
 		const at = now_s();
-		const body = new_list(name, { owner: user_claims.user || "member", at, token: token_of(at) });
+		const body = new_list(name, {
+			owner: user_claims.user || "member",
+			at,
+			token: token_of(at),
+			tracks: pushed([], ids),
+		});
 		if (!body) return Promise.resolve(false);
 		return save(body);
 	}
@@ -126,5 +148,32 @@ export function make_lists({ refresh = () => {} } = {}) {
 	/** Delete the whole list: a tombstone fact, never an absence. */
 	const forget = (list) => save(deleted_of(list, now_s()));
 
-	return { subscribe: state.subscribe, load, save, keep, create, add, take, move, drop, forget };
+	/** **Rename the list** (`docs/ui/rilti.md` §4.4): the same id and tracks,
+	 *  another name — one `Change`, and a blank name is `renamed`'s `null`, not a
+	 *  write the box would refuse. */
+	function rename(list, name) {
+		const body = renamed(list, name, now_s());
+		if (!body) return Promise.resolve(false);
+		return save(body);
+	}
+
+	/** **Try again** (`docs/ui/rilti.md` §5.3): a refused write re-posts the
+	 *  body it refused — the same press, not a re-read of the fold; with no write
+	 *  refused, it is the read that failed and the read is what it asks again. */
+	const retry = () => (refused_write ? save(refused_write) : load());
+
+	return {
+		subscribe: state.subscribe,
+		load,
+		save,
+		keep,
+		create,
+		add,
+		take,
+		move,
+		drop,
+		forget,
+		rename,
+		retry,
+	};
 }

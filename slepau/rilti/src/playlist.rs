@@ -76,6 +76,12 @@ pub struct Listed {
 	pub rev: u64,
 	/// The member whose hand wrote the winning change.
 	pub author: String,
+	/// **The member whose hand made the list** — the author of its earliest
+	/// change (`docs/ui/rilti.md` §4.4's *who made it*, audit row 16). `author`
+	/// is the last hand on it, so one reorder by bob used to turn anna's list
+	/// into `bob · 10 tracks`; this field stays anna's for the list's whole life.
+	/// A fold of one change answers the same hand for both.
+	pub creator: String,
 }
 
 /// **The whole playlist log, folded**: one list per id, newest first.
@@ -105,6 +111,10 @@ impl Playlists {
 	pub fn fold(facts: &[Fact<Stamped>]) -> Playlists {
 		// id → (the winning fact's key, its change, its author)
 		let mut winners: BTreeMap<&str, (Rev, &Change, &str)> = BTreeMap::new();
+		// id → (its earliest change's `at`, that fact's key, its author) — the
+		// hand that made the list, kept beside the winner rather than derived
+		// from it (`Listed::creator`)
+		let mut makers: BTreeMap<&str, (u64, Rev, &str)> = BTreeMap::new();
 		for fact in facts {
 			let Op::Playlist(change) = &fact.op.op else {
 				continue;
@@ -114,6 +124,15 @@ impl Playlists {
 				fact.author.clone(),
 				<crate::spine::RiltiSchema as Fold>::op_id(&fact.op),
 			);
+			// the earliest `at` wins, its key the tie-break, so the answer is a
+			// function of the fact set like everything else in the fold
+			let made = (change.at, rev.clone(), fact.author.as_str());
+			match makers.get(change.id.as_str()) {
+				Some(best) if *best <= made => {},
+				_ => {
+					makers.insert(change.id.as_str(), made);
+				},
+			}
 			match winners.get(change.id.as_str()) {
 				// `>` not `>=`: a re-delivery of the winner is a no-op, and
 				// two facts that tie on the whole key are one fact.
@@ -124,15 +143,18 @@ impl Playlists {
 			}
 		}
 		let mut lists: Vec<Listed> = winners
-			.into_values()
-			.filter(|(_, change, _)| !change.deleted)
-			.map(|((counter, _, _), change, author)| Listed {
+			.into_iter()
+			.filter(|(_, (_, change, _))| !change.deleted)
+			.map(|(id, ((counter, _, _), change, author))| Listed {
 				id: change.id.clone(),
 				name: change.name.clone(),
 				tracks: change.tracks.clone(),
 				at: change.at,
 				rev: counter,
 				author: author.to_string(),
+				creator: makers
+					.get(id)
+					.map_or_else(|| author.to_string(), |(_, _, who)| who.to_string()),
 			})
 			.collect();
 		lists.sort_by(|a, b| {
@@ -298,6 +320,23 @@ mod tests {
 			["b"],
 			"a newer reorder revives it; a tombstone is a change, not a wall"
 		);
+	}
+
+	/// **Who made it survives the hand that last touched it** (audit row 16):
+	/// the read shape carries the creator beside the winner's author — one
+	/// reorder by bob does not turn anna's list into bob's.
+	#[test]
+	fn a_list_keeps_the_hand_that_made_it() {
+		let created = change("anna", 1, "anna/sunday", "Sunday", &["a", "b"], 100);
+		let added = change("bob", 2, "anna/sunday", "Sunday", &["a", "b", "c"], 200);
+		let fold = Playlists::fold(&[created, added]);
+		let only = &fold.lists[0];
+		assert_eq!(only.author, "bob", "the winning change's hand is bob's");
+		assert_eq!(only.creator, "anna", "…and the list is still anna's");
+		// a list nobody but its maker has touched answers the same hand twice
+		let made = change("anna", 1, "anna/one", "One", &["a"], 100);
+		let fold = Playlists::fold(&[made]);
+		assert_eq!(fold.lists[0].creator, fold.lists[0].author);
 	}
 
 	/// The read order is the fold's own: newest version first, whichever

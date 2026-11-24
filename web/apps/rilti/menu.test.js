@@ -77,3 +77,11 @@ test("the menu's subject line is the quiet one, the picker's the question", () =
 test("a list that carries the subject says so in words, not only in colour", () => {
 	assert.equal(ON_IT, "on it");
 });
+
+test("a list's own ⋯ is about the list, and says whose and how many", () => {
+	// **Audit row 5**: the third object C2 gives a `⋯` is a list row, and the
+	// surface's subject line is the same one the rail and the album use
+	// (`Lists.svelte` builds `{kind:"list", title, detail}`; §3.7's grammar).
+	const list = { kind: "list", title: "Night Ferry", detail: "alice · 9 tracks" };
+	assert.equal(subject_said(list), "“Night Ferry” · alice · 9 tracks");
+});

@@ -20,25 +20,32 @@
 	 */
 	import { tick } from "svelte";
 	import { CROSS, PLUS, TICK } from "@comps/marks.js";
+	import { time_said } from "./browse.js";
 	import { count_said } from "./drill.js";
-	import { carries } from "./playlists.js";
+	import { carries, run_of, who_of } from "./playlists.js";
 	import { ON_IT, picker_said } from "./menu.js";
 
 	/** what the press is about (`menu.js::track_subject` / `album_subject`) */
 	export let subject;
 	/** the page's playlist store (`lists.js`): the fold and its acts */
 	export let store;
+	/** the shelf's rows — what a list's stored ids are resolved against, so a
+	 *  row can say how long the list it names runs (`docs/ui/rilti.md` §3.8's
+	 *  `alice · 9 tracks · 34 min`) */
+	export let rows = [];
 	/** *Done* — the surface closes where it was opened */
 	export let on_close = () => {};
 
 	/** is the name field open? The design's empty family opens it already. */
 	let naming = false;
 	/** …once, so a family the fold answers late does not reopen a field a hand
-	 *  closed (`$store.lists` arrives after the read, not at mount). */
+	 *  closed (`$store.lists` arrives after the read, not at mount). It opens
+	 *  **with the caret in it** (`§3.8`): a field the screen opened is a field the
+	 *  screen focuses, or a hand has to find it. */
 	let offered = false;
 	$: if (!$store.lists.length && !offered) {
 		offered = true;
-		naming = true;
+		open_field();
 	}
 	let name = "";
 	let field = null;
@@ -55,24 +62,29 @@
 		carries(list.tracks, subject.ids) ? store.take(list, subject.ids) : store.add(list, subject.ids);
 
 	/** *New list…* — Enter is the press, a blank name is not (`new_list` returns
-	 *  `null` for one, and the box would refuse it anyway). The new list holds
-	 *  the subject's tracks, so its tick is already filled when the fold
-	 *  answers. */
+	 *  `null` for one, and the box would refuse it anyway). **The new list holds
+	 *  the subject's tracks** (`docs/ui/rilti.md` §2.2 #16 — the sheet's own
+	 *  sentence is *Name one and this track starts it*), so its tick is already
+	 *  filled when the fold answers. */
 	async function make() {
 		if (!name.trim()) return;
-		const made = await store.create(name);
+		const made = await store.create(name, subject.ids);
 		if (!made) return;
 		name = "";
 		naming = false;
 	}
 
-	/** Escape in the field closes the field, and only the field: the surface's
-	 *  own Escape (one step back) is the Menu's. */
+	/** Escape in the field closes the field, and only the field (§3.8): the
+	 *  surface's own Escape (one step back) is the Menu's. `preventDefault` too —
+	 *  on the desk the picker sits in a native modal `<dialog>`, and its `cancel`
+	 *  (the house's close road) is not stopped by `stopPropagation`. A name
+	 *  already typed is kept, as the page's own new-list field keeps it: leaving
+	 *  is not discarding (audit row 19). */
 	function field_esc(e) {
 		if (e.key !== "Escape") return;
 		e.stopPropagation();
+		e.preventDefault();
 		naming = false;
-		name = "";
 	}
 
 	/** A refused write, in the words §5.3 gives it: the surface where the press
@@ -106,9 +118,9 @@
 						</span>
 						<span class="name">{list.name}</span>
 						<span class="facts">
-							{list.author || "Unknown"} · {count_said(list.tracks.length)}{#if on}<span
-									class="here"> · {ON_IT}</span
-								>{/if}
+							{[who_of(list), count_said(list.tracks.length), time_said(run_of(list, rows))]
+								.filter(Boolean)
+								.join(" · ")}{#if on}<span class="here"> · {ON_IT}</span>{/if}
 						</span>
 					</button>
 				</li>
@@ -359,5 +371,9 @@
 	}
 	.done:hover {
 		background: color-mix(in srgb, var(--text-muted) 14%, var(--background-alt));
+	}
+	.done:active {
+		background: color-mix(in srgb, var(--text-muted) 22%, var(--background-alt));
+		transform: scale(0.97);
 	}
 </style>

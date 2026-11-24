@@ -93,6 +93,7 @@
 	} from "./drill.js";
 	import { make_lists } from "./lists.js";
 	import Bar from "./Bar.svelte";
+	import Cover from "./Cover.svelte";
 	import Drill from "./Drill.svelte";
 	import Lists from "./Lists.svelte";
 	import Menu from "./Menu.svelte";
@@ -141,7 +142,11 @@
 	 *  have its player out"*, and while the bar is up it already carries the
 	 *  same door (`Bar.svelte`'s `.attach`) — one press, one home. */
 	let on_air = false;
-	/** The family's lists (`lists.js`): the fold, and the acts that change it. */
+	/** **The bar's door row, bound up from `Bar.svelte`** (audit row 3): the page
+	 *  draws the corner's pill while this is `null` or a card's question, because
+	 *  the bar's one-line `.attach` only exists for exactly one active screen. */
+	let door = null;
+	/** **The family's lists** (`lists.js`): the fold, and the acts that change it. */
 	const lists = make_lists({ refresh: () => refresh() });
 	/**
 	 * **The row's `⋯`, and the surface it opens** (`Menu.svelte`, `docs/ui/
@@ -179,6 +184,20 @@
 	$: up_word = up_word_of(level, band, opened);
 	$: title = title_of(place.tab, level, opened, band);
 	$: blurb = blurb_of(place.tab, level, opened, band, cold);
+
+	/** **The header's face** (`docs/ui/rilti.md` §3.3, §3.4): an artist and an
+	 *  album are the two pages that open with a sleeve and their facts — the
+	 *  artist's at 7.5em beside the name at both sizes, the album's at 9.5em
+	 *  under the facts on a hand and beside them at the desk. The sleeve is the
+	 *  page's (`Cover.svelte`), lit while it is the queue's, so the `li.on` ring
+	 *  and the HEARD mark are the ones every other sleeve wears. `null` on the
+	 *  other levels, which keep the plain heading. */
+	$: face =
+		place.tab === "artists" && level === "albums" && band
+			? { artist: true, cover: band.cover, lit: !!$queue$ && $queue$.artist === band.artist }
+			: place.tab === "artists" && level === "tracks" && opened
+				? { artist: false, cover: opened.cover, lit: $queue$?.key === opened.key }
+				: null;
 
 	/** One level up: an album back to its artist's albums, an artist back to
 	 *  the root. */
@@ -237,19 +256,18 @@
 			tab: "artists",
 			name: "Artists",
 			/* **a count is a fact about what is held** — while the shelf is being
-			   read it is not `0`, it is not known yet (§6's loading state) */
+			   read it is not `0`, it is not known yet (§6's loading state), and the
+			   drawn count and the spoken name are the same fact (audit row 19: a
+			   visible `0` with `Artists` for a name is a number a screen reader
+			   never hears) */
 			count: loading ? null : artists.length,
-			said:
-				!loading && artists.length ? `Artists, ${artists_said(artists.length)}` : "Artists",
+			said: loading ? "Artists" : `Artists, ${artists_said(artists.length)}`,
 		},
 		{
 			tab: "playlists",
 			name: "Playlists",
 			count: loading ? null : $lists.lists.length,
-			said:
-				!loading && $lists.lists.length
-					? `Playlists, ${lists_said($lists.lists.length)}`
-					: "Playlists",
+			said: loading ? "Playlists" : `Playlists, ${lists_said($lists.lists.length)}`,
 		},
 	];
 
@@ -259,7 +277,10 @@
 	$: empty = albums.length
 		? null
 		: rows.length
-			? { said: "Nothing tagged as an album yet. Untagged music is a later slice.", door: false }
+			? {
+					said: "Nothing tagged as an album yet. This box files music by its album tag; untagged files aren't shown here yet.",
+					door: false,
+				}
 			: { said: "The library has no music in it yet.", door: true };
 
 	/** The level's own shape while the shelf is read (`§5.3`, §6): the rail's
@@ -387,21 +408,38 @@
 							<span>{up_word}</span>
 						</button>
 					{/if}
-					<div class="head">
-						<h1>{title}</h1>
-						<!-- **The tab's one create** (`docs/ui/rilti.md` §3.5, §7 C4): a
-						     44px `＋` at the header's right; the press grows the name
-						     field where it was rather than opening a dialog, because
-						     naming one thing is one line. -->
-						{#if place.tab === "playlists" && !naming}
-							<button class="new" on:click={open_naming} aria-label="New list" title="New list">
-								<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-									><path d={PLUS} /></svg
-								>
-							</button>
-						{/if}
-					</div>
-					<p>{blurb}</p>
+					{#if face}
+						<!-- **The page's face** (`docs/ui/rilti.md` §3.3, §3.4): an artist's
+						     sleeve beside its name and one fact line, and the album's under
+						     the facts on a hand and beside them at the desk. It is the
+						     header's own child, so the sleeve and the words share one grid
+						     instead of being two blocks a gap apart (audit row 6). -->
+						<div class="face" class:artist={face.artist}>
+							<span class="portrait" class:on={face.lit}>
+								<Cover src={face.cover} lit={face.lit} lazy={false} />
+							</span>
+							<div class="say">
+								<h1>{title}</h1>
+								<p>{blurb}</p>
+							</div>
+						</div>
+					{:else}
+						<div class="head">
+							<h1>{title}</h1>
+							<!-- **The tab's one create** (`docs/ui/rilti.md` §3.5, §7 C4): a
+							     44px `＋` at the header's right; the press grows the name
+							     field where it was rather than opening a dialog, because
+							     naming one thing is one line. -->
+							{#if place.tab === "playlists" && !naming}
+								<button class="new" on:click={open_naming} aria-label="New list" title="New list">
+									<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+										><path d={PLUS} /></svg
+									>
+								</button>
+							{/if}
+						</div>
+						<p>{blurb}</p>
+					{/if}
 					{#if place.tab === "playlists" && naming}
 						<form class="name-it" on:submit|preventDefault={make_list}>
 							<input
@@ -464,7 +502,13 @@
 					     three plates, quiet, under the sentence it has always said. -->
 					<p class="said">Reading the library…</p>
 					<div class="plates" class:cards={plates === "cards"} aria-hidden="true">
-						<span></span><span></span><span></span>
+						{#if plates === "cards"}
+							<!-- §6's *4 plate boxes at the cards' places*: the desk's grid is four-up,
+							     so the wait is that shape (audit row 13) -->
+							<span></span><span></span><span></span><span></span>
+						{:else}
+							<span></span><span></span><span></span>
+						{/if}
 					</div>
 				{:else if place.tab === "play"}
 					{#if !complete}
@@ -516,19 +560,25 @@
 					{/if}
 				{:else}
 					{#if $lists.said}
+						<!-- **A refusal is the thing that refused** (`docs/ui/rilti.md` §5.3):
+						     a write's sentence names the write and its *Try again* re-posts the
+						     body the box refused (`lists.js::retry`), never a re-read of the
+						     fold dressed as a retry; a failed read says its reason and asks
+						     again. -->
 						<p class="said bad">
-							{$lists.said}
-							<button class="try" on:click={() => lists.load()}>Try again</button>
+							{#if $lists.write}The box didn't take that — {$lists.said}.{:else}{$lists.said}.{/if}
+							<button class="try" on:click={() => lists.retry()}>Try again</button>
 						</p>
 					{/if}
 					{#if !$lists.lists.length}
 						<!-- **No lists yet** (`docs/ui/rilti.md` §5.2, §7 C15): the state owes
 						     the next step, not a shrug — and the step is here as well as in
-						     the header, because a sentence that names a door is a door. -->
+						     the header, because a sentence that names a door is a door. The
+						     words name the press a hand finds (`Add to a list`) rather than
+						     quoting a menu's mark (audit row 18). -->
 						<p class="said">No lists yet.</p>
 						<p class="said">
-							A list can start from an album's “Add to a list”, from any track's
-							“More” — or right here.
+							Open an album and press Add to a list — or name one here and it's yours.
 						</p>
 						<button class="try" on:click={open_naming}>
 							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
@@ -553,6 +603,7 @@
 				anchor={menu.anchor}
 				step={menu.step}
 				store={lists}
+				{rows}
 				on_close={() => (menu = null)}
 			/>
 		{/if}
@@ -566,8 +617,15 @@
 		     nobody can press, 2026-11-28, with the screenshot), or the bar is on
 		     screen at all — *"when rilti doesn't have its player out"* (§7 C6).
 		     While the bar is up it carries the same door (`Bar.svelte`'s
-		     `.attach`): one press, one home. -->
-		{#if !player_open && !on_air}
+		     `.attach`): one press, one home.
+
+		     **Except while the bar has no door of its own** (audit row 3): the
+		     bar's `.attach` is drawn only for exactly one *active* screen, so a
+		     passive screen — or two playing ones, the card's question — would
+		     have no door anywhere. The bar's own screen list is the later slice
+		     (§3.9's `⋯`-style card); until it lands the corner keeps the press
+		     the bar cannot draw. -->
+		{#if !player_open && (!on_air || !door || door.act === "card")}
 			<!-- **The pill stands on the page, not on a bar that is not there** (§7
 			     C6): it is drawn only while `on_air` is false, so the height it would
 			     have cleared is zero — a remembered `bar_h` would float it over a list
@@ -575,7 +633,7 @@
 			<ScreenDoor bar_h={on_air ? bar_h : 0} {hold} />
 		{/if}
 
-		<Bar bind:bar_h bind:open={player_open} bind:on_air {hold} />
+		<Bar bind:bar_h bind:open={player_open} bind:on_air bind:door {hold} />
 	</main>
 </Gate>
 
@@ -646,6 +704,63 @@
 		color: var(--text-muted);
 		font-size: 0.95em;
 	}
+	/* **The page's face** (`docs/ui/rilti.md` §3.3, §3.4, audit rows 6 and 17):
+	   the sleeve and the words are one grid, not two blocks a page-gap apart. On
+	   a hand the album's sleeve stands under its facts (`9.5em`, centred) and
+	   the artist's beside its name (`7.5em`); at the desk the album's is `12em`
+	   beside them and the artist's `8.5em`. The portrait is `Cover.svelte`'s own
+	   box, so its lit state is the same HEARD mark every sleeve wears; the ring
+	   is the cards' `li.on` ring, drawn around this sleeve too. */
+	.face {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-areas:
+			"say"
+			"portrait";
+		gap: 0.8em;
+		align-items: end;
+	}
+	.face.artist {
+		grid-template-columns: 7.5em minmax(0, 1fr);
+		grid-template-areas: "portrait say";
+		align-items: center;
+	}
+	.say {
+		grid-area: say;
+		min-width: 0;
+	}
+	.portrait {
+		grid-area: portrait;
+		justify-self: center;
+		width: 9.5em;
+	}
+	.face.artist .portrait {
+		width: 7.5em;
+	}
+	.portrait.on :global(.cover) {
+		box-shadow:
+			inset 0 0 0 1px var(--serration),
+			0 0 0 2px color-mix(in srgb, var(--serration) 40%, transparent),
+			0 10px 20px -14px oklch(0 0 0 / 0.5);
+	}
+	@media (min-width: 42rem) {
+		.face {
+			grid-template-columns: 12em minmax(0, 1fr);
+			grid-template-areas: "portrait say";
+			align-items: end;
+		}
+		.face.artist {
+			grid-template-columns: 8.5em minmax(0, 1fr);
+			align-items: center;
+		}
+		.portrait {
+			justify-self: start;
+			width: 12em;
+		}
+		.face.artist .portrait {
+			width: 8.5em;
+		}
+	}
 	/* **The tab's one create** (§3.5, §7 C4): a 44px `＋` at the header's right,
 	   quiet until pressed — naming one thing is one line, not a dialog. */
 	.new {
@@ -668,6 +783,10 @@
 	.new:hover {
 		color: var(--text-bright);
 		background: color-mix(in srgb, var(--text-muted) 18%, transparent);
+	}
+	.new:active {
+		background: color-mix(in srgb, var(--text-muted) 26%, transparent);
+		transform: scale(0.94);
 	}
 	/* …and the field it grows: a `--background-alt` row, 44px, the caret in it,
 	   `Enter` creates (`§3.5`). */
@@ -848,6 +967,9 @@
 	.lens:hover {
 		color: var(--text-bright);
 	}
+	.lens:active {
+		background: color-mix(in srgb, var(--text-muted) 10%, transparent);
+	}
 	@media (min-width: 42rem) {
 		.lens {
 			width: auto;
@@ -898,15 +1020,26 @@
 	}
 	.plates.cards {
 		display: grid;
+		/* **the level's own count** (§6: *4 plate boxes at the cards' places* at
+		   the artist's root; audit row 13): two-up on a hand at 390 (the same
+		   two cards the grid draws), four-up at a desk where the shelf is
+		   four-up, so the wait has the shape of what is coming. */
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: 1.2em 0.9em;
+	}
+	@media (min-width: 42rem) {
+		.plates.cards {
+			grid-template-columns: repeat(3, minmax(0, 1fr));
+		}
+	}
+	@media (min-width: 64rem) {
+		.plates.cards {
+			grid-template-columns: repeat(4, minmax(0, 1fr));
+		}
 	}
 	.plates.cards span {
 		height: auto;
 		aspect-ratio: 1;
 		border-radius: 10px;
-	}
-	.plates.cards span:nth-child(3) {
-		display: none;
 	}
 </style>

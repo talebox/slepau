@@ -137,13 +137,21 @@ test("the corner's pills name the screen, and the door is one hold", () => {
 	const DOOR = readFileSync(new URL("../../common/comps/ScreenDoor.svelte", import.meta.url), "utf8");
 	has_all(DOOR, ['class="screen-marks"', 'class="screen-mark"', 'class="name"', "class:active=", "class:here"]);
 	has_all(INDEX, ["<ScreenDoor ", "<Bar ", "const hold = screen_door()"]);
-	// **and the pill is not drawn over the panel, nor while the bar is up** (the
-	// owner, 2026-11-28, with the screenshot: the corner's `▭ jokik_tajas`
-	// floating over the album's last row; and the owner's *"when rilti doesn't
-	// have its player out"*, §7 C6). It is `position: fixed`, so only the page
-	// can take it away: the bar says when its panel is up and when it is on
-	// screen at all, and the corner is drawn only while both are false.
-	has_all(INDEX, ["{#if !player_open && !on_air}", "bind:open={player_open}", "bind:on_air"]);
+	// **and the pill is not drawn over the panel, nor while the bar has a door of
+	// its own** (the owner, 2026-11-28, with the screenshot: the corner's
+	// `▭ jokik_tajas` floating over the album's last row; and the owner's *"when
+	// rilti doesn't have its player out"*, §7 C6). It is `position: fixed`, so
+	// only the page can take it away: the bar says when its panel is up and when
+	// it is on screen at all, and the corner is drawn only while both are false —
+	// **and while the bar's own door row cannot be drawn** (a passive screen, or
+	// two playing ones: audit row 3), because a door nowhere is worse than the
+	// one the bar cannot carry yet.
+	has_all(INDEX, [
+		'{#if !player_open && (!on_air || !door || door.act === "card")}',
+		"bind:open={player_open}",
+		"bind:on_air",
+		"bind:door",
+	]);
 });
 
 /**

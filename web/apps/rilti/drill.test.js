@@ -10,6 +10,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
 	ALBUM_NOTE,
+	artist_facts,
 	at_rest,
 	blurb_of,
 	count_said,
@@ -24,7 +25,12 @@ import {
 	up_word_of,
 } from "./drill.js";
 
-const BAND = { name: "Mira Vane", albums: [{ key: "nf" }, { key: "ps" }] };
+const BAND = {
+	name: "Mira Vane",
+	albums: [{ key: "nf" }, { key: "ps" }],
+	tracks: 3,
+	seconds: 209.4,
+};
 const ALBUM = { key: "nf", title: "Night Ferry", artist: "Mira Vane", tracks: [{}, {}, {}] };
 
 test("a fresh page stands on Play, at the root, in a new object", () => {
@@ -74,7 +80,21 @@ test("the heading and the lede say where you are", () => {
 		"Mira Vane · 3 tracks",
 		"whose album, which album's tracks and how many",
 	);
-	assert.match(blurb_of("artists", "albums", null, BAND), /^2 albums — a tap opens one/)
+	// **the artist level wears its facts** (`docs/ui/rilti.md` §3.3, §5.1; audit
+	// row 17): `8 albums · 44 tracks · 5 h 12 min`, not a sentence about taps.
+	assert.equal(blurb_of("artists", "albums", null, BAND), "2 albums · 3 tracks · 3 min");
+});
+
+test("an artist's facts are its albums, its tracks and its running time", () => {
+	// The header's one line (§3.3): each part dropped when it has nothing to say,
+	// and the length summed from the shelf's measured durations (`browse.js::
+	// artists_of`'s own `seconds`).
+	assert.equal(artist_facts(BAND), "2 albums · 3 tracks · 3 min");
+	assert.equal(
+		artist_facts({ albums: [{ key: "nf" }], tracks: 1, seconds: 0 }),
+		"1 album · 1 track",
+		"nothing measured is no clock, never `0 min`",
+	);
 });
 
 test("the back chip wears the level it goes back to", () => {

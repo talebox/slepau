@@ -90,12 +90,16 @@
 					<button
 						class="keep"
 						on:click={() => on_keep(album)}
-						title={`Make a playlist from “${album.title}”`}
+						title={`Make a list from “${album.title}”`}
 					>
 						<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
 							><path d={PLUS} /></svg
 						>
-						<span>playlist</span>
+						<!-- **the design's shorter word** (§3.3's `[＋ list]`, §4.1; audit
+						     row 14): with the count and the length beside it the 390 foot is
+						     three things in a 168px card, and `playlist` is the one that
+						     doesn't fit. -->
+						<span>list</span>
 					</button>
 				</div>
 			</li>

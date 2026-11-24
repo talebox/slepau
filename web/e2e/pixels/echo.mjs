@@ -35,6 +35,7 @@
  * clock has to have somewhere to move to.
  */
 import { open_page } from "./cdp.mjs"
+import { be_virtual } from "./pair.mjs"
 import { corpus } from "./vidni.mjs"
 
 export const ECHO_FLOWS = ["echo"]
@@ -113,20 +114,6 @@ const spa_goto = (hand, path) =>
 		window.dispatchEvent(new PopStateEvent("popstate"))
 		return true
 	})()`)
-
-/** The screen page's `localStorage` reads as the screen pose and its device id;
- *  it writes nothing, so the hand page of the same origin stays a hand. */
-const boot_as = (p, { device, screen = false }) =>
-	p.cmd("Page.addScriptToEvaluateOnNewDocument", {
-		source: `(() => {
-			const from = Storage.prototype.getItem
-			Storage.prototype.getItem = function (key) {
-				if (key === "talebox:pose") return ${JSON.stringify(screen ? "screen" : "hand")}
-				if (key === "talebox:device") return ${JSON.stringify(device)}
-				return from.call(this, key)
-			}
-		})()`,
-	})
 
 /** **The bar's own number**, as rilti draws it (`Index.svelte`'s `.now`). */
 const READ_POSITION = `(() => {
@@ -229,14 +216,14 @@ export async function drive_echo(flow, page, size, shoot, ctx = {}) {
 		// ── the screen, up and playing, and the hand that casts to it ──
 		screen = await open_page(browser)
 		await screen.set_viewport({ width: 1200, height: 800, touch: true })
-		await boot_as(screen, { device: SCREEN, screen: true })
+		await be_virtual(screen, { device: SCREEN, screen: true })
 		await screen.goto(`${base}/app`)
 		await wait_for(screen, `!!document.querySelector(".vidni svg.gear")`, "the screen pose's gear", 45000)
 		await page.cmd("Page.bringToFront") // the hand is the page this run reads
 
 		// **The hand's own device and pose**, named before the bundle boots, so a
 		// previous flow's word at this origin is never inherited.
-		await boot_as(page, { device: HAND })
+		await be_virtual(page, { device: HAND })
 		await page.eval(`try {
 			localStorage.setItem("talebox:pose", "hand");
 			localStorage.setItem("talebox:device", ${JSON.stringify(HAND)});

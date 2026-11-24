@@ -152,6 +152,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { join } from "node:path"
 import { inflateSync } from "node:zlib"
 import { open_page } from "./cdp.mjs"
+import { be, be_virtual } from "./pair.mjs"
 import { upload } from "./seed.mjs"
 import { audio_rows } from "./rilti.mjs"
 import { mint_id } from "../../apps/tavla/lib/ids.js"
@@ -1365,38 +1366,6 @@ async function unbe(page, boot) {
 	await page
 		.cmd("Page.removeScriptToEvaluateOnNewDocument", { identifier: boot.identifier })
 		.catch(() => {})
-}
-
-/** A page as a device of its own: the word (a screen, or explicitly a hand)
- *  and the name a cue is addressed to, before the bundle boots. **The word is
- *  always written** — `localStorage` is one origin's, so the screen page's
- *  `screen` would otherwise be inherited by every later page that is a hand. */
-async function be(page, { device, screen = false }) {
-	return page.cmd("Page.addScriptToEvaluateOnNewDocument", {
-		source: `try {
-			localStorage.setItem("talebox:pose", ${JSON.stringify(screen ? "screen" : "hand")});
-			localStorage.setItem("talebox:device", ${JSON.stringify(device)});
-		} catch (e) {}`,
-	})
-}
-
-/** The same device, **without writing the origin's keys**: a page whose
- *  `getItem` answers the pose word and the device name it is given, and keeps
- *  nothing. The one walk that needs it is a *stale* screen (`refused`): it must
- *  boot as a screen and reload as a hand, and a plain `be` would leave its
- *  words in the one localStorage every page of the lane shares. */
-async function be_virtual(page, { device, screen = false }) {
-	const word = JSON.stringify(screen ? "screen" : "hand")
-	await page.cmd("Page.addScriptToEvaluateOnNewDocument", {
-		source: `(() => {
-			const from = Storage.prototype.getItem
-			Storage.prototype.getItem = function (key) {
-				if (key === "talebox:pose") return ${word}
-				if (key === "talebox:device") return ${JSON.stringify(device)}
-				return from.call(this, key)
-			}
-		})()`,
-	})
 }
 
 /** **The screen is the page being shot, so it keeps the foreground.** A

@@ -201,6 +201,7 @@ import { mkdirSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { brotliDecompressSync } from "node:zlib"
 import { open_page } from "./cdp.mjs"
+import { be_virtual } from "./pair.mjs"
 import { json_at, upload } from "./seed.mjs"
 
 /** The flows this module drives; `shoot.mjs` dispatches on the name. */
@@ -2286,20 +2287,6 @@ async function drive_cast(page, size, shoot, ctx = {}) {
 	 *  record), so the picture in the bar can only be this record's. */
 	const track = night.tracks.find((t, i) => i > 0 && t.has_cover) ?? night.tracks[0]
 
-	/** A page as a device of its own — the *screen* writes nothing to the
-	 *  origin's keys (a hand page of the same origin must stay a hand): its
-	 *  `getItem` answers the pose word and the name, and keeps nothing. */
-	const boot_as = (p, { device, screen = false }) =>
-		p.cmd("Page.addScriptToEvaluateOnNewDocument", {
-			source: `(() => {
-				const from = Storage.prototype.getItem
-				Storage.prototype.getItem = function (key) {
-					if (key === "talebox:pose") return ${JSON.stringify(screen ? "screen" : "hand")}
-					if (key === "talebox:device") return ${JSON.stringify(device)}
-					return from.call(this, key)
-				}
-			})()`,
-		})
 	const foreground = (p) => p.cmd("Page.bringToFront")
 
 	/** Wait for the hand's own socket to carry a stage row for `SCREEN` that
@@ -2330,7 +2317,7 @@ async function drive_cast(page, size, shoot, ctx = {}) {
 		// ── the screen, up and echoing, before a hand casts to it ──
 		const screen = await open_page(browser)
 		await screen.set_viewport({ width: 1200, height: 800, touch: true })
-		await boot_as(screen, { device: SCREEN, screen: true })
+		await be_virtual(screen, { device: SCREEN, screen: true })
 		await screen.goto(`${base}/app`)
 		await wait_for(screen, `!!document.querySelector(".vidni svg.gear")`, "the screen pose's gear", 45000)
 		await foreground(page)

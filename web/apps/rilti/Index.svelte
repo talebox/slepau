@@ -219,6 +219,13 @@
 		naming = false;
 		list_name = "";
 	}
+	/** **A press away cancels an empty field** (§3.5): a hand that started
+	 *  naming and left should not leave a form open behind it. A name already
+	 *  typed is kept — leaving is not discarding. */
+	function naming_away() {
+		if (list_name.trim()) return;
+		naming = false;
+	}
 
 	/** **The places row** (`docs/ui/rilti.md` §3.0, §7 C14): the three places,
 	 *  their marks, and the count each one holds — `Play` has none. The count is
@@ -401,6 +408,7 @@
 								bind:this={list_field}
 								bind:value={list_name}
 								on:keydown={naming_esc}
+								on:blur={naming_away}
 								type="text"
 								placeholder="Name this list"
 								aria-label="Name this list"

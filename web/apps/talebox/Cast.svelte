@@ -24,7 +24,7 @@
 	 * once): the screen's state — which screen, where in it, its clock, playing
 	 * or paused, what is over the bed — is `@stores/bar`'s, the same derivation
 	 * the slot draws (`strip_of_bar`, `cue.js`). What only this card knows is on
-	 * `@stores/screens`' claim: the row it read (`$claimed$.row`), the act in
+	 * `@stores/screens`' claim: the row it read (`$claimed$.stage`), the act in
 	 * flight, and that row again for the one question the bar does not ask — *is
 	 * there a presentation a `dismiss` may take down*.
 	 *

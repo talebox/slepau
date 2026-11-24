@@ -26,11 +26,12 @@
 	/** `"ring"` under the dial, `"corner"` while a note/picture holds the room. */
 	export let shape = "ring";
 
-	/** `m:ss`, the house's one clock spelling (`Player.svelte`, `SoundPill`). */
-	const clock = (n) => {
-		const s = Math.max(0, Math.floor(Number(n) || 0));
-		return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-	};
+	/** `m:ss`, the house's one clock spelling (`@utils/media::duration_pretty`, the
+	 *  same readout `SoundPill` and the strip draw — `cue.js::clock_of`). The
+	 *  second stays floored, and there is no dash: an unknown length draws no
+	 *  clock at all here (the `{#if}` below), and a position the owner refuses is
+	 *  `0:00`, never `—:—`. */
+	import { clock_of } from "./cue.js";
 </script>
 
 {#if title || artist || album}
@@ -40,7 +41,7 @@
 			<p class="who" data-vidni-who>{artist}{artist && album ? " — " : ""}{album}</p>
 		{/if}
 		{#if duration > 0}
-			<p class="clock" data-vidni-clock>{clock(position)} / {clock(duration)}</p>
+			<p class="clock" data-vidni-clock>{clock_of(position, duration)}</p>
 		{/if}
 	</div>
 {/if}

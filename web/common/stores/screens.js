@@ -56,6 +56,7 @@ import { kind_of, PICTURE_STAGE_Q, VIDEO_STAGE_Q } from "../utils/media.js"
 import { fetchE, fetchJson } from "../utils/network.ts"
 import { media_url } from "../utils/origin.js"
 import {
+	GROUPS,
 	NOTE,
 	STAGE_BEAT_MS,
 	act_of,
@@ -93,9 +94,10 @@ import {
 	seek as sound_seek,
 	sound,
 	stop as sound_stop,
+	toggle as sound_toggle,
 } from "./sound.js"
-import { remote$ } from "./bar.js"
-import { attached$, route_music, take } from "./queue.js"
+import { bar$, remote$ } from "./bar.js"
+import { attached$, finished, route_music, take } from "./queue.js"
 import { load_shelf } from "../../apps/rilti/shelf.js"
 import { lists_of } from "../../apps/rilti/playlists.js"
 import { parse_album } from "../../apps/kurji/albums.js"
@@ -154,9 +156,10 @@ export const showing$ = writable({ bed: null, show: null })
  *  bed's element is paused and keeps its own frozen position. */
 export const present$ = writable({ playing: false, position: 0, duration: 0 })
 
-/** The hand's view of a screen it cast to: `{device, row, stage, mine, taken,
- *  held_by, pending}` — `row`/`stage` are the same state row (the field names
- *  the surfaces know), `taken` is "another hand wrote an act after mine" (§7.4),
+/** The hand's view of a screen it cast to: `{device, stage, mine, taken,
+ *  held_by, pending}` — `stage` is the state row (the name every surface draws:
+ *  it was also spelled `row`, and a second name for one fact is a second thing
+ *  that can be stale), `taken` is "another hand wrote an act after mine" (§7.4),
  *  and `pending` is the act on its way, derived from the row's own clocks
  *  (`cue.js::pending_of`). `corrections` and `drift` are `null`: §7.2 has no
  *  mirror any more, so there is no second clock to reconcile — and a surface
@@ -309,7 +312,7 @@ function press(device, verb, opts = {}) {
 	// **a pose ask is its own row** (`cue.js::act_of` says `word`, the wire's
 	// `Pose` field): it is not a stage act, and it never joins the pending groups
 	if (!("word" in act)) {
-		const groups = ["bed", "show", "idle", "name"].filter((group) => group in act)
+		const groups = GROUPS.filter((group) => group in act)
 		acts[device] = { at: act.at, verb: String(verb ?? ""), groups, title: String(opts.title ?? "") }
 		publishers[device]?.()
 	}
@@ -449,9 +452,9 @@ export function claim(device) {
 		const held_by = seen && contested(seen) && seen.from !== me() ? seen.from : ""
 		claimed$.set({
 			device,
-			// the row, under both names the surfaces know: `row` was the hand's
-			// cue before the swap, `stage` the screen's echo — one row now
-			row: quiet ? null : state,
+			// the row, under the name every surface knows (`Cast.svelte` draws
+			// `$claimed$.stage`): it used to be here twice, and the second name
+			// (`row`, the hand's cue's word) had no reader at all
 			stage: quiet ? null : state,
 			mine: !quiet && !!state && state.by === me(),
 			taken: !!taken[device],
@@ -1533,6 +1536,44 @@ export function present_step(seconds = 10, device = "") {
 	picture_el.currentTime = top > 0 ? Math.min(to, top) : to
 }
 
+/**
+ * **A transport press goes where the bar's truth is** (`docs/vidni.md` §7.2,
+ * §7.3): the screen's echo takes `play`/`pause` and `seek` as cues while
+ * attached, and only a detached hand's pill moves its own element. **The top
+ * channel wins** (the surface audit, 2026-11-27): while a **film** owns the
+ * screen its own clock is the bar's, so the pill's play/pause and the seek are
+ * the film's acts — the bed's `play`/`pause` cannot act under a film, which was
+ * the phone and the TV disagreeing. A still keeps the bed's transport: the
+ * music is still playing under it.
+ *
+ * The launcher's corner (`Shell.svelte`) and home's strip (`Home.svelte`) draw
+ * the same pill, so the three presses are spelled here — once, beside the acts
+ * they name. `@comps/SoundPill` only says a verb.
+ */
+export const bar_toggle = () => {
+	const bar = get(bar$)
+	if (bar.film) return Promise.resolve(present_toggle(bar.device)).catch(() => {})
+	return bar.remote
+		? cast(bar.device, bar.playing ? "pause" : "play").catch(() => {})
+		: sound_toggle()
+}
+
+export const bar_seek = (detail) => {
+	const bar = get(bar$)
+	if (bar.film) return Promise.resolve(present_step(Number(detail) - bar.position, bar.device)).catch(() => {})
+	return bar.remote
+		? cast(bar.device, "seek", { position: detail }).catch(() => {})
+		: sound_seek(detail, true)
+}
+
+/** **Skip is the session's next item** (§7.3) — a session exists only while the
+ *  hand is attached to one, and a film has no next item at all (its own ±10 s
+ *  are the card's row 1), so a detached palm's skip asks for nothing. */
+export const bar_skip = () => {
+	const bar = get(bar$)
+	return bar.remote && !bar.film ? cast(bar.device, "skip").catch(() => {}) : Promise.resolve()
+}
+
 /** Set the bed half of the stage and publish it — the cover's layer. */
 function set_bed(bed) {
 	stage = { ...stage, bed }
@@ -1665,12 +1706,19 @@ export function skip() {
 
 /** **A track that plays out moves the screen's list on** — the hand cast an
  *  album, and an album follows itself when nobody is pressing anything. A list
- *  with no next item stays where it stopped. */
+ *  with no next item stays where it stopped.
+ *
+ *  **"Played out" is one answer, and it is the element's**: `@stores/queue::finished`
+ *  reads `ended`, which `@stores/sound` sets from the element's own event and
+ *  clears on `play`/`seek`/`stop`. The screen used to decide it from the clock
+ *  (`s.position < s.duration - 0.25`, the old tolerance copied from the queue),
+ *  which cannot tell a track that ran out from a body somebody put at its end —
+ *  `End` on a paused track's wave advanced the room's list by itself. */
 function advance_at_the_end(s) {
 	if (advancing || !bed_now) return
 	const item = item_of(bed_now.list, bed_now.index)
 	if (!item || s.id !== item.id) return
-	if (s.playing || !(s.duration > 0) || s.position < s.duration - 0.25) return
+	if (!finished(s)) return
 	const next = next_of(list_now())
 	if (!next) return
 	advancing = true

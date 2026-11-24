@@ -649,3 +649,96 @@ test("the screen draws the shell's one sound — never a second media element", 
 		"the phone's card and the screen share the ±10 s step",
 	);
 });
+
+/**
+ * **"Played out" is one answer, and it is the element's** (`docs/vidni.md` §7.3,
+ * `@stores/queue::finished`). Both pages that draw the sound — the launcher's
+ * corner and home's strip — used to decide the end of a track themselves: Shell
+ * compared `position` with `duration` minus the old quarter-second tolerance,
+ * and Home its own copy of the same test. A clock cannot tell a track that ran
+ * out from a body somebody put at its end (`seek` sets `position` to the
+ * duration), so a press on the wave's right edge retired the pill by itself.
+ * `finished` reads the element's own `ended`, and `queue.test.js` holds the
+ * behaviour cell; these pages are the two call sites, and this is the seam.
+ */
+test("an item's end is @stores/queue's `finished`, never a page's own clock", () => {
+	for (const [name, src] of [
+		["Shell.svelte", shell],
+		["Home.svelte", home],
+	]) {
+		assert.match(
+			src,
+			/import \{[^}]*\bfinished as played_out\b[^}]*\} from "@stores\/queue"/,
+			`${name} asks the queue what "played out" is`,
+		);
+		assert.match(src, /\$: finished = [^;]*played_out\(\$sound\)/, `${name} has no end test of its own`);
+		assert.doesNotMatch(
+			src,
+			/position >= [^;\n]*duration|duration - 0\.25/,
+			`${name} compares a clock with a duration again — @stores/queue::finished is the answer`,
+		);
+	}
+	// …and the retirement that follows it is the sound's timer, not a page's:
+	// `@stores/sound::retire` is the one place a finished item is let go
+	assert.doesNotMatch(shell, /setTimeout\(/, "the shell owns no retirement timer");
+	assert.doesNotMatch(shell, /\bretiring\b/, "…and none to clear");
+});
+
+/**
+ * **The sound slot's three presses are one translation** (`docs/vidni.md` §7.2,
+ * §7.3). Which truth a press goes to — a film's own clock, the screen's echo, or
+ * the hand's own element — is a rule about the bar, so it lives where a press is
+ * translated (`@stores/screens`), and the launcher's pill and home's read it.
+ * They were spelled twice, verbatim, and two copies of that rule is how the
+ * phone and the TV came to disagree about a film once already.
+ */
+test("the sound slot's three presses are the store's, read by both pages", () => {
+	for (const [name, src] of [
+		["Shell.svelte", shell],
+		["Home.svelte", home],
+	]) {
+		assert.match(
+			src,
+			/import \{[^}]*\bbar_toggle\b[^}]*\} from "@stores\/screens"/,
+			`${name} reads the store's transport presses`,
+		);
+		for (const fn of ["bar_toggle", "bar_seek", "bar_skip"])
+			assert.doesNotMatch(src, new RegExp(`const ${fn} =`), `${name} declares \`${fn}\` again`);
+	}
+	const store = code("../../common/stores/screens.js");
+	for (const fn of ["bar_toggle", "bar_seek", "bar_skip"])
+		assert.match(store, new RegExp(`export const ${fn} =`), `@stores/screens owns \`${fn}\``);
+	// …and the film's own transport is still the top channel's, in the one place
+	assert.match(store, /if \(bar\.film\) return Promise\.resolve\(present_toggle\(bar\.device\)\)/);
+});
+
+/**
+ * **The room's clock is the house's spelling** (`@utils/media::duration_pretty`,
+ * the clock `Player.svelte`/`SoundPill.svelte` and kurji's rows draw). Three
+ * faces still floored `m:ss` by hand — `cue.js::clock`, `VidniNowPlaying` and
+ * `VidniTransport` — so a television could drift a second from the pill behind
+ * it and a fix to one spelling was three edits.
+ *
+ * **The second shown stays floored, and the dash stays absent**: the floor is
+ * passed into the owner at the call site (the shape the first pass gave
+ * `Player.svelte`/`SoundPill.svelte`), and an unknown length is `0:00` on the
+ * TV rather than the owner's `—:—` — a room that says "nothing" is worse than a
+ * room saying zero. `cue.test.js` holds the behaviour (`clock(61.7)` is
+ * `1:01`, a number the owner refuses is `0:00`).
+ */
+test("the room's clock is @utils/media's, floored at the call site, never a dash", () => {
+	assert.doesNotMatch(vidni_stage, /padStart\(2, "0"\)/, "a Vidni face spells m:ss of its own again");
+	assert.match(
+		vidni_stage,
+		/import \{[^}]*clock_of[^}]*\} from "\.\/cue\.js"/,
+		"the room's readout is cue.js's, the one the strip draws",
+	);
+	const cue = raw("./cue.js");
+	assert.match(
+		cue,
+		/export const clock = \(seconds\) =>\n?\s*duration_pretty\(Math\.floor\(/,
+		"cue.js::clock passes the floored second to the owner",
+	);
+	assert.match(cue, /import \{[^}]*\bduration_pretty\b[^}]*\} from "\.\.\/\.\.\/common\/utils\/media\.js"/);
+	assert.doesNotMatch(cue, /padStart\(2, "0"\)/, "cue.js spells m:ss of its own again");
+});

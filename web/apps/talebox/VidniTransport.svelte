@@ -18,6 +18,9 @@
 	 */
 	import { createEventDispatcher } from "svelte";
 	import Waveform from "@comps/Waveform.svelte";
+	/** The film's clock, `0:07 / 0:44` — `cue.js::clock_of`, the house's readout
+	 *  (`@utils/media::duration_pretty`, floored at the call site). */
+	import { clock_of } from "./cue.js";
 
 	/** `"full" | "hairline" | "video" | "none"` — the shape the strip wears. */
 	export let transport = "none";
@@ -46,12 +49,6 @@
 	export let present_title = "";
 
 	const dispatch = createEventDispatcher();
-
-	/** `m:ss`, the house's one clock spelling (`Player.svelte`, `SoundPill`). */
-	const clock = (n) => {
-		const s = Math.max(0, Math.floor(Number(n) || 0));
-		return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-	};
 
 	/** the transport's strip, bound: the one focusable thing a room has */
 	let strip;
@@ -125,7 +122,7 @@
 		</div>
 		<div class="video-scrim bottom" aria-hidden="true"></div>
 		{#if present_duration > 0}
-			<p class="video-time">{clock(present_position)} / {clock(present_duration)}</p>
+			<p class="video-time">{clock_of(present_position, present_duration)}</p>
 		{/if}
 	{/if}
 	<div class="row">

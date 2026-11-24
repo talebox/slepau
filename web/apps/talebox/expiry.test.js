@@ -180,3 +180,27 @@ test("the device writes only what it owns, so a beat cannot overwrite a hand's c
 	assert.match(SCREENS, /press_here\("skip"\)/, "the room's own arrow")
 	assert.match(SCREENS, /press_here\("dismiss"\)/, "a film that played out")
 })
+
+const VIDNI_DOC = read("../../../docs/vidni.md")
+
+/**
+ * **§7.6's skew paragraph is the box's rule, and the box refuses both ways.**
+ * `db/cue.rs::clock_skew` refuses a write more than `CUE_STALE_MS` from the
+ * box's clock **on either side** — behind as well as ahead — with a sentence
+ * naming the direction and the seconds ("… 3600 s ahead of the box", or
+ * "… 3600 s behind the box"). The doc described the ahead half only, which is
+ * the half a person reading it would call a bug in their clock; the behind half
+ * is a screen that never appears in a picker, so it is the half worth saying.
+ * This cell reads the prose because the prose is where a person learns the
+ * rule; the numbers it quotes are `db/cue.rs`'s and that file's own tests hold
+ * the behaviour.
+ */
+test("the doc's clock-skew rule is the code's: either side, not ahead-only", () => {
+	const from = VIDNI_DOC.indexOf("**Skew, said plainly.**")
+	assert.ok(from > 0, "§7.6 still states the skew rule")
+	const para = VIDNI_DOC.slice(from, VIDNI_DOC.indexOf("\n- **What a waking screen does", from))
+	assert.match(para, /on either side, on both\s+write arms/, "the refusal is symmetric, on stage and pose")
+	assert.match(para, /this device's clock is 3600 s ahead of the box/, "the ahead sentence")
+	assert.match(para, /3600 s behind the box/, "…and the behind sentence the code also says")
+	assert.doesNotMatch(para, /more than\s+two minutes ahead of its own clock/, "the doc says ahead-only again")
+})

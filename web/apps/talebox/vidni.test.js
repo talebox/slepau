@@ -71,6 +71,43 @@ test("a cast's own end lands on the home, not on a blank gear", () => {
 	)
 })
 
+/**
+ * **A row that has played out is a question the element answers, and a seek is
+ * not an ending** (`docs/vidni.md` §7.3). The screen followed its list on a
+ * clock (`s.position < s.duration - 0.25`, the old tolerance `@stores/queue`
+ * itself used to re-spell), which cannot tell a track that ran out from a body
+ * somebody put at its end: `End` on a paused track's wave advanced the room's
+ * list by itself. `@stores/queue::finished` is the one answer — the element's
+ * own `ended`, cleared by `play`/`seek`/`stop` — and `queue.test.js` holds its
+ * behaviour cell (`ended: false` at `position === duration` is not finished).
+ * This cell is the seam: the store asks the owner instead of deciding again.
+ */
+test("a seek to the end of a screen's track is not played out, so its list stays", () => {
+	const body = SCREENS.slice(
+		SCREENS.indexOf("function advance_at_the_end("),
+		SCREENS.indexOf("\n}\n", SCREENS.indexOf("function advance_at_the_end(")),
+	)
+	assert.match(body, /finished\(s\)/, "the end of a track is @stores/queue::finished's answer")
+	assert.doesNotMatch(
+		body,
+		/s\.position\s*[<>]=?\s*s\.duration|s\.duration\s*-\s*0\.25/,
+		"a clock is compared with a duration again — a seek to the end would skip the room on",
+	)
+})
+
+/**
+ * **The claimed row has one name per fact, and a field nothing reads is gone.**
+ * `claimed$` carried the state row twice (`row` and `stage`, the hand's cue's
+ * word and the screen's echo's); every surface draws `stage`, so `row` was a
+ * second name for one fact that could only ever disagree by being stale.
+ */
+test("the claimed row is `stage`, with no second name for the same state", () => {
+	const from = SCREENS.indexOf("claimed$.set({")
+	const set = SCREENS.slice(from, SCREENS.indexOf("})", from))
+	assert.match(set, /\bstage: quiet \? null : state,/, "the surfaces' name, `stage`, is the one that stays")
+	assert.doesNotMatch(set, /\brow:/, "`claimed$.row` has no reader — the row is `stage`")
+})
+
 test("one mark for a row's drawings, and no key a cancelled drawing keeps", () => {
 	// **`heard` draws both channels in the same tick** (§7.1): `draw_show` and
 	// `draw_bed` both really await (a list's items, a record's facts), so a mark

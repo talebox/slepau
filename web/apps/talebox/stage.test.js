@@ -9,14 +9,13 @@
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 
 import {
 	BED_KINDS,
 	CHUNK_KINDS,
 	IMAGE_KINDS,
 	LEFT_MS,
-	MODES,
-	PRESENT_KINDS,
 	REEL_MS,
 	STRIP_MS,
 	after_of,
@@ -24,12 +23,9 @@ import {
 	cast_of,
 	channel_of,
 	chunk_owned,
-	clears_presentation,
 	drawn,
 	exclusive_of,
-	expired,
 	hold_of,
-	lasts_by_itself,
 	left_of,
 	mode_of,
 	present_row,
@@ -37,6 +33,46 @@ import {
 	word_of,
 } from "./stage.js"
 import { NOTE } from "./cue.js"
+
+const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8")
+const STAGE = read("./stage.js")
+const SCREENS = read("../../common/stores/screens.js")
+
+/**
+ * **Two questions this table used to answer a second time, and no longer
+ * answers at all.**
+ *
+ * A **release clears the show** — the store's answer today (`cue.js::act_of`
+ * empties both channels on `release`/`stop`, `cue.test.js`'s "a press becomes
+ * an act" holds that cell, and `docs/vidni.md` §7.3 has a cast ending on
+ * `home`, "a release/stop"). The dead `clears_presentation` said a release did
+ * not: it listed `dismiss`, a new bed and `stop`, so it was a table that had
+ * already drifted from the store it claimed to describe, and nothing ever
+ * called it. The rule it was right about — a `skip` advances the bed and the
+ * note stays — is that same cell's `skip` act, which names no `show` group.
+ *
+ * And a **row's hold is the store's `until` test** — `set_show` arms one timer
+ * from the row's own `until` and lets the reel move on; a second `expired`
+ * predicate next to it could only disagree about the boundary. Both are gone,
+ * with `MODES`, `lasts_by_itself` and `PRESENT_KINDS` — three spellings of the
+ * same three facts the rules below already carry (`mode_of`, `hold_of`, and
+ * `channel_of`'s "everything else is a presentation").
+ */
+test("the stage has no second table for a rule the store owns", () => {
+	for (const name of ["clears_presentation", "expired", "MODES", "lasts_by_itself", "PRESENT_KINDS"])
+		assert.doesNotMatch(
+			STAGE,
+			new RegExp(`export (?:const|function) ${name}\\b`),
+			`stage.js exports \`${name}\` again — the store is the survivor of that rule`,
+		)
+	// …and the survivor really is where the hold ends: the row's own `until`,
+	// armed once in the store and fired by the reel's own clock
+	assert.match(
+		SCREENS,
+		/if \(next\?\.until\) \{[\s\S]{0,240}?advance_reel\("held"\)/,
+		"the store's `until` test is the one that ends a held item",
+	)
+})
 
 test("a note is chunk's record, and every other kind is kurji's", () => {
 	// **Which door has a record's face** (`@stores/bar` reads this): a note is a
@@ -56,7 +92,6 @@ test("the record's own kind decides the channel", () => {
 	assert.equal(channel_of("audio"), "bed")
 	for (const kind of ["note", "raster", "raw", "vector", "video", "document", "unknown"]) {
 		assert.equal(channel_of(kind), "present", kind)
-		assert.ok(PRESENT_KINDS.includes(kind), kind)
 	}
 	// an empty or unknown word is a presentation, never a sound: a record the
 	// screen cannot read must not get the one element the bed owns (§4)
@@ -76,14 +111,10 @@ test("a note and a picture keep the bed playing; a video pauses it", () => {
 test("a lifetime is a mode: a cast never expires, a reel ticks, a pin stays", () => {
 	const at = 1_700_000_000_000
 	// §7.3's three modes, and only one of them has a clock
-	assert.deepEqual(MODES, ["cast", "reel", "pin"])
 	assert.equal(mode_of({}), "cast")
 	assert.equal(mode_of({ reel: true }), "reel")
 	assert.equal(mode_of({ pin: true }), "pin")
 	assert.equal(mode_of({ reel: true, pin: true }), "reel", "a pinned reel is a reel's clock")
-	assert.equal(lasts_by_itself("cast"), false)
-	assert.equal(lasts_by_itself("reel"), true)
-	assert.equal(lasts_by_itself("pin"), false)
 
 	// **a cast lasts until something replaces it or a hand dismisses it** — a
 	// photograph included, which is the owner's correction: no 8 s hold outside a
@@ -101,31 +132,6 @@ test("a lifetime is a mode: a cast never expires, a reel ticks, a pin stays", ()
 	// a film ends at its own end, and a reel's track is moved by its element
 	assert.equal(hold_of("video", at, { reel: true }), null)
 	assert.equal(hold_of("audio", at, { reel: true }), null)
-
-	// …and the hold's arithmetic reads: nothing has elapsed, then it has
-	const held = hold_of("raster", at, { reel: true })
-	assert.equal(expired(held, at), false)
-	assert.equal(expired(held, at + REEL_MS - 1), false)
-	assert.equal(expired(held, at + REEL_MS), true)
-	assert.equal(expired({ at, until: 0 }, at + REEL_MS * 100), false, "a hand's to end")
-	assert.equal(expired(null, at), false)
-})
-
-test("a bed action never dismisses a note", () => {
-	// the owner's answer, 2026-11-21: skip advances the bed and the note stays
-	for (const verb of ["skip", "pause", "seek", "name", "present"]) {
-		assert.equal(clears_presentation(verb), false, verb)
-	}
-	// a `play` of a *presentation* is the presentation itself, not a clearance
-	assert.equal(clears_presentation("play", "present"), false)
-	// …the two things that do: the hand taking it down, and a **new bed** —
-	// asking for a song is asking for the song
-	assert.equal(clears_presentation("dismiss"), true)
-	assert.equal(clears_presentation("stop"), true)
-	assert.equal(clears_presentation("load"), true)
-	assert.equal(clears_presentation("play", "bed"), true)
-	// an image's own end is not a verb: the store ends it and does nothing else
-	assert.equal(clears_presentation("held"), false)
 })
 
 test("the transport under a note is the bed's hairline, and a video's is its own", () => {
@@ -225,7 +231,7 @@ test("what a cast of one kind is: its verb, and the one sentence the picker says
 	assert.equal(cast_of("document").said, cast_of("unknown").said)
 	// **the sentence never disagrees with the stage**: a bed-verb record is drawn
 	// on the bed's channel, everything else over it, and only a video pauses it
-	for (const kind of [...BED_KINDS, ...PRESENT_KINDS]) {
+	for (const kind of [...BED_KINDS, "note", "raster", "raw", "vector", "video", "document", "unknown"]) {
 		const deed = cast_of(kind)
 		assert.equal(deed.act, channel_of(kind) === "bed" ? "play" : "present", kind)
 	}

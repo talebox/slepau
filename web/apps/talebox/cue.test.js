@@ -10,6 +10,7 @@
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 
 import {
 	AUTHORITY_MS,
@@ -45,6 +46,10 @@ import {
 } from "./cue.js"
 
 const at = 1_700_000_000_000
+
+/** The store's source: one cell below is about the *reader* of `GROUPS`, which
+ *  is the seam `screens.js::press` is and has no unit-test host of its own. */
+const SCREENS = readFileSync(new URL("../../common/stores/screens.js", import.meta.url), "utf8")
 
 /** A bed the row can name: a list (`{kind, source}`), a lone record, or nothing. */
 const list_bed = (extra = {}) => ({ kind: "album", source: "[\"A\",\"B\"]", index: 0, position: 0, playing: true, at, ...extra })
@@ -88,6 +93,46 @@ test("a row is the act's clock, its author, and four groups", () => {
 	assert.equal(row_of(state({ error: "a stack trace" })).error, "")
 	assert.equal(row_of(state({ pose: "screen" })).pose, "screen")
 	assert.equal(row_of(state({ pose: "tv" })).pose, "")
+})
+
+/**
+ * **The four groups have one owner** (`GROUPS`), and the store reads it.
+ *
+ * `screens.js::press` asks an act which groups it named so the card can say
+ * "sending…" — and it used to spell the same four words in its own filter. Two
+ * spellings of a closed vocabulary is one that can grow a fifth group and one
+ * that cannot: a fifth group in `act_of` would have been an act whose state the
+ * card never said was on its way. So there is one list, and the store filters
+ * with it.
+ */
+test("a press's groups are GROUPS, and the store filters with the owner", () => {
+	const acts = [
+		act_of("load", { at, by: "phone", session: { kind: "album", key: "[\"A\"]", items: [{ id: "a" }] } }),
+		act_of("play", { at, by: "phone", record: "babab_dabab" }),
+		act_of("pause", { at, by: "phone", row: row_of(state()) }),
+		act_of("seek", { at, by: "phone", position: 4 }),
+		act_of("skip", { at, by: "phone", row: row_of(state()) }),
+		act_of("stop", { at, by: "phone" }),
+		act_of("release", { at, by: "phone" }),
+		act_of("present", { at, by: "phone", record: "babab_dabab", kind: "note" }),
+		act_of("dismiss", { at, by: "phone" }),
+		act_of("pin", { at, by: "phone", home: "gear" }),
+		act_of("name", { at, by: "phone", name: "Kitchen" }),
+	]
+	for (const act of acts) {
+		assert.ok(act, "the verb names an act")
+		for (const key of Object.keys(act)) {
+			if (key === "at" || key === "by") continue
+			assert.ok(GROUPS.includes(key), `an act names \`${key}\`, which is not one of GROUPS`)
+		}
+	}
+	// …and the store's filter is the owner's list, never the four words again
+	assert.match(SCREENS, /GROUPS\.filter\(/, "the store marks the groups with GROUPS")
+	assert.doesNotMatch(
+		SCREENS,
+		/\["bed", "show", "idle", "name"\]/,
+		"the store spells the four groups a second time — cue.js::GROUPS is the owner",
+	)
 })
 
 test("a bed names a list or one record, never both and never neither", () => {

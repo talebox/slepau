@@ -68,10 +68,18 @@
 	 *  shown as saved before the fold answers (`store.rename` re-reads it). */
 	async function save_rename(list) {
 		if (!rename_name.trim()) return;
+		/* **the row the hand was on**, held before the field goes: the keyed `li`
+		 *  outlives its children, so the press can be found again after the tick. */
+		const row = rename_field?.closest("li");
 		const saved = await store.rename(list, rename_name);
 		if (!saved) return;
 		renaming = null;
 		rename_name = "";
+		/* **the focus goes back to the row, not to `<body>`** (audit row 14): the
+		 *  field is destroyed on submit, and the name press is where the hand was
+		 *  (a list that cannot play keeps its `⋯`). */
+		await tick();
+		row?.querySelector(".open, .more")?.focus();
 	}
 
 	/** Escape closes the field, and only the field (§3.6's rule, one level in). */

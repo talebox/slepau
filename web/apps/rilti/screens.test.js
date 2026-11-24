@@ -130,9 +130,13 @@ test("one menu, two poses, two steps (C2, C3)", () => {
 	has_all(MODAL, ['export let label = ""', "aria-label={label || undefined}"]);
 	// rows are 44px on a desk and 52px on a hand (§3.7)
 	has_all(MENU, ["2.6rem", "3.05rem"]);
-	// Escape (and a modal's cancel) goes one step, never two — and a question
-	// that was the whole surface closes
-	assert.match(MENU, /function back\(\) \{\s*if \(at_picker\) return on_close\(\);\s*step = "actions";/);
+	// Escape (and a modal's cancel) goes one step, never two — a picker that was
+	// the whole surface closes, a picker one step in goes back to the rows, and
+	// the rows close the surface (audit row 8: the rows' rung was missing)
+	assert.match(
+		MENU,
+		/function back\(\) \{\s*if \(at_picker\) return on_close\(\);\s*if \(step === "picker"\) return void \(step = "actions"\);\s*on_close\(\);\s*\}/,
+	);
 	// **the subject is a real sentence and the picker's head is the question**
 	has_all(MENU, ["subject_said(subject)", "picker_said(subject)"]);
 });
@@ -386,7 +390,8 @@ test("the artist page is the header §3.3 draws (C1)", () => {
 	has(INDEX, "artist: true, cover: band.cover");
 	// …and its fact line is `drill.js::artist_facts` (§5.1's *the artist page's
 	// facts*), pinned driven in `drill.test.js`
-	has(INDEX, "blurb_of(place.tab, level, opened, band, cold, { artists, albums })");
+	has(INDEX, "blurb_of(place.tab, level, opened, band, cold, {");
+	has(INDEX, "family: family_said($lists.lists, rows)");
 	// **and a list's page wears its own face** (§3.6): the artist's pose at
 	// `7.5em`/`8.5em`, the same `Cover` every other sleeve is
 	has(INDEX, "class:list={face.list}");
@@ -495,9 +500,17 @@ test("a list's page is the place its row opened (C11)", () => {
 		"Move down",
 		"Go to the album",
 	]);
-	// **no arrows in the rows** (F10): reorder is the row menu's, and the ends
-	// say so with a disabled row rather than a dead arrow in the flow
-	assert.doesNotMatch(LIST_PAGE, /aria-label="Move up"/, "the arrows are not row controls");
+	// **the desk's arrows are hover/focus only** (audit row 10, §3.6): the
+	// phone's flow keeps one play press and one `⋯`; a mouse gets the same two
+	// presses the row menu carries, under `(hover: hover)`.
+	has_all(LIST_PAGE, [
+		'class="nudges"',
+		'class="nudge"',
+		"row_acts(track).find((a) => a.id === one.id)",
+		"@media (hover: hover)",
+		":focus-within",
+	]);
+	assert.doesNotMatch(LIST_PAGE, /aria-label="Move up"/, "the arrows take their word from the row's own acts");
 });
 
 test("the delete is a confirm, and the honest sentence follows (C11, §5.1)", () => {
@@ -521,10 +534,10 @@ test("＋ Add tracks acts: the library sheet writes one change (C11, §3.8b)", (
 	// one `Change` (`lists.js::add`).
 	has_all(LIBRARY, [
 		"Add tracks to “{list.name}”",
-		"store.add(list, picked)",
+		"store.add(list, shelf_order(picked, albums))",
 		"Pick something",
 		'aria-label="Close"',
-		"Already on the list",
+		"Already on this list",
 	]);
 });
 
@@ -536,7 +549,7 @@ test("the panel's After this is the queue's tail, and every row drops with a ✕
 	has_all(BAR, [
 		'aria-label="Queued after the album"',
 		"$queue$.after",
-		"drop_after(one.id)",
+		"drop_after(i)",
 		"Drop “${one.title}”",
 		"d={CROSS}",
 		"waiting_of($queue$)",
@@ -557,9 +570,13 @@ test("Play next is real, and disabled with its sentence when nothing is on (C12,
 	// **§3.7's own words**: *its words when it has nothing to follow* — the row
 	// is disabled with the sentence, never hidden. It is the first row of a
 	// record's menu, and an album's menu does not grow one.
+	// …and it does not pretend the library is the whole story when a screen has
+	// the music: the two states, each with its own sentence (audit row 15)
 	has_all(MENU, [
 		'word: "Play next"',
-		"Nothing is on. Play the album to start from here.",
+		"Nothing is on this phone. Play the album to start from here.",
+		"The music is on the screen — let go to queue here.",
+		"$attached$ ? ON_SCREEN : NOTHING_ON",
 		"play_next(subject.after)",
 		"disabled: !can_next",
 		"can_next = !!$queue$ && !$attached$",
@@ -623,11 +640,111 @@ test("the library sheet's search is the same one, one search two callers (C19)",
 	// finds. One rule (`search.js`), so a query means the same in both fields.
 	has_all(LIBRARY, [
 		'placeholder="Find a track"',
-		"search_of(albums, query)",
+		"search_of(albums, query, { records_by_album: true })",
 		"shelf_tracks(albums)",
 		"grouped_of(",
 		"Nothing matches “{query}”.",
 		'aria-label="Clear the search"',
 		"d={SEARCH}",
 	]);
+});
+
+test("the back chip from the flat Albums list names the place it goes to (row 1)", () => {
+	// **Audit row 1**: an album opened from the root's *Albums* kind (or a
+	// search's album cards) left `place.artist` null, so the chip still wore the
+	// album's artist while `up_of` landed on the root. Every road into an album
+	// takes the drill's one rule (`drill.js::open_album`, driven red in
+	// `drill.test.js`), so the chip's word and the level it goes to are one place.
+	has_all(INDEX, ["open_album(place, album)", 'open_album({ ...place, tab: "artists" }, album)']);
+	assert.doesNotMatch(INDEX, /into_album\(\{ \.\.\.place, tab/, "no road sets the artist by hand");
+});
+
+test("a refused playlists read is not also an empty family (row 2)", () => {
+	// **Audit row 2**: `$lists.said` was drawn and the very next branch drew *No
+	// lists yet.* under it. The empty family is drawn only when the fold
+	// answered — or when the refusal was a write, which leaves the family empty
+	// for real and keeps its one press here.
+	has(INDEX, "{#if !$lists.lists.length && (!$lists.said || $lists.write)}");
+});
+
+test("a new list lands on its own page (row 5, §2.2 #17)", () => {
+	// **Audit row 5**: the create wrote the `Change` and dropped the field; the
+	// list appearing as a row was the only answer to *make this*. `lists.create`
+	// answers the body it wrote, and the press opens that list's page.
+	assert.match(INDEX, /const made = await lists\.create\(list_name\);[\s\S]{0,700}?show_list\(made\)/);
+	assert.match(INDEX, /show_list\(made\);[\s\S]{0,160}?name_press\?\.focus\(\)/, "the focus follows it");
+	// …and the store's create answers the body it wrote, not a boolean
+	assert.match(LISTS_JS, /return saved \? body : false/);
+});
+
+test("Escape clears both search fields, and the sheet's keeps its ticks (rows 6–7)", () => {
+	// **Audit row 6**: the root's field had no key handler at all. **Row 7**: the
+	// sheet's Escape closed the whole surface and dropped the ticks; with words
+	// in the field it clears the query (`preventDefault` cancels the native
+	// dialog's `cancel` too), with none it goes through and closes the sheet.
+	has_all(INDEX, ["on:keydown={find_esc}", "function find_esc(e)"]);
+	has_all(LIBRARY, ["on:keydown={find_esc}", "e.preventDefault()"]);
+	assert.match(LIBRARY, /function find_esc\(e\) \{[\s\S]{0,220}?query = ""/);
+});
+
+test("one Escape closes one level of the ladder (row 8)", () => {
+	// **Audit row 8**: the bar's window listener ran before the menu's, so a
+	// press with a surface up closed the panel *and* the surface. The bar
+	// ignores Escape while a surface stands (`docs/ui/chrome.md` §The ladder).
+	has_all(BAR, ["const surface_up", '".surface, .modal"', "!surface_up() && shut()"]);
+});
+
+test("a list's h1 is a rename press (row 9, §3.6, §4.4)", () => {
+	// **Audit row 9**: §3.6 says *press the h1 → it becomes a field*, and §4.4
+	// lists it as a rename road; the build's only road was the page's `⋯`.
+	has_all(INDEX, ['class="h1-press"', "on:click={() => open_list_rename(open_list)}"]);
+});
+
+test("one album in Lately says so (row 11, §3.1, §5.2)", () => {
+	// **Audit row 11**: the strip drew and nothing said *One so far.* at one row.
+	has_all(LATELY, ["{#if rows.length === 1}", "One so far."]);
+});
+
+test("the library sheet has words for its two empty shelves (row 13, §6)", () => {
+	// **Audit row 13**: an empty library was a blank list and a disabled pill;
+	// a library every record of which is on the list was the same. Both states
+	// say which nothing they are.
+	has_all(LIBRARY, [
+		"Nothing to add — the library has no music in it yet.",
+		"Every record here is already on this list.",
+	]);
+});
+
+test("a typed Enter and a delete leave the focus somewhere (row 14, §3.10)", () => {
+	// **Audit row 14**: the fields were destroyed on submit and the confirm
+	// restored a press that no longer stood in the document, so a keyboard fell
+	// to `<body>` after a create, a rename and a delete. Each act hands the focus
+	// to the thing it made or the one press it leaves.
+	has_all(INDEX, [
+		"name_press?.focus()",
+		"undo_button?.focus()",
+		"lists_try?.focus()",
+		"bind:this={undo_button}",
+		"bind:this={lists_try}",
+	]);
+	has_all(LISTS, ['row?.querySelector(".open, .more")?.focus()']);
+	has_all(PICKER, ['pick?.querySelector(".rows .row")?.focus()']);
+});
+
+test("the small words are true ones (row 16, §4)", () => {
+	// **16d**: `$store.said` is also the fold's *read* reason; only a refused
+	// write may be called *The box didn't take that*.
+	has(LIBRARY, "$store.write");
+	has(PICKER, "$store.write");
+	// **16c**: the sheet appends in the library's order (driven in search.test.js)
+	has(LIBRARY, "shelf_order(picked, albums)");
+	// **16e**: the file header's absent list loses *search* — it shipped.
+	assert.doesNotMatch(INDEX, /download, search/, "search is not absent any more");
+});
+
+test("the two row-title sentences are not a form's (§4)", () => {
+	// §4's second rewrite: a disabled *Move up* says why it is quiet in the
+	// screen's voice — `Already first.`, not `It is the first track.`
+	has_all(LIST_PAGE, ['"Already first."', '"Already last."']);
+	assert.doesNotMatch(LIST_PAGE, /It is the first track\.|It is the last track\./);
 });

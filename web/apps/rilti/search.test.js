@@ -22,6 +22,7 @@ import {
 	is_query,
 	matches_said,
 	search_of,
+	shelf_order,
 	shelf_tracks,
 } from "./search.js";
 
@@ -66,7 +67,7 @@ test("an empty query is no search at all", () => {
 	assert.deepEqual(none, { query: "", count: 0, artists: [], albums: [], tracks: [] });
 });
 
-test("a query finds an artist by name, an album by title or tag, a track by any of its three", () => {
+test("a query finds an artist by name, an album by title or tag, a track by its own title", () => {
 	// the artist's name
 	const mira = search_of(shelf, "mira");
 	assert.deepEqual(mira.artists.map((entry) => entry.name), ["Mira Vane"]);
@@ -78,17 +79,60 @@ test("a query finds an artist by name, an album by title or tag, a track by any 
 		["Night Ferry", "Paper Sun"],
 		"the albums a tag answered, in the shelf's own order",
 	);
-	// a track by its title, its album's title, or its album's artist
+	// a track by its own title — the root's question (audit row 4)
 	assert.deepEqual(search_of(shelf, "buoy").tracks.map((row) => row.track.title), ["Bell Buoy"]);
+	assert.deepEqual(search_of(shelf, "mira").tracks, [], "the artist tag does not answer for records");
+	// the sheet asks the wide question: an album's name finds its records
 	assert.deepEqual(
-		search_of(shelf, "sun").tracks.map((row) => row.track.title),
+		search_of(shelf, "sun", { records_by_album: true }).tracks.map((row) => row.track.title),
 		["Tin Roof"],
 		"a record of the album the query named",
 	);
-	assert.equal(search_of(shelf, "mira").tracks.length, 4, "the artist's records, all of them");
+	assert.equal(
+		search_of(shelf, "mira", { records_by_album: true }).tracks.length,
+		4,
+		"the artist's records, all of them, in the sheet",
+	);
 	// the blank tag has a name in the fold (`browse.js::UNKNOWN`), and it is
 	// searchable like any other
 	assert.deepEqual(search_of(shelf, "unknown").artists.map((entry) => entry.name), ["Unknown artist"]);
+});
+
+test("the root's Tracks group keeps only the records the query itself named (row 4)", () => {
+	// §3.2b's *Tracks* group: one word on an artist tag used to answer the
+	// artist card, the album cards **and** every record of every album — a whole
+	// record collection where the person asked for the records that matched.
+	const root = search_of(shelf, "vane");
+	assert.deepEqual(root.tracks, [], "no record's own title answered");
+	assert.deepEqual(
+		root.albums.map((album) => album.title),
+		["Night Ferry", "Paper Sun"],
+		"the albums still answer by their tag",
+	);
+	assert.equal(root.count, 3, "1 artist + 2 albums, no records");
+	// …and the sheet asks the wide question, because it is a track picker
+	assert.equal(
+		search_of(shelf, "vane", { records_by_album: true }).tracks.length,
+		4,
+		"the sheet's rows are the albums' records",
+	);
+	// a record's own title answers in both
+	assert.deepEqual(
+		search_of(shelf, "buoy", { records_by_album: true }).tracks.map((row) => row.track.title),
+		["Bell Buoy"],
+	);
+});
+
+test("the sheet writes the shelf's order, not the tick order (§3.8b)", () => {
+	// **Audit row 16c**: the sheet appended chosen records in the order they
+	// were ticked; §3.8b says *the library's order*.
+	assert.deepEqual(shelf_order(["t4", "t1", "t5"], shelf), ["t1", "t4", "t5"]);
+	assert.deepEqual(shelf_order([], shelf), []);
+	assert.deepEqual(
+		shelf_order(["gone", "t1"], shelf),
+		["t1", "gone"],
+		"an id the shelf does not name keeps its place at the end",
+	);
 });
 
 test("a word is found at its start, folded, and never inside one", () => {
@@ -132,8 +176,9 @@ test("what you named comes before what merely contains it", () => {
 });
 
 test("a track's records stay together under their album, a title hit first", () => {
-	// the album answered by title: every record of it, in filename order
-	const ferry = search_of(shelf, "ferry");
+	// the album answered by title: every record of it, in filename order — the
+	// sheet's wide match (`records_by_album`)
+	const ferry = search_of(shelf, "ferry", { records_by_album: true });
 	assert.deepEqual(ferry.tracks.map((row) => row.track.title), ["Windward", "Slack Tide", "Bell Buoy"]);
 	// one record's title answers for an album whose own fields did not: only that
 	// record is a hit, and it stands on its own
@@ -152,11 +197,11 @@ test("a track's records stay together under their album, a title hit first", () 
 			{ id: "b", title: "Night Bell" },
 		],
 	};
-	const night = search_of([mixed], "night");
+	const night = search_of([mixed], "night", { records_by_album: true });
 	assert.equal(night.albums.length, 1);
 	assert.deepEqual(night.tracks.map((row) => row.track.title), ["Night Bell", "Windward"]);
 	// …and the tag that answers puts its albums' records after a title's
-	const all = search_of(shelf, "vane");
+	const all = search_of(shelf, "vane", { records_by_album: true });
 	assert.deepEqual(all.tracks.map((row) => row.album.title), [
 		"Night Ferry",
 		"Night Ferry",
@@ -166,10 +211,13 @@ test("a track's records stay together under their album, a title hit first", () 
 });
 
 test("the count is every hit, once each — the line over the groups", () => {
-	// *Night Ferry*'s three records, plus its album, plus the artist
-	const all = search_of(shelf, "vane");
+	// *Night Ferry*'s three records, plus its album, plus the artist — the
+	// sheet's wide match
+	const all = search_of(shelf, "vane", { records_by_album: true });
 	assert.equal(all.count, all.artists.length + all.albums.length + all.tracks.length);
 	assert.equal(all.count, 1 + 2 + 4);
+	// …and the root's count is what its own groups hold: two albums, one artist
+	assert.equal(search_of(shelf, "vane").count, 1 + 2);
 	assert.equal(matches_said(5), "5 matches");
 	assert.equal(matches_said(1), "1 match");
 	assert.equal(matches_said(0), "0 matches");
@@ -186,13 +234,13 @@ test("the flat shelf is album order then filename — the sheet's unfiltered lis
 });
 
 test("the groups are the flat rows folded by album, in the order given", () => {
-	const groups = grouped_of(search_of(shelf, "ferry").tracks);
+	const groups = grouped_of(search_of(shelf, "ferry", { records_by_album: true }).tracks);
 	assert.equal(groups.length, 1);
 	assert.equal(groups[0].album.title, "Night Ferry");
 	assert.deepEqual(groups[0].tracks.map((track) => track.title), ["Windward", "Slack Tide", "Bell Buoy"]);
 	// two albums, two groups, in the ranked order — never an album in two
 	// groups, because the rows of one album are contiguous
-	const two = grouped_of(search_of(shelf, "vane").tracks);
+	const two = grouped_of(search_of(shelf, "vane", { records_by_album: true }).tracks);
 	assert.deepEqual(two.map((group) => group.album.title), ["Night Ferry", "Paper Sun"]);
 	assert.deepEqual(two.map((group) => group.tracks.length), [3, 1]);
 	assert.deepEqual(grouped_of([]), []);

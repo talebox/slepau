@@ -469,13 +469,20 @@
 	}
 
 	const shut = () => (open = false);
+	/** **One Escape closes one level** (`docs/ui/chrome.md` §The ladder, `[spec]`
+	 *  §2.3): with a surface above the panel — a row's `⋯`, the delete's confirm —
+	 *  the surface is the top-most thing and its own press closes it. The bar
+	 *  used to close the panel in the same breath, two rungs of the ladder on one
+	 *  press (audit row 8). */
+	const surface_up = () =>
+		typeof document !== "undefined" && !!document.querySelector(".surface, .modal");
 	/** **The sound's failure line, whole** (`docs/ui/rilti.md` §5.3, §7 C18): the
 	 *  bar's faint line, in the tone the refusal wears, never a suffix inside the
 	 *  album line. */
 	const STOPPED_SAID = "The sound stopped — the box isn't answering.";
 </script>
 
-<svelte:window on:keydown={(e) => e.key === "Escape" && shut()} />
+<svelte:window on:keydown={(e) => e.key === "Escape" && !surface_up() && shut()} />
 
 {#if on_bar}
 	<!-- The bar's own numbers, as hooks: the pixels lane (`web/e2e/pixels/rilti.mjs`)
@@ -708,9 +715,13 @@
 									<li class:on={i === tail_at} class:past={tail_at !== null && i < tail_at}>
 										<span class="title">{one.title}</span>
 										<span class="over">{one.album}</span>
+										<!-- **the row's place, not the record's id** (§4.5): *Play next* does not
+										     dedupe, so the same record can stand twice in the tail — the ✕ drops the
+										     row it belongs to, never the first copy of its id (which may be the one
+										     playing). -->
 										<button
 											class="drop"
-											on:click={() => drop_after(one.id)}
+											on:click={() => drop_after(i)}
 											aria-label={`Drop “${one.title}”`}
 											title={`Drop “${one.title}”`}
 										>

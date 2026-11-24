@@ -422,7 +422,7 @@ section line and the first of its sleeves.
 │ └──────┴──────────┴───────────┘              │
 │                                              │
 │ ┌──────────────────────────────────────────┐ │ LEAD (padding .85em, r 14,
-│ │ ┌────────┐ Chromatica                    │ │  --background-alt + 1px border)
+│ │ ┌────────┐ Chromatica                  ⋯ │ │  --background-alt + 1px border)
 │ │ │        │ Lady Gaga · 6 tracks · 18 min │ │ sleeve 6.2em (105px)
 │ │ │  ▶     │ you finished it last night    │ │ name 1.15em/700
 │ │ └────────┘                               │ │ by+facts 0.86em muted
@@ -464,8 +464,9 @@ Rules this screen keeps:
   sleeve's corner too (2.2em, `--tap` on the row) so the row's meaning is not
   guesswork.
 - **The `⋯` is the only other press on a row** (44×44 at the row's right end,
-  outside the row's play button). It opens the album menu (§3.7): *Add the album
-  to a list…*, *Go to the album*.
+  outside the row's play button) — **the lead card included** (its own corner,
+  §9's as-built). It opens the album menu (§3.7): *Add the album to a list…*,
+  *Go to the album*.
 - **The facts line is the identity line.** `artist · N tracks · length` on every
   row (today only the lead has the count) — this is F2's fix.
 - **The reason is a sentence in the reading ink**, the box's own words verbatim
@@ -803,8 +804,10 @@ tall, the subject as its head, a grab rule 2em wide:
 - One component, two poses (`pose="menu" | "sheet"`), the house's own habit.
 - **`Play next`** puts the track after the one on the bar (`@stores/queue`'s
   `after`, §7 C12); its words when it has nothing to follow:
-  `Nothing is on. Play the album to start from here.` and the row is disabled
-  with that `title`.
+  `Nothing is on this phone. Play the album to start from here.` and the row is
+  disabled with that `title`. **Over a playing screen** — the hand's queue is
+  loaded but a screen is playing it (§7.2) — the sentence is the other true
+  one: `The music is on the screen — let go to queue here.`
 - **`Add to a list…`** moves the same surface to the picker step (§3.8) — one
   surface, two steps; Escape/back goes one step.
 - **`Go to the album`** is absent while you are already standing in that album's
@@ -1076,7 +1079,8 @@ sentence with a capital and a full stop.
 | the library sheet's press | `Add 1 track` / `Add 3 tracks`; nothing picked: `Pick something` | the count is the press's own word |
 | the confirm | `Delete “Night Ferry”?` / `It's a family list — everyone loses it.` / `Keep it` · `Delete` | not `Yes`/`No`: two words that mean the thing |
 | the undo line | `Deleted “Night Ferry”. Undo` | 8 s, then gone; the undo is a create at the same id with a newer `at` |
-| the menu's `Play next` with nothing on | `Nothing is on. Play the album to start from here.` | disabled, with that `title` |
+| the menu's `Play next` with nothing on | `Nothing is on this phone. Play the album to start from here.` | disabled, with that `title` |
+| the menu's `Play next` over a playing screen | `The music is on the screen — let go to queue here.` | disabled, with that `title` (the tail is the phone's) |
 | the rail row's facts | `Lady Gaga · 5 tracks · 21 min` | the count and the length: F2 |
 | the album page's facts | `Lady Gaga · 9 tracks · 34 min` | |
 | the artist page's facts | `8 albums · 44 tracks · 5 h 12 min` | |
@@ -1501,6 +1505,24 @@ drawn when a hand does something the walk never does.
    not to the flat list — the drill's only level above an album is its artist's
    albums (§3.3), and a second way back would be a second place. The back chip
    is the one the lane's `tracks` checkpoint already reads.
+
+### As built (the second re-audit, 2026-12-01): the lead card's `⋯`, and the rest
+
+§3.1's drawing printed the `⋯` only on the rail's rows; the build draws it on
+the **lead card** too, in the card's own corner. That is the design's own rule
+(*the `⋯` is the only other press on a row*) applied to the tab's first row:
+without it the lead album is the one offer with no way to a list and no way to
+its page. The drawing above is corrected; nothing else in §3.1 moved.
+
+The same re-audit's small corrections, all within their sections' own words:
+§3.7's album subject is `“Night Ferry” · 9 tracks` (the artist is the rail's
+line, not the menu's); §3.8b's *Add* appends the chosen records in **the
+library's order**, not the order they were ticked; §3.5's lede is the family's
+fact (`The family's lists — 3 lists, 27 tracks, 1 h 48 min.`, from the tab's
+own fold); §3.6's desk arrows are drawn on hover/focus only; §5.2's *One so
+far.* and §6's two library-sheet sentences are said; §5.1's `Play next`
+sentence no longer calls a playing screen *nothing*. None of these moves a hook
+the lane reads.
 
 ### The lane's own last state
 

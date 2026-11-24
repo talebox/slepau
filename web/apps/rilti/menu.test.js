@@ -88,18 +88,18 @@ test("an album's subject is every track, in the album's own order", () => {
 	assert.deepEqual(album_subject(album), {
 		kind: "album",
 		title: "Night Ferry",
-		detail: "Mira Vane · 2 tracks",
+		// **the subject is the album and its count** (§3.7's album variant, audit
+		// row 16b): the artist is the rail's own line, never repeated here.
+		detail: "2 tracks",
 		ids: ["babab_dabab", "babab_dabad"],
 	});
-	// the blank artist tag has a name for a person (`browse.js::UNKNOWN`)
-	assert.equal(album_subject({ ...album, artist: "" }).detail, "Unknown artist · 2 tracks");
 	// a torn album is no ids rather than a crash
 	assert.deepEqual(album_subject({ title: "Gone" }).ids, []);
 });
 
 test("the menu's subject line is the quiet one, the picker's the question", () => {
 	assert.equal(subject_said(track_subject(album, album.tracks[0])), "“Windward” · Night Ferry");
-	assert.equal(subject_said(album_subject(album)), "“Night Ferry” · Mira Vane · 2 tracks");
+	assert.equal(subject_said(album_subject(album)), "“Night Ferry” · 2 tracks");
 	// **the picker's head names the count when it is an album's** — the one
 	// plural the screen has (`drill.js::count_said`)
 	assert.equal(picker_said(track_subject(album, album.tracks[0])), "Add “Windward” to…");

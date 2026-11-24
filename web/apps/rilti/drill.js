@@ -65,6 +65,18 @@ export const up_of = (place, level) =>
 export const into_artist = (place, entry) => ({ ...place, artist: entry.artist, album_key: null });
 export const into_album = (place, album) => ({ ...place, album_key: album.key });
 
+/**
+ * **An album opens, and the drill knows whose it is** (`docs/ui/rilti.md` §2.2
+ *  #8/#10, §9's as-built): every road into an album — the artist's card, the
+ *  root's flat *Albums* list, a search's album card, the rail's *Go to the
+ *  album* — leaves `artist` set to the album's own tag, so the back chip's
+ *  word and the level it goes to are one place. The flat roads used to leave
+ *  it `null`, and the chip named the album's artist while the press landed on
+ *  the root.
+ */
+export const open_album = (place, album) =>
+	into_album({ ...place, artist: album?.artist ?? "" }, album);
+
 /** **Which of the drill's three levels is open** — an album, else an artist,
  *  else the root. A tag or a key the reloaded shelf no longer names falls back
  *  a level rather than drawing a stale row. */
@@ -167,6 +179,12 @@ export const library_said = (artists, albums) =>
  * like a memory, and a rail of offers that said *next, from what you've been
  * listening to* over two plays would be the lie the cold-start state exists to
  * refuse.
+ *
+ * **The Playlists tab says the family's own facts** (§3.5): *The family's
+ * lists — 3 lists, 27 tracks, 1 h 48 min.* The line is `shelf.family`, computed
+ * by `playlists.js::family_said` from the fold the tab already holds — it is
+ * handed in rather than imported because the lists' rules already import this
+ * module's `count_said`, and one direction is the whole point.
  */
 export const blurb_of = (tab, level, opened, band, cold = false, shelf = null) =>
 	tab === "play"
@@ -174,7 +192,7 @@ export const blurb_of = (tab, level, opened, band, cold = false, shelf = null) =
 			? "Hardly anything played yet — so these come from the shape of your library."
 			: "Next, from what you've been listening to."
 		: tab === "playlists"
-			? "The family's lists, newest first."
+			? shelf?.family || "The family's lists."
 			: level === "tracks"
 				? identity_said(opened)
 				: level === "albums"

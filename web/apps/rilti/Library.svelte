@@ -26,7 +26,7 @@
 	import { CROSS, SEARCH, TICK } from "@comps/marks.js";
 	import { duration_pretty } from "@utils/media";
 	import { count_said } from "./drill.js";
-	import { grouped_of, is_query, search_of, shelf_tracks } from "./search.js";
+	import { grouped_of, is_query, search_of, shelf_order, shelf_tracks } from "./search.js";
 
 	/** the list the records are going onto */
 	export let list;
@@ -39,8 +39,16 @@
 
 	/** **the field's words** (C19): the sheet's own search, matched in place */
 	let query = "";
-	/** the albums' groups the query left — the whole shelf when it is empty */
-	$: groups = grouped_of(is_query(query) ? search_of(albums, query).tracks : shelf_tracks(albums));
+	/** **the shelf, flat** — the sheet's unfiltered list, in its own order */
+	$: shelf = shelf_tracks(albums);
+	/** the albums' groups the query left — the whole shelf when it is empty.
+	 *  **The wide match is this sheet's** (§3.2b, §3.8b): a track picker wants
+	 *  an album's records when a person types the album's name; the artists'
+	 *  root's *Tracks* group does not, so `records_by_album` is asked here and
+	 *  nowhere else. */
+	$: groups = grouped_of(
+		is_query(query) ? search_of(albums, query, { records_by_album: true }).tracks : shelf,
+	);
 
 	/** the ids chosen in this surface — the list's own ids are its state, and
 	 *  the press says the count, never a second tick */
@@ -51,19 +59,42 @@
 		if (on_it(id)) return;
 		picked = picked_up(id) ? picked.filter((one) => one !== id) : [...picked, id];
 	};
+	/** **is every record the library holds already on this list?** — §6's state,
+	 *  said in one line instead of a screen of disabled ticks. */
+	$: every_on = shelf.length > 0 && shelf.every(({ track }) => (list.tracks ?? []).includes(track.id));
 	/** *Add 3 tracks* — the count is the press's own word; nothing picked is
 	 *  `Pick something`, and the press waits (§5.1). */
 	const press_said = (n) => (n ? `Add ${count_said(n)}` : "Pick something");
 
 	async function add() {
 		if (!picked.length) return;
-		const saved = await store.add(list, picked);
+		/* **the library's order, not the tick order** (§3.8b): a hand that ticks
+		   the third row before the first still writes the list in the shelf's own
+		   order. */
+		const saved = await store.add(list, shelf_order(picked, albums));
 		if (saved) on_close();
 	}
 
-	/** A refused write, in the words §5.3 gives it (`Picker.svelte`'s rule). */
+	/** **Escape clears the query, and only the query** (`docs/ui/rilti.md` §3.8b,
+	 *  §5.3; audit row 7): the picker's name field already keeps its Escape, and
+	 *  this field is the other half of C19. With words in it the press empties
+	 *  the field (the ticks stay); with none it goes through to the surface, and
+	 *  Escape closes the sheet. */
+	function find_esc(e) {
+		if (e.key !== "Escape" || !query) return;
+		e.stopPropagation();
+		e.preventDefault();
+		query = "";
+	}
+
+	/** A refusal, in the words §5.3 gives it (`Picker.svelte`'s rule). **Only a
+	 *  write may be called a write** (audit row 16d): `$store.said` is also the
+	 *  fold's read reason, and *The box didn't take that* over a failed read is
+	 *  a sentence about a press nobody made. */
 	$: refused = $store.said
-		? `The box didn't take that — ${String($store.said).replace(/\.\s*$/, "")}. Try again.`
+		? $store.write
+			? `The box didn't take that — ${String($store.said).replace(/\.\s*$/, "")}. Try again.`
+			: `${String($store.said).replace(/\.\s*$/, "")}.`
 		: "";
 </script>
 
@@ -94,6 +125,7 @@
 				bind:value={query}
 				placeholder="Find a track"
 				aria-label="Find a track"
+				on:keydown={find_esc}
 				enterkeyhint="search"
 				autocomplete="off"
 			/>
@@ -124,7 +156,7 @@
 							aria-pressed={picked_up(track.id)}
 							on:click={() => toggle(track.id)}
 							title={on_it(track.id)
-								? "Already on the list — take it off from its row's menu."
+								? "Already on this list. Take it off on the list's page."
 								: `Put “${track.title}” on “${list.name}”`}
 						>
 							<span class="tick" aria-hidden="true">
@@ -148,6 +180,14 @@
 		</ul>
 		{#if is_query(query) && !groups.length}
 			<p class="said">Nothing matches “{query}”.</p>
+		{:else if !groups.length}
+			<!-- **§6's *nothing here*, in the sheet C19 built** (audit row 13): a
+			     library with no audio was a blank list and a disabled pill. -->
+			<p class="said">Nothing to add — the library has no music in it yet.</p>
+		{:else if every_on}
+			<!-- …and a sheet where every record is already on the list was all
+			     ticks and the same disabled pill: the state in words (§6). -->
+			<p class="said">Every record here is already on this list.</p>
 		{/if}
 		{#if refused}
 			<p class="said bad">{refused}</p>

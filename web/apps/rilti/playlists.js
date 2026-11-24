@@ -13,7 +13,7 @@
  * shell's one element.
  */
 import { album_by_track, time_said } from "./browse.js";
-import { count_said } from "./drill.js";
+import { count_said, lists_said } from "./drill.js";
 
 /** Ordering by `a` then `b`, as a number — locale-independent on purpose. */
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -207,6 +207,22 @@ export const facts_of = (list, rows) =>
 	[who_of(list), count_said(list?.tracks?.length ?? 0), time_said(run_of(list, rows))]
 		.filter(Boolean)
 		.join(" · ");
+
+/**
+ * **The Playlists tab's lede — the family's own facts** (`docs/ui/rilti.md`
+ *  §3.5): *The family's lists — 3 lists, 27 tracks, 1 h 48 min.* The lists, the
+ *  records they hold and the length this phone can actually play (`run_of`
+ *  skips an id the library no longer names), each in the one plural the screen
+ *  already says; the length drops when nothing was measured. A sorting rule
+ *  (`newest first`) was the tab's control label, not a fact about the family.
+ */
+export const family_said = (lists, rows) => {
+	const all = lists ?? [];
+	const tracks = all.reduce((n, list) => n + (list?.tracks?.length ?? 0), 0);
+	const secs = all.reduce((n, list) => n + run_of(list, rows), 0);
+	const time = time_said(secs);
+	return `The family's lists — ${lists_said(all.length)}, ${count_said(tracks)}${time ? `, ${time}` : ""}.`;
+};
 
 /** **A list's sleeve** — the picture of the first record it still names, and
  *  `null` (the blank sleeve) when that record's album has none (`docs/ui/

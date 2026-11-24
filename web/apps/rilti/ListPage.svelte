@@ -77,6 +77,15 @@
 	 *  rather than hidden — a disabled row in a menu is not a control standing
 	 *  in the flow. A missing record has only the way off. */
 	let row_menu = null;
+	/** **The desk's hover arrows** (§3.6, audit row 10): *at the desk the arrows
+	 *  also appear on hover/focus at the row's right, because a mouse makes two
+	 *  presses cheaper than a menu.* Drawn only under `(hover: hover)` and only
+	 *  while the row is under the pointer or the focus — never a control in a
+	 *  hand's flow (F10 keeps the phone's rows at one press and a `⋯`). */
+	const NUDGES = [
+		{ id: "up", path: UP },
+		{ id: "down", path: DOWN },
+	];
 	const row_acts = (track) => {
 		if (track.missing) return [{ id: "off", word: "Take it off", path: CROSS, run: () => store.drop(list, track.at) }];
 		const album = album_by_track(albums, track.id);
@@ -86,7 +95,7 @@
 				word: "Move up",
 				path: UP,
 				disabled: track.at === 0,
-				title: track.at === 0 ? "It is the first track." : "Move up",
+				title: track.at === 0 ? "Already first." : "Move up",
 				run: () => store.move(list, track.at, -1),
 			},
 			{
@@ -94,7 +103,7 @@
 				word: "Move down",
 				path: DOWN,
 				disabled: track.at === page.length - 1,
-				title: track.at === page.length - 1 ? "It is the last track." : "Move down",
+				title: track.at === page.length - 1 ? "Already last." : "Move down",
 				run: () => store.move(list, track.at, 1),
 			},
 			{ id: "off", word: "Take it off", path: CROSS, run: () => store.drop(list, track.at) },
@@ -167,6 +176,28 @@
 							<span class="title">{track.title}</span>
 							<span class="album">{track.album}</span>
 						</button>
+					{/if}
+					<!-- **The desk's hover arrows** (§3.6, audit row 10): the same two
+					     presses the row's `⋯` carries, drawn at the row's right only for a
+					     pointer that can hover; hidden below `(hover: hover)` and revealed
+					     by the row's hover or focus, never standing in a hand's flow. -->
+					{#if !track.missing}
+						<span class="nudges">
+							{#each NUDGES as one (one.id)}
+								{@const act = row_acts(track).find((a) => a.id === one.id)}
+								<button
+									class="nudge"
+									disabled={act.disabled}
+									aria-label={act.word}
+									title={act.title}
+									on:click={act.run}
+								>
+									<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+										><path d={one.path} /></svg
+									>
+								</button>
+							{/each}
+						</span>
 					{/if}
 					<button
 						class="more"
@@ -318,7 +349,7 @@
 	}
 	.songs li {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) auto;
+		grid-template-columns: minmax(0, 1fr) auto auto;
 		align-items: center;
 		border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
 	}
@@ -380,6 +411,58 @@
 		color: var(--text-muted);
 		font-style: italic;
 	}
+	/* **The desk's hover arrows** (§3.6, audit row 10): *at the desk the arrows
+	   also appear on hover/focus at the row's right, because a mouse makes two
+	   presses cheaper than a menu.* Not a hand's control: below `(hover: hover)`
+	   they are not drawn at all (the row's `⋯` is the phone's path); at a desk
+	   they stand quiet until the row is under the pointer or the focus, so a
+	   hand's flow keeps one play press and one `⋯` (F10). */
+	.nudges {
+		display: none;
+		flex: none;
+		gap: 0.1em;
+	}
+	@media (hover: hover) {
+		.nudges {
+			display: flex;
+			opacity: 0;
+			pointer-events: none;
+			transition: opacity 0.12s ease;
+		}
+		.songs li:hover .nudges,
+		.songs li:focus-within .nudges {
+			opacity: 1;
+			pointer-events: auto;
+		}
+	}
+	.nudge {
+		display: grid;
+		place-items: center;
+		flex: none;
+		width: 2.6rem;
+		height: 2.6rem;
+		padding: 0;
+		border: 0;
+		border-radius: 999px;
+		background: none;
+		color: var(--text-muted);
+		cursor: pointer;
+	}
+	.nudge svg {
+		width: 0.9em;
+		height: 0.9em;
+	}
+	.nudge:hover:not(:disabled) {
+		color: var(--text-bright);
+		background: color-mix(in srgb, var(--text-muted) 14%, transparent);
+	}
+	/* the ends hold, exactly as the row's menu holds them (audit row 10's
+	   disabled-at-the-ends rule, `§3.6`) */
+	.nudge:disabled {
+		opacity: 0.35;
+		cursor: default;
+	}
+
 	/* **A row's verbs**: the `⋯`, 44×44, at the row's right end and outside the
 	   play button — the lane clicks at a button's own centre (§6). */
 	.songs .more {

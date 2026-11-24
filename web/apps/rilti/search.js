@@ -9,10 +9,16 @@
  * fold is a lowercase, never a normalization.
  *
  * **What it matches.** An artist by its name; an album by its title or its
- * `artist` tag; a track by its own title, or by its album's title or artist —
- * a track is never a row without the record it came from, so a person who
- * types an album's name sees that album's tracks rather than an unexplained
- * flat list of names.
+ * `artist` tag; a track by its own title — or, in the library sheet, by its
+ * album's title or artist too (`records_by_album`): a track is never a row
+ * without the record it came from, so a person who types an album's name in
+ * the *sheet* sees that album's records rather than an unexplained flat list.
+ * **The root's *Tracks* group asks the narrow question** (§3.2b, audit row 4):
+ * one word on an artist tag used to answer the artist card, their album cards
+ * *and* every record of every album under *Tracks* — a whole record collection
+ * where the person asked for the records that matched. The albums group has
+ * already explained the album; the sheet is the one caller that needs the wide
+ * match, because it is a track picker.
  *
  * **How it ranks.** *What you named comes before what merely contains it.*
  * Inside each group a hit on the row's primary name (an artist's name, an
@@ -75,8 +81,15 @@ const holds_row = (texts, q) => holds((texts ?? []).filter(Boolean).join(" "), q
  *
  * `tracks` is a flat list of `{album, track}` pairs; [`grouped_of`] is the same
  * rows folded into the album groups a sheet draws.
+ *
+ * **`records_by_album`** (`docs/ui/rilti.md` §3.2b, §3.8b, audit row 4): the
+ * library sheet is a track picker, so a query on an album's title or artist
+ * finds its records too; the artists' root leaves it off and the *Tracks* group
+ * keeps only the records whose own title answered. The albums group is the
+ * same either way — it answers by the album's own fields, and a record's own
+ * title never drags an album card in.
  */
-export const search_of = (albums, query) => {
+export const search_of = (albums, query, { records_by_album = false } = {}) => {
 	const q = String(query ?? "");
 	if (!is_query(q)) return { query: q, count: 0, artists: [], albums: [], tracks: [] };
 
@@ -86,20 +99,20 @@ export const search_of = (albums, query) => {
 	);
 
 	// **every album, in the order the group is drawn in** — a title answers
-	// before a tag — and only the ones a field answered are themselves hits. A
-	// record's own title can answer for an album that did not (§3.2b: a track is
-	// found by its own name too), so the record loop walks the whole shelf in
-	// that order and keeps the albums whose records answered.
+	// before a tag — and only the ones a field answered are themselves hits
 	const ordered = ranked(albums ?? [], (album) => holds(album?.title, q));
 	const found = ordered.filter((album) => holds_row([album?.title, album?.artist], q));
 
 	// the records, each album's own kept together and in filename order, a title
-	// hit ahead of a tag hit
+	// hit ahead of a tag hit. **The narrow default is the root's** (audit row 4):
+	// a record is a hit when its own title answered, not because its album did.
+	const holds_track = (track, album) =>
+		holds_row(records_by_album ? [track?.title, album?.title, album?.artist] : [track?.title], q);
 	const tracks = [];
 	for (const album of ordered) {
 		const inside = (album?.tracks ?? [])
 			.map((track, i) => ({ track, i }))
-			.filter(({ track }) => holds_row([track?.title, album?.title, album?.artist], q))
+			.filter(({ track }) => holds_track(track, album))
 			.sort(
 				(a, b) =>
 					(holds(a.track?.title, q) ? 0 : 1) - (holds(b.track?.title, q) ? 0 : 1) ||
@@ -115,6 +128,17 @@ export const search_of = (albums, query) => {
 		albums: found,
 		tracks,
 	};
+};
+
+/** **The chosen ids in the shelf's own order** (`docs/ui/rilti.md` §3.8b): the
+ *  library sheet appends what was ticked *in the library's order*, not in the
+ *  order the ticks were pressed — a hand that pressed the third row before the
+ *  first still writes a list that reads like the shelf. An id the shelf does
+ *  not name keeps its place at the end rather than vanishing.
+ */
+export const shelf_order = (ids, albums) => {
+	const rank = new Map(shelf_tracks(albums).map(({ track }, i) => [track.id, i]));
+	return [...(ids ?? [])].sort((a, b) => (rank.get(a) ?? Infinity) - (rank.get(b) ?? Infinity));
 };
 
 /**

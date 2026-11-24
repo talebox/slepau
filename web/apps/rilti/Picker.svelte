@@ -47,6 +47,8 @@
 	}
 	let name = "";
 	let field = null;
+	/** the surface's own box — where the focus lands after a create */
+	let pick = null;
 
 	async function open_field() {
 		naming = true;
@@ -70,6 +72,11 @@
 		if (!made) return;
 		name = "";
 		naming = false;
+		/* **the new list's row takes the focus** (audit row 14): the field is
+		   destroyed on submit, and the thing the press made is the row the fold
+		   answers — its first row, because the fold is the newest version first. */
+		await tick();
+		pick?.querySelector(".rows .row")?.focus();
 	}
 
 	/** Escape in the field closes the field, and only the field (§3.8): the
@@ -85,14 +92,17 @@
 		naming = false;
 	}
 
-	/** A refused write, in the words §5.3 gives it: the surface where the press
-	 *  was, never a silent tick. */
+	/** A refusal, in the words §5.3 gives it: the surface where the press
+	 *  was, never a silent tick. **Only a write is called a write** (audit row
+	 *  16d): `$store.said` is also the fold's read reason. */
 	$: refused = $store.said
-		? `The box didn't take that — ${String($store.said).replace(/\.\s*$/, "")}. Try again.`
+		? $store.write
+			? `The box didn't take that — ${String($store.said).replace(/\.\s*$/, "")}. Try again.`
+			: `${String($store.said).replace(/\.\s*$/, "")}.`
 		: "";
 </script>
 
-<div class="pick">
+<div class="pick" bind:this={pick}>
 	<p class="head">{picker_said(subject)}</p>
 
 	{#if $store.lists.length}

@@ -16,6 +16,7 @@ import {
 	cover_of,
 	deleted_of,
 	facts_of,
+	family_said,
 	id_of,
 	lists_of,
 	moved,
@@ -297,6 +298,21 @@ test("a playlist queues as slice 1's album, without the tracks that are gone", (
 		{ id: "babab_dabab", title: "Second" },
 	]);
 	assert.deepEqual(album_of(sunday, []).tracks, [], "no rows, nothing to play");
+});
+
+test("the family's lists are said as facts, not as a sorting rule (row 12)", () => {
+	// **§3.5's lede** — the family's three facts from the fold the tab holds:
+	// the lists, the records they carry, and the length this phone can play
+	// (`run_of` skips an id the library no longer names).
+	const monday = { id: "bob/monday", name: "Monday", author: "bob", tracks: ["babab_dabad", "gone"] };
+	assert.equal(
+		family_said([sunday, monday], rows),
+		"The family's lists — 2 lists, 4 tracks, 6 min.",
+	);
+	// nothing measured drops the clock rather than saying `0 min`; an empty
+	// family is a fact too
+	assert.equal(family_said([sunday], []), "The family's lists — 1 list, 2 tracks.");
+	assert.equal(family_said([], rows), "The family's lists — 0 lists, 0 tracks.");
 });
 
 test("a list's facts are whose it is, its count and its running time", () => {

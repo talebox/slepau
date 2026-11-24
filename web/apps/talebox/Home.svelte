@@ -91,7 +91,7 @@
 	import { toggle_card } from "./cast.js";
 	import UserImg from "@comps/UserImg.svelte";
 	import Safety from "./Safety.svelte";
-	import { sound, toggle as sound_toggle, seek as sound_seek, stop as sound_stop } from "@stores/sound";
+	import { sound, toggle as sound_toggle, seek as sound_seek, retire as sound_retire } from "@stores/sound";
 
 	/** true on the guest door: the train snaps to the top and fades below */
 	export let door = false;
@@ -196,24 +196,20 @@
 		$bar.remote ? cast_at($bar.device, "skip").catch(() => {}) : Promise.resolve();
 	/**
 	 * **…and a finished item retires itself**, six seconds after the end — the
-	 * shell's own rule, copied here as a local (`Shell.svelte`'s block, and the
-	 * owner's ask was home's strip, not a shared timer). With both mounted on
-	 * home they each arm one, and `sound_stop()` is idempotent: the second fire
-	 * finds nothing held. If this ever wants one owner, the clean seam is a
-	 * `retire()` in `@stores/sound` — but that is a third file and a rule moved
-	 * out of the chrome that says it, so the copy stands until it is asked for.
+	 * shell's own rule, and now the sound's to keep: `@stores/sound`'s `retire`
+	 * owns the timer, because a page cannot. Home is an island and a crossing
+	 * destroys it (`@stores/islands`), while a `setTimeout` armed here outlived
+	 * it: six seconds later `sound_stop()` landed on whatever the *next* island
+	 * had started — a voice note heard out on home, rilti opened, another record
+	 * pressed, and its pill vanished mid-track. The sound outlives the island, so
+	 * its timer does too, and any transport press cancels it.
+	 *
+	 * `ended` is the element's own word for "played out" (`@stores/sound`),
+	 * never a clock that cannot tell a seek from an ending.
 	 */
-	$: finished =
-		!$bar.remote &&
-		held &&
-		!$bar.playing &&
-		$bar.duration > 0 &&
-		$bar.position >= $bar.duration - 0.25;
-	let retiring;
-	$: if (finished) {
-		clearTimeout(retiring);
-		retiring = setTimeout(() => sound_stop(), 6000);
-	} else clearTimeout(retiring);
+	$: finished = !$bar.remote && !!$sound.src && $sound.ended === true;
+	$: if (finished) sound_retire();
+	else sound_retire(0);
 
 	$: safety_down = safety === UNREACHABLE;
 	// Offline is not a verdict on the data: the strip is silent for it, the

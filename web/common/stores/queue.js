@@ -135,18 +135,22 @@ export const place_of = (queue) =>
 /**
  * Did the sound **play out**, or merely pause?
  *
- * `@stores/sound` clears nothing on `ended`; it sets `playing: false` and
- * leaves the clock at the duration (`sound.js`'s `ended` listener). So "played
- * out" is the clock at the end of a real body. A duration of `0` is "no length
- * known yet", never "finished" — a track whose length never arrived stops the
- * album rather than skipping it, because skipping on no evidence is the worse
- * miss.
+ * The answer is the element's own word: `@stores/sound`'s `ended` listener sets
+ * `ended: true` (and `play`/`seek`/`stop`/`resume` clear it), so a body that
+ * really ran to its end says so — and a body that was *put* at its end does
+ * not. This used to be inferred from the clock (`position >= duration - 0.25`),
+ * which cannot tell the two apart: `seek` sets `position` to the duration with
+ * `playing` untouched, so pressing `End` on a paused track's wave (or a strip's
+ * right edge) advanced the album by itself and posted a `done` fact for a
+ * track nobody heard out.
+ *
+ * A duration of `0` is still "no length known yet", never "finished" — a track
+ * whose length never arrived stops the album rather than skipping it, because
+ * skipping on no evidence is the worse miss. And an item that is playing is not
+ * over, whichever event said what.
  */
 export const finished = (sound) =>
-	!!sound &&
-	sound.playing === false &&
-	sound.duration > 0 &&
-	sound.position >= sound.duration - 0.25;
+	!!sound && sound.ended === true && sound.playing === false && sound.duration > 0;
 
 /**
  * **What a `sound` state means for `queue`**: `"advance"` when the queue's own

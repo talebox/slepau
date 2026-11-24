@@ -87,14 +87,19 @@ test("a queue hands the shell one item, with kurji's bytes", () => {
 });
 
 test("played out is not merely paused", () => {
-	// the element's `ended` listener leaves the clock at the duration
-	assert.equal(finished({ playing: false, duration: 200, position: 200 }), true);
+	// the element's `ended` listener says so (`sound.js`), and `finished` reads
+	// that word — never a clock that cannot tell a seek from an ending
+	assert.equal(finished({ ended: true, playing: false, duration: 200, position: 200 }), true);
 	// a pause mid-track keeps its place
-	assert.equal(finished({ playing: false, duration: 200, position: 20 }), false);
-	// still going
-	assert.equal(finished({ playing: true, duration: 200, position: 3 }), false);
+	assert.equal(finished({ ended: false, playing: false, duration: 200, position: 20 }), false);
+	// a body *put* at its end has not played out: `seek` writes the clock, not
+	// the ending (the bug this replaces: `End` on a paused track's wave started
+	// the next track by itself)
+	assert.equal(finished({ ended: false, playing: false, duration: 200, position: 200 }), false);
+	// still going — whatever an older event said
+	assert.equal(finished({ ended: true, playing: true, duration: 200, position: 3 }), false);
 	// no length known yet is never "finished"
-	assert.equal(finished({ playing: false, duration: 0, position: 0 }), false);
+	assert.equal(finished({ ended: true, playing: false, duration: 0, position: 0 }), false);
 	assert.equal(finished(undefined), false);
 });
 
@@ -168,26 +173,29 @@ test("what a sound state means for the queue: advance, done, or not ours", () =>
 
 	// a real body reached its end, and there is another track
 	assert.equal(
-		departure(first, { id: "babab_dabad", playing: false, duration: 2, position: 2 }),
+		departure(first, { id: "babab_dabad", ended: true, playing: false, duration: 2, position: 2 }),
 		"advance",
 	);
 	// …and on the last track the album is over — `done`, never a skip
 	assert.equal(
-		departure(last, { id: "babab_dabaf", playing: false, duration: 2, position: 2 }),
+		departure(last, { id: "babab_dabaf", ended: true, playing: false, duration: 2, position: 2 }),
 		"done",
 	);
 	// a length nobody knows is not evidence of an ending
 	assert.equal(
-		departure(first, { id: "babab_dabad", playing: false, duration: 0, position: 0 }),
+		departure(first, { id: "babab_dabad", ended: true, playing: false, duration: 0, position: 0 }),
 		null,
 	);
 	// a chat's voice note plays through the same element; its end is not ours
 	assert.equal(
-		departure(first, { id: "babab_daccc", playing: false, duration: 2, position: 2 }),
+		departure(first, { id: "babab_daccc", ended: true, playing: false, duration: 2, position: 2 }),
 		null,
 	);
 	// nothing loaded is no queue
-	assert.equal(departure(null, { id: "babab_dabad", playing: false, duration: 2, position: 2 }), null);
+	assert.equal(
+		departure(null, { id: "babab_dabad", ended: true, playing: false, duration: 2, position: 2 }),
+		null,
+	);
 });
 
 // ── the store half, on a stand-in element ──────────────────────────────
@@ -282,7 +290,7 @@ globalThis.fetch = async (url, init = {}) => {
 
 const { attached$, begin, begin_at, last$, queue$, route_music, step, stop, take } = await import("./queue.js")
 const { queue_of: queue_of_session, session_of } = await import("../../apps/talebox/session.js");
-const { play: sound_play, sound } = await import("./sound.js");
+const { play: sound_play, pause: sound_pause, seek: sound_seek, sound } = await import("./sound.js");
 
 /** One cue a route spy saw. The queue writes no cue itself — `@stores/screens`
  *  installs the road at boot — so a test installs its own and reads it. */
@@ -352,6 +360,31 @@ test("a duration of zero is not evidence of an ending", () => {
 	fake.emit("ended"); // playing false, position 0, duration 0
 	assert.equal(at().index, 0, "the queue stayed on its track");
 	assert.equal(state().playing, false, "the element really did stop");
+});
+
+// The owner's report: pausing a track and pressing `End` on its wave (or the
+// strip's right edge) started the next track by itself, and the fact it posted
+// said `done` for a track nobody heard out. `finished` inferred the end from
+// `position >= duration - 0.25`, and `seek` writes exactly that while playing
+// is false.
+test("a seek to the end, or a pause there, is not the track playing out", async () => {
+	posted.length = 0;
+	begin(album);
+	await new Promise((r) => setTimeout(r, 0));
+	const facts = posted.length;
+	fake.duration = 30;
+	fake.emit("loadedmetadata");
+	fake.currentTime = 10;
+	fake.emit("timeupdate");
+
+	sound_pause();
+	sound_seek(30);
+	assert.equal(at().index, 0, "the album stayed on its track");
+	assert.equal(state().id, "babab_dabad", "the element still holds the track it was on");
+	assert.equal(state().position, 30, "the clock is at the body's end");
+	assert.equal(state().playing, false);
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(posted.length, facts, "no `done` fact for a track nobody heard out");
 });
 
 test("a hand's skip is a skip, and a stop leaves the album", async () => {

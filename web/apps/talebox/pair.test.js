@@ -13,6 +13,7 @@ import { rust_const } from "../../common/utils/rust_source.js"
 import {
 	ALPHABET,
 	CODE_LEN,
+	CODE_RE,
 	PAIR_TTL_MS,
 	clean_code,
 	code_from_search,
@@ -58,6 +59,16 @@ test("a code is the box's twenty letters — no vowels, no I, O, 0 or 1", () => 
 	assert.equal(ALPHABET.length, 20, "twenty letters is what a font keeps apart")
 	for (const v of "AEIOU") assert.ok(!ALPHABET.includes(v), `no vowel ${v}`)
 	for (const v of "IO01") assert.ok(!ALPHABET.includes(v), `no ${v}`)
+	// **the pattern is the alphabet and the length**, never a fourth spelling: the
+	// pixel walk reads this one (`e2e/pixels/pair.mjs`), where it used to keep its
+	// own copy of the twenty letters
+	assert.equal(CODE_RE.source, `^[${ALPHABET}]{${CODE_LEN}}$`)
+	assert.ok(CODE_RE.test(ALPHABET.slice(0, CODE_LEN)))
+	assert.ok(!CODE_RE.test("ABCDEF"), "a vowel is not a code")
+	assert.ok(!CODE_RE.test(ALPHABET.slice(0, CODE_LEN - 1)), "five is not six")
+	const WALK = readFileSync(new URL("../../e2e/pixels/pair.mjs", import.meta.url), "utf8")
+	assert.match(WALK, /import \{[^}]*\bCODE_RE\b[^}]*\} from "\.\.\/\.\.\/apps\/talebox\/pair\.js"/)
+	assert.doesNotMatch(WALK, /BCDFGHJKLMNPQRSTVWXZ/, "the walk spells the alphabet again")
 })
 
 test("a person may type lower case, spaces or a hyphen", () => {

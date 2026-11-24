@@ -13,7 +13,9 @@ import {
 	album_of,
 	carries,
 	change_of,
+	cover_of,
 	deleted_of,
+	facts_of,
 	id_of,
 	lists_of,
 	moved,
@@ -24,6 +26,7 @@ import {
 	reason_of,
 	renamed,
 	resolved,
+	rows_of,
 	run_of,
 	sort_lists,
 	who_of,
@@ -294,4 +297,53 @@ test("a playlist queues as slice 1's album, without the tracks that are gone", (
 		{ id: "babab_dabab", title: "Second" },
 	]);
 	assert.deepEqual(album_of(sunday, []).tracks, [], "no rows, nothing to play");
+});
+
+test("a list's facts are whose it is, its count and its running time", () => {
+	// **§4.4's *who made it, how long*** — one line on the tab's row, under the
+	// page's name, and in the picker's rows.
+	assert.equal(
+		facts_of({ ...sunday, creator: "alice", author: "bob" }, rows),
+		"alice · 2 tracks · 3 min",
+		"the creator, the stored count, and the measured length",
+	);
+	// a list nothing measured says its two facts rather than a `0 min`
+	assert.equal(facts_of({ ...sunday, creator: "alice" }, []), "alice · 2 tracks");
+	// a torn list is a list and not a crash
+	assert.equal(facts_of({}, []), "Unknown · 0 tracks");
+});
+
+test("a list's sleeve is its first record's album, and the blank when there is none", () => {
+	const shelf = [
+		{ ...album, key: "night", cover: "cover_night", tracks: album.tracks },
+		{ key: "other", artist: "Other", title: "Other", cover: "cover_other", tracks: [] },
+	];
+	// the first record of the list resolves to the album that names it
+	assert.equal(cover_of(sunday, shelf, rows), "cover_night");
+	// …an album with no picture is the blank sleeve, never an invented one
+	assert.equal(cover_of(sunday, [{ ...shelf[0], cover: null }], rows), null);
+	// …a first record gone from the library is skipped for the next one that is
+	const gone_first = { ...sunday, tracks: ["gone", "babab_dabab"] };
+	assert.equal(cover_of(gone_first, shelf, rows), "cover_night");
+	// …and a list with nothing the library names has no picture at all
+	assert.equal(cover_of(sunday, shelf, []), null);
+	assert.equal(cover_of({ tracks: [] }, shelf, rows), null);
+});
+
+test("a list page numbers its rows and skips a gone record when it plays", () => {
+	// **§3.6**: a record the library no longer names is kept and drawn, and the
+	// row press starts the queue at the same list `album_of` hands the player —
+	// the gone id takes no place in it.
+	const page = rows_of({ ...sunday, tracks: ["babab_dabad", "gone", "babab_dabab"] }, rows);
+	assert.deepEqual(
+		page.map((row) => [row.at, row.play, row.title]),
+		[
+			[0, 0, "First"],
+			[1, null, "gone"],
+			[2, 1, "Second"],
+		],
+		"the stored order, the queue's place, and the missing row in between",
+	);
+	assert.equal(page[1].missing, true);
+	assert.deepEqual(rows_of({ tracks: [] }, rows), []);
 });

@@ -20,9 +20,7 @@
 	 */
 	import { tick } from "svelte";
 	import { CROSS, PLUS, TICK } from "@comps/marks.js";
-	import { time_said } from "./browse.js";
-	import { count_said } from "./drill.js";
-	import { carries, run_of, who_of } from "./playlists.js";
+	import { carries, facts_of } from "./playlists.js";
 	import { ON_IT, picker_said } from "./menu.js";
 
 	/** what the press is about (`menu.js::track_subject` / `album_subject`) */
@@ -118,9 +116,7 @@
 						</span>
 						<span class="name">{list.name}</span>
 						<span class="facts">
-							{[who_of(list), count_said(list.tracks.length), time_said(run_of(list, rows))]
-								.filter(Boolean)
-								.join(" · ")}{#if on}<span class="here"> · {ON_IT}</span>{/if}
+							{facts_of(list, rows)}{#if on}<span class="here"> · {ON_IT}</span>{/if}
 						</span>
 					</button>
 				</li>

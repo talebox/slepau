@@ -17,6 +17,7 @@ import assert from "node:assert/strict";
 
 import {
 	UNKNOWN,
+	album_by_track,
 	album_of,
 	albums_said,
 	artist_name,
@@ -110,6 +111,16 @@ test("the drill asks for the tag it tapped, and a gone tag answers nothing", () 
 	assert.equal(artist_of(shelf, undefined), undefined, "no tag tapped, no artist");
 	assert.equal(album_of(shelf, night.key).title, "Night Ferry");
 	assert.equal(album_of(shelf, '["Mira Vane","Gone"]'), undefined);
+});
+
+test("an album is the one that names a record id", () => {
+	// **§3.5/§3.6**: a list holds stored ids, and its sleeve and its row's *Go to
+	// the album* need the album that names one — the shelf's own answer, never a
+	// second fold.
+	assert.equal(album_by_track(shelf, "babab_dabab").title, "Night Ferry");
+	assert.equal(album_by_track(shelf, "losab_barub").title, "Paper Sun");
+	assert.equal(album_by_track(shelf, "gone"), undefined, "a record the library no longer has");
+	assert.equal(album_by_track(undefined, "babab_dabab"), undefined, "a torn shelf is no album");
 });
 
 test("an album's tracks are numbered from one, in the shelf's order", () => {

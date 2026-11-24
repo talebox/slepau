@@ -16,8 +16,11 @@
  *   `.foot`, `.count`, `.why`, `.keep`,
  *   `.rilti .songs (ol[data-album])`, `.songs li[data-id]`, `.song`, `.no
  *   (+ svg)`, `.title`, `.time`,
- *   `.rilti .lists > li`, `.lists .head .name`, `.lists .tracks li`,
- *   `.tracks li .title`, `.tracks li .moves`,
+ *   `.rilti .lists > li`, `.lists .head .name`, `.lists .head .open`,
+ *   `.lists .head .sleeve`, `.lists .head .more`, the row's menu's `.drop`
+ *   (the *Delete list…* road, C11), `.rilti .songs > li .title`,
+ *   `.rilti .songs .more`, and the menu's `button[aria-label="Move down"]`
+ *   (the C11 patch, `docs/ui/rilti.md` §9's *as built*),
  *   `.now[data-playing|data-track|data-index|data-tracks|data-album|
  *   data-position|data-duration|data-place]`, `.now .what strong`,
  *   `.now .at .clock`, `.now .at .place`, `.now .acts button[aria-label]`,
@@ -38,6 +41,8 @@ const PLAY = read("./Play.svelte");
 const DRILL = read("./Drill.svelte");
 const TRACKS = read("./Tracks.svelte");
 const LISTS = read("./Lists.svelte");
+const LIST_PAGE = read("./ListPage.svelte");
+const MENU = read("./Menu.svelte");
 const COVER = read("./Cover.svelte");
 
 const has = (src, shown) => assert.ok(src.includes(shown), `lost ${shown}`);
@@ -45,7 +50,10 @@ const has_all = (src, list) => list.forEach((one) => has(src, one));
 
 test("the page still says which level it is on, and which tab", () => {
 	has(INDEX, 'class="rilti"');
-	has(INDEX, 'data-level={place.tab === "artists" ? level : place.tab}');
+	// **a list's page is a level of its own** (`docs/ui/rilti.md` §3.6, §9): the
+	// tab is `playlists`, a list's page is `list` — the word the patched
+	// `playlist` walk waits for.
+	has(INDEX, 'data-level={place.tab === "artists" ? level : open_list ? "list" : place.tab}');
 	has_all(INDEX, ["<h1>{title}</h1>", "<p>{blurb}</p>", 'class="back"', "d={CHEVRON}"]);
 	has_all(INDEX, ['class="tabs"', 'class="lens"', "class:active="]);
 });
@@ -90,17 +98,23 @@ test("the album's track list: the ol's key, each row's id, number, title, length
 	has(TRACKS, "d={HEARD}");
 });
 
-test("the playlists' rows: a name, its tracks, and each track's moves", () => {
+test("the playlists' rows: a name, its sleeve, its play press and its ⋯", () => {
+	// **C11, as built** (`docs/ui/rilti.md` §9): the tab keeps `.lists > li`,
+	// `.head .name` and the `.head .open` play press the lane reads; the sleeve
+	// opens the page, the `⋯` holds the row's verbs, and the records moved to the
+	// page's `.songs` (the album page's own grammar).
 	has_all(LISTS, [
 		'class="lists"',
 		'class="head"',
 		'class="name"',
-		'class="tracks"',
-		'class="title"',
-		'class="moves"',
-		'class="no"',
-		'class="what"',
+		'class="sleeve"',
+		'class="open"',
+		'class="more"',
 	]);
+	has_all(LIST_PAGE, ['class="songs"', 'class="no"', 'class="title"', 'class="album"', 'class="song"', 'class="more"']);
+	// the menu's rows carry their word as a name — the reorder's hook through
+	// the menu at both poses (§9's patch: `button[aria-label="Move down"]`)
+	has(MENU, 'aria-label={row.word}');
 });
 
 test("the bar's hooks are the queue's numbers and the element's clock", () => {

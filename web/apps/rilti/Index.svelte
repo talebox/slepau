@@ -54,13 +54,15 @@
 	 *
 	 * **Three tabs, three shapes** — the house's own grammar, read off
 	 * `apps/kurji` and `apps/chunk`: the Play tab is a *rail* (one row per
-	 * offer, its sleeve, its identity line and the ranker's sentence under it),
-	 * the Artists tab is a *drill* (sleeves down to an album's own page — its
-	 * face, its two verbs, then a numbered track list), and the Playlists tab
-	 * is a *list of rows* (a list's name, then its tracks, each moveable in
-	 * place). Above them is the **places row** (§3.0): the three rooms with
-	 * their marks and counts, a plate on the one you are in. One strip at the
-	 * bottom is the room's only player, at both sizes.
+	 * offer, its sleeve, its identity line and the ranker's sentence under it —
+	 * and at a desk a second column beside it, *Lately* and *Your lists*, §3.1's
+	 * C10), the Artists tab is a *drill* (sleeves down to an album's own page —
+	 * its face, its two verbs, then a numbered track list), and the Playlists tab
+	 * is a *list of rows* (a list's sleeve, its name and ▶, its facts and its
+	 * `⋯` — its records live on the page the sleeve opens, §3.6's C11). Above
+	 * them is the **places row** (§3.0): the three rooms with their marks and
+	 * counts, a plate on the one you are in. One strip at the bottom is the
+	 * room's only player, at both sizes.
 	 *
 	 * Deliberately absent (`docs/rilti.md` §"The slices"): a history screen,
 	 * download, search, tag editing, a liked button, a second player, music with
@@ -68,6 +70,7 @@
 	 */
 	import { onDestroy, tick } from "svelte";
 	import Gate from "@comps/Gate.svelte";
+	import Modal from "@comps/Modal.svelte";
 	import Notifications from "@comps/Notifications.svelte";
 	import ScreenDoor from "@comps/ScreenDoor.svelte";
 	import { CHEVRON, DISC_HOLE, DISC_OUT, LIST, PLAY, PLUS } from "@comps/marks.js";
@@ -77,8 +80,10 @@
 	import { last$, queue$, track_of } from "@stores/queue";
 	import { fetchJson } from "@utils/network";
 	import { load_shelf } from "./shelf.js";
-	import { ask_of, cold_of, now_s, picks_of, quiet_of } from "./suggest.js";
+	import { ask_of, cold_of, now_s, picks_of, quiet_of, tz_offset_of } from "./suggest.js";
+	import { lately_of } from "./lately.js";
 	import { album_of as shelf_album_of, artist_of, artists_of, artists_said } from "./browse.js";
+	import { cover_of, facts_of, change_of } from "./playlists.js";
 	import {
 		at_rest,
 		blurb_of,
@@ -95,6 +100,7 @@
 	import Bar from "./Bar.svelte";
 	import Cover from "./Cover.svelte";
 	import Drill from "./Drill.svelte";
+	import ListPage from "./ListPage.svelte";
 	import Lists from "./Lists.svelte";
 	import Menu from "./Menu.svelte";
 	import Play from "./Play.svelte";
@@ -162,6 +168,28 @@
 	let naming = false;
 	let list_name = "";
 	let list_field = null;
+	/** **A list's own page** (`docs/ui/rilti.md` §3.6, §7 C11): the list whose
+	 *  page is open, by id — `null` on the tab. The list itself is the fold's, so
+	 *  a rename or a reorder redraws the same page from the answer, never from a
+	 *  copy this page kept. */
+	let list_open = null;
+	/** …and its name, editable in place in the header (§3.6: *the page never
+	 *  shows the new name as saved before the box's fold answers*, `lists.js`). */
+	let list_renaming = false;
+	let list_edit = "";
+	/** **The confirm** (`§5.1`): a family list's delete is one question with the
+	 *  two words that mean it, never a thumb-width ✕ beside a play press. */
+	let list_confirm = null;
+	/** **The undo line** (`§5.1`): `Deleted “Night Ferry”. Undo` for eight
+	 *  seconds, and the undo is a create at the same id with a newer `at` — a
+	 *  change, exactly like every other list fact. */
+	let list_undo = null;
+	let undo_timer = null;
+	/** **The family's last albums played** — `GET /rilti/history`'s answer
+	 *  (`lately.js`): Play's *Lately* strip and nothing else. A torn or refused
+	 *  read is no rows: a fact about an afternoon is not worth a second refusal
+	 *  line on a tab whose rail already answers or refuses. */
+	let plays = [];
 	/** **The one hold on a screen** (`@stores/screen_door`): the corner's pills
 	 *  and the bar's own attach press share it, so a press never leaves a second
 	 *  claim behind. */
@@ -169,6 +197,7 @@
 	// crossing away is not a detach: the attachment is the session's (§7.2), and
 	// only the claim this page took is this page's to give back
 	onDestroy(hold.let_go);
+	onDestroy(() => clearTimeout(undo_timer));
 
 	/** The shelf by artist, folded here (`browse.js`): the box said what an
 	 *  album is; these say how a person walks it — the artists in tag order, the
@@ -182,8 +211,18 @@
 	/** …and the words the page says about it: the heading, the line under it,
 	 *  and the name the back chip wears (the level it goes back to). */
 	$: up_word = up_word_of(level, band, opened);
-	$: title = title_of(place.tab, level, opened, band);
-	$: blurb = blurb_of(place.tab, level, opened, band, cold);
+	/** **The list whose page is open** — the fold's own object, `null` on the tab
+	 *  and on any other tab; a list the fold no longer names (deleted elsewhere,
+	 *  or by this hand) falls back to the tab rather than drawing a stale page. */
+	$: open_list = place.tab === "playlists" && list_open
+		? ($lists.lists.find((list) => list.id === list_open) ?? null)
+		: null;
+	$: title = open_list ? open_list.name : title_of(place.tab, level, opened, band);
+	$: blurb = open_list ? facts_of(open_list, rows) : blurb_of(place.tab, level, opened, band, cold);
+	/** **Lately** (`docs/ui/rilti.md` §3.1, §7 C9): the last albums played,
+	 *  resolved against the shelf this page already holds and said in the
+	 *  ranker's own whens (`lately.js`) — no new door, no stored view. */
+	$: lately = lately_of(plays, albums, rows, now_s(), tz_offset_of());
 
 	/** **The header's face** (`docs/ui/rilti.md` §3.3, §3.4): an artist and an
 	 *  album are the two pages that open with a sleeve and their facts — the
@@ -192,8 +231,14 @@
 	 *  page's (`Cover.svelte`), lit while it is the queue's, so the `li.on` ring
 	 *  and the HEARD mark are the ones every other sleeve wears. `null` on the
 	 *  other levels, which keep the plain heading. */
-	$: face =
-		place.tab === "artists" && level === "albums" && band
+	$: face = open_list
+		? {
+				artist: false,
+				list: true,
+				cover: cover_of(open_list, albums, rows),
+				lit: $queue$?.key === `playlist:${open_list.id}`,
+			}
+		: place.tab === "artists" && level === "albums" && band
 			? { artist: true, cover: band.cover, lit: !!$queue$ && $queue$.artist === band.artist }
 			: place.tab === "artists" && level === "tracks" && opened
 				? { artist: false, cover: opened.cover, lit: $queue$?.key === opened.key }
@@ -202,7 +247,24 @@
 	/** One level up: an album back to its artist's albums, an artist back to
 	 *  the root. */
 	const up = () => (place = up_of(place, level));
-	const on_tab = (name) => (place = to_tab(place, name));
+	/** **The back chip on a list's page** — one level up is the tab (§3.6). */
+	const close_list = () => {
+		list_open = null;
+		list_renaming = false;
+		list_edit = "";
+	};
+	const on_tab = (name) => {
+		// a tab press is the tab's root: a list's page is one level down and a
+		// drill's levels belong to the artists' place (`drill.js::to_tab`)
+		close_list();
+		place = to_tab(place, name);
+	};
+	/** **A list's sleeve / the desk's *Your lists***: open the list's page
+	 *  (`docs/ui/rilti.md` §3.5, §3.6) — one press, the place the tab draws. */
+	const show_list = (list) => {
+		place = { ...place, tab: "playlists" };
+		list_open = list.id;
+	};
 	const on_artist = (entry) => (place = into_artist(place, entry));
 	const on_album = (album) => (place = into_album(place, album));
 	/** **A rail row's *Go to the album*** (`docs/ui/rilti.md` §3.7): the album
@@ -244,6 +306,54 @@
 	function naming_away() {
 		if (list_name.trim()) return;
 		naming = false;
+	}
+
+	/** **A list's name, editable in place** (`docs/ui/rilti.md` §3.6): the page's
+	 *  `⋯` → *Rename…* puts the header's h1 into a field with the caret in it;
+	 *  `Enter` is one `Change` (`lists.rename`), and nothing is shown as saved
+	 *  before the fold answers. Escape closes the field, and only the field. */
+	async function open_list_rename(list) {
+		list_renaming = true;
+		list_edit = list.name;
+		await tick();
+		list_field?.focus();
+		list_field?.select?.();
+	}
+	async function save_list_rename() {
+		if (!list_edit.trim() || !open_list) return;
+		const saved = await lists.rename(open_list, list_edit);
+		if (!saved) return;
+		list_renaming = false;
+		list_edit = "";
+	}
+	function list_rename_esc(e) {
+		if (e.key !== "Escape") return;
+		e.stopPropagation();
+		list_renaming = false;
+		list_edit = "";
+	}
+
+	/** **Delete a family list — the confirm and the honest sentence**
+	 *  (`docs/ui/rilti.md` §4.4, §5.1). The question is asked first (a list is a
+	 *  family's, not a thumb's), the write is the box's one tombstone
+	 *  (`lists.js::forget`), and the undo — eight seconds — is a create at the
+	 *  same id with a newer `at`, which is exactly the fold's own revive
+	 *  (`playlist.rs`: *a tombstone is a change, not a wall*). */
+	async function remove_list(list) {
+		list_confirm = null;
+		const gone = await lists.forget(list);
+		if (!gone) return;
+		if (list_open === list.id) close_list();
+		clearTimeout(undo_timer);
+		list_undo = list;
+		undo_timer = setTimeout(() => (list_undo = null), 8000);
+	}
+	async function put_list_back() {
+		const list = list_undo;
+		if (!list) return;
+		list_undo = null;
+		clearTimeout(undo_timer);
+		await lists.save(change_of(list, now_s()));
 	}
 
 	/** **The places row** (`docs/ui/rilti.md` §3.0, §7 C14): the three places,
@@ -299,6 +409,7 @@
 			complete = shelf.complete;
 			said = shelf.said;
 			await lists.load();
+			load_history();
 			refresh();
 		} catch (e) {
 			// A socket refusal arrives as a reason, a door's as a sentence:
@@ -314,11 +425,26 @@
 		lists.keep(album);
 		// the tab, not the drill: a hand that was deep in the artists keeps its
 		// place for when it comes back (a tab press resets it, `drill.js::to_tab`)
+		close_list();
 		place = { ...place, tab: "playlists" };
 	}
 
-	/**
-	 * **Ask what's next** (`docs/rilti.md` §3): the box ranks the shelf over the
+	/** **Lately's read** — `GET /rilti/history` (`slepau/rilti/src/ends.rs::
+	 *  history`), the asker's own plays, newest last. A refusal is no rows: the
+	 *  strip is an aside, and a page that already has a rail (or its refusal)
+	 *  must not grow a second complaint about an afternoon. */
+	async function load_history() {
+		try {
+			const answer = await fetchJson("/rilti/history", { method: "GET", quiet: true }).then(
+				(r) => r.json(),
+			);
+			plays = Array.isArray(answer?.plays) ? answer.plays : [];
+		} catch {
+			plays = [];
+		}
+	}
+
+	/** **Ask what's next** (`docs/rilti.md` §3): the box ranks the shelf over the
 	 * member's own history — never anyone else's — and the same history in the
 	 * same hour answers the same pick, so a reload asks again rather than
 	 * remembering. A refusal leaves no rail rather than a wrong one, and never
@@ -373,6 +499,9 @@
 	$: if ($last$ !== ranked.last || $queue$?.key !== ranked.key) {
 		ranked = { last: $last$, key: $queue$?.key };
 		refresh();
+		// a play fact lands when its track is left (`report.js`), so a departure
+		// is also the moment *Lately* has something new to say
+		load_history();
 	}
 </script>
 
@@ -381,7 +510,10 @@
 	<!-- `#island` clips and does not scroll (`apps/talebox/shell.scss`), so this
 	     is the island's own scroller — and the strip below the column is the one
 	     thing that does not scroll with it. -->
-	<main class="rilti" data-level={place.tab === "artists" ? level : place.tab}>
+	<main
+		class="rilti"
+		data-level={place.tab === "artists" ? level : open_list ? "list" : place.tab}
+	>
 		<div class="scroll">
 			<!-- The notch discipline, paid once for everything below:
 			     `.serration-pad` pays the top edge, and `--notch-inset` says how
@@ -398,28 +530,53 @@
 				<header class="notch-clear">
 					<!-- The drill's way back: one level up, wearing the name of the
 					     level it goes to (the artist's tag, or *Artists* from an
-					     artist). Inside the notch block, so the chip is held off the
-					     gear exactly as the heading and its lede are. -->
-					{#if place.tab === "artists" && level !== "artists"}
-						<button class="back" on:click={up} title={`Back to ${up_word}`}>
+					     artist; *Playlists* from a list's page, §3.6). Inside the notch
+					     block, so the chip is held off the gear exactly as the heading
+					     and its lede are. -->
+					{#if (place.tab === "artists" && level !== "artists") || open_list}
+						<button
+							class="back"
+							on:click={open_list ? close_list : up}
+							title={`Back to ${open_list ? "Playlists" : up_word}`}
+						>
 							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
 								><path d={CHEVRON} /></svg
 							>
-							<span>{up_word}</span>
+							<span>{open_list ? "Playlists" : up_word}</span>
 						</button>
 					{/if}
 					{#if face}
-						<!-- **The page's face** (`docs/ui/rilti.md` §3.3, §3.4): an artist's
-						     sleeve beside its name and one fact line, and the album's under
-						     the facts on a hand and beside them at the desk. It is the
-						     header's own child, so the sleeve and the words share one grid
-						     instead of being two blocks a gap apart (audit row 6). -->
-						<div class="face" class:artist={face.artist}>
+						<!-- **The page's face** (`docs/ui/rilti.md` §3.3, §3.4, §3.6): an
+						     artist's sleeve beside its name and one fact line, an album's under
+						     the facts on a hand and beside them at the desk, and a list's the
+						     same way at 7.5em/8.5em. It is the header's own child, so the sleeve
+						     and the words share one grid instead of being two blocks a gap apart
+						     (audit row 6). -->
+						<div class="face" class:artist={face.artist} class:list={face.list}>
 							<span class="portrait" class:on={face.lit}>
 								<Cover src={face.cover} lit={face.lit} lazy={false} />
 							</span>
 							<div class="say">
-								<h1>{title}</h1>
+								{#if open_list && list_renaming}
+									<!-- **The name, editable in place** (§3.6): the h1 becomes a
+									     field where it stood, `Enter` saves one `Change`, Escape
+									     closes the field and only the field. -->
+									<form
+										class="name-it"
+										on:submit|preventDefault={save_list_rename}
+									>
+										<input
+											bind:this={list_field}
+											bind:value={list_edit}
+											on:keydown={list_rename_esc}
+											type="text"
+											aria-label={`Rename “${open_list.name}”`}
+										/>
+										<span class="hint">Enter to save it</span>
+									</form>
+								{:else}
+									<h1>{title}</h1>
+								{/if}
 								<p>{blurb}</p>
 							</div>
 						</div>
@@ -529,10 +686,24 @@
 							{empty.said}{#if empty.door}
 								<a class="try" href={app_href("kurji", "/app")}>Open kurji</a>{/if}
 						</p>
-					{:else if picks.length || quiet}
-						<Play {picks} {quiet} on_more={open_more} on_album={on_go_album} />
-					{:else if !ask_said}
-						<p class="said">No pick right now.</p>
+					{:else}
+						<!-- **The Play board** (`docs/ui/rilti.md` §3.1, §7 C9/C10): the rail,
+						     and at a desk the facts beside it — *Lately* and *Your lists*.
+						     `refused` is the box's own silence: the tab says it above the board,
+						     and the rail does not say *no pick* over it. -->
+						<Play
+							{picks}
+							{quiet}
+							refused={!!ask_said}
+							lately={lately}
+							lists={$lists.lists}
+							{albums}
+							{rows}
+							on_more={open_more}
+							on_album={on_go_album}
+							on_open_list={show_list}
+							on_playlists={() => on_tab("playlists")}
+						/>
 					{/if}
 				{:else if place.tab === "artists"}
 					{#if empty}
@@ -570,24 +741,54 @@
 							<button class="try" on:click={() => lists.retry()}>Try again</button>
 						</p>
 					{/if}
-					{#if !$lists.lists.length}
-						<!-- **No lists yet** (`docs/ui/rilti.md` §5.2, §7 C15): the state owes
-						     the next step, not a shrug — and the step is here as well as in
-						     the header, because a sentence that names a door is a door. The
-						     words name the press a hand finds (`Add to a list`) rather than
-						     quoting a menu's mark (audit row 18). -->
-						<p class="said">No lists yet.</p>
-						<p class="said">
-							Open an album and press Add to a list — or name one here and it's yours.
-						</p>
-						<button class="try" on:click={open_naming}>
-							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-								><path d={PLUS} /></svg
-							>
-							<span>New list</span>
-						</button>
+					{#if open_list}
+						<!-- **A list's own page** (§3.6, §7 C11): its records, `▶ Play`,
+						     `＋ Add tracks`, and the `⋯` that renames or deletes it. The page's
+						     header above is the same block every page's is. -->
+						<ListPage
+							list={open_list}
+							{albums}
+							{rows}
+							store={lists}
+							on_rename={open_list_rename}
+							on_delete={(list) => (list_confirm = list)}
+							on_album={on_go_album}
+						/>
 					{:else}
-						<Lists store={lists} {rows} />
+						{#if list_undo}
+							<!-- **The honest sentence after a delete** (§4.4, §5.1): eight
+							     seconds of *Undo*, and the undo is a create at the same id with a
+							     newer `at` — the fold's own revive, no special road. -->
+							<p class="said undo">
+								Deleted “{list_undo.name}”.
+								<button class="try" on:click={put_list_back}>Undo</button>
+							</p>
+						{/if}
+						{#if !$lists.lists.length}
+							<!-- **No lists yet** (`docs/ui/rilti.md` §5.2, §7 C15): the state owes
+							     the next step, not a shrug — and the step is here as well as in
+							     the header, because a sentence that names a door is a door. The
+							     words name the press a hand finds (`Add to a list`) rather than
+							     quoting a menu's mark (audit row 18). -->
+							<p class="said">No lists yet.</p>
+							<p class="said">
+								Open an album and press Add to a list — or name one here and it's yours.
+							</p>
+							<button class="try" on:click={open_naming}>
+								<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+									><path d={PLUS} /></svg
+								>
+								<span>New list</span>
+							</button>
+						{:else}
+							<Lists
+								store={lists}
+								{albums}
+								{rows}
+								on_open={show_list}
+								on_delete={(list) => (list_confirm = list)}
+							/>
+						{/if}
 					{/if}
 				{/if}
 			</div>
@@ -606,6 +807,26 @@
 				{rows}
 				on_close={() => (menu = null)}
 			/>
+		{/if}
+
+		<!-- **Delete a family list — the confirm** (`docs/ui/rilti.md` §4.4,
+		     §5.1): the question and the two words that mean it. The house's
+		     `Modal` is the top layer, so it is the same surface at both poses and
+		     nothing can paint over it (`docs/ui/chrome.md` §The ladder). -->
+		{#if list_confirm}
+			<Modal
+				label={`Delete “${list_confirm.name}”?`}
+				on_close={() => (list_confirm = null)}
+			>
+				<div class="confirm">
+					<p class="ask">Delete “{list_confirm.name}”?</p>
+					<p class="why">It's a family list — everyone loses it.</p>
+					<div class="picks">
+						<button class="keep" on:click={() => (list_confirm = null)}>Keep it</button>
+						<button class="delete" on:click={() => remove_list(list_confirm)}>Delete</button>
+					</div>
+				</div>
+			</Modal>
 		{/if}
 
 		<!-- **The screens out there, in the corner** — the door the owner asked
@@ -725,6 +946,11 @@
 		grid-template-areas: "portrait say";
 		align-items: center;
 	}
+	/* **A list's face** (§3.6): the album's pose at the artist's size — under the
+	   facts on a hand, beside them at the desk, `7.5em` / `8.5em`. */
+	.face.list .portrait {
+		width: 7.5em;
+	}
 	.say {
 		grid-area: say;
 		min-width: 0;
@@ -752,6 +978,13 @@
 		.face.artist {
 			grid-template-columns: 8.5em minmax(0, 1fr);
 			align-items: center;
+		}
+		.face.list {
+			grid-template-columns: 8.5em minmax(0, 1fr);
+			align-items: end;
+		}
+		.face.list .portrait {
+			width: 8.5em;
 		}
 		.portrait {
 			justify-self: start;
@@ -870,6 +1103,68 @@
 	}
 	.said.bad {
 		color: var(--tone-bad, var(--text-main));
+	}
+	/* **The undo line after a delete** (§4.4, §5.1): a sentence and the one press
+	   that takes it back, in the page's reading ink — the same row a refusal
+	   uses, without the alarm. */
+	.said.undo {
+		display: flex;
+		align-items: center;
+		gap: 0.5em;
+		flex-wrap: wrap;
+		color: var(--text-main);
+	}
+	/* **The delete's confirm** (§5.1): the question, the sentence that says what
+	   it costs, and the two words that mean it — never `Yes`/`No`. */
+	.confirm {
+		display: flex;
+		flex-direction: column;
+		gap: 0.6em;
+		min-width: 16em;
+	}
+	.confirm .ask {
+		margin: 0;
+		color: var(--text-bright);
+		font-size: 1.02em;
+		font-weight: 600;
+	}
+	.confirm .why {
+		margin: 0;
+		color: var(--text-muted);
+		font-size: 0.92em;
+		line-height: 1.4;
+	}
+	.confirm .picks {
+		display: flex;
+		justify-content: flex-end;
+		gap: 0.6em;
+		margin-top: 0.4em;
+	}
+	.confirm .picks button {
+		box-sizing: border-box;
+		min-height: 2.6rem;
+		padding: 0.45em 1.1em;
+		border: 1px solid transparent;
+		border-radius: 999px;
+		font: inherit;
+		font-size: 0.95em;
+		cursor: pointer;
+	}
+	.confirm .keep {
+		background: color-mix(in srgb, var(--text-muted) 10%, transparent);
+		color: var(--text-main);
+	}
+	.confirm .keep:hover {
+		background: color-mix(in srgb, var(--text-muted) 18%, transparent);
+		color: var(--text-bright);
+	}
+	.confirm .delete {
+		background: color-mix(in srgb, var(--tone-bad, var(--text-main)) 14%, transparent);
+		color: var(--tone-bad, var(--text-main));
+		font-weight: 600;
+	}
+	.confirm .delete:hover {
+		background: color-mix(in srgb, var(--tone-bad, var(--text-main)) 24%, transparent);
 	}
 	/* The page's one pill — a refusal's *Try again*. (The album card's ＋ is the
 	   same object, and its rule is `Drill.svelte`'s: two components, two rules,

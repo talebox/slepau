@@ -129,7 +129,12 @@
 
 	/** The rows this subject earns, in `§3.7`'s order — *Add to a list…* is
 	 *  the component's own step; the way to the album is the caller's. A caller
-	 *  that brought its own `acts` (a list's *Rename…*) draws those instead. */
+	 *  that brought its own `acts` (a list's *Rename…* / *Delete list…*, a list
+	 *  row's *Move up* / *Take it off*) draws those instead: each act is
+	 *  `{id, word, run}`, and may carry its own mark (`path`, drawn from
+	 *  `@comps/marks.js`), its own `title` and `disabled` — the design's ends of a
+	 *  list are disabled rows, never hidden ones (`§3.6`), and a disabled row in a
+	 *  menu is not a control standing in the flow. */
 	$: menu_rows = acts ?? [
 		{ id: "add", word: "Add to a list…", run: () => (step = "picker") },
 		...(subject.go ? [{ id: "go", word: "Go to the album", run: subject.go }] : []),
@@ -188,13 +193,26 @@
 			{#if step === "actions"}
 				<p class="subject">{subject_said(subject)}</p>
 				{#each menu_rows as row (row.id)}
-					<button class="row" on:click={() => run(row)}>
+					<!-- **The row's own words are its name** (`docs/ui/rilti.md` §5.1): the
+					     menu's rows are one list of verbs, and a `aria-label` equal to the
+					     word is the stable hook the pixel lane's reorder takes through the
+					     menu (`§9`'s `playlist` patch: `button[aria-label="Move down"]`). -->
+					<button
+						class="row"
+						class:drop={row.drop}
+						disabled={row.disabled}
+						aria-label={row.word}
+						title={row.title ?? row.word}
+						on:click={() => run(row)}
+					>
 						<span class="mark" aria-hidden="true">
 							<svg viewBox="0 0 16 16" fill="currentColor">
 								{#if row.id === "add"}
 									<path d={PLUS} />
 								{:else if row.id === "go"}
 									<path d={DISC_OUT} /><path d={DISC_HOLE} />
+								{:else if row.path}
+									<path d={row.path} />
 								{/if}
 							</svg>
 						</span>
@@ -286,6 +304,15 @@
 	.row:hover,
 	.row:focus-visible {
 		background: color-mix(in srgb, var(--text-muted) 12%, transparent);
+	}
+	/* the design's `disabled with a title at the ends` (§3.6): still a row, just
+	   not a press — the place cannot go further up or down */
+	.row:disabled {
+		opacity: 0.4;
+		cursor: default;
+	}
+	.row:disabled:hover {
+		background: none;
 	}
 	.row:active {
 		background: color-mix(in srgb, var(--text-muted) 20%, transparent);

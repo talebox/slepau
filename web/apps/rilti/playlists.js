@@ -12,6 +12,8 @@
  * holds the rules without a DOM, and the component owns the socket and the
  * shell's one element.
  */
+import { album_by_track, time_said } from "./browse.js";
+import { count_said } from "./drill.js";
 
 /** Ordering by `a` then `b`, as a number — locale-independent on purpose. */
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -195,6 +197,41 @@ export const resolved = (playlist, rows) => {
  *  `browse.js::time_said` is how the screen says it (`34 min`). */
 export const run_of = (playlist, rows) =>
 	resolved(playlist, rows).reduce((n, track) => n + (Number(track.duration) > 0 ? Number(track.duration) : 0), 0);
+
+/** **A list's facts** — `alice · 9 tracks · 34 min` on the tab's row, under the
+ *  page's name and in the picker's rows (`docs/ui/rilti.md` §4.4's *who made
+ *  it, how long*, §5.1's *the list page's facts*): the fold's creator, the
+ *  stored count and the length the library still measures, each dropped when it
+ *  has nothing to say (`time_said` is `""` for a list nothing measured). */
+export const facts_of = (list, rows) =>
+	[who_of(list), count_said(list?.tracks?.length ?? 0), time_said(run_of(list, rows))]
+		.filter(Boolean)
+		.join(" · ");
+
+/** **A list's sleeve** — the picture of the first record it still names, and
+ *  `null` (the blank sleeve) when that record's album has none (`docs/ui/
+ *  rilti.md` §3.5: *the first track's picture, or the DISC blank*). The album is
+ *  the shelf's own answer to the id (`browse.js::album_by_track`), never a
+ *  second fold. */
+export const cover_of = (list, albums, rows) => {
+	const first = resolved(list, rows).find((track) => !track.missing);
+	return first ? (album_by_track(albums, first.id)?.cover ?? null) : null;
+};
+
+/** **The list as its page numbers it** — each stored id with the place it would
+ *  play at (`at`, the stored order; `play`, its place in the queue a row press
+ *  starts) and `null` for a record the library no longer names. A gone id is
+ *  drawn and never played: [`album_of`] hands the player only the records this
+ *  phone has, and the row press must land on the same list (`docs/ui/rilti.md`
+ *  §3.6). */
+export const rows_of = (list, rows) => {
+	let play = 0;
+	return resolved(list, rows).map((track, at) => {
+		const row = { ...track, at, play: track.missing ? null : play };
+		if (!track.missing) play += 1;
+		return row;
+	});
+};
 
 /** **A refusal as a reason, not a status line** (`docs/ui/rilti.md` §5.3): the
  *  door's errors arrive as `400 A playlist needs a name (…)`, and an HTTP

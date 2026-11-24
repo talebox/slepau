@@ -1291,6 +1291,178 @@ happens to leave one open (none does); the bar's larger clock. **No checkpoint
 asserts a picture**, so a shot changing is not a lane failure — but the owner
 will read the new pictures, and that is the point of the lane.
 
+### As built (slice two, 2026-11-30): the patch, verbatim
+
+C11 landed as **the page**, not the fallback. The walk's `list_of`
+(`.lists > li` + `.head .name`), its `.head .open` play press and its
+`lens("Playlists")` are **unchanged**; what moved is the records (one level
+down, into the page's `ol.songs`), the reorder (into the row's `⋯`), the delete
+(the confirm's), and `data-level` (`list` on the page). Six hunks; the unified
+diff below is exact against `3d6149c0` and `git apply` takes it from the
+repository root. The lane file was **not** edited by this slice.
+
+```diff
+diff --git a/web/e2e/pixels/rilti.mjs b/web/e2e/pixels/rilti.mjs
+--- a/web/e2e/pixels/rilti.mjs
++++ b/web/e2e/pixels/rilti.mjs
+@@ -888,10 +888,10 @@
+ 	}
+ })()`
+ 
+-/** A list's track titles, in the order the tab draws them. */
+-const LIST_TRACKS = (name) => `(() => {
+-	const li = ${list_of(name)}
+-	return li ? [...li.querySelectorAll(".tracks li .title")].map((t) => (t.textContent || "").trim()) : null
++/** A list's track titles, in the order its page draws them (C11: the records
++ *  are the page's, in the album page's own `ol.songs` grammar). */
++const LIST_TRACKS = () => `(() => {
++	return [...document.querySelectorAll(".rilti .songs > li .title")].map((t) => (t.textContent || "").trim())
+ })()`
+ 
+ /**
+@@ -4211,15 +4211,23 @@
+ 	// ── playlist ──────────────────────────────────────────────────────
+ 	try {
+ 		// A clean slate, made through the app: a list this walk made on an
+-		// earlier size (or an earlier kept run) is deleted on its own ✕ — the
+-		// tombstone door — so each size's list is made from the album and its
+-		// tracks are the album's, in the album's order.
++		// earlier size (or an earlier kept run) is deleted through its row's
++		// ⋯ → *Delete list…* → the confirm's *Delete* (C11: a family list is not
++		// thrown away by one press beside its play press, `docs/ui/rilti.md`
++		// §5.1) — so each size's list is made from the album and its tracks are
++		// the album's, in the album's order.
+ 		let lists = (await json_at(base, token, "/rilti/playlists"))?.playlists ?? []
+ 		for (const list of lists.filter((l) => l.name === night.title)) {
+ 			await page.click_expr(lens("Playlists"))
+ 			const row = await page.eval(`!!${list_of(night.title)}`)
+ 			if (!row) continue
+-			await page.click_expr(`${list_of(night.title)}.querySelector(".drop")`)
++			await page.click_expr(`${list_of(night.title)}.querySelector(".head .more")`)
++			await wait_for(page, `!!document.querySelector(".surface .drop")`, "the row's menu")
++			await page.click_expr(`document.querySelector(".surface .drop")`)
++			await wait_for(page, `!!document.querySelector(".modal")`, "the delete's confirm")
++			await page.click_expr(
++				`[...document.querySelectorAll(".modal button")].find((b) => (b.textContent || "").trim() === "Delete")`
++			)
+ 			lists = await wait_lists(
+ 				`the “${night.title}” list to be gone`,
+ 				(ls) => !ls.some((l) => l.id === list.id)
+@@ -4250,24 +4258,38 @@
+ 		// to draw after its own read lands, so the expression tolerates its absence
+ 		// (`?.`) and the wait is what decides. A `TypeError` here would fail the
+ 		// checkpoint on a frame, with none of the page's own words in the report.
++		// **A list's records are its page's** (C11): the row's sleeve opens it,
++		// and the page draws the records in the album page's own `ol.songs`.
++		await page.click_expr(`${list_of(night.title)}.querySelector(".head .sleeve")`)
+ 		await wait_for(
+ 			page,
+-			`JSON.stringify([...(${list_of(night.title)}?.querySelectorAll(".tracks li .title") ?? [])].map((t) => t.textContent.trim())) === ` +
++			`(document.querySelector(".rilti")?.dataset.level || "") === "list"`,
++			"the list's page"
++		)
++		await wait_for(
++			page,
++			`JSON.stringify(${LIST_TRACKS()}) === ` +
+ 				JSON.stringify(JSON.stringify(night.tracks.map((t) => t.title))),
+ 			"the list's nine tracks in filename order"
+ 		)
+-		const drawn = await page.eval(LIST_TRACKS(night.title))
++		const drawn = await page.eval(LIST_TRACKS())
+ 		add(
+-			"playlist: the tab draws its tracks in filename order",
++			"playlist: the page draws its tracks in filename order",
+ 			JSON.stringify(drawn) === JSON.stringify(night.tracks.map((t) => t.title)),
+-			`the tab draws ${JSON.stringify(drawn)}`
++			`the page draws ${JSON.stringify(drawn)}`
+ 		)
+ 
+-		// A reorder, by the ↑↓ the tab offers: the first track down one place.
++		// A reorder, by the first row's ⋯ → *Move down* (C11: the arrows are not
++		// standing in the rows; the menu is the phone's only path, so the walk
++		// takes it at both sizes).
+ 		const moved = [want_ids[1], want_ids[0], ...want_ids.slice(2)]
+-		await page.click_expr(
+-			`${list_of(night.title)}.querySelector('.tracks li:nth-child(1) button[aria-label="Move down"]')`
++		await page.click_expr(`document.querySelector(".rilti .songs .more")`)
++		await wait_for(
++			page,
++			`!!document.querySelector('.surface .row[aria-label="Move down"]')`,
++			"the row's menu"
+ 		)
++		await page.click_expr(`document.querySelector('.surface .row[aria-label="Move down"]')`)
+ 		const reordered = await wait_lists(
+ 			"the reorder to land",
+ 			(ls) => JSON.stringify(ls.find((l) => l.id === list.id)?.tracks) === JSON.stringify(moved)
+@@ -4281,8 +4303,14 @@
+ 		await wait_for(page, `!!document.querySelector(".rilti .tabs .lens")`, "the app after the reload")
+ 		await page.click_expr(lens("Playlists"))
+ 		await wait_for(page, `!!${list_of(night.title)}`, "the list after the reload")
++		await page.click_expr(`${list_of(night.title)}.querySelector(".head .sleeve")`)
++		await wait_for(
++			page,
++			`(document.querySelector(".rilti")?.dataset.level || "") === "list"`,
++			"the list's page after the reload"
++		)
+ 		await page.settle()
+-		const after = await page.eval(LIST_TRACKS(night.title))
++		const after = await page.eval(LIST_TRACKS())
+ 		const want_titles = moved.map((id) => night.tracks.find((t) => t.id === id).title)
+ 		add(
+ 			"playlist: the reorder survives a reload",
+@@ -4296,7 +4324,15 @@
+ 			`GET /rilti/playlists answers ${JSON.stringify(again.find((l) => l.id === list.id)?.tracks)}`
+ 		)
+ 
+-		// A tap on the name plays it, in the order the hand left it.
++		// A tap on the name plays it, in the order the hand left it — the tab's
++		// row again, one level up through the page's own back chip (C11).
++		await page.click_expr(`document.querySelector(".rilti header .back")`)
++		await wait_for(
++			page,
++			`(document.querySelector(".rilti")?.dataset.level || "") === "playlists"`,
++			"the Playlists tab, one level up"
++		)
++		await wait_for(page, `!!${list_of(night.title)}`, "the list's row again")
+ 		await page.click_expr(`${list_of(night.title)}.querySelector(".head .open")`)
+ 		await wait_for(
+ 			page,
+```
+
+**What the patched walk still reads, on the same object with the same name**:
+`list_of`'s `.rilti .lists > li` and `.head .name`; the row's `.head .open`
+play press; `.head .more` (opened here instead of the old `.drop`); the tab's
+`lens("Playlists")`; the bar's `.now[data-*]`; the fold's own
+`GET /rilti/playlists`.
+
+**As built, three deviations from §3.5–§3.6, each deliberate:**
+
+1. **Lately draws nothing at all when the log is empty** (not §5.2's
+   `Nothing played yet — as you listen, this fills with what you played.`).
+   The slice's rule; the cold lede above the rail already says where a thin
+   history's offers came from, and a section that says *nothing yet* is a
+   caption on an absence.
+2. **`＋ Add tracks` opens the library sheet without C19's search field**.
+   The sheet is C19 and can land last; what cannot stay is a press that cannot
+   act (§8) or an empty-state sentence that names a press which does nothing.
+   So the sheet lists the shelf the page already holds, ticks what is already
+   on the list (and cannot untick it — `§3.8b`), and writes one `Change`; the
+   search and the per-track filter are C19's.
+3. **The page's records are `ol.songs`** — the album page's own grammar —
+   so the lane's new read is `.rilti .songs > li .title` and a row's `⋯` is
+   `.rilti .songs .more`; the row says the album it came from where the album
+   page says the length.
+
+### The lane's own last state
+
+Read against the patched walk, **every other checkpoint still passes**:
+`RILTI_NAMED` measures the same hooks it always did (the new `.lately`,
+`.lists .head .sleeve`, `.side` and `.yours` are simply not in its list —
+shots, not assertions); `HEAD`, `NOTCH`, `CARDS`, `SONGS`, `TILE`, `NOW`,
+`BAR_FIT`, `through`, `playing`, `skip`, `background`, `cover`, `notch` read
+objects this slice did not move. A list's page is the only new screen, and the
+walk reaches it by the sleeve the patch names.
+
 ---
 
 ## 10. The four calls I need the owner's word on

@@ -1,46 +1,53 @@
 <script>
 	/**
-	 * **The Playlists tab** — a list of rows: a list's name, then its tracks,
-	 * each moveable in place (`docs/rilti.md` §1, slice 4). The tab draws the
-	 * fold the box answers (`lists.js`), resolves the list's stored ids against
-	 * the rows kurji still lists (`playlists.js::resolved`), and plays one
-	 * through the Play tab's queue.
+	 * **The Playlists tab** — a list of rows, one per family list
+	 * (`docs/ui/rilti.md` §3.5, §7 C11). The tab draws **no tracks**: a list is
+	 * a place now, and its records live on its own page (`ListPage.svelte`).
+	 * The twenty-seven controls F10 counted for nine tracks — the arrows, the
+	 * per-row ✕, the head's unconfirmed delete — are gone from here; what is
+	 * left is one row per list with the four things a row is for:
 	 *
-	 * Reorder is a pair of arrows, deliberately not drag and drop, and every
-	 * change is a fact at the box (`lists.js`) — this component owns no list
-	 * state of its own.
-	 *
-	 * **A list's own `⋯`** (`docs/ui/rilti.md` §3.5, §7 C2's third object) is
-	 * the same `Menu.svelte` the rail and the album use, with this row's one
-	 * act: *Rename…*. *Delete list…* is the list page's own (C11), beside the
-	 * family confirm; the row's ✕ already deletes in one press, and a second
-	 * delete road on the same row would be noise.
+	 * - the **sleeve** opens the list's page (the first record's picture, or the
+	 *   blank `DISC` when the album has none — `playlists.js::cover_of`);
+	 * - the **name and ▶ play the list**, as they always did (`begin(album_of
+	 *   (list, rows))`, `playlists.js::album_of` — the queue's road unchanged);
+	 * - **`whose · N tracks · length`** under it (`playlists.js::facts_of`,
+	 *   §4.4's *who made it, how long*);
+	 * - a **`⋯`** with *Rename…* and *Delete list…* (§3.5). The delete is the
+	 *   confirm's (`Index.svelte`, `docs/ui/rilti.md` §5.1) — a family list is
+	 *   not thrown away by one thumb-width press beside the play press.
 	 *
 	 * **An empty list is not a play press** (audit row 2): `begin(album_of([]))`
-	 * sets a queue with no tracks that `start` halts, so the head that plays a
-	 * list is drawn only when there is something to play, and the empty row's
-	 * own sentence is its word. A control that cannot act is broken, not quiet
-	 * (`docs/ui/rilti.md` §8).
+	 * sets a queue with no tracks that `start` halts, so the head that plays is
+	 * drawn only where there is something to play; the empty row keeps its name
+	 * and its facts as a sentence, and the sleeve still opens the page whose own
+	 * words say how a track gets there.
+	 *
+	 * The lane's `list_of` reads `.lists > li` with `.head .name`, its
+	 * clean-slate delete opens `.head .more`, and its play press is `.head
+	 * .open` — the same objects, one level less (`web/e2e/pixels/rilti.mjs`,
+	 * §9's patch). `screens.test.js` pins that the tab draws no tracks ("the
+	 * Playlists tab draws no tracks: a list is a place").
 	 */
 	import { tick } from "svelte";
 	import { begin, queue$ } from "@stores/queue";
-	import { CROSS, DOWN, MORE, PLAY, UP } from "@comps/marks.js";
-	import { time_said } from "./browse.js";
-	import { album_of, resolved, run_of, who_of } from "./playlists.js";
-	import { count_said, LISTS_NOTE } from "./drill.js";
+	import { CROSS, MORE, PLAY } from "@comps/marks.js";
+	import { album_of, cover_of, facts_of } from "./playlists.js";
+	import { LISTS_NOTE } from "./drill.js";
+	import Cover from "./Cover.svelte";
 	import Menu from "./Menu.svelte";
 
 	/** the page's playlist store (`lists.js`): `{lists, said}` and its acts */
 	export let store;
-	/** the shelf's rows — what a list's stored ids are resolved against */
+	/** the shelf's album rows — what a list's stored ids are resolved against
+	 *  for its sleeve, and how long it runs */
+	export let albums = [];
+	/** …and the audio listing behind them (`playlists.js::run_of`) */
 	export let rows = [];
-
-	/** **Who made it, how many, how long** (§4.4's facts; the length rides the
-	 *  same resolved rows the tracks do, `playlists.js::run_of`). */
-	const facts_of = (list) =>
-		[who_of(list), count_said(list.tracks.length), time_said(run_of(list, rows))]
-			.filter(Boolean)
-			.join(" · ");
+	/** a list's page — the sleeve's press and the page's own road (`Index.svelte`) */
+	export let on_open = () => {};
+	/** *Delete list…* — the page's confirm and its undo line (§5.1) */
+	export let on_delete = () => {};
 
 	/** **The row whose name is a field** (§4.4's *Rename…*): one state, because
 	 *  one row is being renamed at a time, and the press that opened it is where
@@ -75,18 +82,45 @@
 		rename_name = "";
 	}
 
-	/** **The row's `⋯`** — one act today (the design's row menu is §4.4's
-	 *  *Rename…* / *Delete list…*; the delete is the ✕ beside it). */
+	/** **The row's `⋯`** (§3.5, §4.4): the same surface the rail and the album
+	 *  open, with this row's two acts — *Rename…* in place, and *Delete list…*
+	 *  through the page's confirm. */
 	let menu = null;
-	const rename_acts = (list) => [
+	const row_acts = (list) => [
 		{ id: "rename", word: "Rename…", run: () => start_rename(list) },
+		{
+			id: "delete",
+			word: "Delete list…",
+			drop: true,
+			path: CROSS,
+			run: () => on_delete(list),
+		},
 	];
 </script>
 
 <ul class="lists" title={LISTS_NOTE}>
 	{#each $store.lists as list (list.id)}
+		<!-- **What a press would play** — the records the library still names
+		     (`playlists.js::album_of`'s own set). A list whose ids are all gone is
+		     not a play press even though it has `tracks` (audit row 2's rule, one
+		     turn further in): the empty head's words are its word. -->
+		{@const playable = album_of(list, rows).tracks.length > 0}
 		<li class:on={$queue$?.key === `playlist:${list.id}`}>
 			<div class="head">
+				<!-- **The sleeve opens the page** (§3.5): a list is a place, and its
+				     records are one press in. The picture is the first record's own
+				     album art, never one invented for the row. -->
+				<button
+					class="sleeve"
+					on:click={() => on_open(list)}
+					aria-label={`Open “${list.name}”`}
+					title={`Open “${list.name}”`}
+				>
+					<Cover
+						src={cover_of(list, albums, rows)}
+						lit={$queue$?.key === `playlist:${list.id}`}
+					/>
+				</button>
 				{#if renaming === list.id}
 					<form class="rename" on:submit|preventDefault={() => save_rename(list)}>
 						<input
@@ -98,7 +132,7 @@
 						/>
 						<span class="hint">Enter to save it</span>
 					</form>
-				{:else if list.tracks.length}
+				{:else if playable}
 					<button
 						class="open"
 						on:click={() => begin(album_of(list, rows))}
@@ -108,15 +142,15 @@
 							<svg viewBox="0 0 16 16" fill="currentColor"><path d={PLAY} /></svg>
 						</span>
 						<span class="name">{list.name}</span>
-						<span class="by">{facts_of(list)}</span>
+						<span class="by">{facts_of(list, rows)}</span>
 					</button>
 				{:else}
 					<!-- **An empty list's head is not a play press** (audit row 2): there is
-					     nothing to begin, so the name and its facts are a sentence, not a
-					     button, and the empty row says how a track gets here. -->
+					     nothing to begin, so the name and its facts are a sentence and the
+					     page's own words say how a track gets here. -->
 					<div class="still">
 						<span class="name">{list.name}</span>
-						<span class="by">{facts_of(list)}</span>
+						<span class="by">{facts_of(list, rows)}</span>
 					</div>
 				{/if}
 				{#if renaming !== list.id}
@@ -130,106 +164,41 @@
 							><path d={MORE} /></svg
 						>
 					</button>
-					<button
-						class="drop"
-						on:click={() => store.forget(list)}
-						aria-label="Delete {list.name}"
-						title="Delete this list"
-					>
-						<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-							><path d={CROSS} /></svg
-						>
-					</button>
 				{/if}
 			</div>
-			<ol class="tracks">
-				{#each resolved(list, rows) as track, i (`${track.id}:${i}`)}
-					<li class:missing={track.missing}>
-						<span class="no">{i + 1}</span>
-						<span class="what">
-							<span class="title">{track.title}</span>
-							<span class="album">
-								{track.missing ? "no longer in the library" : track.album}
-							</span>
-						</span>
-						<span class="moves">
-							<button
-								on:click={() => store.move(list, i, -1)}
-								disabled={i === 0}
-								aria-label="Move up"
-								title="Move up"
-							>
-								<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-									><path d={UP} /></svg
-								>
-							</button>
-							<button
-								on:click={() => store.move(list, i, 1)}
-								disabled={i === list.tracks.length - 1}
-								aria-label="Move down"
-								title="Move down"
-							>
-								<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-									><path d={DOWN} /></svg
-								>
-							</button>
-							<button
-								on:click={() => store.drop(list, i)}
-								aria-label="Remove from the list"
-								title="Remove from the list"
-							>
-								<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-									><path d={CROSS} /></svg
-								>
-							</button>
-						</span>
-					</li>
-				{/each}
-			</ol>
-			{#if !list.tracks.length}
-				<!-- **A list with no tracks yet** (`docs/ui/rilti.md` §7 C4, the
-				     owner's first named gap): the page that will hold this sentence is
-				     C11's; until then the row says it, and it says how a track gets here
-				     with the one press that exists — an album's *Add to a list* (§3.8).
-				     The words name the press a hand finds, not a menu's mark (audit row
-				     18's honourable mention). -->
-				<p class="nothing">
-					Nothing here yet. Open an album and press Add to a list — every track on it lands here.
-				</p>
-			{/if}
 		</li>
 	{/each}
 </ul>
 
-<!-- **The list row's `⋯`** (`docs/ui/rilti.md` §3.5, §4.4): the same surface
-     the rail's and the album's rows open — one menu, two poses, and here one
-     act, *Rename…* — drawn from this component because this is where the
-     rename field lives. -->
+<!-- **The list row's `⋯`** (§3.5, §4.4): the same surface the rail's and the
+     album's rows open — one menu, two poses — drawn from this component because
+     this is where the row's rename field lives. -->
 {#if menu}
 	<Menu
-		subject={{ kind: "list", title: menu.list.name, detail: facts_of(menu.list) }}
+		subject={{ kind: "list", title: menu.list.name, detail: facts_of(menu.list, rows) }}
 		anchor={menu.anchor}
 		{store}
 		{rows}
-		acts={rename_acts(menu.list)}
+		acts={row_acts(menu.list)}
 		on_close={() => (menu = null)}
 	/>
 {/if}
 
 <style>
-	/* ── the lists: a name, then its tracks, each moveable in place ──────── */
+	/* ── the lists: one row per list, and no tracks ──────────────────────── */
 
 	.lists {
 		display: flex;
 		flex-direction: column;
-		gap: 1em;
+		gap: 0.6em;
 		margin: 0;
 		padding: 0;
 		list-style: none;
 	}
-	/* On a desk a list is a column of its own, so the rows stay a reading
-	   measure instead of a sentence with its controls a screen away. */
-	@media (min-width: 64rem) {
+	/* On a desk a list is a row of its own: two columns of rows (the tab's
+	   existing `column-count: 2` habit, §3.5), so a family's lists read as a
+	   shelf and not one tall ribbon. */
+	@media (min-width: 42rem) {
 		.lists {
 			display: block;
 			column-count: 2;
@@ -237,11 +206,11 @@
 		}
 		.lists > li {
 			break-inside: avoid;
-			margin-bottom: 1.1em;
+			margin-bottom: 0.6em;
 		}
 	}
 	.lists > li {
-		padding: 0.75em 0.85em 0.25em;
+		padding: 0.55em 0.65em;
 		border-radius: 10px;
 		background: var(--background-alt);
 		box-shadow: inset 0 0 0 1px var(--border);
@@ -252,9 +221,35 @@
 	.head {
 		display: flex;
 		align-items: center;
-		gap: 0.5em;
+		gap: 0.6em;
 	}
-	/* **The head's three spellings**: a list that plays (the whole head is the
+	/* **The row's sleeve** (§3.5's `2.9em`): one press, the way into the page.
+	   The `Cover` is the family's one sleeve shape, so the list's picture is
+	   the same object every other picture is. */
+	.head .sleeve {
+		display: block;
+		flex: none;
+		width: 2.9em;
+		padding: 0;
+		border: 0;
+		border-radius: 8px;
+		background: none;
+		cursor: pointer;
+	}
+	.head .sleeve :global(.cover) {
+		border-radius: 7px;
+	}
+	.head .sleeve:hover :global(.cover) {
+		transform: translateY(-1px);
+		box-shadow:
+			inset 0 0 0 1px var(--border),
+			0 10px 18px -12px oklch(0 0 0 / 0.5);
+	}
+	.head .sleeve:focus-visible {
+		outline: 2px solid var(--focus);
+		outline-offset: 2px;
+	}
+	/* **The head's three spellings**: a list that plays (the whole middle is the
 	   press), a list that cannot yet (the same grid, a sentence and not a
 	   button), and a name being edited (a field where the name was, §4.4). */
 	.head .open,
@@ -278,11 +273,10 @@
 	.head .open {
 		cursor: pointer;
 	}
-	/* An empty list's head keeps the mark's column empty, so its name lines up
-	   with every other row's and the missing press reads as absent, not broken. */
 	/* The list is a queue like an album is, so it wears the same mark in the same
 	   place a sleeve puts it: the press is the whole head, and this is what says
-	   so. */
+	   so. An empty list keeps the column empty, so its name lines up with every
+	   other row's and the missing press reads as absent, not broken. */
 	.head .go {
 		grid-area: go;
 		display: grid;
@@ -301,8 +295,11 @@
 	.head .open:hover .go {
 		background: color-mix(in srgb, var(--text-muted) 22%, transparent);
 	}
-	.head .open:active {
-		transform: none;
+	.still {
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-areas:
+			"name"
+			"by";
 	}
 	.name {
 		grid-area: name;
@@ -319,26 +316,9 @@
 		grid-area: by;
 		overflow: hidden;
 		color: var(--text-muted);
-		font-size: 0.86em;
+		font-size: 0.82em;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-	}
-	.drop {
-		display: grid;
-		place-items: center;
-		flex: none;
-		width: 2.1em;
-		height: 2.1em;
-		padding: 0;
-		border: 0;
-		border-radius: 999px;
-		background: none;
-		color: var(--text-muted);
-		cursor: pointer;
-	}
-	.drop svg {
-		width: 0.85em;
-		height: 0.85em;
 	}
 	/* **The row's `⋯`** (§3.5, C2's third object): 44×44 outside the head's
 	   play press, so a press at the head's centre plays and never opens the
@@ -399,90 +379,5 @@
 		flex: none;
 		color: var(--text-muted);
 		font-size: 0.72em;
-	}
-	.drop:hover {
-		color: var(--tone-bad, var(--text-bright));
-		background: color-mix(in srgb, var(--tone-bad, var(--text-muted)) 12%, transparent);
-	}
-	.tracks {
-		margin: 0.5em 0 0;
-		padding: 0;
-		list-style: none;
-	}
-	.tracks li {
-		display: grid;
-		grid-template-columns: 1.7em minmax(0, 1fr) auto;
-		align-items: center;
-		gap: 0.55em;
-		padding: 0.25em 0;
-		border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
-	}
-	.tracks li:first-child {
-		border-top: 0;
-	}
-	.no {
-		color: var(--text-muted);
-		font-size: 0.8em;
-		font-variant-numeric: tabular-nums;
-		text-align: right;
-	}
-	.tracks .what {
-		display: grid;
-		min-width: 0;
-	}
-	.tracks .title,
-	.tracks .album {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	.tracks .album {
-		color: var(--text-muted);
-		font-size: 0.78em;
-	}
-	.tracks .missing .title {
-		color: var(--text-muted);
-		font-style: italic;
-	}
-	/* The empty list's own line — the one place the app says how a track gets
-	   onto one (§3.6, §5.2). Quiet, and inside the card it belongs to. */
-	.nothing {
-		margin: 0.5em 0 0.3em;
-		color: var(--text-muted);
-		font-size: 0.86em;
-		line-height: 1.35;
-	}
-	.moves {
-		display: flex;
-		flex: none;
-		gap: 1px;
-	}
-	.moves button {
-		display: grid;
-		place-items: center;
-		width: 2em;
-		height: 2em;
-		padding: 0;
-		border: 0;
-		border-radius: 6px;
-		background: none;
-		color: var(--text-muted);
-		cursor: pointer;
-		transition:
-			color 0.12s ease,
-			background 0.12s ease;
-	}
-	.moves button svg {
-		width: 0.95em;
-		height: 0.95em;
-	}
-	.moves button:hover:not(:disabled),
-	.moves button:active:not(:disabled) {
-		color: var(--text-bright);
-		background: color-mix(in srgb, var(--text-muted) 14%, transparent);
-	}
-	.moves button:disabled {
-		opacity: 0.3;
-		cursor: default;
 	}
 </style>

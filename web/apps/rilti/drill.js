@@ -127,4 +127,9 @@ export const ALBUM_NOTE =
 export const TRACKS_NOTE =
 	"The shelf's order is the filename's — kurji reads no track number. A tap starts the album at that track.";
 /** …and on the family's lists. */
-export const LISTS_NOTE = "A tap on the name plays the list; the arrows reorder it.";
+export const LISTS_NOTE =
+	"A tap on the name plays the list; the sleeve opens it — its records, and the menu that renames or deletes it.";
+/** …and on one list's own page: the records are the list's, and a row's tap
+ *  starts the list at that record. */
+export const LIST_NOTE =
+	"A tap starts the list at that record; the row's ⋯ moves it, takes it off, or opens its album.";

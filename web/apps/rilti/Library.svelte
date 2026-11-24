@@ -1,0 +1,293 @@
+<script>
+	/**
+	 * **The library sheet** — `＋ Add tracks` on a list (`docs/ui/rilti.md`
+	 * §3.8b): every record the shelf holds, the ones already on the list ticked
+	 * and settled, the ones chosen ticked and ready, and one press that writes
+	 * them all.
+	 *
+	 * **What this is not yet** — C19's enlargements: a search field and a
+	 * grouping of its own. The page already holds the shelf, and a family this
+	 * small does not need a filter; the surface says the head and the one write
+	 * the design gives it, and the sheet closes on the fold's answer
+	 * (`lists.js::add`, one `Change` carrying the whole ordered `tracks` array).
+	 * The design's own sequencing keeps the search for last (`§7` C19); what it
+	 * must not do is leave `＋ Add tracks` a press that cannot act — a control
+	 * that cannot act is broken, not quiet (§8).
+	 *
+	 * **A record already on the list cannot be unticked here** (§3.8b): taking
+	 * one off is the list's row menu, where the ✕ means something. The tick is
+	 * drawn (`@comps/marks.js::TICK`, a `✓` is a glyph the reader's font owns)
+	 * and the row is disabled, not hidden.
+	 *
+	 * A refusal stays in the surface, in §5.3's words, and the sheet does not
+	 * close: nothing is lost on a refusal.
+	 *
+	 * `screens.test.js` pins the surface ("＋ Add tracks acts: the library sheet
+	 * writes one change"), and `lists.js::add` is the one `Change` it writes.
+	 */
+	import Modal from "@comps/Modal.svelte";
+	import { CROSS, TICK } from "@comps/marks.js";
+	import { duration_pretty } from "@utils/media";
+	import { count_said } from "./drill.js";
+
+	/** the list the records are going onto */
+	export let list;
+	/** the shelf's albums — their tracks and their order (the sheet's rows) */
+	export let albums = [];
+	/** the page's playlist store (`lists.js`) */
+	export let store;
+	/** the surface closed where it was opened */
+	export let on_close = () => {};
+
+	/** the ids chosen in this surface — the list's own ids are its state, and
+	 *  the press says the count, never a second tick */
+	let picked = [];
+	const on_it = (id) => list.tracks.includes(id);
+	const picked_up = (id) => picked.includes(id);
+	const toggle = (id) => {
+		if (on_it(id)) return;
+		picked = picked_up(id) ? picked.filter((one) => one !== id) : [...picked, id];
+	};
+	/** *Add 3 tracks* — the count is the press's own word; nothing picked is
+	 *  `Pick something`, and the press waits (§5.1). */
+	const press_said = (n) => (n ? `Add ${count_said(n)}` : "Pick something");
+
+	async function add() {
+		if (!picked.length) return;
+		const saved = await store.add(list, picked);
+		if (saved) on_close();
+	}
+
+	/** A refused write, in the words §5.3 gives it (`Picker.svelte`'s rule). */
+	$: refused = $store.said
+		? `The box didn't take that — ${String($store.said).replace(/\.\s*$/, "")}. Try again.`
+		: "";
+</script>
+
+<Modal full label={`Add tracks to “${list.name}”`} on_close={on_close}>
+	<div class="library">
+		<div class="head">
+			<p class="title">Add tracks to “{list.name}”</p>
+			<button class="shut" on:click={on_close} aria-label="Close" title="Close">
+				<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d={CROSS} /></svg>
+			</button>
+		</div>
+		<ul class="rows">
+			{#each albums as album (album.key)}
+				<!-- §3.8b's group line: the album's name, quiet, over its records -->
+				<li class="group" aria-hidden="true">{album.title}</li>
+				{#each album.tracks as track (track.id)}
+					<li>
+						<button
+							class="row"
+							class:on={on_it(track.id)}
+							class:picked={picked_up(track.id)}
+							disabled={on_it(track.id)}
+							aria-pressed={picked_up(track.id)}
+							on:click={() => toggle(track.id)}
+							title={on_it(track.id)
+								? "Already on the list — take it off from its row's menu."
+								: `Put “${track.title}” on “${list.name}”`}
+						>
+							<span class="tick" aria-hidden="true">
+								{#if on_it(track.id) || picked_up(track.id)}
+									<svg
+										viewBox="0 0 16 16"
+										fill="none"
+										stroke="currentColor"
+										stroke-width="2"
+										stroke-linecap="round"
+										stroke-linejoin="round"><path d={TICK} /></svg
+									>
+								{/if}
+							</span>
+							<span class="name">{track.title}</span>
+							<span class="time">{duration_pretty(track.duration) ?? ""}</span>
+						</button>
+					</li>
+				{/each}
+			{/each}
+		</ul>
+		{#if refused}
+			<p class="said bad">{refused}</p>
+		{/if}
+		<div class="foot">
+			<button class="cancel" on:click={on_close}>Cancel</button>
+			<button class="add" disabled={!picked.length} on:click={add}>{press_said(picked.length)}</button>
+		</div>
+	</div>
+</Modal>
+
+<style>
+	/* ── the sheet's body: a head, the shelf's rows, and the one press ───── */
+
+	.library {
+		display: flex;
+		flex-direction: column;
+		gap: 0.6em;
+		min-width: 0;
+	}
+	.head {
+		display: flex;
+		align-items: center;
+		gap: 0.6em;
+	}
+	.title {
+		flex: 1;
+		min-width: 0;
+		margin: 0;
+		overflow: hidden;
+		color: var(--text-bright);
+		font-size: 1.02em;
+		font-weight: 600;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.shut {
+		display: grid;
+		place-items: center;
+		flex: none;
+		width: 2.6rem;
+		height: 2.6rem;
+		margin-right: -0.6em;
+		padding: 0;
+		border: 0;
+		border-radius: 999px;
+		background: none;
+		color: var(--text-muted);
+		cursor: pointer;
+	}
+	.shut svg {
+		width: 0.9em;
+		height: 0.9em;
+	}
+	.shut:hover {
+		color: var(--text-bright);
+		background: color-mix(in srgb, var(--text-muted) 14%, transparent);
+	}
+	.rows {
+		margin: 0;
+		padding: 0;
+		max-height: min(56vh, 30em);
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		list-style: none;
+	}
+	/* the group line: the album's own name over its records (§3.8b) */
+	.group {
+		padding: 0.6em 0.5em 0.15em;
+		overflow: hidden;
+		color: var(--text-muted);
+		font-size: 0.8em;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.group:first-child {
+		padding-top: 0.1em;
+	}
+	.row {
+		display: grid;
+		grid-template-columns: 1.5em minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 0.55em;
+		box-sizing: border-box;
+		width: 100%;
+		min-height: 2.6rem;
+		padding: 0.35em 0.5em;
+		border: 0;
+		border-radius: 8px;
+		background: none;
+		color: inherit;
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+	.row:hover:not(:disabled) {
+		background: color-mix(in srgb, var(--text-muted) 9%, transparent);
+	}
+	.row:active:not(:disabled) {
+		background: color-mix(in srgb, var(--text-muted) 16%, transparent);
+	}
+	.row:disabled {
+		cursor: default;
+	}
+	.tick {
+		display: grid;
+		place-items: center;
+		width: 1.4em;
+		height: 1.4em;
+		border-radius: 4px;
+		box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-muted) 45%, transparent);
+		color: var(--serration);
+	}
+	.tick svg {
+		width: 0.95em;
+		height: 0.95em;
+	}
+	.row.on .tick {
+		box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--serration) 65%, transparent);
+		background: color-mix(in srgb, var(--serration) 12%, transparent);
+	}
+	.row.picked .tick {
+		box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--serration) 65%, transparent);
+	}
+	.row.on .name {
+		color: var(--text-muted);
+	}
+	.name {
+		overflow: hidden;
+		color: var(--text-bright);
+		font-weight: 600;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.time {
+		color: var(--text-muted);
+		font-size: 0.8em;
+		font-variant-numeric: tabular-nums;
+	}
+	.said {
+		margin: 0;
+		padding: 0 0.5em;
+		font-size: 0.86em;
+	}
+	.said.bad {
+		color: var(--tone-bad, var(--text-main));
+	}
+	.foot {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.6em;
+		margin-top: 0.2em;
+	}
+	.foot button {
+		min-height: 2.6rem;
+		padding: 0.4em 1em;
+		border-radius: 999px;
+		font: inherit;
+		font-size: 0.95em;
+		cursor: pointer;
+	}
+	.cancel {
+		border: 1px solid transparent;
+		background: none;
+		color: var(--text-muted);
+	}
+	.cancel:hover {
+		color: var(--text-bright);
+		background: color-mix(in srgb, var(--text-muted) 10%, transparent);
+	}
+	.add {
+		border: 1px solid var(--border);
+		background: var(--background-alt);
+		color: var(--text-bright);
+	}
+	.add:hover:not(:disabled) {
+		background: color-mix(in srgb, var(--text-muted) 14%, var(--background-alt));
+	}
+	.add:disabled {
+		opacity: 0.45;
+		cursor: default;
+	}
+</style>

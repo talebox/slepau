@@ -24,6 +24,12 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { existsSync, readFileSync } from "node:fs"
 
+import { act_of, row_of } from "./cue.js"
+
+/** A list a press may load, and the row a press is made against. */
+const SESSION = { kind: "album", key: "k", items: [{ id: "r1" }], index: 0 }
+const ROW = row_of({ at: 1, by: "hand", bed: { kind: "album", source: "k", index: 0, playing: true, at: 1 } })
+
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8")
 
 const CAST = read("./Cast.svelte")
@@ -159,15 +165,17 @@ test("the card reads the bar's facts, not a third copy of the echo", () => {
 	assert.match(CAST, /import \{ dismissable_of, home_said_of, strip_of_bar \} from "\.\/cue\.js"/)
 	assert.match(CUE, /export function strip_of_bar\(bar\)/)
 	assert.match(CUE, /if \(!bar\?\.remote\) return null/)
-	// the bar carries the two facts the card's own lines need, off the echo
+	// the bar carries the two facts the card's own lines need, off the row
 	assert.match(BAR, /name: \$remote\.name \|\| \$remote\.device \|\| ""/)
 	assert.match(BAR, /home: \$remote\.home \?\? "gear"/)
 	assert.match(BAR, /error: \$remote\.error \?\? ""/)
-	assert.match(SCREENS, /home: echo\?\.home \?\? "gear"/)
-	assert.match(SCREENS, /error: echo\?\.error \?\? ""/)
-	// what only the card knows stays the claim's (drift, the request in flight)
-	assert.match(CAST, /\$: drift = \$claimed\$\?\.drift/)
-	assert.match(CAST, /data-cast-drift=/)
+	assert.match(SCREENS, /home: state\.idle,/)
+	assert.match(SCREENS, /error: state\.error,/)
+	// **no second clock on the card** (§7.2 has no mirror): the drift counter and
+	// the corrections count are gone, and the act in flight is the claim's, derived
+	// from the row's own clocks (`cue.js::pending_of`)
+	assert.doesNotMatch(CAST, /data-cast-drift|data-cast-corrections|\$: drift =/)
+	assert.match(CAST, /data-cast-pending=\{\$claimed\$\?\.pending\?\.verb \?\? ""\}/)
 })
 
 test("pairing left the card for the family page, roster and all", () => {
@@ -200,24 +208,11 @@ test("the machine and the home grow no cast chrome", () => {
 		assert.doesNotMatch(source, /Present\.svelte|nomination\$|subject\$/, path)
 		assert.doesNotMatch(source, /data-cast-pin|data-cast-release|home_said_of/, path)
 	}
-	// and the verb list is **the closed list** — a slice that wants a verb argues
-	// with this line
-	const list = CUE.match(/export const VERBS = \[([^\]]*)\]/)
-	assert.ok(list, "cue.js spells one closed verb list")
-	const verbs = [...list[1].matchAll(/"([a-z]+)"/g)].map((m) => m[1])
-	assert.deepEqual(verbs, [
-		"load",
-		"play",
-		"pause",
-		"skip",
-		"stop",
-		"seek",
-		"present",
-		"dismiss",
-		"name",
-		"refused",
-		"pose",
-		"pin",
-		"release",
-	])
+	// and **the words a press may say are the closed list** — a slice that wants a
+	// verb argues with this cell, because a verb is a diff of state and an act this
+	// translator does not know asks for nothing (`cue.js::act_of`)
+	assert.doesNotMatch(CUE, /export const VERBS/, "the verb list left the wire with the verbs")
+	for (const verb of ["load", "play", "pause", "skip", "stop", "seek", "present", "dismiss", "name", "pose", "pin", "release"])
+		assert.ok(act_of(verb, { at: 1, by: "hand", session: SESSION, row: ROW, record: "r", position: 2, name: "n", present: "p", pose: "hand", home: "gear" }), `${verb} is a word this build translates`)
+	assert.equal(act_of("refused", { at: 1, by: "hand" }), null, "a refusal is not one of them")
 })

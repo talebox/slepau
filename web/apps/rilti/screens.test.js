@@ -28,6 +28,9 @@ const PLAY = read("./Play.svelte");
 const DRILL = read("./Drill.svelte");
 const TRACKS = read("./Tracks.svelte");
 const LISTS = read("./Lists.svelte");
+const LIST_PAGE = read("./ListPage.svelte");
+const LIBRARY = read("./Library.svelte");
+const LATELY = read("./Lately.svelte");
 const BAR = read("./Bar.svelte");
 const MENU = read("./Menu.svelte");
 const PICKER = read("./Picker.svelte");
@@ -238,14 +241,17 @@ test("an empty list is not drawn with a play press that cannot act (C4)", () => 
 	// nothing moves. The first thing a hand does with the list it just named is
 	// press that head. A control that cannot act is broken, not quiet (§8), so
 	// the play press is drawn only where the list has something to play, and the
-	// empty row's own sentence is its word.
+	// empty row's own sentence is its word — **and the page says it the same
+	// way** (C11: `▶ Play` is drawn only over records).
 	assert.match(
 		LISTS,
-		/\{:else if list\.tracks\.length\}[\s\S]{0,120}?class="open"/,
+		/\{:else if playable\}[\s\S]{0,400}?class="open"/,
 		"the play press is only where a list can play",
 	);
 	assert.match(LISTS, /\{:else\}[\s\S]{0,700}?class="still"/, "an empty list's head is not a press");
-	has(LISTS, "Nothing here yet.");
+	// …and the page's own play is gated on the records the library still names,
+	// not on the stored ids: a list of gone records has rows and nothing to start
+	has_all(LIST_PAGE, ["$: playable = album_of(list, rows).tracks.length > 0;", "{#if playable}"]);
 });
 
 test("the forms and the places take a press, not only a hover (C14, §3.0)", () => {
@@ -265,22 +271,27 @@ test("the tab's one create, and the empty list's one sentence (C4)", () => {
 		"Open an album and press Add to a list",
 		'placeholder="Name this list"',
 	]);
-	// the list that exists with nothing in it says so where it is drawn — the
-	// page it will open onto is §7's C11, a later slice — and its words name the
-	// press a hand finds, not a menu's mark (audit row 18)
-	has_all(LISTS, ["Nothing here yet.", "every track on it lands here"]);
+	// **The list that exists with nothing in it says so where it is drawn**: the
+	// page C11 opens says §5.2's two lines, and they name the press a hand finds,
+	// not a menu's mark (audit row 18).
+	has_all(LIST_PAGE, [
+		"Nothing here yet.",
+		"Press ＋ Add tracks, or open any album and press ＋ on a track.",
+	]);
 });
 
 test("a list row's ⋯ is the third object C2 promises (C2, C4, §4.4)", () => {
 	// **Audit row 5**: the Playlists tab had no `⋯` — no rename anywhere, and a
 	// family list's delete one thumb-width from its play press with no words.
-	// The row's `⋯` is the same surface the rail and the album open, with a
-	// list's one act, *Rename…*; the ✕ stays the delete it always was.
-	has_all(LISTS, ['class="more"', 'aria-label={`More for “${list.name}”`}', "Rename…"]);
+	// The row's `⋯` is the same surface the rail and the album open, now with the
+	// row's two acts, *Rename…* and *Delete list…* (C11's confirm, `Index`), and
+	// the unconfirmed ✕ is gone from the row.
+	has_all(LISTS, ['class="more"', 'aria-label={`More for “${list.name}”`}', "Rename…", "Delete list…"]);
 	has(LISTS, "<Menu");
 	has(LISTS, "store.rename(list, rename_name)");
 	// …and the rename is the box's one change shape (`playlists.js::renamed`)
-	has(LISTS, "acts={rename_acts(menu.list)}");
+	has(LISTS, "acts={row_acts(menu.list)}");
+	assert.doesNotMatch(LISTS, /class="drop"/, "the row's one-press ✕ is gone: a family list is confirmed");
 });
 
 test("Escape in the picker's name field closes the field, and only the field (C4)", () => {
@@ -297,8 +308,10 @@ test("Escape in the picker's name field closes the field, and only the field (C4
 test("the picker's rows say how long the list runs (C3, §3.8)", () => {
 	// **Audit row 12**: `alice · 9 tracks` where §3.8's drawing and §5.1's facts
 	// say `alice · 9 tracks · 34 min`. The rows are the page's own (the tab
-	// resolves a list's ids against them), so the picker is handed them.
-	has_all(PICKER, ["export let rows = []", "time_said(run_of(list, rows))"]);
+	// resolves a list's ids against them), so the picker is handed them — and the
+	// line is `playlists.js::facts_of`'s one home, shared with the tab's rows and
+	// the page's facts (C11).
+	has_all(PICKER, ["export let rows = []", "facts_of(list, rows)"]);
 	has(INDEX, "{rows}");
 });
 
@@ -355,10 +368,13 @@ test("the album card's press says ＋ list (C1, §3.3)", () => {
 test("who made it is the fold's creator, not the last hand on it (C1, §4.4)", () => {
 	// **Audit row 16**: `author` is the winning change's hand, so one reorder by
 	// bob turned anna's list into `bob · 10 tracks`. The box carries the creator
-	// on the read shape (`playlist.rs::Listed::creator`) and the screen says it;
-	// the same field is what the picker's row names.
-	has_all(LISTS, ["who_of(list)"]);
-	has_all(PICKER, ["who_of(list)"]);
+	// on the read shape (`playlist.rs::Listed::creator`) and the screen says it —
+	// one line, `playlists.js::facts_of`, drawn by the tab's rows, the page under
+	// its name, the picker's rows and the desk's *Your lists* (C9/C10/C11).
+	has_all(LISTS, ["facts_of(list, rows)"]);
+	has_all(PICKER, ["facts_of(list, rows)"]);
+	has_all(LIST_PAGE, ["facts_of(list, rows)"]);
+	has(read("./playlists.js"), "who_of(list)");
 });
 
 test("the artist page is the header §3.3 draws (C1)", () => {
@@ -370,7 +386,10 @@ test("the artist page is the header §3.3 draws (C1)", () => {
 	has(INDEX, "artist: true, cover: band.cover");
 	// …and its fact line is `drill.js::artist_facts` (§5.1's *the artist page's
 	// facts*), pinned driven in `drill.test.js`
-	has(INDEX, "$: blurb = blurb_of(place.tab, level, opened, band, cold);");
+	has(INDEX, "blurb_of(place.tab, level, opened, band, cold)");
+	// **and a list's page wears its own face** (§3.6): the artist's pose at
+	// `7.5em`/`8.5em`, the same `Cover` every other sleeve is
+	has(INDEX, "class:list={face.list}");
 });
 
 test("the small inconsistencies are taken one at a time (row 19)", () => {
@@ -385,4 +404,126 @@ test("the small inconsistencies are taken one at a time (row 19)", () => {
 	// **the field the picker opens is focused** — it opens through the same
 	// `open_field()` the *New list…* row uses, so the caret is in it.
 	assert.match(PICKER, /offered = true;\s*open_field\(\);/);
+});
+
+test("the Play tab's lower half is a fact: Lately, from the history door (C9)", () => {
+	// **F1**: the Play tab's dead half said nothing. The box already records
+	// every play — `GET /rilti/history` (`slepau/rilti/src/ends.rs::history`)
+	// answers `{plays: [{id, at, heard_ms, ended}]}` — and the strip resolves it
+	// against the shelf the page already holds, by the row's `(artist, album)`
+	// tags: no new door, no box change, and no second vocabulary for the whens
+	// (`lately.js::when_of` mirrors `rank.rs::when_of`).
+	has_all(INDEX, [
+		'"/rilti/history"',
+		"lately_of(plays, albums, rows, now_s(), tz_offset_of())",
+		"lately={lately}",
+	]);
+	has_all(PLAY, ["<Lately", "rows={lately}"]);
+	has_all(LATELY, [
+		'class="lately"',
+		"Lately",
+		"begin(row.album)",
+		"row.album.title",
+		"row.when",
+		"{#if rows.length}",
+	]);
+	// **nothing played draws nothing at all** (the slice's rule): the strip is
+	// inside the `{#if rows.length}`, and the empty state is the page's silence
+	assert.match(
+		LATELY,
+		/\{#if rows\.length\}[\s\S]*?\{#each rows/,
+		"the strip is drawn only over facts",
+	);
+	assert.doesNotMatch(LATELY, /<p[^>]*>Nothing played yet/, "no empty line: an absent strip is the state");
+	// …and the whens are the ranker's own words, not a second dialect
+	has(read("./lately.js"), "last night");
+});
+
+test("the desk's Play tab is two columns, and the phone's one (C10)", () => {
+	// §3.1's drawing: the rail's 40em beside *Lately* + *Your lists*' 24em at
+	// ≥42rem; one column below it, with *Lately* under the rail.
+	has(PLAY, "grid-template-columns: minmax(0, 40em) minmax(0, 24em)");
+	has_all(PLAY, [
+		'class="board"',
+		'class="rail-col"',
+		'class="side"',
+		'class="yours"',
+		"Your lists",
+		"all {lists.length} list",
+		"No lists yet.",
+		"Make one",
+		"on_playlists",
+	]);
+	// …and at 390 the fact column's list block is not drawn: the Playlists lens
+	// is one press above the rail, so a second list block would be a second tab
+	// strip (the design's refusal, §10 Q1's grammar)
+	assert.match(PLAY, /\.yours \{\s*display: none;/, "the desk's lists block is the desk's");
+});
+
+test("the Playlists tab draws no tracks: a list is a place (C11)", () => {
+	// **F10/F11**: nine tracks was twenty-seven controls in the tab, and a head
+	// that deleted a family list with no confirm. The tab draws rows now; the
+	// records live on the page the row's sleeve opens.
+	assert.doesNotMatch(LISTS, /class="tracks"/, "no track list in the tab");
+	assert.doesNotMatch(LISTS, /Move up|Move down|Remove from the list/, "no arrows in the tab");
+	has_all(LISTS, [
+		'class="lists"',
+		'class="head"',
+		'class="sleeve"',
+		'class="open"',
+		'class="name"',
+		'class="by"',
+		"aria-label={`Open “${list.name}”`}",
+		"begin(album_of(list, rows))",
+		"facts_of(list, rows)",
+	]);
+});
+
+test("a list's page is the place its row opened (C11)", () => {
+	has_all(LIST_PAGE, [
+		'class="songs"',
+		"begin(album_of(list, rows))",
+		"begin_at(album_of(list, rows), track.play)",
+		"Add tracks",
+		"Rename…",
+		"Delete list…",
+		"Nothing here yet.",
+		"Press ＋ Add tracks, or open any album and press ＋ on a track.",
+		"no longer in the library",
+		"Take it off",
+		"Move up",
+		"Move down",
+		"Go to the album",
+	]);
+	// **no arrows in the rows** (F10): reorder is the row menu's, and the ends
+	// say so with a disabled row rather than a dead arrow in the flow
+	assert.doesNotMatch(LIST_PAGE, /aria-label="Move up"/, "the arrows are not row controls");
+});
+
+test("the delete is a confirm, and the honest sentence follows (C11, §5.1)", () => {
+	has_all(INDEX, [
+		"Delete “{list_confirm.name}”?",
+		"It's a family list — everyone loses it.",
+		"Keep it",
+		">Delete<",
+		"Deleted “{list_undo.name}”.",
+		"put_list_back",
+		"change_of(list, now_s())",
+		"lists.forget(list)",
+	]);
+	// …and a list's delete is no longer one unconfirmed ✕ on its row
+	assert.doesNotMatch(LISTS, /class="drop"/);
+});
+
+test("＋ Add tracks acts: the library sheet writes one change (C11, §3.8b)", () => {
+	// a control that cannot act is broken, not quiet (§8) — so the page's
+	// second verb opens the shelf the page already holds and writes the box's
+	// one `Change` (`lists.js::add`).
+	has_all(LIBRARY, [
+		"Add tracks to “{list.name}”",
+		"store.add(list, picked)",
+		"Pick something",
+		'aria-label="Close"',
+		"Already on the list",
+	]);
 });

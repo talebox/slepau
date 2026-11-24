@@ -10,6 +10,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
 	ALBUM_NOTE,
+	LIST_NOTE,
+	LISTS_NOTE,
 	artist_facts,
 	at_rest,
 	blurb_of,
@@ -113,6 +115,16 @@ test("one plural, in one place", () => {
 	assert.equal(lists_said(3), "3 lists");
 	// the tooltips are the page's one long truth, and they live here too
 	assert.match(ALBUM_NOTE, /a tap opens its tracks, ▶ plays it through/);
+});
+
+test("the lists' tooltips say what a press does now (C11)", () => {
+	// **F10**: the tab's rows have no arrows any more, so its note must not
+	// promise them (the old one said *the arrows reorder it*); a list's page
+	// says the row menu is where a record moves, and the row's tap plays.
+	assert.doesNotMatch(LISTS_NOTE, /arrows/);
+	assert.match(LISTS_NOTE, /sleeve opens it/);
+	assert.match(LIST_NOTE, /⋯/);
+	assert.match(LIST_NOTE, /starts the list at that record/);
 });
 
 test("an album's identity is its artist, its records and its length", () => {

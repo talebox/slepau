@@ -1,9 +1,16 @@
 <script>
 	/**
 	 * **The Play tab** — what's next, as a recommendation a person can believe
-	 * (`docs/rilti.md` §3, §5). It is the box's arithmetic over the member's own
-	 * history, and its shape is deliberately not a list: **one lead** with room
-	 * for its reason, and the few behind it as rows.
+	 * (`docs/rilti.md` §3, §5), and the facts beside it (`docs/ui/rilti.md`
+	 * §3.1, §7 C9/C10): *Lately* — the last albums played, from the box's own
+	 * log — and, at a desk, *Your lists*. At 390 the board is one column (the
+	 * rail, then *Lately* under it); at ≥42rem it is the rail's 40em beside a
+	 * 24em fact column, and the right column carries **no transport and no
+	 * "now playing"** — the bar is on the same screen and is the room's one
+	 * player.
+	 *
+	 * Its shape is deliberately not a list: **one lead** with room for its
+	 * reason, and the few behind it as rows.
 	 *
 	 * **The lead is the tab's point.** A rail of equal rows made every offer
 	 * look equally offered, and the ranker's one line — the whole reason this
@@ -43,11 +50,13 @@
 	 * in the cold lede's voice, rather than an empty list that reads as a bug.
 	 */
 	import { begin, queue$ } from "@stores/queue";
-	import { MORE, PLAY } from "@comps/marks.js";
+	import { CHEVRON, MORE, PLAY } from "@comps/marks.js";
 	import { artist_name } from "./browse.js";
 	import { count_said, identity_said } from "./drill.js";
 	import { album_subject } from "./menu.js";
+	import { cover_of, facts_of } from "./playlists.js";
 	import Cover from "./Cover.svelte";
+	import Lately from "./Lately.svelte";
 
 	export let picks = [];
 	/** **Nothing stood out** (`suggest.js::quiet_of`): every candidate scored
@@ -59,6 +68,21 @@
 	export let on_more = () => {};
 	/** A way to the album's page — the menu's *Go to the album* row. */
 	export let on_album = () => {};
+	/** **The box refused the rank** — the page says it above the board, and the
+	 *  rail draws no *no pick right now* over it (`docs/ui/rilti.md` §6). */
+	export let refused = false;
+	/** **Lately** (`lately.js::lately_of`): the last albums played, newest first. */
+	export let lately = [];
+	/** the family's lists (`lists.js`'s fold) — the desk's *Your lists* door */
+	export let lists = [];
+	/** the shelf's albums — a list's sleeve resolves its first record's album */
+	export let albums = [];
+	/** the audio listing — how long a list runs */
+	export let rows = [];
+	/** a list's page, from the desk's *Your lists* (`Index.svelte`) */
+	export let on_open_list = () => {};
+	/** *all N lists ›* / *Make one ›* — the Playlists lens (§5.2) */
+	export let on_playlists = () => {};
 
 	/** The album menu's subject: the record, all its ids, and the way to its
 	 *  page (`docs/ui/rilti.md` §3.7 — a rail row's own press plays, so opening
@@ -76,44 +100,105 @@
 	const more_label = (pick) => `More about “${pick.title}”`;
 </script>
 
-{#if picks.length}
-	<ol class="shelf rail">
-		{#each picks as pick, i (pick.key)}
-			<li class:lead={i === 0} class:on={$queue$?.key === pick.key}>
-				<button
-					class="open"
-					on:click={() => begin(pick)}
-					aria-label={label_of(pick)}
-					title={`Play “${pick.title}”`}
-				>
-					<span class="art">
-						<Cover src={pick.cover} lit={$queue$?.key === pick.key} lazy={i > 1} />
-						<span class="go" aria-hidden="true">
-							<svg viewBox="0 0 16 16" fill="currentColor"><path d={PLAY} /></svg>
-						</span>
-					</span>
-					<span class="name">{pick.title}</span>
-					<span class="by">{identity_said(pick)}</span>
-					<span class="why">{pick.why}</span>
+<!-- **The board** (`docs/ui/rilti.md` §3.1, §7 C10): the rail is the page's
+     left column and *Lately* + *Your lists* its right one at a desk; at 390 it
+     is one column, and *Lately* sits under the rail. The rail's own markup is
+     untouched — the lane's `.shelf li` is still the card it always was. -->
+<div class="board">
+	<div class="rail-col">
+		{#if picks.length}
+			<ol class="shelf rail">
+				{#each picks as pick, i (pick.key)}
+					<li class:lead={i === 0} class:on={$queue$?.key === pick.key}>
+						<button
+							class="open"
+							on:click={() => begin(pick)}
+							aria-label={label_of(pick)}
+							title={`Play “${pick.title}”`}
+						>
+							<span class="art">
+								<Cover src={pick.cover} lit={$queue$?.key === pick.key} lazy={i > 1} />
+								<span class="go" aria-hidden="true">
+									<svg viewBox="0 0 16 16" fill="currentColor"><path d={PLAY} /></svg>
+								</span>
+							</span>
+							<span class="name">{pick.title}</span>
+							<span class="by">{identity_said(pick)}</span>
+							<span class="why">{pick.why}</span>
+						</button>
+						<button
+							class="more"
+							on:click={(e) => on_more(subject_of(pick), e.currentTarget)}
+							aria-label={more_label(pick)}
+							title={more_label(pick)}
+						>
+							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+								><path d={MORE} /></svg
+							>
+						</button>
+					</li>
+				{/each}
+			</ol>
+		{:else if quiet}
+			<!-- **Nothing stands out** (`suggest.js::quiet_of`): the ranker offered
+			     nothing because nothing earned a positive score. Saying it in the tab's
+			     own voice — near the cold lede's *hardly anything played yet* — is the
+			     difference between an answer and an empty list. -->
+			<p class="said">Nothing stands out right now — no record has earned the next play.</p>
+		{:else if !refused}
+			<!-- §5.2's *no pick right now*, kept — it is the box's silence, not the
+			     library's. A refused ask says its own line above the board and this
+			     stays quiet under it. -->
+			<p class="said">No pick right now.</p>
+		{/if}
+	</div>
+
+	<aside class="side">
+		<!-- **Lately** (`docs/ui/rilti.md` §3.1, §7 C9): the last albums played,
+		     from the box's own log — nothing at all until there is a fact. -->
+		<Lately rows={lately} />
+
+		<!-- **Your lists** (§3.1's desk column): three doors and the count. It is
+		     the desk's, not the hand's — the Playlists lens is one press above the
+		     rail on a phone, and a fourth list block would be a second tab strip. -->
+		<section class="yours">
+			<h2 class="section">Your lists</h2>
+			{#if lists.length}
+				<ul class="doors">
+					{#each lists.slice(0, 3) as list (list.id)}
+						<li>
+							<button
+								class="door"
+								on:click={() => on_open_list(list)}
+								title={`Open “${list.name}”`}
+							>
+								<span class="sleeve">
+									<Cover src={cover_of(list, albums, rows)} lazy={false} />
+								</span>
+								<span class="text">
+									<span class="name">{list.name}</span>
+									<span class="by">{facts_of(list, rows)}</span>
+								</span>
+							</button>
+						</li>
+					{/each}
+				</ul>
+				<button class="all" on:click={on_playlists}>
+					all {lists.length} list{lists.length === 1 ? "" : "s"}
+					<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+						><path d={CHEVRON} /></svg
+					>
 				</button>
-				<button
-					class="more"
-					on:click={(e) => on_more(subject_of(pick), e.currentTarget)}
-					aria-label={more_label(pick)}
-					title={more_label(pick)}
-				>
-					<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d={MORE} /></svg>
-				</button>
-			</li>
-		{/each}
-	</ol>
-{:else if quiet}
-	<!-- **Nothing stands out** (`suggest.js::quiet_of`): the ranker offered
-	     nothing because nothing earned a positive score. Saying it in the tab's
-	     own voice — near the cold lede's *hardly anything played yet* — is the
-	     difference between an answer and an empty list. -->
-	<p class="said">Nothing stands out right now — no record has earned the next play.</p>
-{/if}
+			{:else}
+				<!-- §5.2's desk state: the words and the door that makes one -->
+				<p class="said">
+					No lists yet.
+					<button class="all" on:click={on_playlists}>Make one <span aria-hidden="true">›</span></button>
+				</p>
+			{/if}
+		</section>
+	</aside>
+</div>
 
 <style>
 	/* ── the Play rail: one lead card, then rows of the same object ───────── */
@@ -359,5 +444,140 @@
 	.rail :global(.blank svg) {
 		width: 1.5em;
 		height: 1.5em;
+	}
+
+	/* ── the board: the rail, and the facts beside it (§3.1, C10) ──────────── */
+
+	/* One column on a hand — the rail, then *Lately* under it — and two at a
+	   desk: the rail's 40em and a 24em fact column (Lately + Your lists).
+	   `minmax(0, …)` so a long title ellipsizes instead of widening the page.
+	   `screens.test.js`'s C10 cell pins the two columns. */
+	.board {
+		display: flex;
+		flex-direction: column;
+		gap: 1.3em;
+		min-width: 0;
+	}
+	.rail-col {
+		min-width: 0;
+	}
+	.side {
+		display: flex;
+		flex-direction: column;
+		gap: 1.3em;
+		min-width: 0;
+	}
+	@media (min-width: 42rem) {
+		.board {
+			display: grid;
+			grid-template-columns: minmax(0, 40em) minmax(0, 24em);
+			align-items: start;
+			gap: 1.5em;
+			justify-content: start;
+		}
+	}
+
+	/* ── Your lists: the desk's three doors (§3.1, §5.2) ─────────────────── */
+
+	/* the family's lists are the desk's column — a phone has the Playlists lens
+	   one press above the rail, and a block that repeated it would be the second
+	   tab strip the design refuses */
+	.yours {
+		display: none;
+	}
+	@media (min-width: 42rem) {
+		.yours {
+			display: block;
+		}
+	}
+	.yours .section {
+		margin: 0 0 0.55em;
+		color: var(--text-muted);
+		font-size: 0.82em;
+		font-weight: 600;
+		letter-spacing: 0.01em;
+	}
+	.doors {
+		display: flex;
+		flex-direction: column;
+		gap: 0.35em;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+	.door {
+		display: flex;
+		align-items: center;
+		gap: 0.6em;
+		width: 100%;
+		padding: 0.35em;
+		border: 0;
+		border-radius: 8px;
+		background: none;
+		color: inherit;
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+	.door:hover {
+		background: color-mix(in srgb, var(--text-muted) 8%, transparent);
+	}
+	.door:active {
+		background: color-mix(in srgb, var(--text-muted) 14%, transparent);
+	}
+	.door:focus-visible {
+		outline: 2px solid var(--focus);
+		outline-offset: 1px;
+	}
+	.door .sleeve {
+		display: block;
+		flex: none;
+		width: 2.4em;
+	}
+	.door .text {
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+	}
+	.door .name {
+		overflow: hidden;
+		color: var(--text-bright);
+		font-size: 0.95em;
+		font-weight: 600;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.door .by {
+		overflow: hidden;
+		color: var(--text-muted);
+		font-size: 0.8em;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	/* the door under them — *all 3 lists ›*, or *Make one ›* in the empty state
+	   (§5.2); the chevron is a drawn path, turned */
+	.all {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.3em;
+		min-height: 2.6rem;
+		margin-top: 0.2em;
+		padding: 0.3em 0.5em;
+		border: 0;
+		border-radius: 8px;
+		background: none;
+		color: var(--text-main);
+		font: inherit;
+		font-size: 0.86em;
+		cursor: pointer;
+	}
+	.all:hover {
+		color: var(--text-bright);
+		background: color-mix(in srgb, var(--text-muted) 10%, transparent);
+	}
+	.all svg {
+		width: 0.85em;
+		height: 0.85em;
+		transform: rotate(180deg);
 	}
 </style>

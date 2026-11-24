@@ -89,6 +89,15 @@ export const artist_of = (albums, artist) =>
  *  library no longer names, the same fallback as [`artist_of`]. */
 export const album_of = (albums, key) => (albums ?? []).find((album) => album.key === key);
 
+/** **The album a record id belongs to** — the shelf's own answer to *where is
+ *  this track from*: a list's sleeve (`docs/ui/rilti.md` §3.5) and a list row's
+ *  *Go to the album* (§3.6) both hold a stored id and need the album that names
+ *  it, and the shelf already carries every track's id under its album
+ *  (`shelf.rs::Track::id`). `undefined` for an id no album names — a record the
+ *  library no longer has. */
+export const album_by_track = (albums, id) =>
+	(albums ?? []).find((album) => (album?.tracks ?? []).some((track) => track?.id === id));
+
 /**
  * **An album's tracks as the screen numbers them**: from 1, in the shelf's own
  * order (the filename's), each with the length kurji measured — `null` when

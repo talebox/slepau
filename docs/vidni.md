@@ -318,6 +318,19 @@ goes where the bar's truth is: attached, its play/pause and seek are **acts at
 the screen** (the rilti bar's `remote_act` pattern), never the palm's element;
 detached, they are the element's, as they always were.
 
+**Which record in it, and what to call it, is its own one fold**
+(`@stores/bar::on_bar_of`). The bar names the record the row names —
+never the queue's index, which is the same rule as *the queue is not the bar
+while attached* — and a page marks its rows by that same id
+(`@stores/bar::mark_of`, the same fold gated on a transport), so a marked row
+and the bar cannot say two things. The name is the **hand's own tags for the
+record** when its queue holds the id (one lookup by id, never by title: the box
+and the shelf are two catalogues), and the box's word — a stored **file name** —
+only for a record the page cannot name; a playlist's record is never named with
+the list's name and author. A reading with no transport (a still, a note) names
+a record no row can be, so the mark is gated on `strip.transport`, never on a
+row being truthy.
+
 A note and a video arrive on **this same row**: `show` carries a record, and what
 the record *is* is the record's kind (§4), never a verb of its own.
 

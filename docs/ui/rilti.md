@@ -678,9 +678,12 @@ under both, and the kind switch under that. The drawing:
   one row is a lie).
 - **The track list** (`.songs`, unchanged hooks): rows 48px tall. The song
   button keeps today's `1.9em | minmax(0,1fr) | auto` — `.no` (the number, or the
-  `HEARD` mark when that row is on), `.title`, `.time` — and the `.more` (the
-  `⋯`, 2.6em) is a **sibling** beside it, outside the button (never a button in a
-  button). **The row's press is play-from-here.**
+  `HEARD` mark while the bar is on that record), `.title`, `.time` — and the
+  `.more` (the `⋯`, 2.6em) is a **sibling** beside it, outside the button (never
+  a button in a button). **The row's press is play-from-here.** The mark is
+  **the bar's record** (`@stores/bar::mark_of`): while a cast stands the room's
+  reading wins, never this hand's queue index — one fold for the bar, this page
+  and the list page (§3.6), so a marked row and the bar cannot name two records.
 - The album page has no closing line: its list is the page, and a sentence
   after it would repeat what the facts already said.
 
@@ -758,6 +761,10 @@ under both, and the kind switch under that. The drawing:
   presses cheaper than a menu.
 - A missing record (an id the library no longer names) keeps the row, italic
   `no longer in the library`, and its `⋯` says *Take it off*.
+- **A row's mark is the bar's record** (the album page's rule, §3.4): `HEARD`
+  where the number was while the bar is on that record — the room's reading
+  while the list is cast to a screen, the hand's element otherwise
+  (`@stores/bar::mark_of`). The row and the bar never name two records.
 - An **empty list**: the rows are gone and one block says
   `Nothing here yet. Press ＋ Add tracks, or open any album and press ＋ on a track.`
   It is the *only* place the app says how a track gets into a list, so it says
@@ -905,6 +912,14 @@ at the right:
   is F15, and it keeps the lane's `.at .clock` / `.at .place` hooks.
 - **`1 of 6` becomes `1 of 6 + 2`** when two tracks wait in *After this* (and
   only then).
+- **The name is the record's own tag, and the faint line is its `album ·
+  artist`.** The box names a record by its *file name* (`07 Take My Pain
+  Away.flac`) and a playlist's items by no title at all; the bar asks the hand's
+  queue **by id** (`@stores/bar::on_bar_of`) and says the page's tag (*Take My
+  Pain Away*) and the record's own two words (*Burnout · The Pretty Reckless*) —
+  never the list's name and its author (`Favorites · rubend`). The box's raw
+  name is the fallback **only** for a record this page cannot name. **The place
+  is drawn once**, in `.at .place`: the faint line does not repeat it.
 - **The corner door is the bar's** while the bar is up: `Bar.svelte`'s `.attach`
   is drawn (it already is), and `Index.svelte` draws the floating pill **only
   when the bar is not on screen** (`{#if !player_open && !on_air}`). One door,

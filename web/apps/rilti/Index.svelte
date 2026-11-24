@@ -77,7 +77,8 @@
 	import { user_assert_logged_in } from "@stores/user";
 	import { screen_door } from "@stores/screen_door";
 	import { app_href } from "@stores/registry";
-	import { last$, queue$, track_of } from "@stores/queue";
+	import { last$, queue$ } from "@stores/queue";
+	import { sound } from "@stores/sound";
 	import { fetchJson } from "@utils/network";
 	import { load_shelf } from "./shelf.js";
 	import { ask_of, cold_of, now_s, picks_of, quiet_of, tz_offset_of } from "./suggest.js";
@@ -575,7 +576,11 @@
 		try {
 			const answer = await fetchJson("/rilti/suggest", {
 				body: ask_of(albums, now_s(), {
-					playing: track_of($queue$)?.id,
+					// **what is playing is the element's word, never the queue's**
+					// (`docs/vidni.md` §7): a queue that stands on a track is not that
+					// track playing — a fresh page with a restored queue used to tell
+					// the ranker *it's on the bar* and brake the album it was not playing
+					playing: $sound.playing ? $sound.id : "",
 					ended: $last$?.id,
 				}),
 				quiet: true,

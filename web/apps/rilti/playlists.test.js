@@ -292,11 +292,25 @@ test("a playlist queues as slice 1's album, without the tracks that are gone", (
 	const queueable = album_of({ ...sunday, tracks: [...sunday.tracks, "gone"] }, rows);
 	assert.equal(queueable.key, "playlist:anna/sunday");
 	assert.equal(queueable.title, "Sunday");
-	assert.equal(queueable.artist, "anna");
-	assert.deepEqual(queueable.tracks, [
-		{ id: "babab_dabad", title: "First" },
-		{ id: "babab_dabab", title: "Second" },
-	]);
+	assert.equal(queueable.artist, "anna", "the queue's own two words are still the list's");
+	assert.deepEqual(
+		queueable.tracks.map(({ id, title }) => ({ id, title })),
+		[
+			{ id: "babab_dabad", title: "First" },
+			{ id: "babab_dabab", title: "Second" },
+		],
+	);
+	// **each record carries its own tags** (§3.9): the queue used to know only
+	// `{id, title}`, so a playlist's bar read `Sunday · anna` — the list's name and
+	// its author — where the record says *The Fame · Lady Gaga*. The shape does not
+	// change; the per-track fields grow (`@stores/queue`'s header).
+	assert.deepEqual(
+		queueable.tracks.map(({ artist, album, duration }) => ({ artist, album, duration })),
+		[
+			{ artist: "Lady Gaga", album: "The Fame", duration: 121.4 },
+			{ artist: "Lady Gaga", album: "The Fame", duration: 88 },
+		],
+	);
 	assert.deepEqual(album_of(sunday, []).tracks, [], "no rows, nothing to play");
 });
 

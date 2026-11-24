@@ -32,8 +32,16 @@
 	 * `screens.test.js` pins the markup ("a list's page is the place its row
 	 * opened", "the delete is a confirm…"), and `playlists.test.js` the
 	 * arithmetic behind its rows (`rows_of`, `facts_of`).
+	 *
+	 * **The mark is the bar's record, not the queue's** (`@stores/bar::mark_of`):
+	 * while this hand has cast the list to a screen, the room's reading is what is
+	 * playing, and a row marked off this hand's queue pointed at a record the bar
+	 * had already left (the owner's screenshot: row 1 marked, the bar naming 7, the
+	 * screen playing 3). The album page (`Tracks.svelte`) asks the same fold.
 	 */
-	import { begin, begin_at, queue$, track_of } from "@stores/queue";
+	import { bar$ as bar, mark_of } from "@stores/bar";
+	import { sound } from "@stores/sound";
+	import { begin, begin_at, queue$ } from "@stores/queue";
 	import { CROSS, DOWN, HEARD, MORE, PLAY, PLUS, UP } from "@comps/marks.js";
 	import { album_by_track } from "./browse.js";
 	import { album_of, facts_of, rows_of } from "./playlists.js";
@@ -62,8 +70,13 @@
 	 *  (`album_of`'s own set, §8's rule): a list of gone ids has rows to draw and
 	 *  nothing to start, so the play press is not drawn over it. */
 	$: playable = album_of(list, rows).tracks.length > 0;
-	$: current = $queue$ ? track_of($queue$) : undefined;
-	$: on = $queue$?.key === `playlist:${list.id}`;
+	/** **The record the bar is on** — the room's while a cast stands, this hand's
+	 *  element's otherwise (`@stores/bar::mark_of`, the fold the bar and every
+	 *  page share). A page marks a row when the bar names that id, and never off
+	 *  the queue's index: the queue standing on a track is not that track playing.
+	 *  A still on the screen names a picture no row can be, so the fold answers
+	 *  `""` there. */
+	$: on_id = mark_of($bar, $queue$, $sound);
 
 	/** **The page's `⋯`** (§3.6): *Rename…* in the header, *Delete list…*
 	 *  through the confirm. */
@@ -148,7 +161,7 @@
 	{#if page.length}
 		<ol class="songs" title={LIST_NOTE}>
 			{#each page as track (track.id + ":" + track.at)}
-				<li class:on={on && current?.id === track.id} data-id={track.id}>
+				<li class:on={!!on_id && on_id === track.id} data-id={track.id}>
 					{#if track.missing}
 						<!-- A record the library no longer names: the row is kept, it is
 						     not a press (there are no bytes to play), and the album cell
@@ -165,7 +178,7 @@
 							title={`Play from “${track.title}”`}
 						>
 							<span class="no">
-								{#if on && current?.id === track.id}
+								{#if on_id === track.id}
 									<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
 										><path d={HEARD} /></svg
 									>

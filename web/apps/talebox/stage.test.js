@@ -139,7 +139,7 @@ test("the transport under a note is the bed's hairline, and a video's is its own
 	const bed = { item: { key: "a", id: "a" } }
 	const note = { mode: "note", item: { key: "note:n", id: "n" } }
 	const image = { mode: "image", item: { key: "image:i", id: "i" } }
-	const video = { mode: "video", item: { key: "video:v", id: "v" } }
+	const video = { mode: "video", kind: "video", item: { key: "video:v", id: "v" } }
 
 	assert.deepEqual(drawn({ bed }), { cover: true, note: false, present: false, transport: "full" })
 	assert.deepEqual(drawn({ bed, show: note }), {

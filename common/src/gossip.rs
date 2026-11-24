@@ -54,6 +54,7 @@ use client::{
 use ed25519_dalek::{Signer, SigningKey};
 use log::{debug, error, info, warn};
 use pool::{
+	Pool,
 	head::SignedHead,
 	seal::{Address, read_key32},
 };
@@ -772,6 +773,13 @@ pub fn take_blobs(blobs: &[Blob]) -> Vec<String> {
 	let Some(pool) = crate::init::pool() else {
 		return Vec::new();
 	};
+	take_blobs_at(pool, blobs)
+}
+
+/// [`take_blobs`] with the pool handed in — the same code and the same bounds, so
+/// a cell can open a pool at explicit paths rather than the process-wide one
+/// (`crate::init::pool` reads `TALEBOX_DATA`, which a cell may not touch).
+fn take_blobs_at(pool: &Pool, blobs: &[Blob]) -> Vec<String> {
 	if blobs.len() > WANTS_MAX {
 		warn!(
 			"[gossip] A pocket carried {} blobs, more than the {WANTS_MAX} one exchange carries; the rest were left.",
@@ -1081,16 +1089,25 @@ mod tests {
 	/// The pool half of the exchange, against a real pool: what a box says
 	/// it is missing, and what a pocket's delivery does about it.
 	///
-	/// One test rather than three, because [`crate::init::pool`] is a
-	/// process-wide `OnceLock` reading process-wide env — the same reason
-	/// `tests/pool_backup.rs` is its own binary. The scratch dir leaks on
-	/// purpose when the test fails.
+	/// It opens its pool **at explicit paths** under its own [`TmpDir`]
+	/// (`pool::Pool::open_at`) and hands that pool to [`take_blobs_at`], instead of
+	/// going through [`crate::init::pool`] — whose store is a process-wide
+	/// `OnceLock` reading the process-wide `TALEBOX_DATA`. `wants_name_the_missing_and_a_pocket_delivery_fills_them`
+	/// touches that env **nowhere**, so it can run beside every other cell in one
+	/// process: it used to `set_var` the home to a scratch dir it then deletes, and
+	/// every later cell in the same process logged into the folder that was gone
+	/// (`cargo test -p common` was 14 red while nextest, one process per test, was
+	/// green). One test rather than three stays a readability choice, not a
+	/// workaround. The scratch dir leaks on purpose when the test fails.
 	#[test]
 	fn wants_name_the_missing_and_a_pocket_delivery_fills_them() {
 		let dir = crate::test_env::TmpDir::new("common_gossip", "pool");
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("TALEBOX_DATA", dir.path()) };
-		let pool = crate::init::pool().expect("a fresh pool opens");
+		let pool = &Pool::open_at(
+			dir.path().join("pool"),
+			&dir.path().join("family.k"),
+			&dir.path().join("node.k"),
+		)
+		.expect("a fresh pool opens");
 
 		let plain = br#"{"note": "the packing list, all of it"}"#;
 		let (head, _) = pool
@@ -1109,7 +1126,7 @@ mod tests {
 			address: lost.to_hex(),
 			b64: BASE64_STANDARD.encode(b"not those bytes"),
 		};
-		assert!(take_blobs(&[forged]).is_empty());
+		assert!(take_blobs_at(pool, &[forged]).is_empty());
 		assert_eq!(wants(pool).len(), 1);
 
 		// …and the real bytes, off any pocket at all, make the box whole.
@@ -1117,7 +1134,7 @@ mod tests {
 			address: lost.to_hex(),
 			b64: BASE64_STANDARD.encode(&bytes),
 		};
-		assert_eq!(take_blobs(&[delivery]), vec![lost.to_hex()]);
+		assert_eq!(take_blobs_at(pool, &[delivery]), vec![lost.to_hex()]);
 		assert!(wants(pool).is_empty());
 		assert_eq!(
 			pool.restore_head(&head).unwrap(),
@@ -1138,7 +1155,7 @@ mod tests {
 				b64: BASE64_STANDARD.encode(bytes),
 			})
 			.collect();
-		let taken = take_blobs(&bundle);
+		let taken = take_blobs_at(pool, &bundle);
 		assert_eq!(
 			taken.len(),
 			WANTS_MAX,
@@ -1163,7 +1180,7 @@ mod tests {
 				b64: BASE64_STANDARD.encode(bytes),
 			})
 			.collect();
-		let taken = take_blobs(&bundle);
+		let taken = take_blobs_at(pool, &bundle);
 		assert_eq!(taken.len(), 1, "only what fits in one payload rides");
 		assert!(
 			pool.store().get(&Address::of(&big)).is_ok(),

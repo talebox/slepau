@@ -51,7 +51,7 @@
  * not its attach, is what puts a sound back in the room.
  */
 import { get } from "svelte/store"
-import { act_of, STAGE_FRESH_MS } from "../../apps/talebox/cue.js"
+import { act_of, same_body, STAGE_FRESH_MS } from "../../apps/talebox/cue.js"
 import { bar$ } from "./bar.js"
 import * as hand from "./hand.js"
 import { device$, pose$ } from "./pose.js"
@@ -287,44 +287,32 @@ export function fake_box() {
 				Math.floor(row.beat / STAGE_BEAT_MS),
 			])
 
-	/** **A body in its one spelling** (`db/cue.rs::Body::plain`) — the identity a
-	 *  device's clock sample names: a list is its kind, its source and its index;
-	 *  a lone body is its record. The half a shape does not use is empty, so an
-	 *  index a merged row left on a lone record cannot make one body read as two. */
-	const body_plain = (body) => {
-		const one = body && typeof body === "object" ? body : {}
-		const source = String(one.source ?? "")
-		if (!source) return { kind: "", source: "", index: 0, record: String(one.record ?? "") }
-		return { kind: String(one.kind ?? ""), source, index: Number(one.index) || 0, record: "" }
-	}
-	/** The same, for a show: its reel and the item it is on, or the one film. */
-	const show_plain = (show) => {
-		if (!show) return { kind: "", source: "", index: 0, record: "" }
-		const list = show.list && typeof show.list === "object" ? show.list : null
-		if (list)
-			return {
-				kind: String(list.kind ?? ""),
-				source: String(list.source ?? ""),
-				index: Number(show.index) || 0,
-				record: "",
-			}
-		return { kind: "", source: "", index: 0, record: String(show.record ?? "") }
-	}
-	const same_body = (one, other) => JSON.stringify(one) === JSON.stringify(other)
+	/** **The one "same"** (`cue.js::same_body`) — a clock sample is about the body
+	 *  it names, and the row's own body is read the same way on both ends, in the
+	 *  client's one spelling (`wire_body`; `db/cue.rs::Body`). */
+	const same = same_body
 
 	/** Fold one act in, group by group — `Cues::apply`, in one page. */
 	const apply = (device, act) => {
-		const row = row_of(device)
-		const existed = row.stage.at > 0
+		const held_row = row_of(device)
+		const existed = held_row.stage.at > 0
 		const id = `${act.at}|${act.by}|${JSON.stringify(act)}`
-		if (row.said.includes(id)) return { applied: false, listed: false, row }
+		if (held_row.said.includes(id)) return { applied: false, listed: false, row: held_row }
 		// **the picker's answer before the act** — the roster re-lists when the act
 		// changed it (`Cues::apply`'s `before != self.listed(now)`), which is how a
 		// screen appearing reaches every picker at once
 		const before = listed_now()
+		// **the box works on a copy** (`Cues::apply`): a refusal leaves the row
+		// exactly as it stood — no group lands and no act is remembered, so a
+		// refused act cannot half-write a name before the bed it names is refused
+		const row = structuredClone(held_row)
 		const stood = structuredClone(row.stage)
 		let chose = false
-		const at = ++clock
+		// **the stamp is this act's, taken once, and committed only on accept** — a
+		// refused act does not move the box's clock (the drift this cell pins: the
+		// old fake stepped it before the refusals below, so every later age was a
+		// tick older for an act that never landed)
+		const at = clock + 1
 		const wrote = (group) => (row.writes[group] = { at, by: act.by })
 		if (act.name !== undefined) {
 			if (act.name) row.stage.name = String(act.name)
@@ -345,7 +333,7 @@ export function fake_box() {
 			// stands, so its clock fields are left aside and the row keeps its own
 			// second. A stale sample is not the writer's fault, so this is not a
 			// refusal: the row that stands is the answer.
-			const stale = named.body !== undefined && !same_body(body_plain(named.body), body_plain(next))
+			const stale = named.body !== undefined && !same(named.body, next)
 			const patch = { ...named }
 			delete patch.body
 			if (stale) for (const field of ["position", "duration", "playing", "sampled_at"]) delete patch[field]
@@ -378,7 +366,7 @@ export function fake_box() {
 				// a film's clock names its film too (`Body`): a sample of the film a
 				// hand replaced or dismissed is not the new picture's second, and it is
 				// no refusal either — there is nothing to land
-				const stale = named.body !== undefined && !same_body(body_plain(named.body), show_plain(row.stage.show))
+				const stale = named.body !== undefined && !same(named.body, row.stage.show)
 				const patch = { ...named }
 				delete patch.body
 				if (stale) for (const field of ["position", "duration", "playing", "sampled_at"]) delete patch[field]
@@ -390,17 +378,19 @@ export function fake_box() {
 					// a film's second with no anchor is an intent (`BedPatch::onto`'s rule)
 					if ("position" in patch && !("sampled_at" in patch)) next.sampled_at = undefined
 					if (!next.record && !next.list) return { refused: "a show names a record or a list" }
-					if (["record", "kind", "list", "index"].some((field) => field in patch)) chose = true
+					// **a hold that ends before it began is no show** (`Show::validate`):
+					// `until` is on the sample anchor's clock, or on the group's own stamp
+					// when the patch is an intent with no anchor (a hand's `present`)
+					if (next.until != null && Number(next.until) < Number(next.sampled_at ?? next.at))
+						return { refused: "a show that ends before it began" }
+					if (["record", "kind", "list", "index", "until"].some((field) => field in patch)) chose = true
 					row.stage.show = next
 					wrote("show")
 				}
 			}
 		}
-		if (act.pose !== undefined) {
-			if (act.pose) row.stage.pose = String(act.pose)
-			else delete row.stage.pose
-			wrote("pose")
-		}
+		// **the stage row carries no `pose`** (`docs/vidni.md` §7.1, §7.10): a
+		// pose is `pose/{device}`'s one row, and the fake models no pose row at all
 		if (act.error !== undefined) {
 			if (act.error) row.stage.error = String(act.error)
 			else delete row.stage.error
@@ -413,6 +403,11 @@ export function fake_box() {
 		}
 		row.said.push(id)
 		if (row.said.length > 8) row.said.shift()
+		// **accepted is committed**: the copy replaces the row the box holds, and
+		// the box's clock steps once for this act — a refused act returned above,
+		// so it never moved the clock and a redelivery returned before it
+		clock = at
+		held.set(device, row)
 		// **the roster is a list, not a clock** (§7.1): it re-lists when the act
 		// changed what a picker draws — a press that chose something (`chose`) or a
 		// row that appeared, moved, or said a new beat (`before != listed_now`)

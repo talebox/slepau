@@ -9,6 +9,15 @@
  * per page: the promise is cached, so a bed that is watched for an hour asks
  * once, and two hands' screens on one page share it.
  *
+ * **A cache is a copy, so something must be allowed to move it** (`docs/vidni.md`
+ * §7.2). A list is the owner's — a playlist is edited, a reel's note is saved —
+ * and the page can *see* the events that move one: a playlist change the page
+ * itself wrote (`apps/rilti/lists.js::save`), a cast naming the list again, a
+ * bed's list kind changing. Each of those says [`forget_list`] (or
+ * [`forget_lists`]) and the next ask is a new question. **A failure is never
+ * cached**: a read that was refused while offline is not an answer about the
+ * list, and a page that kept it kept a bed dead until reload.
+ *
  * **Both halves of the room need it** — the device to know which record an
  * index is, the hand to say `2 of 9` and to carry a list out with *take it with
  * me* — and neither owns it, so it lives here, beside the wire and under both:
@@ -44,17 +53,74 @@ export const back_shelf = (read) => {
  * **kurji's album note** (`reel_of`'s `album:<id>`).
  *
  * One answer per list per page: the promise is cached, so a bed that is watched
- * for an hour asks once, and two hands' screens on one page share it.
+ * for an hour asks once, and two hands' screens on one page share it. What may
+ * never be cached is a *failure* — see [`items_of`] and [`forget_list`].
  */
 const lists = new Map()
+
+/** **The listeners a forgotten list wakes** — the per-device copies above a
+ *  claim (`@stores/screens::held_lists`) and any surface that keeps a resolved
+ *  list of its own. One event, one list of readers, so an invalidation cannot
+ *  reach one mirror and miss another. */
+const heard = new Set()
+
+/** **Hear when a list is forgotten** — `fn(key)`, with the cache's own
+ *  `kind:source` key. Returns the unsubscribe. */
+export function watch_lists(fn) {
+	heard.add(fn)
+	return () => heard.delete(fn)
+}
+
+/** **Forget one list's answer** — the events that move it (`docs/vidni.md` §7.2):
+ *  a playlist change this page wrote (`apps/rilti/lists.js::save`), a cast that
+ *  names the list again (`@stores/screens::cast`), and a bed's list kind
+ *  changing (the claim drops its own mirror in `open_claim`). The next
+ *  [`items_of`] is a new question to the list's owner. */
+export function forget_list(list) {
+	const kind = String(list?.kind ?? "")
+	const source = String(list?.source ?? "")
+	if (!source) return
+	forget(`${kind}:${source}`)
+}
+
+/** **Forget every list of one kind** (`"playlist"` after a playlist write), or
+ *  every list at all when `kind` is empty. */
+export function forget_lists(kind = "") {
+	const prefix = String(kind ?? "")
+	for (const key of [...lists.keys()])
+		if (!prefix || key.startsWith(`${prefix}:`)) forget(key)
+}
+
+function forget(key) {
+	lists.delete(key)
+	for (const fn of [...heard]) fn(key)
+}
 
 export function items_of(list) {
 	const kind = String(list?.kind ?? "")
 	const source = String(list?.source ?? "")
 	if (!source) return Promise.resolve(null)
 	const key = `${kind}:${source}`
-	if (!lists.has(key)) lists.set(key, read_list(kind, source).catch(() => null))
+	if (!lists.has(key)) lists.set(key, ask(key, kind, source))
 	return lists.get(key)
+}
+
+/** **The one read, and the one rule about caching it** (`docs/vidni.md` §7.2):
+ *  an owner's answer is kept for the page's life; a **failure is not an answer**
+ *  — a read that was refused (offline, a 5xx, a torn socket) says nothing about
+ *  the list, so it is dropped and the next ask is a new one. A *null* answer
+ *  (the owner says it has no such list) is dropped too: a list can be created
+ *  or a note saved after the page asked, and a page-long "no" is a bed nobody
+ *  can start until reload. */
+async function ask(key, kind, source) {
+	try {
+		const list = await read_list(kind, source)
+		if (!list) lists.delete(key)
+		return list
+	} catch {
+		lists.delete(key)
+		return null
+	}
 }
 
 /** The list's own session shape (`session.js`), so `item_of`/`place_of`/`next_of`

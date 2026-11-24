@@ -656,8 +656,14 @@ test("a finished list leaves the bed empty, and an empty screen goes to its gear
 	// screen, a lone film is cleared — one path, `advance_reel`'s own (`dismiss` at
 	// the end, `skip` inside a list, the pinned reel's loop)
 	const ended = STORE.slice(STORE.indexOf('addEventListener("ended"'), STORE.indexOf('addEventListener("timeupdate"'));
-	assert.match(ended, /if \(stage\.show\?\.mode !== "video"\) return/);
+	assert.match(ended, /if \(!exclusive_of\(stage\.show\?\.kind\)\) return/);
 	assert.match(ended, /advance_reel\(\)/);
+	// **one predicate for the room's one exclusive channel** (§7.3): the store
+	// asks `stage.js::exclusive_of` wherever a film decides the bed's fate (echo,
+	// sync, the drawing, the film element's events) and never compares a kind or a
+	// mode to a `"video"` literal of its own — a new exclusive kind is one table's
+	// edit, not eleven (the `createElement("video")` tag is an element, not a rule)
+	assert.doesNotMatch(STORE, /[!=]==\s*"video"/, "the store spells no exclusive kind itself");
 	// **the loop is the show's own**, not the idle's: a *cast* reel over a pinned
 	// home still ends (the owner's invariant)
 	assert.match(STORE, /const at = after_of\(now, \{ pin: !!stage\.show\?\.pinned \}\)/);

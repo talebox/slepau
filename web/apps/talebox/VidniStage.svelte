@@ -16,6 +16,7 @@
 	 * stores.
 	 */
 	import { adopt_picture, release_picture } from "@stores/screens";
+	import { exclusive_of } from "./stage.js";
 	import Note from "./Note.svelte";
 
 	/** The room's layers, in paint order (`vidni.js::next_layers`). */
@@ -72,9 +73,11 @@
 					     (a `brightness()` filter would darken the room's white ink too,
 					     and re-run every frame while it faded). -->
 					<div class="scrim" class:on={dim} class:tint={!dim && transport === "full"}></div>
-				{:else if layer.mode === "video"}
+				{:else if exclusive_of(layer.kind)}
 					<!-- the presentation channel's one <video>, adopted here; its
-					     own `poster` is the record's rung until frame one lands (§3) -->
+					     own `poster` is the record's rung until frame one lands (§3).
+					     **The predicate is `stage.js::exclusive_of`**, not a `mode`
+					     literal: a new exclusive kind is one table's edit. -->
 					<div class="picture" use:picture></div>
 				{:else if layer.mode === "note" && words(layer.item)}
 					<!-- **The note, rendered** (`docs/vidni.md` §7.12): the house

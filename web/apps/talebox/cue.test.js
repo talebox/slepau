@@ -17,6 +17,7 @@ import {
 	AUTHORITY_MS,
 	GROUPS,
 	NOTE,
+	CLOCK_TICK_MS,
 	STAGE_FRESH_MS,
 	STAGE_BEAT_MS,
 	STAGE_LATE_MS,
@@ -49,11 +50,15 @@ import {
 	outranks,
 	pose_word_of,
 	row_of,
+	same_body,
+	seen_at,
+	show_body,
 	show_of,
 	shown_of,
 	stale,
 	strip_of_bar,
 	shown_said,
+	wire_body,
 	active_of,
 	attach_row,
 	control_of,
@@ -72,6 +77,7 @@ import {
 	poster_of,
 	rest_of,
 } from "./cue.js"
+import { session_key } from "./session.js"
 
 const at = 1_700_000_000_000
 
@@ -88,7 +94,7 @@ const record_bed = (extra = {}) => ({ record: "babab_dabab", index: 0, position:
 
 /** A row as the box holds it — every group, the box's stamp of the last act, and
  *  its own age (`age_ms`; `heard_at` defaults to now, so a fixture is fresh). */
-const state = ({ idles = "gear", bed = list_bed(), show = null, name = "", error = "", pose = "", when = at, by = "phone", age = 0, heard = null } = {}) => ({
+const state = ({ idles = "gear", bed = list_bed(), show = null, name = "", error = "", when = at, by = "phone", age = 0, heard = null } = {}) => ({
 	at: when,
 	by,
 	age_ms: age,
@@ -98,7 +104,6 @@ const state = ({ idles = "gear", bed = list_bed(), show = null, name = "", error
 	bed,
 	show,
 	error,
-	pose,
 })
 
 // ── the row ─────────────────────────────────────────────────────────────
@@ -125,11 +130,12 @@ test("a row is the act's clock, its author, and four groups", () => {
 	const floored = row_of(state({ bed: list_bed({ position: NaN, duration: -4 }) }))
 	assert.deepEqual([floored.bed.position, floored.bed.duration], [0, 0])
 	// **the two closed words on the row**: an `error` outside `ERRORS` is no word
-	// at all, and a pose outside `POSE_WORDS` is nobody's
+	// at all, and **the stage row carries no pose** (`docs/vidni.md` §7.1, §7.10):
+	// a pose is `pose/{device}`'s own row, and the stage's old writable field was
+	// deleted — a row that still names one is not read
 	assert.equal(row_of(state({ error: "media" })).error, "media")
 	assert.equal(row_of(state({ error: "a stack trace" })).error, "")
-	assert.equal(row_of(state({ pose: "screen" })).pose, "screen")
-	assert.equal(row_of(state({ pose: "tv" })).pose, "")
+	assert.equal(row_of({ ...state(), pose: "screen" }).pose, undefined, "a stage row's `pose` is nobody's")
 })
 
 /**
@@ -205,6 +211,84 @@ test("a bed names a list or one record, never both and never neither", () => {
 	assert.equal(sampled.at, at, "the merge stamp")
 	assert.equal(sampled.sampled_at, at - 2_000, "the device's anchor")
 	assert.equal(bed_of({ position: 4, playing: true, at }).sampled_at, 0, "an intent has no anchor")
+})
+
+test("a body has one spelling, and the box's `Body` is the same four words", () => {
+	// **the client's spelling** (`docs/vidni.md` §7.1): a list is its kind, its
+	// source and its index; a lone body is its record. The half a shape does not
+	// use is empty, so a field a merged row left behind cannot make one body read
+	// as two (the end-of-track guard, `room_race.test.js`)
+	assert.deepEqual(wire_body({ kind: "album", source: "s", index: 2, record: "left over" }), {
+		kind: "album",
+		source: "s",
+		index: 2,
+		record: "",
+	})
+	assert.deepEqual(wire_body({ kind: "album", source: "", index: 7, record: "r" }), {
+		kind: "",
+		source: "",
+		index: 0,
+		record: "r",
+	})
+	// a show's body is a reel and its item, or the one film, in the same shape
+	assert.deepEqual(show_body({ list: { kind: "reel", source: "album:1" }, index: 3, record: "item" }), {
+		kind: "reel",
+		source: "album:1",
+		index: 3,
+		record: "",
+	})
+	assert.deepEqual(show_body({ record: "film" }), { kind: "", source: "", index: 0, record: "film" })
+	assert.deepEqual(show_body(null), { kind: "", source: "", index: 0, record: "" })
+
+	// **one comparison** — the wire's guard, `moved_on`'s question and the room
+	// fake's all ask `same_body`, so they cannot disagree about "same"
+	assert.equal(same_body({ kind: "album", source: "s", index: 1 }, { source: "s", kind: "album", index: 1, record: "x" }), true)
+	assert.equal(same_body({ record: "a", index: 9 }, { record: "a" }), true, "an index beside a record is no second body")
+	assert.equal(
+		same_body({ kind: "album", source: "s", index: 1 }, { kind: "album", source: "s", index: 2 }),
+		false,
+		"the index is part of a list's body — a re-cast at another item is not the same body",
+	)
+
+	// **the box's `Body` is pinned to the same shape** — read out of the Rust the
+	// way `cue_numbers.test.js` reads the box's windows: a field added or renamed
+	// there is this cell's subject moving, and it names both files
+	const BOX = readFileSync(new URL("../../../slepau/chunk/src/db/cue.rs", import.meta.url), "utf8")
+	const body = BOX.match(/pub struct Body \{([\s\S]*?)\n\}/)
+	assert.ok(body, "slepau/chunk/src/db/cue.rs no longer spells `pub struct Body` — this cell watches nothing")
+	const fields = [...body[1].matchAll(/pub ([a-z_]+):/g)].map((match) => match[1])
+	assert.deepEqual(fields, Object.keys(wire_body({})), "the box's `Body` and the page's `wire_body` are one spelling")
+	// …and the box's one canonical form is `plain`'s, which `same` compares: a
+	// client that stopped sending a plain body would be one the box cannot match
+	assert.match(BOX, /fn plain\(&self\) -> Body \{/)
+	assert.match(BOX, /fn same\(&self, other: &Body\) -> bool \{ self\.plain\(\) == other\.plain\(\) \}/)
+})
+
+test("the page's smaller doubles are one spelling each", () => {
+	// **one tick** (`cue_age.js::CLOCK_TICK_MS`): the grace a claimed bar is owed
+	// past its beat and the claimed bar's own repaint are the *same clock*, so the
+	// store imports it instead of spelling a second `1_000`. A grown tick used to
+	// make every healthy screen flap *the screen isn't answering* before an echo.
+	assert.equal(STAGE_LATE_MS, CLOCK_TICK_MS)
+	const HAND = readFileSync(new URL("../../common/stores/hand.js", import.meta.url), "utf8")
+	assert.doesNotMatch(HAND, /const CLOCK_TICK_MS =/, "the claim's tick is cue.js::CLOCK_TICK_MS, not a second literal")
+
+	// **one session key** (`session.js::session_key`): `kind:key`, the word a bar
+	// compares a hand's queue with a screen's list by — three places used to build
+	// the string themselves
+	assert.equal(session_key("album", "[\"A\"]"), "album:[\"A\"]")
+	assert.match(HAND, /session: list \? session_key\(list\.kind, list\.key\)/)
+	const BAR = readFileSync(new URL("../rilti/Bar.svelte", import.meta.url), "utf8")
+	assert.match(BAR, /session_key\(\$queue\$\.kind, \$queue\$\.key\)/)
+	assert.doesNotMatch(BAR, /`\$\{\$queue\$\.kind\}:\$\{\$queue\$\.key\}`/, "no second spelling of one session's key")
+
+	// **one exclusive predicate** (`stage.js::exclusive_of`): the drawn layer
+	// carries its kind and the stage asks the table — a new exclusive kind is one
+	// edit, not eleven `"video"` literals
+	const VIDNI = readFileSync(new URL("./vidni.js", import.meta.url), "utf8")
+	assert.doesNotMatch(VIDNI, /[!=]==\s*"video"/, "the layer code compares no kind to a `\"video\"` literal")
+	const STAGE = readFileSync(new URL("./VidniStage.svelte", import.meta.url), "utf8")
+	assert.match(STAGE, /exclusive_of\(layer\.kind\)/, "the stage asks the predicate, not the mode")
 })
 
 test("a show is a record or a list, and a film's clock rides it", () => {
@@ -654,25 +738,69 @@ test("the film's clock is the row's, so it survives a reload", () => {
 	assert.equal(reloaded.show.at, at)
 })
 
-test("authority is the last hand, and the device's own echo is nobody's", () => {
+test("authority is the last hand, and it is an age, not two clocks", () => {
 	// a row the screen wrote (it beats its own clock) is not a hand holding it
 	assert.deepEqual(holder_of(state({ by: "kitchen" }), "kitchen", at + 1_000), {
 		from: "",
-		at,
+		at: at + 1_000,
 		live: false,
-		until: at + AUTHORITY_MS,
+		until: at + 1_000 + AUTHORITY_MS,
 	})
-	// a row a hand wrote is a hold, for thirty minutes
+	// a row a hand wrote is a hold, for thirty minutes **of its own age** — the
+	// instant it carries is on the reader's clock (`seen_at`), never the box's
 	const held = holder_of(state({ by: "phone" }), "kitchen", at + 1_000)
 	assert.equal(held.from, "phone")
 	assert.equal(held.live, true)
-	assert.equal(held.until, at + AUTHORITY_MS)
+	assert.equal(held.until, at + 1_000 + AUTHORITY_MS)
 	// and it stops being a hold the moment authority expires
-	assert.equal(holder_of(state({ by: "phone" }), "kitchen", at + AUTHORITY_MS).live, false)
+	assert.equal(holder_of(state({ by: "phone", heard: at }), "kitchen", at + AUTHORITY_MS).live, false)
 	assert.equal(contested({ at }, at + AUTHORITY_MS - 1), true)
 	assert.equal(contested({ at }, at + AUTHORITY_MS), false, "the edge is the edge")
 	assert.equal(contested(null), false)
 	assert.equal(holder_of(null), null)
+})
+
+/**
+ * **Authority's expiry is an age** (`docs/vidni.md` §7.4, §7.6) — the one-clock
+ * rule the campaign broke here, and only here: `holder_of` used to return the
+ * **box's** stamp and three readers subtracted **this page's** `Date.now()`
+ * from it. A box a minute fast kept a hold no hand had; a page a minute fast
+ * lost one that was live. The row serves `age_ms` for exactly this, and
+ * `seen_at` turns that age into the one page-clock instant a caller may keep.
+ *
+ * The cell moves the two clocks apart on purpose: the first row is stamped at
+ * epoch millisecond 1 with `age_ms: 0` — fifty-five years behind this page —
+ * and it is a hold, because the box says it was just written. The mirror is
+ * stamped on the reader's own second and served thirty minutes old: nobody's,
+ * however recent its stamp looks.
+ */
+test("a hold's expiry is the box's age carried forward, never a box stamp minus Date.now()", () => {
+	const now = at
+	// **a box whose clock is far behind the page's**: the stamp is ancient on
+	// this page's clock, and the served age says the hold is new
+	const skewed = { at: 1, age_ms: 0, heard_at: now, by: "phone" }
+	assert.equal(
+		holder_of(skewed, "kitchen", now + 10 * 60_000).live,
+		true,
+		"a row the box stamped fifty-five years behind this page is as old as the box says it is",
+	)
+	// the page's own hold carries the age forward on its tick (`age_of`): the
+	// same fresh row, heard a minute ago, is a minute old
+	assert.equal(holder_of({ ...skewed, heard_at: now - 60_000 }, "kitchen", now).live, true)
+	assert.equal(
+		holder_of({ ...skewed, heard_at: now - 31 * 60_000 }, "kitchen", now).live,
+		false,
+		"and thirty-one minutes of the page's own holding is authority expired",
+	)
+	// **the mirror**: a stamp on the reader's second, served thirty minutes old —
+	// the box's age is the hold's, not the stamp's
+	const served_old = { at: now, age_ms: AUTHORITY_MS, heard_at: now, by: "phone" }
+	assert.equal(
+		holder_of(served_old, "kitchen", now).live,
+		false,
+		"a hold the box says is thirty minutes old is nobody's, however recent its stamp looks",
+	)
+	assert.equal(seen_at(served_old, now), now - AUTHORITY_MS, "`seen_at` is the age, on the page's clock")
 })
 
 test("a row older than two minutes is not content, and the edge is exact", () => {
@@ -994,6 +1122,33 @@ test("the card reads the bar, and only while the bar is the screen's", () => {
 	assert.equal(strip_of_bar({ ...bar, error: "media" }).error_said, "won't play: the element refused it")
 })
 
+test("the blank screen is the same word on the bar and on the card", () => {
+	// **one truth for what a screen is doing** (`docs/vidni.md` §7.13): a screen
+	// attached and holding nothing was *paused* on the bar and *nothing playing*
+	// on the card. Both are `state_said`'s now — the bar had a fourth spelling.
+	const blank = {
+		remote: true,
+		device: "kitchen",
+		name: "Kitchen",
+		id: "",
+		kind: "",
+		playing: false,
+		position: 0,
+		duration: 0,
+		transport: false,
+		blank: true,
+		present: null,
+		home: "gear",
+		error: "",
+	}
+	assert.equal(strip_of_bar(blank).said, "nothing playing")
+	assert.equal(shown_said({ idle: "gear", bed: {}, show: null }), "nothing playing", "the card's own word for the same screen")
+	// a body held past its start is `paused` on both; a still over a stopped room
+	// says what it is, never `paused` (that is the clock of a body nobody has)
+	assert.equal(strip_of_bar({ ...blank, id: "babab_dabab", kind: "audio", transport: true, position: 12 }).said, "paused")
+	assert.equal(strip_of_bar({ ...blank, kind: "raster", still: "a picture" }).said, "a picture")
+})
+
 test("an error is a closed word, and a hand reads it as a sentence", () => {
 	// the closed set itself is `db/cue.rs::ERRORS`'s, read out of the box in
 	// `expiry.test.js`; this is what a hand reads for one
@@ -1201,7 +1356,7 @@ test("who else is driving a screen is a word, and this hand is not others", () =
 	assert.equal(held_said_of(state({ by: "tablet", when: at }), "kitchen", "phone", at + 1), "held by tablet")
 	// …but a hold expires: an old author still says who spoke last, and not that
 	// the screen is theirs
-	assert.equal(held_said_of(state({ by: "tablet", when: at }), "kitchen", "phone", at + AUTHORITY_MS), "")
+	assert.equal(held_said_of(state({ by: "tablet", when: at, heard: at }), "kitchen", "phone", at + AUTHORITY_MS), "")
 	// the screen echoing itself is nobody's hold at all
 	assert.equal(held_said_of(state({ by: "kitchen", when: at }), "kitchen", "phone", at + 1), "")
 })

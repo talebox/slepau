@@ -6,12 +6,14 @@
  *
  * **A row is state, and a write is an act.** The row is
  *
- *     {at, by, age_ms, name?, idle, bed, show, pose?, error?}
+ *     {at, by, age_ms, name?, idle, bed, show, error?}
  *
  * — the **box's own clock** at which the last act landed (`at`), the author who
  * wrote it (`by`), the box's age of that act (`age_ms`), the four **groups** a
- * write may name (`bed`, `show`, `idle`, `name`), and the two facts the device
- * owns alone (`pose` in its own row, `error` on this one). A hand does not send
+ * write may name (`bed`, `show`, `idle`, `name`), and the device's own `error`
+ * (§7.6). **The pose is not on this row**: it is `pose/{device}`'s one row
+ * (§7.10), and the stage's old `pose` field was a writable second home no act
+ * wrote and no reader read — deleted rather than kept in step. A hand does not send
  * a verb: [`act_of`] **translates** a press into the diff of the groups it
  * changes ("`skip`" is `{bed: {index: i + 1, position: 0, playing: true}}`), and
  * the box applies each named group and **stamps it with its own clock** — the
@@ -46,9 +48,10 @@
  * inside them, which is the whole of what "sending…" is derived from
  * ([`pending_of`]).
  *
- * **`idle` is what the screen shows at rest** (the gear, a list, a record) and
- * `pose` is §7.10's word for what this device should be — the device's own to
- * write, in a row of its own ([`POSE`]).
+ * **`idle` is what the screen shows at rest** (the gear, a list, a record).
+ * **`error` is the device's own word** (§7.6), on this row; **the pose is not**
+ * — it is §7.10's word for what this device should be, and the device **becomes**
+ * it from `pose/{device}` ([`POSE`]), the one home the pose has.
  *
  * **One file, four subjects.** This module is the barrel the tree imports
  * (`@stores/screens`, rilti's bar, the cast card, the picker): the acts
@@ -96,6 +99,9 @@ export {
 	drawn_row,
 	drawn_rows,
 	owed,
+	wire_body,
+	show_body,
+	same_body,
 	shown_of,
 	dismissable_of,
 	clock,
@@ -112,9 +118,11 @@ export {
 	STAGE_FRESH_MS,
 	AUTHORITY_MS,
 	STAGE_BEAT_MS,
+	CLOCK_TICK_MS,
 	STAGE_LATE_MS,
 	CUE_STALE_MS,
 	age_of,
+	seen_at,
 	stale,
 	contested,
 	up,

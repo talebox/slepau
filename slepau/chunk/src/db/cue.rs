@@ -3,10 +3,10 @@
 //!
 //! The wire is **state, not verbs**. A screen's row says what the room *is*: the
 //! `name` a hand gave it (§7.4), the `idle` it falls back to (§7.5), the `bed` it
-//! plays through, the `show` up over the bed (§7.3), the `pose` the device holds
-//! (§7.10) and the `error` it last refused something with (§7.6). Every write is
-//! an **act** — `{at, by, …only the groups it changes}` — and the groups are
-//! `bed`, `show`, `idle` and `name`.
+//! plays through, the `show` up over the bed (§7.3) and the `error` it last
+//! refused something with (§7.6). Every write is an **act** —
+//! `{at, by, …only the groups it changes}` — and the groups are `bed`, `show`,
+//! `idle` and `name`, with the device's own `error` beside them.
 //!
 //! **The merge rule, and it is the whole law** ([`Cues::apply`]). The box applies
 //! each named group **wholesale**, replaces that group's stored copy, and
@@ -31,12 +31,14 @@
 //! three of an album is, and that is the point — one copy of a list, at the end
 //! that owns it, so a hand's bar cannot be drawn from a stale copy the box kept.
 //!
-//! **`pose` is not a room state.** A hand asking a device to become a hand says
-//! so on a row of its own, `pose/{device}` = `{word, at, by}` — the one intent
-//! left on the wire, later wins by `(at, by)` — and the device answers by writing
-//! its own `pose` word onto its own row. A refusal is not a row verb either: a
-//! device that cannot draw what it is told does not apply it and says why in
-//! [`ERRORS`]' own word on its row, and a hand reads that.
+//! **`pose` is not a room state, and the row has no field for it.** A hand asking
+//! a device to become a hand says so on a row of its own, `pose/{device}` =
+//! `{word, at, by}` — the one intent left on the wire, later wins by `(at, by)` —
+//! and **that ask is the one home of the pose**: [`Stage`] carries no `pose`
+//! field, so there is no second, writable copy for a hand to fill and none for a
+//! reader to trust. A refusal is not a row verb either: a device that cannot draw
+//! what it is told does not apply it and says why in [`ERRORS`]' own word on its
+//! row, and a hand reads that.
 //!
 //! **Neither row is a record.** They never enter the graph, the journal or a
 //! backup, and nothing replicates them: they are the live word about a room, and
@@ -126,7 +128,7 @@ pub const ERRORS: [&str; 2] = ["media", "unknown"];
 /// is the client's**, judged on the last row a hand wrote that the hand's own
 /// page remembers (`web/common/stores/screens.js::claim`'s `spoke`), because a
 /// row outlives the page session a timer dies with. The box's own use of the
-/// number is [`Cues::apply`]'s pose prune: a pose ask nothing could obey is
+/// number is [`Cues::pose_apply`]'s prune: a pose ask nothing could obey is
 /// dropped once [`CUE_STALE_MS`] + [`AUTHORITY_MS`] have passed.
 pub const AUTHORITY_MS: u64 = 30 * 60 * 1000;
 
@@ -860,8 +862,10 @@ impl ShowPatch {
 
 /// **One act at a screen** — `{at, by, …only the groups it changes}`
 /// (`docs/vidni.md` §7.1). The groups are `bed`, `show`, `idle` and `name`; the
-/// two facts only a device can know, its `pose` (§7.10) and its `error` (§7.6),
-/// ride the same row when the device writes it.
+/// one fact only a device can know is the `error` (§7.6) it refused something
+/// with, and it rides the same row. A `pose` is **not** one of them: it has a row
+/// of its own (§7.10, [`Pose`]), so an act naming only a `pose` names no group
+/// and is refused.
 ///
 /// **`bed` and `show` are patches**, not whole values: a field the act does not
 /// name keeps what it had, and a field it names as `null` is cleared (§7.2).
@@ -899,14 +903,6 @@ pub struct Act {
 		skip_serializing_if = "Option::is_none"
 	)]
 	pub show: Option<Option<ShowPatch>>,
-	/// §7.10's word the device holds — the device's own to write, one of
-	/// [`POSE_WORDS`]. `null` is the field's absence.
-	#[serde(
-		default,
-		deserialize_with = "patch",
-		skip_serializing_if = "Option::is_none"
-	)]
-	pub pose: Option<Option<String>>,
 	/// A refusal's name, one of [`ERRORS`]; `""` or `null` is "nothing wrong".
 	#[serde(
 		default,
@@ -923,7 +919,7 @@ impl Act {
 	/// the shape [`Idle`] reads rather than the words it arrived in.
 	pub fn parse(raw: &str) -> Result<Self, String> {
 		let mut act: Act = serde_json::from_str(raw).map_err(|err| {
-			format!("An act is {{at, by, bed?, show?, idle?, name?, pose?, error?}}: {err}")
+			format!("An act is {{at, by, bed?, show?, idle?, name?, error?}}: {err}")
 		})?;
 		let at = act.at;
 		if at == 0 {
@@ -938,7 +934,6 @@ impl Act {
 			&& act.idle.is_none()
 			&& act.bed.is_none()
 			&& act.show.is_none()
-			&& act.pose.is_none()
 			&& act.error.is_none()
 		{
 			return Err(
@@ -954,20 +949,6 @@ impl Act {
 		}
 		if let Some(Some(show)) = &act.show {
 			show.validate()?;
-		}
-		// **§7.10's closed vocabulary**, and the device's own word: a hand only
-		// asks (on `pose/{device}`), and the row carries the word the device took.
-		if let Some(word) = act
-			.pose
-			.as_ref()
-			.and_then(|word| word.as_deref())
-			.filter(|word| !POSE_WORDS.contains(word))
-		{
-			return Err(format!(
-				"'{}' is not a pose; a pose is one of {}",
-				word,
-				POSE_WORDS.join(" | ")
-			));
 		}
 		// **§7.6's closed vocabulary**: a refused thing's name, never a stack.
 		if let Some(error) = act
@@ -989,7 +970,7 @@ impl Act {
 }
 
 /// **One screen's row**, exactly as it rides the wire (`docs/vidni.md` §7.1):
-/// `{at, by, name?, idle, bed, show, pose?, error?}`. It is the room's state, so
+/// `{at, by, name?, idle, bed, show, error?}`. It is the room's state, so
 /// a reader takes it whole; `bed`'s `position`/`duration`/`playing` are the
 /// device's readings at `bed.at`, and a hand's bar ticks between them on the
 /// page's own arithmetic.
@@ -1026,9 +1007,6 @@ pub struct Stage {
 	/// field being there — a reader never has to tell absence from silence.
 	#[serde(default)]
 	pub show: Option<Show>,
-	/// §7.10's word the device holds.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub pose: Option<String>,
 	/// A refusal's name (§7.6), absent when nothing went wrong.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub error: Option<String>,
@@ -1043,7 +1021,6 @@ impl Default for Stage {
 			idle: gear(),
 			bed: Bed::default(),
 			show: None,
-			pose: None,
 			error: None,
 		}
 	}
@@ -1085,9 +1062,10 @@ impl Stage {
 }
 
 /// **One hand asking a device to become a hand** — `pose/{device}` =
-/// `{word, at, by}` (`docs/vidni.md` §7.10), the one intent left on the wire. A
-/// hand only asks; the named device writes its own `pose` word onto its row when
-/// it hears this one, which is where the rest of the room reads it.
+/// `{word, at, by}` (`docs/vidni.md` §7.10), the one intent left on the wire and
+/// **the one home of the pose**. A hand only asks; the named device reads this
+/// row to learn it should become a hand, and it has no field on `stage/{device}`
+/// to answer with — the ask is the whole of the fact.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pose {
 	/// One of [`POSE_WORDS`].
@@ -1192,7 +1170,7 @@ struct Writ {
 	by: String,
 }
 
-/// **The six groups' merge clocks**, one [`Writ`] each — the box's own record of
+/// **The five groups' merge clocks**, one [`Writ`] each — the box's own record of
 /// which word stands and whose it is.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Writes {
@@ -1200,7 +1178,6 @@ struct Writes {
 	idle: Writ,
 	bed: Writ,
 	show: Writ,
-	pose: Writ,
 	error: Writ,
 }
 
@@ -1434,15 +1411,6 @@ impl Cues {
 				},
 			}
 		}
-		if let Some(pose) = &act.pose {
-			self::Cues::land(
-				&mut held.writes.pose,
-				now,
-				by,
-				&mut held.stage.pose,
-				pose.clone(),
-			);
-		}
 		if let Some(error) = &act.error {
 			let error = error.clone().filter(|word| !word.is_empty());
 			self::Cues::land(
@@ -1613,7 +1581,6 @@ mod tests {
 			idle: None,
 			bed: None,
 			show: None,
-			pose: None,
 			error: None,
 		}
 	}
@@ -2104,6 +2071,120 @@ mod tests {
 		);
 	}
 
+	/// **The three merge laws a page's room fake must keep** (`docs/vidni.md` §7.2;
+	/// `docs/vidni.reaudit.md` §2.2, where the fake in `web/common/stores/room.js`
+	/// had already drifted on two of them). A JS cell names the same three
+	/// statements; this is the box they are checked against.
+	#[test]
+	fn the_three_merge_laws_a_page_must_keep() {
+		// **1. an `until` change is a choice**: a hold re-stamps the row *and*
+		// re-lists the roster, because `ShowPatch::names_a_choice` includes it
+		let mut cues = Cues::default();
+		let cast = present(1_000, "phone", "babab_daccc", "note");
+		assert!(cues.apply("tv", cast, 1_000).unwrap().applied);
+		assert_eq!(cues.stage("tv").unwrap().show.as_ref().unwrap().until, None);
+		let hold = Act {
+			show: Some(Some(ShowPatch {
+				until: Some(Some(2_000)),
+				..ShowPatch::default()
+			})),
+			..act(2_000, "phone")
+		};
+		assert_eq!(
+			cues.apply("tv", hold, 2_000).unwrap(),
+			StageWrite {
+				applied: true,
+				listed: true,
+			},
+			"a hold is a press, not a clock sample"
+		);
+		assert_eq!(
+			cues.stage("tv").unwrap().show.as_ref().unwrap().until,
+			Some(2_000)
+		);
+		assert_eq!(cues.stage("tv").unwrap().at, 2_000, "the box's own stamp");
+
+		// **2. a refused act stamps nothing and does not advance the clock**: the
+		// post-merge show names no body, so the act is refused and the row that
+		// stands is the whole answer
+		let mut cues = Cues::default();
+		assert!(
+			cues
+				.apply("tv", present(1_000, "phone", "babab_daccc", "note"), 1_000)
+				.unwrap()
+				.applied
+		);
+		let stood = cues.stage("tv").unwrap().clone();
+		let why = cues
+			.apply(
+				"tv",
+				Act {
+					show: Some(Some(ShowPatch {
+						record: Some(None),
+						..ShowPatch::default()
+					})),
+					..act(2_000, "phone")
+				},
+				2_000,
+			)
+			.unwrap_err();
+		assert!(
+			why.contains("record"),
+			"the merged show names nothing: {why}"
+		);
+		assert_eq!(
+			cues.stage("tv").unwrap().at,
+			stood.at,
+			"a refused act is not a stamp"
+		);
+		assert_eq!(
+			cues.stage("tv").unwrap(),
+			&stood,
+			"…and every field is exactly what stood"
+		);
+		// …and a good act after it lands with the later `now`, not the refused one's
+		assert!(
+			cues
+				.apply("tv", present(3_000, "phone", "babab_dadad", "note"), 4_000)
+				.unwrap()
+				.applied
+		);
+		assert_eq!(
+			cues.stage("tv").unwrap().at,
+			4_000,
+			"the refusal left the clock where it was"
+		);
+		assert_eq!(
+			cues.stage("tv").unwrap().show.as_ref().unwrap().record,
+			"babab_dadad"
+		);
+
+		// **3. a redelivery does not re-stamp**: the same words again, with the
+		// box's clock a good deal later, is silent and keeps the first stamp
+		let mut cues = Cues::default();
+		let cast = present(1_000, "phone", "babab_daccc", "note");
+		assert!(cues.apply("tv", cast.clone(), 1_000).unwrap().applied);
+		let stood = cues.stage("tv").unwrap().clone();
+		assert_eq!(
+			cues.apply("tv", cast, 9_000).unwrap(),
+			StageWrite {
+				applied: false,
+				listed: false,
+			},
+			"the same words are not news, however late they arrive"
+		);
+		assert_eq!(
+			cues.stage("tv").unwrap().at,
+			1_000,
+			"the first stamp stands"
+		);
+		assert_eq!(
+			cues.stage("tv").unwrap(),
+			&stood,
+			"…and the row did not move"
+		);
+	}
+
 	/// **The exact row on the wire** — the frozen shape of `stage/{device}`
 	/// (`docs/vidni.md` §7.1), key by key, after one act that names every group.
 	/// This is the cell to read when a client and the box stop agreeing: it is the
@@ -2123,7 +2204,6 @@ mod tests {
 				sampled_at: Some(Some(1_000)),
 				..ShowPatch::default()
 			})),
-			pose: Some(Some("screen".into())),
 			error: Some(Some("media".into())),
 		};
 		assert!(cues.tell("tv", all).unwrap().applied);
@@ -2145,13 +2225,12 @@ mod tests {
 					"sampled_at": 1_000,
 				},
 				"show": {"record": "babab_daccc", "kind": "note", "at": 1_000, "sampled_at": 1_000},
-				"pose": "screen",
 				"error": "media",
 			})
 		);
 
 		// a resting screen is the same shape with the empty words said the one way:
-		// no name, no pose, no error, the gear, a bed of nothing
+		// no name, no error, the gear, a bed of nothing
 		let mut quiet = Cues::default();
 		quiet
 			.tell("phone", Act {
@@ -2792,8 +2871,9 @@ mod tests {
 
 	/// **The verbs are gone and the words that were a verb's payload are a group's
 	/// own fields** (`docs/vidni.md` §7.2): the acts a hand presses most — `skip`,
-	/// `pause`, `seek` — as they ride the wire, and the closed words that remain
-	/// closed (`pose`, `error`).
+	/// `pause`, `seek` — as they ride the wire, and the closed word that remains
+	/// closed (`error`). A `pose` is no stage group at all: it has a row of its own
+	/// (§7.10), and its words are closed there instead.
 	#[test]
 	fn the_built_acts_are_state_and_the_closed_words_still_refuse() {
 		// skip: the next item, at zero, playing
@@ -2828,29 +2908,6 @@ mod tests {
 			(paused.playing, paused.position),
 			(Some(Some(false)), Some(Some(61.5)))
 		);
-
-		// pose: a closed word, and the device's own to write
-		for word in POSE_WORDS {
-			assert!(
-				round(&Act {
-					pose: Some(Some(word.into())),
-					..act(5, "tv")
-				})
-				.is_ok()
-			);
-		}
-		for bad in ["square", "SCREEN", "hand ", ""] {
-			let err = round(&Act {
-				pose: Some(Some(bad.into())),
-				..act(5, "tv")
-			})
-			.err()
-			.unwrap_or_else(|| panic!("'{bad}' is no pose word"));
-			assert!(
-				err.contains("auto | screen | hand"),
-				"the refusal names the three: {err}"
-			);
-		}
 
 		// error: a closed word, and a cleared word
 		for word in ERRORS {
@@ -3056,25 +3113,66 @@ mod tests {
 			.unwrap();
 		assert_eq!(cues.counts(), (1, 1), "one row and one ask");
 		assert_eq!(cues.stage("tv").unwrap().bed.position, 0.0);
-		// the device answers by writing its own word onto its row
+		assert_eq!(
+			cues.pose("tv").unwrap().word,
+			"screen",
+			"…and the ask is the whole of the pose"
+		);
+	}
+
+	/// **The stage row carries no `pose`, and that is the deletion the re-audit
+	/// asked for** (`docs/vidni.reaudit.md` §1's *two homes, one dead*):
+	/// `pose/{device}` is the one home of the pose, so a stage act that names only a
+	/// `pose` names no group at all and is refused, and a served row has no `pose`
+	/// key for a hand to fill or a reader to trust.
+	#[test]
+	fn a_stage_row_carries_no_pose_and_an_act_naming_only_one_is_refused() {
+		// **whatever the word**, a pose alone is not an act: it names no group
+		for word in POSE_WORDS {
+			let why = Act::parse(&json!({"at": 200, "by": "tv", "pose": word}).to_string())
+				.err()
+				.unwrap_or_else(|| panic!("a pose alone is no act ('{word}')"));
+			assert!(why.contains("state, not verbs"), "{why}");
+		}
+
+		// **and it is not a group beside a real one either**: the field the wire
+		// carries is dropped, because there is nowhere to land it
+		assert_eq!(
+			Act::parse(
+				&json!({"at": 201, "by": "tv", "pose": "hand", "name": "Kitchen"}).to_string()
+			)
+			.unwrap(),
+			Act {
+				name: Some(Some("Kitchen".into())),
+				..act(201, "tv")
+			},
+			"a pose rides nothing"
+		);
+
+		// **the served row has no `pose` key**, and its frozen shape is the rest
+		let mut cues = Cues::default();
 		assert!(
 			cues
 				.tell("tv", Act {
-					pose: Some(Some("screen".into())),
-					..act(101, "tv")
+					bed: Some(bed(100, 0.0, true)),
+					..act(100, "tv")
 				})
 				.unwrap()
 				.applied
 		);
+		let served = cues.stage("tv").unwrap().to_json();
+		let keys: Vec<String> = served
+			.as_object()
+			.map(|row| row.keys().cloned().collect())
+			.unwrap_or_default();
 		assert_eq!(
-			cues.stage("tv").unwrap().pose.as_deref(),
-			Some("screen"),
-			"the device's own word"
+			keys,
+			["at", "bed", "by", "idle", "show"],
+			"the frozen shape, and a pose is not in it: {served}"
 		);
-		assert_eq!(
-			cues.pose("tv").unwrap().word,
-			"screen",
-			"…and the ask is where it was"
+		assert!(
+			served.get("pose").is_none(),
+			"no second home on the wire: {served}"
 		);
 	}
 
@@ -3228,6 +3326,91 @@ mod tests {
 		let held = cues.stage("tv").unwrap();
 		assert_eq!((held.bed.position, held.bed.sampled_at), (31.0, box_now));
 		assert_eq!(held.bed.at, box_now + 2, "the box stamped the beat");
+	}
+
+	/// **One `Body`, one spelling, and it is the page's** (`docs/vidni.md` §7.1) —
+	/// the Rust half of the body identity the re-audit found written five ways
+	/// (`docs/vidni.reaudit.md` §2.1). The browser sends `wire_body`
+	/// (`web/common/stores/screen.js`): `{kind, source, index, record}`, with the
+	/// half a shape does not use said empty. The box parses **that** into [`Body`]
+	/// and compares one spelling ([`Body::plain`], [`Body::same`]). This cell goes
+	/// red when either end renames a field, or shifts which half is zeroed.
+	#[test]
+	fn body_is_the_one_spelling_the_page_sends() {
+		// **the page's four names, and no fifth**: a body with every half said
+		let list = Body {
+			kind: "album".into(),
+			source: "[\"Mira Vane\",\"Night Ferry\"]".into(),
+			index: 2,
+			record: String::new(),
+		};
+		let wire = serde_json::to_value(Body {
+			record: "babab_dabab".into(),
+			..list.clone()
+		})
+		.unwrap();
+		let mut keys: Vec<&str> = wire
+			.as_object()
+			.map(|one| one.keys().map(String::as_str).collect())
+			.unwrap_or_default();
+		keys.sort_unstable();
+		assert_eq!(
+			keys,
+			["index", "kind", "record", "source"],
+			"the page's four fields and nothing else: {wire}"
+		);
+
+		// the empty words are left off the wire (and parse back as empty), so a
+		// body with nothing said is one key
+		assert_eq!(
+			serde_json::to_value(Body::default()).unwrap(),
+			json!({"index": 0}),
+			"nothing said is not `kind: \"\"` on the wire"
+		);
+
+		// **a list's plain form is its kind, its source and its index**: a stale
+		// record left beside them is not a second body
+		let stale_record = Body {
+			record: "babab_dabab".into(),
+			..list.clone()
+		};
+		assert_eq!(stale_record.plain(), list, "the list, without the record");
+		assert!(
+			stale_record.same(&list) && list.same(&stale_record),
+			"…and `same` is that comparison both ways"
+		);
+
+		// **a lone record's plain form is the record**: a stale index beside it is
+		// not a list
+		let lone = Body {
+			record: "babab_dabab".into(),
+			..Body::default()
+		};
+		let stale_index = Body {
+			index: 7,
+			..lone.clone()
+		};
+		assert_eq!(stale_index.plain(), lone, "the record, without the index");
+		assert!(
+			stale_index.same(&lone) && lone.same(&stale_index),
+			"…both ways for a lone body too"
+		);
+
+		// **the client's spelling parses to the box's one shape**
+		let said: Body =
+			serde_json::from_str(r#"{"kind":"album","source":"s","index":2,"record":""}"#)
+				.expect("the page's body is a body");
+		assert_eq!(said.plain(), Body {
+			kind: "album".into(),
+			source: "s".into(),
+			index: 2,
+			record: String::new(),
+		});
+		assert_eq!(
+			serde_json::to_value(&said).unwrap(),
+			json!({"kind": "album", "source": "s", "index": 2}),
+			"and back out it is the same four names"
+		);
 	}
 
 	/// **A clock sample names the body it was read from** (`docs/vidni.md` §7.1): a

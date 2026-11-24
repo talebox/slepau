@@ -16,7 +16,7 @@ import { drawn } from "./stage.js"
 const bed = (id, extra = {}) => ({
 	item: { key: id, id, title: id, cover: `/kurji/kurji/${id}?type=image/webp&max=500_2`, ...extra },
 })
-const present = (mode, id, extra = {}) => ({ mode, item: { key: `${mode}:${id}`, id, ...extra } })
+const present = (mode, id, extra = {}) => ({ mode, kind: mode, item: { key: `${mode}:${id}`, id, ...extra } })
 const state = (b = null, p = null) => ({ bed: b, show: p })
 
 const SCREENS = room_source()

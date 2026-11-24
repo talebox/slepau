@@ -14,6 +14,10 @@
 import { writable } from "svelte/store";
 import { user_claims } from "@stores/user";
 import { fetchJson } from "@utils/network";
+// **a saved list is not the list a screen resolved** (`docs/vidni.md` §7.2):
+// the room's cache is `@stores/lists`, and this page just moved the owner's copy,
+// so the next cast to a list asks again instead of drawing the old items.
+import { forget_lists } from "../../common/stores/lists.js";
 import {
 	change_of,
 	deleted_of,
@@ -69,6 +73,11 @@ export function make_lists({ refresh = () => {} } = {}) {
 		try {
 			await fetchJson("/rilti/playlist", { body });
 			refused_write = null;
+			// **the write is the page's own event** (`docs/vidni.md` §7.2): every
+			// playlist's resolved answer in the room is now a copy of the fold before
+			// this press, so they are dropped — a screen already on a list re-reads it
+			// on its next cast
+			forget_lists("playlist");
 			await load();
 			refresh();
 			return true;

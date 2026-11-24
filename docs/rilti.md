@@ -11,7 +11,10 @@
 > planned. **2026-11-28:** the player got a pass (§5: the Play tab is a recommendation with a lead,
 > and the bar opens into a panel built on the family player and its peaks seeker) and the ranker
 > became a set (§3: recency decay, repetition suppression, the session's own run, the collection's
-> own shape, and a rail that will not offer one artist twice running).
+> own shape, and a rail that will not offer one artist twice running). **The same day's rulings:**
+> a stop is not a like, only a positive score is a pick (and `Answer::quiet` says when nothing
+> stands out), the clock is the member's (`Ask::tz_offset`), a skip is relative to the album's
+> length, cold means thin rather than empty, and every reason that is about an artist names her.
 > **2026-11-22:** the middle tab became the Artists drill — artists › albums › tracks,
 > an album's ▶ that plays it and a row tap that starts it at that track (§5) — and a `Track`
 > carries kurji's own duration. Every ruling here is the owner's (2026-11-16); every path and number
@@ -166,8 +169,8 @@ revisit flag on the `tags_read` pattern (`slepau/kurji/src/db/def.rs:421`) are t
 | signal | where it comes from | cost |
 |---|---|---|
 | play, and *how far* it got | `heard_ms` on the play fact | free — in the log |
-| skip, and where on the bar | `ended: "skip"` + `heard_ms` | free |
-| time of day | `at` on the fact, against the ask's `now` | free |
+| skip, and where on the bar | `ended: "skip"` + `heard_ms`, against the album's summed length | free |
+| time of day | `at` on the fact, against the ask's `now`, both bucketed in the member's own hour (`tz_offset`) | free |
 | **recency** — every play above, aged | the same `at`s, folded | free |
 | **repetition** — the album itself, lately | its own latest `at` | free |
 | album/artist affinity | folded plays × the candidate's tags, handed in | free — no schema change |
@@ -180,17 +183,21 @@ revisit flag on the `tags_read` pattern (`slepau/kurji/src/db/def.rs:421`) are t
 can say *why*:
 
 ```rust
-pub fn rank(now: u64, history: &History, pool: &[Candidate], seed: Seed, limit: usize) -> Vec<Ranked>
+pub fn rank(now: u64, tz_offset: i32, history: &History, pool: &[Candidate], seed: Seed, limit: usize) -> Vec<Ranked>
 ```
 
 **Built 2026-11-20** (`slepau/rilti/src/rank.rs`). `Seed` is what is playing and what just ended;
 `Candidate` is the few kurji fields the asker passes in (`id, title, artist, album, duration`), plus
 its track ids — a play is keyed by the track, so an album candidate without them could not read its
-own history — and, since slice 4, the names of the family lists its tracks are on. The clock is read
-in buckets (a UTC day and hour of day, handed in by the device), so the same history in the same
-hour folds to the same pick and a reload needs to store nothing. `POST /rilti/suggest` is the door
-(`ends::suggest`, `suggest.rs`): the asker's shelf in, the same albums out with `score` and `why`,
-the history folded from the fact's author and never handed in.
+own history — and, since slice 4, the names of the family lists its tracks are on. Its `duration` is
+the sum of its tracks' lengths (`suggest::candidate`, from kurji's own probes), which the skip's
+rungs divide by; 0 is an honest unknown. The clock is read in buckets (a day and an hour of day),
+and **that clock is the person's, not UTC's**: the ask carries the device's offset in minutes
+(`tz_offset`, `Date.getTimezoneOffset()`'s sign) and both ends of every comparison are shifted into
+local time first. So the same history in the same hour folds to the same pick and a reload needs to
+store nothing. `POST /rilti/suggest` is the door (`ends::suggest`, `suggest.rs`): the asker's shelf
+in, the same albums out with `score` and `why`, the history folded from the fact's author and never
+handed in.
 
 **The pass of 2026-11-28 — four things a DJ knows and v1 did not.** v1 counted a play once and
 forever: an album heard to its end three years ago outranked one heard to its end last night, the
@@ -215,8 +222,9 @@ arithmetic, with four rules added and one rule about how the answers are put in 
   guess than one it keeps a single record of. Two albums earn nothing — *two* is not a centre of
   gravity — and the term is the *fallback*, never a thumb on the scale: an album with a play of its
   own is ranked on that play, so the shelf's depth cannot outvote what a member already chose. With
-  nothing played at all it is the whole cold start, and the ordinary one-or-two-album artist still
-  hears the old honest line (*you haven't played it yet*) instead of a sentence about a shelf.
+  nothing played at all it is the whole cold start — and a record the shape says nothing about is
+  not offered at all, rather than offered with *you haven't played it yet* as its reason
+  (`a_rail_never_opens_on_a_brake`: a zero is not an offer).
 - **…and the set's rule, which is not a term.** §3's arithmetic says what one album has earned; a
   rail is a *few* albums in an order, and a favourite record played four times running is the bug
   this refuses. `rank` now scores the whole pool and then walks it (`spread`), taking the best
@@ -230,56 +238,85 @@ arithmetic, with four rules added and one rule about how the answers are put in 
 | term | points | the sentence |
 |---|---|---|
 | a play that ran out | 40, aged | *you finish this one* |
-| a play the album's own stop cut short | 8 each, capped 40 | *you stop it partway* |
-| a skip before 20 s / 20 s–2 min / after 2 min | −70 / −45 / −20, aged | *you skip it after 12 s* / *at 2:10* |
+| a skip before the album's 1/20th / 1/4 (or 20 s / 2 min when the length is unknown) | −70 / −45 / −20, aged | *you skip it after 12 s* / *at 2:10* |
+| a stop — *I chose it and left it* (the owner, 2026-11-28) | 0 | — |
 | the history term's reach, up and down | cap 160 | — |
-| the artist's plays across her albums | 6 each, capped 30 | *you've played them once* / *12 times* |
+| the artist's plays across her albums | 6 each, capped 30 | *you've played Mira Vane once* / *12 times* |
 | plays at the hour being asked about | 4 each, capped 12 | *you play it around this hour* |
-| **the run** | +35 | *you were just playing them* |
-| nothing from the artist in a week | +20 | *nothing from them in a week* |
+| **the run** | +35 | *you were just playing Mira Vane* |
+| nothing from the artist in a week | +20 | *nothing from Mira Vane in a week* |
 | **the album itself, within six hours** | −45 | *you just heard this* |
-| …earlier today | −20 | *you heard it today* / *twice today* |
+| …earlier today (the member's own day) | −20 | *you heard it today* / *twice today* |
 | on one of the family's lists | +25 | *it's on your Sunday list* |
-| **the collection's shape**, per album past the second | 6 each, capped 24 | *your library keeps 8 of their albums* |
+| **the collection's shape**, per album past the second | 6 each, capped 24 | *your library keeps 8 of Mira Vane's albums* |
 | the track on the bar / the one that just left | −1000 / −300 | *it's on now* / *it just played* |
 | **the set's rule**, per pick already by the artist | −60 (order only) | — |
 
 **The reason is the term that won.** `Ranked::why` is the largest term *of the score's own sign* —
 an album offered above the rest says what earned it, and an album held down says what is holding
 it — with the first-written term winning ties so the sentence is as deterministic as the number.
-v1 took the largest by absolute value, which let a brake speak for a pick it had not decided.
+v1 took the largest by absolute value, which let a brake speak for a pick it had not decided. And
+**every sentence that is about an artist names her** (the owner, 2026-11-28): the reason says *you
+were just playing Mira Vane*, never *them* with no antecedent on the screen; the album's own terms
+keep *this* / *it*.
 
-**Cold, and the one thing the rail cannot read off a pick.** With no plays at all the door answers
-`suggest::Answer::cold: true`, and the Play tab's lede says so in one line (*nothing played yet —
-so these come from the shape of your library*) instead of dressing a guess up as a memory. It is
-additive on the wire: every reader that knew only `picks` is unchanged.
+**A stop counts for nothing** (the owner, 2026-11-28). `ended: "stop"` is *I chose it and left it*
+— neither a like nor a skip, and only a skip carries where the hand left the bar, which is the
+signal. The fact is still recorded and folded (`play.rs::Ended::Stop`); the ranking simply stopped
+reading it as praise (the 8-a-stop term, capped 40, is gone — `a_stop_is_not_a_like`).
 
-**Two honest gaps, and one now closed.** Playlist membership became a term with slice 4
-("built 2026-11-20"): a [`Candidate`] carries the names of the family lists its tracks are on
-(folded from the `playlist` facts by `suggest::candidate`), and the sentence is *it's on your
-Sunday list* — the witness is `a_playlist_membership_is_a_reason`. The remaining gap:
-`Candidate.duration` is 0 in this build. **The shelf carries a duration now** (2026-11-22: a
-`Track` has `duration`, the length kurji's probe already had, and the app's track list prints
-`4:21`), but a `Candidate` is an *album* and nothing sums its tracks — so no reason says *of 3:20*
-yet, and the absolute `heard_ms` still answers *skipped at 2:10*, which is what the screen prints.
-The readout is one line in `suggest::candidate` the day a term divides by it.
+**A pick must have a positive score** (the owner, 2026-11-28). The rail used to take the best
+*adjusted* score, so a pool the member had skipped from top to bottom opened with the least-hated
+album and printed its brake as the reason (*you skip it after 12 s* as a recommendation). `spread`
+now skips any candidate whose own score is zero or negative: the rail is as long as the positive
+candidates — possibly shorter than `limit`, possibly empty — and a pick's sentence is always a term
+that earned it. The brake sentences above are still the arithmetic's words (and the skip's stays
+absolute), but a brake can no longer dress a pick.
 
-**The tests that pin it**, one per rule — every one of them also asserts that the pool's arrival
-order is not an input, because a fold that depends on it is the bug this design exists to refuse:
+**When the rail is empty, the door says so.** `suggest::Answer::quiet` is the additive wire word
+(`true` when no candidate scored above zero), so the Play tab can say *nothing stands out right
+now — no record has earned the next play* instead of drawing an empty list that reads as a bug.
+Every reader that knew only `picks` is unchanged (`cold`'s own precedent).
+
+**Cold means thin, not empty** (the owner, 2026-11-28). The door answers `suggest::Answer::cold`
+while the member has **two plays or fewer** (`suggest::COLD_PLAYS`): two records cannot fill a rail
+of five — and both may be the same one — so the shape of the library is still most of what the
+offers are saying, and the third play is a history (`cold_is_thinness_not_emptiness`). The Play
+tab's lede says so in one line (*hardly anything played yet — so these come from the shape of your
+library*) instead of dressing a guess up as a memory. Additive on the wire, like `quiet`.
+
+**Both honest gaps are closed.** Playlist membership became a term with slice 4 ("built
+2026-11-20"): a [`Candidate`] carries the names of the family lists its tracks are on (folded from
+the `playlist` facts by `suggest::candidate`), and the sentence is *it's on your Sunday list* — the
+witness is `a_playlist_membership_is_a_reason`. And `Candidate.duration` is the sum of the album's
+track lengths now (`suggest::candidate`, witness `a_candidates_length_is_the_sum_of_its_tracks`), so
+a skip's rung reads *how far into the album* the hand got: 30 s of a single is a try, 30 s of a
+double album is a hand that never settled
+(`a_skip_is_relative_to_the_albums_length`). The printed sentence stays absolute — *you skip it at
+2:10* — because a person's bar is in seconds.
+
+**The tests that pin it**, one per rule (every cell that ranks a pool also checks that the pool's
+arrival order is not an input — a fold that depends on it is the bug this design exists to refuse):
 
 | rule | witness in `rank.rs` |
 |---|---|
 | the whole model | `a_skipped_album_falls_below_one_heard_whole_at_the_same_hour` |
 | a skip carries its position | `a_skip_before_twenty_seconds_falls_below_a_play_heard_to_the_end` |
+| a skip is relative to the album | `a_skip_is_relative_to_the_albums_length` |
 | **recency decay** | `a_skip_last_night_outweighs_the_same_skip_a_month_old` |
 | **repetition suppression** | `an_album_just_heard_steps_aside` (both rungs, in points) |
 | **the run** | `a_session_in_progress_bends_what_comes_next` |
 | **the set's rule** | `a_rail_never_offers_one_artist_twice_in_a_row` |
+| **a pick is positive** | `a_rail_never_opens_on_a_brake` |
+| **a stop is not a like** | `a_stop_is_not_a_like` |
+| **the clock is the member's** | `the_hour_is_the_persons_hour` |
+| **the reason names its subject** | `the_reason_names_the_artist` |
 | **the collection's shape** | `a_cold_start_reads_the_shape_of_the_library`, `the_shelfs_shape_is_for_a_record_nothing_is_known_about` |
 | the seed | `the_playing_album_is_not_the_pick` |
 | a list is a reason | `a_playlist_membership_is_a_reason` |
 | the index is the scan | `the_track_index_answers_exactly_what_the_scan_did` |
-| determinism, membership, the door | `the_same_inputs_answer_the_same_pick`, `one_members_history_never_moves_anothers_pick`, `an_empty_history_answers_a_sane_first_pick`, `the_suggest_door_ranks_the_askers_own_listening` |
+| determinism, membership, the door | `the_same_inputs_answer_the_same_pick`, `one_members_history_never_moves_anothers_pick`, `an_empty_history_offers_nothing_rather_than_a_zero`, `the_suggest_door_ranks_the_askers_own_listening` |
+| cold is thin, and the empty rail's word | `cold_is_thinness_not_emptiness`, `the_answer_says_when_nothing_stood_out`, `a_candidates_length_is_the_sum_of_its_tracks` (`suggest.rs`), `the_suggest_door_ranks_the_askers_own_listening` |
 
 **v2, three sentences.** `smuni`'s static embedder (`smuni/src/lib.rs:34`) adds the signal
 arithmetic cannot fake — nearness between a track's words and what the member finishes — so
@@ -344,16 +381,21 @@ offered and set the one line this screen exists for in the smallest type on it: 
 owner's *something about rilti still feels like an MVP*. One tap anywhere on the lead is the album
 into the queue and playing, so the rail is not a menu — and the leads are a **set**: §3's `spread`
 puts a stranger between two records by one artist rather than offering the shelf's first three.
-With nothing played the lede says where the offers came from (*nothing played yet — so these come
-from the shape of your library*) instead of pretending to remember a member; with no box answer at
-all the tab says so and offers *Try again* rather than drawing an empty rail that would read as
-"there is nothing to suggest". Tap the lead and the album plays through: the element is the
+With a thin history the lede says where the offers came from (*hardly anything played yet — so
+these come from the shape of your library*, `suggest::COLD_PLAYS`) instead of pretending to
+remember a member; with no box answer at all the tab says so and offers *Try again* rather than
+drawing an empty rail that would read as "there is nothing to suggest". And **an empty rail is not
+the same as no answer any more** (the owner, 2026-11-28): a pick must have a positive score, so the
+tab says *nothing stands out right now — no record has earned the next play* in its own voice
+(`suggest::Answer::quiet`) instead of drawing an empty list. Tap the lead and the album plays
+through: the element is the
 shell's and survives a route change, the queue advances wherever you are, and the phone's media
 card says what is on. **It stops at the album's end, deliberately** — the lane's `through`
 checkpoint pins that end as *the bar goes and the element pauses* — and what comes next is asked
-again: the departure is the rail's cue (`@stores/queue::last$`), so the tab behind the bar already
-holds the offer. An endless refill is a different decision (and a different `through`), and it is
-the owner's to take.
+again: a departure **and a queue starting** are the rail's cues (`@stores/queue::last$` and
+`queue$.key`), so the album on the bar is out of the rail the moment it is on it, and the tab
+behind the bar already holds the offer. An endless refill is a different decision (and a different
+`through`), and it is the owner's to take.
 
 **One surface, and the word for it is *the drill* (2026-11-22).** The middle tab is
 **Artists**: the library by the `artist` tag, then one artist's albums, then one album's tracks —
@@ -476,9 +518,12 @@ Each ships alone and has its proof; "plain work" means no decision is owed first
    `a_skipped_album_falls_below_one_heard_whole_at_the_same_hour`,
    `the_suggest_door_ranks_the_askers_own_listening`, and the app's `suggest.test.js`.
    **The pass of 2026-11-28** (also §3, §5): recency decay, repetition suppression, the session's
-   own run, the collection's shape for a cold start, the answer's `cold` flag, and `spread` — the
-   set's rule — with a lead card on the Play tab instead of a rail of equal rows. *Proof:* the
-   per-rule witnesses listed in §3, and `suggest.test.js`'s `cold` cell.
+   own run, the collection's shape for a cold start, the answer's `cold` flag and `quiet` flag, and
+   `spread` — the set's rule — with a lead card on the Play tab instead of a rail of equal rows;
+   plus the day's rulings: a stop counts for nothing, a pick must score above zero, the ask carries
+   the device's `tz_offset`, a skip's rung is a fraction of the album, and a reason names its
+   artist. *Proof:* the per-rule witnesses listed in §3, and `suggest.test.js`'s `cold`/`quiet`
+   cells and its ask-shape cell (`tz_offset`).
 4. **Playlists** — Q1's word, **built 2026-11-20** (`slepau/rilti/src/playlist.rs`,
    `ends::playlist`, `ends::playlists`; `web/apps/rilti/playlists.js`, the Playlists tab).
    The second shape — `playlist {id, name, tracks, at, deleted?}` — and its LWW fold by

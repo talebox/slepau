@@ -104,7 +104,15 @@ pub async fn suggest(
 	// interrupt a blocking poll — one worker would stay pinned and every
 	// other door behind it would wait.
 	let answer = tokio::task::spawn_blocking(move || {
-		suggest::suggest(ask.now, &history, &playlists, &albums, ask.seed, ask.limit)
+		suggest::suggest(
+			ask.now,
+			ask.tz_offset,
+			&history,
+			&playlists,
+			&albums,
+			ask.seed,
+			ask.limit,
+		)
 	})
 	.await
 	.map_err(|_| {

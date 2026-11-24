@@ -419,7 +419,8 @@ async fn the_suggest_door_ranks_the_askers_own_listening() {
 	const NOW: u64 = 1_700_001_000;
 
 	// The shelf, handed back exactly as `POST /shelf` answers it — that is why
-	// the door takes the same shape the screen already holds.
+	// the door takes the same shape the screen already holds. Three albums by
+	// one artist, so a cold start has a shape to answer from.
 	let albums = serde_json::json!([
 		{
 			"key": "fame",
@@ -438,24 +439,42 @@ async fn the_suggest_door_ranks_the_askers_own_listening() {
 			"cover": null,
 			"tracks": [{ "id": "b1", "title": "First" }],
 		},
+		{
+			"key": "artpop",
+			"artist": "Lady Gaga",
+			"title": "Artpop",
+			"cover": null,
+			"tracks": [{ "id": "p1", "title": "First" }],
+		},
 	]);
+	// No `tz_offset` on the wire: every caller that predates the field still
+	// works (`Ask`'s `#[serde(default)]`), and UTC is the default.
 	let ask = serde_json::json!({ "now": NOW, "albums": albums, "limit": 3 });
 
-	// An empty history still answers: the shelf's own order, the shelf's own
-	// albums, the one honest sentence.
+	// An empty history still answers: the collection's own shape, the shelf's
+	// own albums, the one sentence that says so.
 	let (status, text) =
 		send(&app, "POST", "/suggest", Some(&cookie), Some(ask.clone())).await;
 	assert_eq!(status, StatusCode::OK, "{text}");
 	let body: serde_json::Value = serde_json::from_str(&text).expect(&text);
 	let picks = body["picks"].as_array().expect(&text);
-	assert_eq!(picks.len(), 2, "every album, none dropped");
-	assert_eq!(picks[0]["key"], "born", "a tie breaks on the id");
-	assert_eq!(picks[0]["why"], "you haven't played it yet");
+	assert_eq!(picks.len(), 3, "every album has the shape to be offered");
+	assert_eq!(picks[0]["key"], "artpop", "a tie breaks on the id");
+	assert_eq!(
+		picks[0]["why"], "your library keeps 3 of Lady Gaga's albums",
+		"the shape names the artist it read"
+	);
 	assert_eq!(
 		picks[0]["artist"], "Lady Gaga",
 		"the shelf's album rides whole"
 	);
-	assert_eq!(picks[0]["tracks"][0]["id"], "b1");
+	assert_eq!(picks[0]["tracks"][0]["id"], "p1");
+	assert_eq!(body["cold"], serde_json::json!(true), "nothing played yet");
+	assert_eq!(
+		body["quiet"],
+		serde_json::json!(false),
+		"a shape is an offer"
+	);
 
 	// Rubend hears The Fame whole and skips Born This Way after 3 s.
 	let played = |id: &str, heard_ms: u64, ended: &str| serde_json::json!({ "id": id, "at": NOW - 200, "heard_ms": heard_ms, "ended": ended });
@@ -477,10 +496,24 @@ async fn the_suggest_door_ranks_the_askers_own_listening() {
 		"the album heard whole is first"
 	);
 	assert_eq!(body["picks"][0]["why"], "you finish this one");
-	assert!(
-		text.contains("you skip it after 3 s"),
-		"the skip says where the hand landed: {text}"
+	assert_eq!(
+		body["cold"],
+		serde_json::json!(false),
+		"three plays is a history, not a thin one"
 	);
+	// **A brake is not an offer** (the owner, 2026-11-28): the album whose
+	// only play is a skip is not on the rail at all, so its *you skip it after
+	// 3 s* is nowhere in the answer — the door never recommends the least-hated
+	// record.
+	assert!(
+		!body["picks"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.any(|pick| pick["key"] == "born"),
+		"a skipped album is a brake, not a pick: {text}"
+	);
+	assert!(!text.contains("you skip it after 3 s"), "{text}");
 
 	// **A reload asks again and hears the same pick**: the same history in the
 	// same hour is the same answer, and nothing about it was stored.
@@ -491,14 +524,83 @@ async fn the_suggest_door_ranks_the_askers_own_listening() {
 
 	// Bob has played nothing, so his answer is the empty history's — the same
 	// shelf, the same hour, a different member's fold.
-	let (status, text) = send(&app, "POST", "/suggest", Some(&other), Some(ask)).await;
+	let (status, text) =
+		send(&app, "POST", "/suggest", Some(&other), Some(ask.clone())).await;
 	assert_eq!(status, StatusCode::OK, "{text}");
 	let bob: serde_json::Value = serde_json::from_str(&text).expect(&text);
-	assert_eq!(bob["picks"][0]["key"], "born");
-	assert_eq!(bob["picks"][0]["why"], "you haven't played it yet");
+	assert_eq!(bob["picks"][0]["key"], "artpop");
+	assert_eq!(
+		bob["picks"][0]["why"],
+		"your library keeps 3 of Lady Gaga's albums"
+	);
+	assert_eq!(bob["cold"], serde_json::json!(true));
 	assert!(
 		!text.contains("you finish this one"),
 		"rubend's plays are not bob's: {text}"
+	);
+
+	// **Cold is thinness, not emptiness** (the owner, 2026-11-28): bob's first
+	// two plays still leave the shape talking, and the third is a history.
+	for body in [played("f1", 210_000, "done"), played("f2", 210_000, "done")] {
+		let (status, _) = send(&app, "POST", "/played", Some(&other), Some(body)).await;
+		assert_eq!(status, StatusCode::OK);
+	}
+	let (status, text) =
+		send(&app, "POST", "/suggest", Some(&other), Some(ask.clone())).await;
+	assert_eq!(status, StatusCode::OK, "{text}");
+	let thin: serde_json::Value = serde_json::from_str(&text).expect(&text);
+	assert_eq!(
+		thin["cold"],
+		serde_json::json!(true),
+		"two plays cannot fill a rail; the shape is still most of it"
+	);
+	let (status, _) = send(
+		&app,
+		"POST",
+		"/played",
+		Some(&other),
+		Some(played("b1", 3_000, "skip")),
+	)
+	.await;
+	assert_eq!(status, StatusCode::OK);
+	let (status, text) =
+		send(&app, "POST", "/suggest", Some(&other), Some(ask.clone())).await;
+	assert_eq!(status, StatusCode::OK, "{text}");
+	let warm: serde_json::Value = serde_json::from_str(&text).expect(&text);
+	assert_eq!(warm["cold"], serde_json::json!(false), "the third play");
+
+	// **Nothing stands out** is the door's own word: a shelf of one album the
+	// member skipped has nothing positive to offer, and the answer says so
+	// rather than handing back the brake as a pick.
+	let carol = lanli::test_env::token("carol");
+	let (status, _) = send(
+		&app,
+		"POST",
+		"/played",
+		Some(&carol),
+		Some(
+			serde_json::json!({ "id": "q1", "at": NOW - 60, "heard_ms": 30_000, "ended": "skip" }),
+		),
+	)
+	.await;
+	assert_eq!(status, StatusCode::OK);
+	let one = serde_json::json!({
+		"now": NOW,
+		"albums": [{
+			"key": "quiet",
+			"artist": "Mira Vane",
+			"title": "Night Ferry",
+			"tracks": [{ "id": "q1", "title": "First" }],
+		}],
+	});
+	let (status, text) = send(&app, "POST", "/suggest", Some(&carol), Some(one)).await;
+	assert_eq!(status, StatusCode::OK, "{text}");
+	let quiet: serde_json::Value = serde_json::from_str(&text).expect(&text);
+	assert_eq!(quiet["picks"], serde_json::json!([]), "{text}");
+	assert_eq!(
+		quiet["quiet"],
+		serde_json::json!(true),
+		"the rail is empty because nothing stood out: {text}"
 	);
 
 	// A guest asks nothing at all.

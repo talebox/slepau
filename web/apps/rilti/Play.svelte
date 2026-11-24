@@ -16,6 +16,13 @@
 	 * person scanning for a second choice reads names, and a second hero would
 	 * only argue with the first.
 	 *
+	 * **The rail can be empty, and says so** (the owner, 2026-11-28): a pick
+	 * must have a positive score (`rank::spread`), so a member who skipped
+	 * everything has no offer — and *nothing stands out* is the tab's own line,
+	 * in the cold lede's voice, rather than an empty list that reads as a bug.
+	 * The word comes on the wire (`suggest::Answer::quiet`, `suggest.js::
+	 * quiet_of`).
+	 *
 	 * The first pick is not stored — the same history in the same hour folds to
 	 * the same pick, which is why a reload shows it again. This component draws
 	 * what it is handed and asks the queue nothing but which row is on.
@@ -27,6 +34,9 @@
 	import Cover from "./Cover.svelte";
 
 	export let picks = [];
+	/** **Nothing stood out** (`suggest.js::quiet_of`): every candidate scored
+	 *  zero or a brake, so there is no offer to draw and the tab says so. */
+	export let quiet = false;
 
 	/** `9 tracks · 34 min` — an album's two facts, or just the one the shelf
 	 *  could measure. */
@@ -36,36 +46,54 @@
 	};
 </script>
 
-<ol class="shelf rail">
-	{#each picks as pick, i (pick.key)}
-		<li class:lead={i === 0} class:on={$queue$?.key === pick.key}>
-			<button
-				class="open"
-				on:click={() => begin(pick)}
-				aria-label={`Play “${pick.title}”`}
-				title={`Play “${pick.title}”`}
-			>
-				<span class="art">
-					<Cover src={pick.cover} lit={$queue$?.key === pick.key} lazy={i > 1} />
+{#if picks.length}
+	<ol class="shelf rail">
+		{#each picks as pick, i (pick.key)}
+			<li class:lead={i === 0} class:on={$queue$?.key === pick.key}>
+				<button
+					class="open"
+					on:click={() => begin(pick)}
+					aria-label={`Play “${pick.title}”`}
+					title={`Play “${pick.title}”`}
+				>
+					<span class="art">
+						<Cover src={pick.cover} lit={$queue$?.key === pick.key} lazy={i > 1} />
+						{#if i === 0}
+							<span class="go" aria-hidden="true">
+								<svg viewBox="0 0 16 16" fill="currentColor"><path d={PLAY} /></svg>
+							</span>
+						{/if}
+					</span>
+					<span class="name">{pick.title}</span>
+					<span class="by">{pick.artist || "Unknown artist"}</span>
+					<span class="why">{pick.why}</span>
 					{#if i === 0}
-						<span class="go" aria-hidden="true">
-							<svg viewBox="0 0 16 16" fill="currentColor"><path d={PLAY} /></svg>
-						</span>
+						<span class="count">{facts_of(pick)}</span>
 					{/if}
-				</span>
-				<span class="name">{pick.title}</span>
-				<span class="by">{pick.artist || "Unknown artist"}</span>
-				<span class="why">{pick.why}</span>
-				{#if i === 0}
-					<span class="count">{facts_of(pick)}</span>
-				{/if}
-			</button>
-		</li>
-	{/each}
-</ol>
+				</button>
+			</li>
+		{/each}
+	</ol>
+{:else if quiet}
+	<!-- **Nothing stands out** (`suggest.js::quiet_of`): the ranker offered
+	     nothing because nothing earned a positive score. Saying it in the tab's
+	     own voice — near the cold lede's *hardly anything played yet* — is the
+	     difference between an answer and an empty list. -->
+	<p class="said">Nothing stands out right now — no record has earned the next play.</p>
+{/if}
 
 <style>
 	/* ── the Play rail: one lead card, then rows of the same object ───────── */
+
+	/* **The rail's other silence** — *nothing stands out* — said in the tab's
+	   own voice, the way the heading's cold lede says where a thin history's
+	   offers came from. */
+	.said {
+		margin: 0;
+		max-width: 40em;
+		color: var(--text-muted);
+		font-size: 0.95em;
+	}
 
 	/* The lane reads `.rilti .shelf` on this list too, so the class stays; the
 	   card grid's own rules are the drill's, and a scoped `.shelf` never reaches

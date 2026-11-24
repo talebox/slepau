@@ -64,7 +64,7 @@ test("the heading and the lede say where you are", () => {
 	// empty is told where the offers came from instead of where they did not.
 	assert.equal(
 		blurb_of("play", "artists", null, null, true),
-		"Nothing played yet — so these come from the shape of your library.",
+		"Hardly anything played yet — so these come from the shape of your library.",
 	);
 	assert.equal(blurb_of("play", "artists", null, null, false), blurb_of("play", "artists", null, null));
 	assert.equal(

@@ -37,7 +37,7 @@ export const LAYERED = ["sound", "note", "image", "video", "unknown"]
 export const CHANNELS = ["bed", "present"]
 
 /**
- * The stage's next layers, given the two channels (`{bed, present}` as
+ * The stage's next layers, given the two channels (`{bed, show}` as
  * `@stores/screens::showing$` holds them). Pure: the caller owns the DOM tick
  * that flips a new layer from `opacity: 0` to `1`.
  *
@@ -56,7 +56,7 @@ export const CHANNELS = ["bed", "present"]
  */
 export function next_layers(layers, state = {}) {
 	const bed = state?.bed?.item ? state.bed : null
-	const present = state?.present?.item ? state.present : null
+	const present = state?.show?.item ? state.show : null
 	// what this state wants drawn, in paint order
 	const wanted = []
 	if (bed && present?.mode !== "video")

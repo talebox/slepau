@@ -140,9 +140,9 @@ export const refresh_screens = () => db.maybe_request_update(CHUNK.stages)
  *  `{mode: "sound", item}` (the music and its cover) and `null` when nothing is
  *  playing, and the show is `{mode: "note" | "image" | "video" | "unknown",
  *  item, record, kind, at, until}` or `null`. `Vidni.svelte` draws them as two
- *  channels; the field is still called `present` on the surfaces' side until the
- *  vocabulary pass (see [`present$`] and `claimed$`). */
-export const showing$ = writable({ bed: null, present: null })
+ *  channels (`vidni.js::next_layers` reads `show` — the vocabulary is the
+ *  row's: `show`, not `present`). */
+export const showing$ = writable({ bed: null, show: null })
 
 /** **The show video's own clock** — `{playing, position, duration}` of the one
  *  element the show channel draws a film in. On the wire it is `show`'s own
@@ -817,23 +817,29 @@ function heard(raw) {
 	const prev = row
 	row = next
 	const owes = owed(prev, next)
+	// **one mark for the row's drawings** (§7.1): `draw_show` and `draw_bed` both
+	// really await (a list's items, a record's facts), so a mark each would have
+	// the second abort the first in the same tick — a picture cast over a playing
+	// bed was started, abandoned, and then remembered as drawn, which is why it
+	// could never be pressed again. The mark belongs to the row.
+	const gen = ++generation
 	if (next.error !== stage_error) stage_error = next.error
 	if (owes.idle) idle = next.idle
 	if (!prev && stale(next) && !empty(next)) {
 		// **a row older than two minutes is not content** (§7.6): a screen that
 		// wakes goes to its idle rather than starting a ten-minute-old film
 		debug(`a row ${Date.now() - next.at} ms old — not drawn (§7.6)`)
-		draw_idle(true)
+		draw_idle(gen)
 		return
 	}
 	// **the show is a hand's, the idle is the room's**: a row with anything cast
 	// empties neither, so what the show draws is what the row says
-	if (owes.show) draw_show(next.show)
-	if (owes.bed) draw_bed(next.bed)
+	if (owes.show) draw_show(next.show, gen)
+	if (owes.bed) draw_bed(next.bed, gen)
 	// **the room on its idle** (§7.5): nothing cast and nothing up, and either the
 	// cast just came off or the idle itself moved
 	if (empty(next)) {
-		if (idle_drawn !== home_key_of(next.idle)) draw_idle()
+		if (idle_drawn !== home_key_of(next.idle)) draw_idle(gen)
 	} else idle_drawn = ""
 	// the row this page was born into has been read: from here a new body is a
 	// cast, and a cast starts at its own zero
@@ -974,8 +980,9 @@ function sync_element() {
 }
 
 /** **The bed, drawn** — a list or a record, its identity reconciled to the row
- *  and its clock to a hand's act. */
-async function draw_bed(bed) {
+ *  and its clock to a hand's act. `gen` is the row's own mark, as in
+ *  [`draw_show`]. */
+async function draw_bed(bed, gen) {
 	const key = bed_key(bed)
 	if (!key) {
 		bed_drawn = ""
@@ -991,7 +998,15 @@ async function draw_bed(bed) {
 	if (key !== bed_drawn) {
 		bed_drawn = key
 		idle_drawn = ""
-		return start_bed(bed)
+		const ok = await start_bed(bed, gen)
+		// **a cancelled drawing does not claim the channel, and is re-driven when
+		// the newer row still wants it** (see [`draw_show`])
+		if (gen !== generation) {
+			if (bed_drawn === key) bed_drawn = ""
+			if (row && bed_key(row.bed) === key) return draw_bed(row.bed, generation)
+			return false
+		}
+		return ok
 	}
 	// **the same body**: a hand's play/pause/seek is applied to the element, and
 	// this page's own echo of its clock is not (§7.2 — the page carries the clock)
@@ -1004,8 +1019,7 @@ async function draw_bed(bed) {
 
 /** Start the body a bed names: the list's item at its index (its owner says
  *  which record that is), or the record the row carries. */
-async function start_bed(bed) {
-	const mine = ++generation
+async function start_bed(bed, gen) {
 	// **the next thing that plays clears the word** (§7.6): an `error` is about
 	// the last thing a hand asked for, and a body that plays is a new answer — a
 	// `stop`, a `release` or a `pin` leaves it, because the sentence is *why* the
@@ -1015,7 +1029,7 @@ async function start_bed(bed) {
 	let kind = ""
 	if (listed(bed)) {
 		const list = await items_of(bed)
-		if (mine !== generation) return false
+		if (gen !== generation) return false
 		if (!list) return failed("unknown", { kind: "unknown", said: "That list isn't here — nothing is drawn." }, "", "")
 		bed_now = { list, index: bed.index }
 		const item = item_of(list, bed.index)
@@ -1027,7 +1041,7 @@ async function start_bed(bed) {
 	}
 	if (!record) return true
 	const truth = await truth_of(record, kind)
-	if (mine !== generation) return false
+	if (gen !== generation) return false
 	if (truth.error) return failed(truth.error, truth, record, kind)
 	const ok = await bed_start(truth, record, kind, { clears: true })
 	if (!ok) return false
@@ -1075,11 +1089,14 @@ async function draw_truth(truth, record, said_kind, { reel = false, pin = false,
 	return true
 }
 
-/** **The show, drawn** — what is up over the bed, from the row. */
-async function draw_show(show) {
+/** **The show, drawn** — what is up over the bed, from the row. `gen` is the
+ *  row's mark (`heard`): a later row cancels this drawing, and the key is the
+ *  drawing *in progress* — claimed before the fetch, given back and re-driven
+ *  when another row still wants the same body. */
+async function draw_show(show, gen) {
 	if (!show) {
 		show_drawn = ""
-		if (stage.show) end_show("row")
+		if (stage.show) end_show("row", gen)
 		sync_element()
 		return true
 	}
@@ -1087,7 +1104,20 @@ async function draw_show(show) {
 	if (key !== show_drawn) {
 		show_drawn = key
 		idle_drawn = ""
-		return start_show(show)
+		const ok = await start_show(show, gen)
+		if (gen !== generation) {
+			// **the row that cancelled this drawing is the truth now** (§7.1): a
+			// drawing another row cancelled must not claim the channel (the key goes
+			// back, or the same body would never be pressed again), and it is
+			// **re-driven here** when the newer row still names it — the group's own
+			// clock has already moved, so no later `owed` will ever ask for this body
+			// again. Without the retry a picture pressed over a bed was cancelled by
+			// the very echo of its own cast and stayed undrawn for ever.
+			if (show_drawn === key) show_drawn = ""
+			if (row && show_key(row.show) === key) return draw_show(row.show, generation)
+			return false
+		}
+		return ok
 	}
 	// **the same body**: a film's clock is the row's (`show.position`), and a
 	// hand's pause or seek lands on the element — never this page's echo
@@ -1097,14 +1127,13 @@ async function draw_show(show) {
 }
 
 /** Start the thing a show names: a record, or a list's item at its index. */
-async function start_show(show) {
-	const mine = ++generation
+async function start_show(show, gen) {
 	stage_error = ""
 	let record = show.record
 	let kind = show.kind
 	if (show.list) {
 		const list = await items_of(show.list)
-		if (mine !== generation) return false
+		if (gen !== generation) return false
 		if (!list) return failed("unknown", { kind: "unknown", said: "That slideshow isn't here — nothing is drawn." }, "", "")
 		show_list = list
 		const item = item_of(list, show.index)
@@ -1114,7 +1143,7 @@ async function start_show(show) {
 	}
 	if (!record) return true
 	const truth = await truth_of(record, kind)
-	if (mine !== generation) return false
+	if (gen !== generation) return false
 	if (truth.error) return failed(truth.error, truth, record, kind)
 	await present_truth(truth, record, String(truth.kind ?? kind), {
 		reel: !!show.list,
@@ -1227,7 +1256,7 @@ function empty_picture() {
  * **A show ends** (§7.3) — nothing is up, so the channel is emptied and the room
  * lands on its idle (§7.5) if that is where it came from.
  */
-function end_show(why = "") {
+function end_show(why = "", gen = generation) {
 	const was = stage.show
 	if (!was) return false
 	stage = { ...stage, show: null }
@@ -1243,6 +1272,13 @@ function end_show(why = "") {
 	echo()
 	if (was.pinned && why !== "held") return true
 	if (why === "held" && was.reel) return advance_reel()
+	// **a cast's own end lands on the home, not on a blank gear** (§7.5): a
+	// fridge goes back to its list, and a frame back to its picture — even while
+	// a bed plays under it (`heard`'s idle branch only fires on a row with
+	// nothing at all, and a pinned screen over music is never that). A home of
+	// the gear needs nothing drawn: the cover that was under the note is still
+	// the room.
+	if (why !== "bed" && why !== "home" && home_of(idle) !== "gear") return draw_idle(gen)
 	return true
 }
 
@@ -1258,7 +1294,7 @@ function advance_reel() {
 	if (stage.show?.pinned) {
 		const next = { ...stage.show, index: at, at: Date.now(), until: 0 }
 		show_drawn = show_key(next)
-		return start_show(next).then(() => true)
+		return start_show(next, ++generation).then(() => true)
 	}
 	return press_here("skip").then((row) => !!row)
 }
@@ -1469,11 +1505,12 @@ function list_now() {
  * item. The gear is the absence of an idle, which is the same drawing with
  * nothing in it.
  */
-async function draw_idle() {
-	idle_drawn = home_key_of(idle)
+async function draw_idle(gen = generation) {
+	const key = home_key_of(idle)
 	const pin = home_of(idle)
 	if (pin === "gear") {
-		if (stage.show) end_show("home")
+		idle_drawn = key
+		if (stage.show) end_show("home", gen)
 		if (stage.bed) set_bed(null)
 		want = { playing: false }
 		bed_now = null
@@ -1482,30 +1519,42 @@ async function draw_idle() {
 		sync_element()
 		return true
 	}
-	const mine = ++generation
+	// **the idle is claimed before the fetch and given back on abort** (§7.1): a
+	// pin another row's drawing interrupted must be drawn again, not taken for
+	// drawn — and it **is** drawn again here while the row still wants it
+	// (`draw_show`'s abort branch says why)
+	idle_drawn = key
+	const again = () => {
+		if (idle_drawn === key) idle_drawn = ""
+		if (home_key_of(idle) !== key) return false
+		return draw_idle(generation)
+	}
 	if (pin.source) {
 		// a pinned **reel** (§7.5): a list like any other, from its first picture
 		const list = await items_of(pin)
-		if (mine !== generation) return false
+		if (gen !== generation) return again()
 		if (!list) return true
 		show_list = list
 		bed_now = null
 		const item = item_of(list, 0)
 		if (!item) return true
 		const truth = await truth_of(item.id, String(item.kind ?? ""))
-		if (mine !== generation) return false
+		if (gen !== generation) return again()
 		await present_truth(truth, item.id, String(truth.kind ?? item.kind ?? ""), {
 			reel: true,
 			pin: true,
 			list: { kind: "reel", source: pin.source },
 			index: 0,
 		})
+		if (gen !== generation) return again()
 		return true
 	}
 	const truth = await truth_of(pin.record, pin.kind)
-	if (mine !== generation) return false
+	if (gen !== generation) return again()
 	bed_now = null
-	return draw_truth(truth, pin.record, pin.kind, { pin: true, clears: true })
+	const ok = await draw_truth(truth, pin.record, pin.kind, { pin: true, clears: true })
+	if (gen !== generation) return again()
+	return ok
 }
 
 /** **The room's own left arrow, on the bed** (§7.3): this song's beginning — or,

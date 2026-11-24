@@ -135,28 +135,28 @@ test("the transport under a note is the bed's hairline, and a video's is its own
 	const video = { mode: "video", item: { key: "video:v", id: "v" } }
 
 	assert.deepEqual(drawn({ bed }), { cover: true, note: false, present: false, transport: "full" })
-	assert.deepEqual(drawn({ bed, present: note }), {
+	assert.deepEqual(drawn({ bed, show: note }), {
 		cover: true,
 		note: true,
 		present: true,
 		transport: "hairline",
 	})
-	assert.deepEqual(drawn({ bed, present: image }), {
+	assert.deepEqual(drawn({ bed, show: image }), {
 		cover: true,
 		note: true,
 		present: true,
 		transport: "hairline",
 	})
 	// **no cover behind a video, and the video's own transport** (§7.3)
-	assert.deepEqual(drawn({ bed, present: video }), {
+	assert.deepEqual(drawn({ bed, show: video }), {
 		cover: false,
 		note: false,
 		present: true,
 		transport: "video",
 	})
 	// a presentation with no bed is the whole room, and there is nothing to press
-	assert.equal(drawn({ present: image }).transport, "none")
-	assert.equal(drawn({ present: image }).cover, false)
+	assert.equal(drawn({ show: image }).transport, "none")
+	assert.equal(drawn({ show: image }).cover, false)
 	assert.equal(drawn({}).transport, "none")
 })
 

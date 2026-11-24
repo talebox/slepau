@@ -46,16 +46,18 @@ test("a rooted view leaves the segment off rather than sending `undefined`", () 
 	assert.equal(CHUNK.view_well(ID), `views/well/${ID}`)
 	assert.equal(CHUNK.view_graph(), "views/graph")
 	assert.equal(CHUNK.view_graph(ID), `views/graph/${ID}`)
-	// **The screen's two rows** (`docs/vidni.md` §7.1): the picker's list is
-	// `stage`, the screen's echo is `stage/{device}`, and a hand's intent is
-	// `cue/{device}`. `screens` is gone: one row for both writers was the bug.
+	// **The screen's one row** (`docs/vidni.md` §7.1): the picker's list is
+	// `stage`, and a screen's state is `stage/{device}` — a hand's press is an
+	// *act* on that same row now. `cue/{device}` (the hand's intent), `screens`
+	// (the one-row list) and `screen` are the protocol the migration deleted, so
+	// no builder for one survives to be written by a store.
 	assert.equal(CHUNK.stages, "stage")
 	assert.equal(CHUNK.stage(ID), `stage/${ID}`)
 	// **the pose is the one intent left** (`docs/vidni.md` §7.10), and it has a
 	// row of its own: a hand asks a *device* to become a hand, which is not the
 	// room's state and cannot ride the room's row
 	assert.equal(CHUNK.pose(ID), `pose/${ID}`)
-	assert.equal(CHUNK.cue, undefined, "the cue row died with the verbs")
+	assert.equal(CHUNK.cue, undefined, "the hand's `cue/{device}` row is gone: a press is an act on the stage")
 	assert.equal(CHUNK.screens, undefined, "the one-row cue's list is gone")
 	assert.equal(CHUNK.screen, undefined, "…and so is its row")
 })

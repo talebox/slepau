@@ -167,10 +167,26 @@
  *             red proof named "the sleeve has no src". The two cast presses are
  *             the control a sibling is moving tonight (corner disc → per-page
  *             Present buttons); when it lands, re-point those two lines only.
+ *   panel     **the bar's open panel** (run it alone: `--only panel`) — the
+ *             player the bar grows into (`Bar.svelte`'s `{#if open && own &&
+ *             queue_item}` body), the redesign's biggest new surface and the
+ *             one the walk never opened. The album's ▶ starts this hand's own
+ *             queue, the bar's head is pressed, and the unit proves the panel
+ *             is up (the wave, *What's on*, *After this*, the record that is
+ *             on), that its wave is a face drawn from the record's own peaks
+ *             (not the hairline `peaks = null` falls back to), that a real
+ *             press 60% across the wave moves the head, the clock and the
+ *             played clip to 60% of the track, that an empty tail says *Then
+ *             it ends — the album runs out.*, and that `Home` + `ArrowRight`
+ *             step the head by their own five seconds (clamped to the track's
+ *             end). Shoots the panel at rest and mid-seek in both schemes —
+ *             the dark pass is `Emulation.setEmulatedMedia`'s
+ *             `prefers-color-scheme: dark`, restored to the harness's
+ *             reduced-motion set before the unit ends.
  *
  * **`--only <unit>`** runs one unit from a cold page (repeatable; a substring of
- * the unit's name). Today the only selectable unit is `cast`; an unknown word is
- * an error, never a silent full walk.
+ * the unit's name). Today the selectable units are `cast` and `panel`; an
+ * unknown word is an error, never a silent full walk.
  *
  * **`--flow rilti-library` is the same drill over the box's own library** —
  * ten albums, each under the artist tag the shelf folded it into, with the
@@ -2583,6 +2599,490 @@ async function drive_cast(page, size, shoot, ctx = {}) {
 	if (bad.length) throw new Error(`rilti-albums cast, ${size.name}:\n  - ${bad.join("\n  - ")}`)
 }
 
+/** **The panel as drawn**, in one ask: the body's box and its two section
+ *  lines, the wave's box / columns / played fraction / head, every queue row
+ *  and the empty tail's sentence, the door when one stands, and the bar's own
+ *  hooks (`data-position`/`data-duration`) beside the element's clock — the
+ *  numbers a picture cannot carry. */
+const PANEL = `(() => {
+	const now = document.querySelector(".now")
+	const body = now?.querySelector(".body")
+	if (!body) return { open: false }
+	const box = (el) => {
+		if (!el) return null
+		const r = el.getBoundingClientRect()
+		return { x: +r.x.toFixed(1), y: +r.y.toFixed(1), w: +r.width.toFixed(1), h: +r.height.toFixed(1) }
+	}
+	const text = (el) => (el?.textContent || "").trim().replace(/\\s+/g, " ")
+	const wave = body.querySelector(".wave")
+	const floor = wave?.querySelector(".floor")
+	const svg = floor?.querySelector("svg")
+	const quiet = svg?.querySelector("path.quiet")
+	const loud = svg?.querySelector("path.loud")
+	const nums = (quiet?.getAttribute("d") || "").match(/-?[0-9.]+/g) || []
+	const ys = nums.filter((_, i) => i % 2 === 1).map(Number)
+	const clip_id = /url\\(#([^)]+)\\)/.exec(loud?.getAttribute("clip-path") || "")?.[1]
+	const rect = clip_id ? document.getElementById(clip_id)?.querySelector("rect") : null
+	const vb = (svg?.getAttribute("viewBox") || "").split(/\\s+/).map(Number)
+	const head = svg?.querySelector("line.head")
+	const el = document.querySelector("[data-sound]")
+	const head_btn = now.querySelector("button.what")
+	const queue = body.querySelector("ol.queue")
+	return {
+		open: true,
+		bar: {
+			playing: now.dataset.playing,
+			track: now.dataset.track,
+			index: Number(now.dataset.index),
+			tracks: Number(now.dataset.tracks),
+			album: now.dataset.album,
+			position: Number(now.dataset.position),
+			duration: Number(now.dataset.duration),
+			place: now.dataset.place,
+		},
+		element: el && {
+			paused: el.paused,
+			time: +Number(el.currentTime).toFixed(2),
+			duration: +Number(el.duration).toFixed(2),
+			src: el.currentSrc || el.getAttribute("src") || "",
+		},
+		head_btn: head_btn && {
+			label: head_btn.getAttribute("aria-label"),
+			expanded: head_btn.getAttribute("aria-expanded"),
+			box: box(head_btn),
+		},
+		body: box(body),
+		strip: box(now.querySelector(".strip")),
+		wave: {
+			box: box(wave),
+			floor: box(floor),
+			svg: box(svg),
+			view: vb.length === 4 ? { w: vb[2], h: vb[3] } : null,
+			ends: [...(wave?.querySelectorAll(".end") || [])].map(text),
+			risen: !!quiet?.classList.contains("risen"),
+			points: ys.length,
+			y: ys.length
+				? {
+						min: +Math.min(...ys).toFixed(2),
+						max: +Math.max(...ys).toFixed(2),
+						distinct: new Set(ys.map((y) => y.toFixed(2))).size,
+					}
+				: null,
+			played:
+				rect && vb.length === 4 && vb[2] > 0
+					? +(Number(rect.getAttribute("width")) / vb[2]).toFixed(3)
+					: null,
+			head: head
+				? {
+						x1: +Number(head.getAttribute("x1")).toFixed(2),
+						y1: +Number(head.getAttribute("y1")).toFixed(2),
+						y2: +Number(head.getAttribute("y2")).toFixed(2),
+					}
+				: null,
+			aria: svg
+				? {
+						label: svg.getAttribute("aria-label"),
+						max: svg.getAttribute("aria-valuemax"),
+						now: svg.getAttribute("aria-valuenow"),
+					}
+				: null,
+		},
+		sections: [...body.querySelectorAll("h2.section")].map(text),
+		queue: [...body.querySelectorAll("ol.queue > li")].map((li) => ({
+			on: li.classList.contains("on"),
+			past: li.classList.contains("past"),
+			no: text(li.querySelector(".no")),
+			mark: !!li.querySelector(".no svg"),
+			title: text(li.querySelector(".title")),
+			time: text(li.querySelector(".time")),
+			box: box(li),
+		})),
+		nothing: text(body.querySelector("p.nothing")) || null,
+		tail: [...body.querySelectorAll("ul.tail > li")].map((li) => ({
+			title: text(li.querySelector(".title")),
+			over: text(li.querySelector(".over")),
+			drop: !!li.querySelector(".drop"),
+		})),
+		foot: body.querySelector(".foot .toward")
+			? { text: text(body.querySelector(".foot .toward")), box: box(body.querySelector(".foot .toward")) }
+			: null,
+		focused: document.activeElement === svg,
+		scroll: queue ? { scrollH: queue.scrollHeight, clientH: queue.clientHeight } : null,
+		viewport: { w: innerWidth, h: innerHeight },
+		doc: { scrollW: document.documentElement.scrollWidth, clientW: document.documentElement.clientWidth },
+	}
+})()`
+
+/**
+ * **The bar's open panel** — the `panel` unit (`--only panel`).
+ *
+ * The owner's gap: the Rilti redesign's biggest new surface is the player the
+ * bar grows into (`Bar.svelte`'s `{#if open && own && queue_item}` body), and
+ * the pixel walk had never opened it — `grep "panel\|aria-expanded"` found
+ * nothing here. This unit plays the album from the app itself (the card's ▶,
+ * the road `play` takes), pauses it on the bar's own ❚❚ — the corpus' tones
+ * are two seconds, and this unit is about the panel, not about hearing the
+ * album out — then presses the bar's head and reads the panel it opens.
+ *
+ * Five things are asserted, each one a fact a picture cannot carry:
+ *
+ *   1. **the panel is up**: `.now .body` exists, its head says *Close the
+ *      player*, both section lines say *What's on* and *After this*, and the
+ *      one `li.on` in the queue is the record the bar's `data-track` names;
+ *   2. **the wave is a face, not a hairline**: the strip's path wears the
+ *      component's `risen` class (its own word that `peaks_of` answered) and
+ *      its many columns stand off the floor the empty payload would draw;
+ *   3. **the seek moves the head**: a real press 60% across the wave's own box
+ *      puts `data-position` and the element's `currentTime` at 60% of the
+ *      track and the played clip at 0.6 of the strip — at both sizes;
+ *   4. **the empty tail says so**: nothing is ever queued behind the album, so
+ *      *After this* draws *Then it ends — the album runs out.* and no rows;
+ *   5. **the keyboard is a hand**: `Home` puts the head at 0:00 and
+ *      `ArrowRight` steps it (5 s, clamped to this corpus' two-second track's
+ *      end), moving the element too, not only the hook.
+ *
+ * It shoots the panel at rest and mid-seek, and once more in dark
+ * (`prefers-color-scheme: dark`, replacing the harness's reduced-motion set for
+ * the one frame and restoring it after) — the redesign had never been looked at
+ * in the owner's own scheme.
+ */
+async function drive_panel(page, size, shoot, ctx = {}) {
+	const { base, token, corpus } = ctx
+	if (!base || !token) throw new Error("rilti-albums needs the stack's base and the lane's token")
+	const night = corpus?.albums?.[0]
+	if (!night || !Array.isArray(night.tracks) || !night.tracks.length)
+		throw new Error("the panel unit needs its seeded corpus — shoot.mjs seeds it")
+	const evidence = ctx.evidence ?? (() => {})
+	const bad = []
+	const add = (what, ok, said) => {
+		if (ok) return
+		bad.push(`${what} — ${said}`)
+		console.log(`[pixels] FAIL ${what} — ${said}`)
+	}
+	const keep = (checkpoint, numbers) => evidence(`${checkpoint}-${size.name}`, numbers)
+	const no_overflow = (checkpoint, m) =>
+		add(
+			`${checkpoint}: no_overflow`,
+			m.doc.overflowX <= 1,
+			`documentElement scrollWidth ${m.doc.scrollW} vs clientWidth ${m.doc.clientW} ` +
+				`(overflow ${m.doc.overflowX})`
+		)
+
+	/** The drill to the album's own card, the two taps `play` takes. */
+	const into_artist = async (name = ARTIST) => {
+		await page.click_expr(lens("Artists"))
+		await wait_for(
+			page,
+			`(document.querySelector(".rilti")?.dataset.level || "") === "artists"`,
+			"the Artists level"
+		)
+		await wait_for(page, `!!${card_of(name)}`, `the “${name}” card`)
+		await page.click_expr(`${card_of(name)}.querySelector(".open")`)
+		await wait_for(
+			page,
+			`(document.querySelector(".rilti")?.dataset.level || "") === "albums"`,
+			"the artist's albums"
+		)
+	}
+	/** **Take the hand off the glass** before a picture (the walk's own rule): a
+	 *  CDP press leaves the pointer where it pressed, and a hover is a state. */
+	const rest = () =>
+		page.cmd("Input.dispatchMouseEvent", {
+			type: "mouseMoved",
+			x: size.width - 3,
+			y: Math.round(size.height / 2),
+		})
+
+	let dark = false
+	try {
+		await page.set_viewport(size)
+		await page.goto(`${base}${APP}`)
+		await wait_for(page, `!!document.querySelector(".rilti .tabs .lens")`, "the listening's own screen")
+		await page.settle()
+
+		// ── the album, on this hand's own element ──
+		await into_artist()
+		await wait_for(page, `!!${card_of(night.title)}`, `the “${night.title}” card`)
+		await page.click_expr(`${card_of(night.title)}.querySelector(".play")`)
+		await wait_for(
+			page,
+			`document.querySelector(".now")?.dataset.playing === "true"`,
+			"the album to play",
+			15000
+		)
+		// **The corpus' tones are two seconds**, and the panel cannot be read
+		// while the queue moves under it: the bar's own ❚❚ pauses the album on
+		// its first record (a real press). Every number below is then still until
+		// this unit moves it — a seek, a key — so "the press moved the head" is
+		// a difference this unit made, never the clock's own ticking.
+		await page.click_expr(act("Pause"))
+		await wait_for(
+			page,
+			`document.querySelector(".now")?.dataset.playing === "false"`,
+			"the bar's pause",
+			10000
+		)
+		const paused = await page.eval(QUEUE)
+		const track = night.tracks.find((t) => t.id === paused.track)
+		if (!track) throw new Error(`the bar holds ${paused.track}, not a track of “${night.title}”`)
+
+		// ── the head, pressed: the panel ──
+		await page.click_expr(`document.querySelector(".now button.what")`)
+		await wait_for(page, `!!document.querySelector(".now .body")`, "the bar's panel", 10000)
+		// The face is a fetch: `peaks_of` answers one ask per record, and the strip
+		// draws the hairline until it lands (`@utils/peaks`' own fallback). Waited
+		// for, never assumed — the assertion below is about the face.
+		await wait_for(
+			page,
+			`(() => { const p = document.querySelector(".now .body .wave svg path.quiet"); return !!p && p.classList.contains("risen") })()`,
+			"the wave's peaks to answer",
+			20000
+		).catch(() => {})
+		await page.settle(320)
+		await rest()
+		await page.settle(160)
+		const open = await page.eval(PANEL)
+		if (!open.open) throw new Error("the bar's panel did not open (`.now .body` is absent)")
+
+		// ── 1. the panel is up, and it is the queue's own record ──
+		add(
+			"panel: the head opens the player, and both section lines say their words",
+			open.head_btn?.expanded === "true" &&
+				open.head_btn?.label === "Close the player" &&
+				JSON.stringify(open.sections) === JSON.stringify(["What's on", "After this"]),
+			`the head's aria-expanded “${open.head_btn?.expanded}”, its label “${open.head_btn?.label}”; ` +
+				`the section lines read ${JSON.stringify(open.sections)}`
+		)
+		add(
+			"panel: the record that is on is the one the bar names",
+			open.queue.length === night.tracks.length &&
+				open.queue.filter((r) => r.on).length === 1 &&
+				open.queue.find((r) => r.on)?.title === track.title &&
+				open.queue.find((r) => r.on)?.mark === true,
+			`the queue draws ${open.queue.length} rows (the album's ${night.tracks.length}); the one on is ` +
+				`“${open.queue.find((r) => r.on)?.title}” with the mark ${open.queue.find((r) => r.on)?.mark}; ` +
+				`the bar's data-track is ${paused.track}, “${track.title}”`
+		)
+
+		// ── 2. the wave is a face, not a hairline ──
+		// The component's own discriminator is the `risen` class (`class:risen={!!peaks}`) —
+		// its word that `peaks_of` answered — and the fallback it names is the floor: a
+		// payload with no numbers folds to zeroes and draws the hairline at 0.94 of the
+		// box (`@utils/peaks`'s `FLOOR`). The corpus' tones are constant-amplitude, so
+		// their real face is one flat column height (the `distinct` in the evidence):
+		// this assertion is that the face is *real*, never that it has a shape.
+		const H = open.wave.view?.h ?? 0
+		add(
+			"panel: the wave is a face from the record's own peaks, not the hairline",
+			open.wave.risen &&
+				open.wave.points >= 100 &&
+				!!open.wave.y &&
+				H - open.wave.y.min > H * 0.05,
+			`the strip draws ${open.wave.points} columns, y ${JSON.stringify(open.wave.y)} of the ` +
+				`${H}-unit box (the flat hairline a face with no payload falls back to sits at ` +
+				`y ${+(H * 0.94).toFixed(1)}); its path wears the risen class ${open.wave.risen}, ` +
+				`and the wave's box is ${JSON.stringify(open.wave.svg)}`
+		)
+
+		await rest()
+		const m = await shoot("panel", size)
+		no_overflow("panel", m)
+
+		// ── 3. the seek: a real press 60% across the wave's own box ──
+		// The wave's box *is* the seek surface (`Waveform` measures the svg and the
+		// whole box is its own pointer target), so the press is placed at 0.6 of
+		// that box, mid-height: the strip's `pointerdown` reads `clientX` against it.
+		const box = open.wave.svg
+		const want = 0.6 * (open.bar.duration || 0)
+		const tol = Math.max(0.5, 0.3 * (open.bar.duration || 0))
+		await page.click_at(box.x + box.w * 0.6, box.y + box.h / 2)
+		await wait_for(
+			page,
+			`(() => {
+				const n = document.querySelector(".now")
+				if (!n) return false
+				return Math.abs(Number(n.dataset.position) - ${want}) <= ${tol}
+			})()`,
+			"the panel's seek to 60%",
+			5000
+		).catch(() => {})
+		const seeked = await page.eval(PANEL)
+		add(
+			"panel: a press at 60% moves the head to 60%",
+			Math.abs(seeked.bar.position - want) <= tol &&
+				Math.abs((seeked.wave.played ?? -1) - 0.6) <= 0.05 &&
+				Math.abs((seeked.element?.time ?? -99) - want) <= tol &&
+				seeked.element?.paused === true,
+			`the press landed at ${JSON.stringify({ x: +(box.x + box.w * 0.6).toFixed(1), y: +(box.y + box.h / 2).toFixed(1) })} ` +
+				`of the wave's box ${JSON.stringify(box)}; the bar's clock is ${seeked.bar.position}s of ` +
+				`${seeked.bar.duration}s (want ${want}s ± ${tol}), the played clip is ${seeked.wave.played} of ` +
+				`the strip (want 0.6), the element is at ${seeked.element?.time}s (paused ${seeked.element?.paused})`
+		)
+		await rest()
+		// The bar's top hairline draws the same position a second time and it
+		// transitions (`Bar.svelte`'s 0.25s width): let it land before the frame,
+		// or the picture says one fraction while the wave says another.
+		await page.settle(300)
+		const m2 = await shoot("panel-seek", size)
+		no_overflow("panel-seek", m2)
+
+		// ── 4. the empty tail's own sentence ──
+		add(
+			"panel: an empty tail says the album runs out",
+			open.nothing === "Then it ends — the album runs out." && open.tail.length === 0,
+			`*After this* draws ${open.tail.length} row(s), and the sentence reads “${open.nothing}”`
+		)
+
+		// ── the owner's own scheme: the same panel in dark ──
+		// The harness emulates `prefers-reduced-motion` only, and a later
+		// `setEmulatedMedia` replaces the whole set — so the dark call carries the
+		// harness's own feature back in, and the restore is that set again (not the
+		// browser's default).
+		const emulate = (scheme) =>
+			page.cmd("Emulation.setEmulatedMedia", {
+				features: [
+					{ name: "prefers-reduced-motion", value: "reduce" },
+					...(scheme ? [{ name: "prefers-color-scheme", value: scheme }] : []),
+				],
+			})
+		dark = true
+		await emulate("dark")
+		await page.settle(320)
+		const dark_open = await page.eval(PANEL)
+		const colors = await page.eval(`(() => {
+			const cs = (sel) => {
+				const el = document.querySelector(sel)
+				if (!el) return null
+				const s = getComputedStyle(el)
+				return { color: s.color, background: s.backgroundColor, stroke: s.stroke, opacity: s.opacity }
+			}
+			return {
+				body: cs(".now .body"),
+				now: cs(".now"),
+				section: cs(".now .body h2.section"),
+				end: cs(".now .body .wave .end"),
+				title: cs(".now .body .queue .title"),
+				quiet: cs(".now .body .wave svg path.quiet"),
+			}
+		})()`)
+		await rest()
+		const m3 = await shoot("panel-dark", size)
+		no_overflow("panel-dark", m3)
+		await emulate(null)
+		dark = false
+		await page.settle(200)
+
+		// ── 5. the keyboard is a hand too ──
+		const focused = await page.eval(
+			`(() => { const svg = document.querySelector(".now .body .wave .floor svg"); if (!svg) return false; svg.focus(); return document.activeElement === svg })()`
+		)
+		add("panel: the wave takes the keyboard", focused === true, `focus() landed on the wave: ${focused}`)
+		await page.key("Home", { code: "Home", keyCode: 36 })
+		await wait_for(
+			page,
+			`Number(document.querySelector(".now")?.dataset.position) === 0`,
+			"Home to put the head at 0:00",
+			5000
+		).catch(() => {})
+		const home = await page.eval(PANEL)
+		const step = Math.min(5, home.bar.duration)
+		await page.key("ArrowRight", { code: "ArrowRight", keyCode: 39 })
+		await wait_for(
+			page,
+			`(() => {
+				const n = document.querySelector(".now")
+				if (!n) return false
+				const p = Number(n.dataset.position)
+				return p > 0 && Math.abs(p - ${step}) <= 1
+			})()`,
+			"ArrowRight to step the head",
+			5000
+		).catch(() => {})
+		const stepped = await page.eval(PANEL)
+		add(
+			"panel: Home then ArrowRight steps the head (5 s, clamped to the track's end)",
+			home.bar.position === 0 &&
+				stepped.bar.position > home.bar.position &&
+				Math.abs(stepped.bar.position - step) <= 1 &&
+				Math.abs((stepped.element?.time ?? -99) - step) <= 1 &&
+				Math.abs((stepped.wave.played ?? -1) - 1) <= 0.05,
+			`Home put the bar at ${home.bar.position}s of ${home.bar.duration}s; ArrowRight left it at ` +
+				`${stepped.bar.position}s (want ${step}s: this corpus' two-second track clamps the 5 s step ` +
+				`to its end), the element at ${stepped.element?.time}s, the played clip ${stepped.wave.played}`
+		)
+
+		keep("panel", {
+			album: { title: night.title, key: paused.album },
+			record: { id: paused.track, title: track.title, index: paused.index, tracks: paused.tracks },
+			panel: {
+				open: open.open,
+				sections: open.sections,
+				box: open.body,
+				strip: open.strip,
+				wave: open.wave,
+				queue: open.queue.map((r) => ({
+					on: r.on,
+					past: r.past,
+					no: r.no,
+					mark: r.mark,
+					title: r.title,
+					time: r.time,
+					box: r.box,
+				})),
+				nothing: open.nothing,
+				tail: open.tail,
+				foot: open.foot,
+				head: open.head_btn,
+				scroll: open.scroll,
+				viewport: open.viewport,
+			},
+			seek: {
+				at: 0.6,
+				want,
+				tol,
+				got: {
+					position: seeked.bar.position,
+					duration: seeked.bar.duration,
+					clip: seeked.wave.played,
+					head: seeked.wave.head,
+					element: seeked.element,
+				},
+			},
+			keys: {
+				home: home.bar.position,
+				stepped: stepped.bar.position,
+				step,
+				clip: stepped.wave.played,
+				element: stepped.element,
+			},
+			dark: { colors, sections: dark_open.sections, ends: dark_open.wave?.ends, wave: dark_open.wave },
+			shots: {
+				panel: m.named[".now"],
+				at: m.named[".now .at"],
+				title: m.named[".now .what strong"],
+				seek: m2.named[".now"],
+				dark: m3.named[".now"],
+			},
+			overflowX: { panel: m.doc.overflowX, seek: m2.doc.overflowX, dark: m3.doc.overflowX },
+		})
+	} catch (e) {
+		add("panel", false, e.message.split("\n")[0])
+	} finally {
+		// …and the harness's own scheme is back whatever happened above
+		// (`shoot.mjs`'s reduced-motion call is the set a later checkpoint
+		// inherits).
+		if (dark) {
+			await page
+				.cmd("Emulation.setEmulatedMedia", {
+					features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+				})
+				.catch(() => {})
+		}
+	}
+
+	if (bad.length) throw new Error(`rilti-albums panel, ${size.name}:\n  - ${bad.join("\n  - ")}`)
+}
+
 /**
  * Drive `rilti-albums` for one size. `ctx` is `shoot.mjs`'s own: the stack's
  * base, the lane's login token (the history and the playlist fold are read with
@@ -2602,20 +3102,27 @@ async function drive_cast(page, size, shoot, ctx = {}) {
 export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 	if (flow === "rilti-library") return drive_library(flow, page, size, shoot, ctx)
 	if (flow !== "rilti-albums") throw new Error(`no listening walk named ${flow}`)
-	// **One unit, from a cold page** (`--only cast`, repeatable): the vidni walk's
-	// own `--only` semantics, matched as a substring of the checkpoint's name.
-	// A word this walk has no unit for is a thrown error, never a silent full
-	// walk — a lane that walked everything because it mistyped would hide the
-	// unit it meant to run.
+	// **One unit, from a cold page** (`--only cast`, `--only panel`, repeatable):
+	// the vidni walk's own `--only` semantics — a unit whose name holds one of the
+	// words, run in this file's order, each from a cold page through its own
+	// setup. A word this walk has no unit for is a thrown error, never a silent
+	// full walk — a lane that walked everything because it mistyped would hide
+	// the unit it meant to run.
 	const only = ctx.only ?? []
 	if (only.length) {
-		if (!only.some((want) => "cast".includes(want))) {
+		const units = [
+			{ name: "cast", run: () => drive_cast(page, size, shoot, ctx) },
+			{ name: "panel", run: () => drive_panel(page, size, shoot, ctx) },
+		]
+		const runs = units.filter((unit) => only.some((want) => unit.name.includes(want)))
+		if (!runs.length) {
 			throw new Error(
 				`rilti-albums has no checkpoint for --only ${only.map((s) => `“${s}”`).join(", ")}; ` +
-					`its one selectable unit is “cast”`
+					`its selectable units are ${units.map((u) => `“${u.name}”`).join(" and ")}`
 			)
 		}
-		return drive_cast(page, size, shoot, ctx)
+		for (const unit of runs) await unit.run()
+		return
 	}
 	const { base, token, corpus } = ctx
 	const evidence = ctx.evidence ?? (() => {})
@@ -4119,6 +4626,15 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 	}
 
 	// ── next ──────────────────────────────────────────────────────────
+	//
+	// **The ranker can answer with nothing** (`suggest.js::quiet_of`,
+	// `docs/ui/rilti.md` §5.2): once a size has played the corpus through, every
+	// candidate is braked, so the Play tab draws no rail and says *Nothing
+	// stands out right now — no record has earned the next play.* Both states
+	// are the page's own answer; the walk waits for either and asserts whichever
+	// the ranker gave it — a quiet rank is not a bug the picture should fail on,
+	// and a tap on a pick that does not exist is not a claim this walk can make.
+	const QUIET_SAID = "Nothing stands out right now — no record has earned the next play."
 	try {
 		await page.click_expr(lens("Play"))
 		await wait_for(
@@ -4126,9 +4642,18 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 			`(document.querySelector(".rilti header h1")?.textContent || "").trim() === "Play"`,
 			"the Play tab"
 		)
-		await wait_for(page, `document.querySelectorAll(".rilti .shelf li").length > 0`, "the rank's rail")
+		await wait_for(
+			page,
+			`document.querySelectorAll(".rilti .shelf li").length > 0 || ` +
+				`(document.querySelector(".rilti .rail-col .said")?.textContent || "").trim() === ` +
+				JSON.stringify(QUIET_SAID),
+			"the rank's rail or its quiet line"
+		)
 		await page.settle()
 		const rail = await page.eval(CARDS)
+		const quiet = await page.eval(
+			`(document.querySelector(".rilti .rail-col .said")?.textContent || "").trim()`
+		)
 
 		// **The ranker's own words, as the box answered them.** The page's own
 		// request and its answer are both in the browser's request log, so this
@@ -4143,67 +4668,91 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 		} catch {
 			asked = []
 		}
-		add(
-			"next: the rail is drawn",
-			rail.length > 0,
-			`the Play tab draws ${rail.length} picks`
-		)
-		add(
-			"next: every pick carries a sentence",
-			rail.length > 0 && rail.every((p) => p.why.length > 2 && /^[a-z]/.test(p.why)),
-			`the reasons are ${JSON.stringify(rail.map((p) => p.why))}`
-		)
-		add(
-			"next: the sentence is the ranker's own",
-			rail.length > 0 &&
-				JSON.stringify(rail.map((p) => `${p.name}: ${p.why}`)) ===
-					JSON.stringify(asked.slice(0, rail.length).map((p) => `${p.title}: ${p.why}`)),
-			`the rail says ${JSON.stringify(rail.map((p) => `${p.name}: ${p.why}`))}; ` +
-				`the box answered ${JSON.stringify(asked.map((p) => `${p.title}: ${p.why}`))} ` +
-				`to the page's own ask (${last_sent ? "read off the request log" : "no answer logged"})`
-		)
-		// **A tap queues it**: the pick's own album, on its first track.
-		const pick = rail[0]
-		const pick_album = seeded.find((a) => a.title === pick?.name)
-		if (!pick_album) throw new Error(`the rail's first pick “${pick?.name}” is not a seeded album`)
-		await page.click_expr(`${card_of(pick.name)}.querySelector(".open")`)
-		await wait_for(
-			page,
-			`document.querySelector(".now")?.dataset.track === ${JSON.stringify(pick_album.tracks[0].id)}`,
-			`a tap on “${pick.name}” to queue its first track`
-		)
-		// The store's `playing` follows the element's own `play` event, and that
-		// event lands a task after `el.paused` flips — so the wait is for the
-		// bar's own hook, which is the state this assertion is about (and, a
-		// breath later, the element it came from).
-		await wait_for(
-			page,
-			`document.querySelector(".now")?.dataset.playing === "true"`,
-			"the tapped pick to play",
-			10000
-		)
-		const q = await page.eval(QUEUE)
-		add(
-			"next: the tap queued the pick",
-			q.index === 1 &&
-				q.tracks === pick_album.tracks.length &&
-				q.playing === "true" &&
-				q.element?.paused === false,
-			`the bar says “${q.title}”, ${q.index} / ${q.tracks}, data-playing “${q.playing}”, ` +
-				`[data-sound] paused ${q.element?.paused}`
-		)
-		const m = await shoot("next", size)
-		no_overflow("next", m)
-		keep("next", {
-			rail: rail.map((p) => ({ title: p.name, why: p.why })),
-			door: asked.map((p) => ({ title: p.title, why: p.why, score: p.score })),
-			page_body: last_sent?.post ?? null,
-			tapped: { album: pick.name, track: q.title, index: q.index, tracks: q.tracks },
-			overflowX: m.doc.overflowX,
-		})
-		// Leave the bar quiet for the playlist's own tap.
-		await page.click_expr(act("Stop the album"))
-		await wait_for(page, `!document.querySelector(".now")`, "the stop")
+
+		if (!rail.length) {
+			// **Nothing stood out** — the sentence is the tab's whole answer: no
+			// rows to read a reason off, no pick to tap. The tap is skipped on
+			// purpose and the reason is kept with the numbers.
+			add(
+				"next: the ranker had nothing to offer, and the tab says so",
+				quiet === QUIET_SAID,
+				`the Play tab draws ${rail.length} picks; its line reads “${quiet}” ` +
+					`(the quiet answer's sentence is “${QUIET_SAID}”)`
+			)
+			const m = await shoot("next", size)
+			no_overflow("next", m)
+			keep("next", {
+				rail: [],
+				quiet,
+				door: asked.map((p) => ({ title: p.title, why: p.why, score: p.score })),
+				page_body: last_sent?.post ?? null,
+				tapped: null,
+				why: "no pick to tap — every candidate was braked, so the lead press is skipped",
+				overflowX: m.doc.overflowX,
+			})
+		} else {
+			add(
+				"next: the rail is drawn",
+				rail.length > 0,
+				`the Play tab draws ${rail.length} picks`
+			)
+			add(
+				"next: every pick carries a sentence",
+				rail.length > 0 && rail.every((p) => p.why.length > 2 && /^[a-z]/.test(p.why)),
+				`the reasons are ${JSON.stringify(rail.map((p) => p.why))}`
+			)
+			add(
+				"next: the sentence is the ranker's own",
+				rail.length > 0 &&
+					JSON.stringify(rail.map((p) => `${p.name}: ${p.why}`)) ===
+						JSON.stringify(asked.slice(0, rail.length).map((p) => `${p.title}: ${p.why}`)),
+				`the rail says ${JSON.stringify(rail.map((p) => `${p.name}: ${p.why}`))}; ` +
+					`the box answered ${JSON.stringify(asked.map((p) => `${p.title}: ${p.why}`))} ` +
+					`to the page's own ask (${last_sent ? "read off the request log" : "no answer logged"})`
+			)
+			// **A tap queues it**: the pick's own album, on its first track.
+			const pick = rail[0]
+			const pick_album = seeded.find((a) => a.title === pick?.name)
+			if (!pick_album) throw new Error(`the rail's first pick “${pick?.name}” is not a seeded album`)
+			await page.click_expr(`${card_of(pick.name)}.querySelector(".open")`)
+			await wait_for(
+				page,
+				`document.querySelector(".now")?.dataset.track === ${JSON.stringify(pick_album.tracks[0].id)}`,
+				`a tap on “${pick.name}” to queue its first track`
+			)
+			// The store's `playing` follows the element's own `play` event, and that
+			// event lands a task after `el.paused` flips — so the wait is for the
+			// bar's own hook, which is the state this assertion is about (and, a
+			// breath later, the element it came from).
+			await wait_for(
+				page,
+				`document.querySelector(".now")?.dataset.playing === "true"`,
+				"the tapped pick to play",
+				10000
+			)
+			const q = await page.eval(QUEUE)
+			add(
+				"next: the tap queued the pick",
+				q.index === 1 &&
+					q.tracks === pick_album.tracks.length &&
+					q.playing === "true" &&
+					q.element?.paused === false,
+				`the bar says “${q.title}”, ${q.index} / ${q.tracks}, data-playing “${q.playing}”, ` +
+					`[data-sound] paused ${q.element?.paused}`
+			)
+			const m = await shoot("next", size)
+			no_overflow("next", m)
+			keep("next", {
+				rail: rail.map((p) => ({ title: p.name, why: p.why })),
+				door: asked.map((p) => ({ title: p.title, why: p.why, score: p.score })),
+				page_body: last_sent?.post ?? null,
+				tapped: { album: pick.name, track: q.title, index: q.index, tracks: q.tracks },
+				overflowX: m.doc.overflowX,
+			})
+			// Leave the bar quiet for the playlist's own tap.
+			await page.click_expr(act("Stop the album"))
+			await wait_for(page, `!document.querySelector(".now")`, "the stop")
+		}
 	} catch (e) {
 		add("next", false, e.message.split("\n")[0])
 	}

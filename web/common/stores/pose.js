@@ -26,7 +26,7 @@
  */
 import { get, writable } from "svelte/store";
 import { POSE_WORDS } from "../../apps/talebox/cue.js";
-import { app_info, device_word, in_app } from "./bridge";
+import { app_info, device_word, in_app } from "./bridge.ts";
 import { mint_id } from "../../apps/tavla/lib/ids.js";
 
 /** This device's word, in a browser's own store. */

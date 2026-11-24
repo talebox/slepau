@@ -23,10 +23,11 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
+import { room_source } from "../../common/stores/room_source.js"
 
 import { act_of, row_of } from "./cue.js"
 
-const SCREENS = readFileSync(new URL("../../common/stores/screens.js", import.meta.url), "utf8")
+const SCREENS = room_source()
 const CUE = readFileSync(new URL("./cue.js", import.meta.url), "utf8")
 
 test("there is no cue row and no refusal: nothing is answered, so nothing can answer itself", () => {
@@ -40,7 +41,7 @@ test("there is no cue row and no refusal: nothing is answered, so nothing can an
 	assert.match(SCREENS, /const owes = owed\(prev, next\)/)
 	// the pose and the error are the only two "answers" a device has, and both
 	// ride acts of their own rather than replying into a hand's row
-	assert.match(SCREENS, /pose_sub = db\.subscribeTo\(CHUNK\.pose\(device\)/)
+	assert.match(SCREENS, /pose_sub = subscribeTo\(CHUNK\.pose\(device\)/)
 	assert.match(SCREENS, /error: stage_error,/)
 	// **a `refused` row is not even a row this build can read**: the parser takes
 	// state, and a cue's verb is not one of its fields

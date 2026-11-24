@@ -12,6 +12,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
+import { room_source } from "../../common/stores/room_source.js"
 
 import {
 	ITEMS_MAX,
@@ -165,7 +166,7 @@ test("a claimed bar repaints between rows on the page's own tick", () => {
 	// The store has no unit-test host here, so the wiring is read the way
 	// `expiry.test.js` reads it: a rule that exists only in a paragraph is the
 	// failure this cell is for.
-	const SCREENS = readFileSync(new URL("../../common/stores/screens.js", import.meta.url), "utf8")
+	const SCREENS = room_source()
 	assert.match(SCREENS, /position: bar_at\(null, bed, Date\.now\(\)\)/)
 	assert.match(SCREENS, /const tick = setInterval\(\(\) => \{[\s\S]*?publish\(\)[\s\S]*?\}, CLOCK_TICK_MS\)/)
 	assert.match(SCREENS, /clearInterval\(tick\)/, "the tick dies with the claim")

@@ -3,6 +3,7 @@
  */
 import { writable, derived, get } from "svelte/store"
 import { fetchJson, fetchE } from "@utils/network"
+import { back_with } from "../../common/stores/wire.js"
 import { any_unread } from "@utils/news"
 import { applyDiff } from "@utils/utils"
 import { setStatus } from "@stores/status"
@@ -190,6 +191,18 @@ class ChunkDB extends SocketDB {
 }
 
 export const db = new ChunkDB()
+
+/**
+ * **The room's one door is backed here** (`common/stores/wire.js`) — the screen
+ * store reads and writes `stage/{device}` through that small module instead of
+ * importing this one, so a test can stand a fake box behind the room's two
+ * halves and run a whole screen and a whole hand in one process. This is the
+ * app's side of the bargain: **the module that owns the socket is the one that
+ * says what is behind the door**, and every page that imports the room still
+ * pulls this store (and its socket) in, exactly as it did when the room
+ * imported `db` directly.
+ */
+back_with(db)
 
 /**
  * A list view, folded over this device's own saved words (`owed.js`) — the

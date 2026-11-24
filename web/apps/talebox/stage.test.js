@@ -10,6 +10,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
+import { room_source } from "../../common/stores/room_source.js"
 
 import {
 	BED_KINDS,
@@ -36,7 +37,7 @@ import { NOTE } from "./cue.js"
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8")
 const STAGE = read("./stage.js")
-const SCREENS = read("../../common/stores/screens.js")
+const SCREENS = room_source()
 
 /**
  * **Two questions this table used to answer a second time, and no longer

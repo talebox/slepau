@@ -48,15 +48,17 @@
 //! touch one map and nothing else.
 //!
 //! **The picker is the fresh rows and nothing else** ([`Cues::up`], judged by
-//! [`STAGE_FRESH_MS`]), and a write pings the **roster** when that list's answer
-//! moved ([`StageWrite::listed`]): the device set, a `name`, `playing` or `idle`
-//! — any field a press *chose*, so every picker's copy of the row refreshes at
-//! once — and once a beat per screen ([`STAGE_BEAT_MS`]), because a picker ages a
-//! row by the box's `age_ms` and a playing screen nobody re-said falls out of the
-//! hand's list. **Neither map is an archive** ([`Cues::apply`]'s prune): a row
-//! nothing could list, and a pose nothing could obey, are dropped by the next
-//! write — a private-mode browser minting a device id a load cannot grow the box
-//! forever.
+//! [`STAGE_FRESH_MS`]), and a write pings the **roster** when the list a picker
+//! *draws* moved ([`StageWrite::listed`]): the device set, a `name`, `idle`,
+//! what the bed plays, whether it is playing, a `show` — and the row's **clock**,
+//! which a picker draws on every tick, so a beat and a seek re-list it too (and
+//! one ping a beat per screen is also what keeps a screen inside the hand's fresh
+//! window, since a picker ages each row by the box's `age_ms`). **No bucket and
+//! no stamp**: the fold is the row minus the box's own `at`/`by`, so a write that
+//! changed nothing a person can see is silent. **Neither map is an archive**
+//! ([`Cues::apply`]'s prune): a row nothing could list, and a pose nothing could
+//! obey, are dropped by the next write — a private-mode browser minting a device
+//! id a load cannot grow the box forever.
 
 use std::collections::BTreeMap;
 
@@ -85,9 +87,10 @@ pub const STAGE_FRESH_MS: u64 = 45_000;
 /// `position` is the element's reading at `bed.sampled_at` — the *device's* own
 /// clock — and a hand's bar ticks between beats on its own arithmetic
 /// (`web/apps/talebox/session.js::bar_at`). The beat's one job is to keep a
-/// screen provably up inside [`STAGE_FRESH_MS`], and to move the roster's own
-/// beat bucket ([`ListedRow`]) once per beat — never to restate a hand's intent
-/// (`docs/vidni.md` §7.1: the device owns the clock, the hand owns intent).
+/// screen provably up inside [`STAGE_FRESH_MS`], and its sample is a fact a
+/// picker draws, so it re-lists the roster ([`ListedRow`]) — never to restate a
+/// hand's intent (`docs/vidni.md` §7.1: the device owns the clock, the hand owns
+/// intent).
 pub const STAGE_BEAT_MS: u64 = 15_000;
 
 /// **How old a row may be and still be state a woken screen adopts**, ms
@@ -691,22 +694,6 @@ impl BedPatch {
 		}
 	}
 
-	/// **Did this patch choose something**, as opposed to sample the clock? A press
-	/// names a body or a place — a list, a record, an item — and that is a fact
-	/// every picker's copy of the row must hear at once
-	/// ([`StageWrite::listed`]). `position`/`duration`/`sampled_at` are the
-	/// device's clock and do not re-list the roster by themselves. `playing` is
-	/// **not** here: a device that restated it every beat would re-list every beat,
-	/// and the roster already carries `playing` as one of its five facts
-	/// ([`ListedRow`]), so a change of it re-lists through the answer's own
-	/// comparison — a restatement does not.
-	fn names_a_choice(&self) -> bool {
-		self.kind.is_some()
-			|| self.source.is_some()
-			|| self.record.is_some()
-			|| self.index.is_some()
-	}
-
 	/// The seconds a patch names are real seconds: a strip that drew `NaN:NaN`
 	/// would be worse than a screen that said nothing.
 	fn validate(&self) -> Result<(), String> {
@@ -761,18 +748,6 @@ impl BedPatch {
 }
 
 impl ShowPatch {
-	/// **Did this patch choose what is up**, as opposed to sample a film's clock?
-	/// A `show: null` (a dismiss) and a record/list/kind/index/until are choices;
-	/// a film's `position`/`duration`/`playing`/`sampled_at` are its clock
-	/// ([`BedPatch::names_a_choice`]'s rule, for the top channel).
-	fn names_a_choice(&self) -> bool {
-		self.record.is_some()
-			|| self.kind.is_some()
-			|| self.list.is_some()
-			|| self.index.is_some()
-			|| self.until.is_some()
-	}
-
 	/// Fold the patch into the show that stands, by [`BedPatch::onto`]'s rule.
 	fn onto(&self, show: &mut Show) {
 		if let Some(record) = &self.record {
@@ -1051,12 +1026,6 @@ impl Stage {
 		row
 	}
 
-	/// Is anything on this screen playing — the bed, or a film up over it? The
-	/// fact the picker draws, and the one a clock tick cannot change.
-	pub fn playing(&self) -> bool {
-		self.bed.playing || self.show.as_ref().and_then(|s| s.playing).unwrap_or(false)
-	}
-
 	/// The row as a JSON value, for the reply a write gets back.
 	pub fn to_json(&self) -> Value { serde_json::to_value(self).unwrap_or(Value::Null) }
 }
@@ -1107,11 +1076,9 @@ impl Pose {
 }
 
 /// **What one write did** (`docs/vidni.md` §7.1). The row pings when it moved;
-/// the **roster** (`stage`, the list a picker draws) is pinged when its answer
-/// changed — a press chose something, or a fact the picker draws moved — and
-/// **once a beat per screen** ([`STAGE_BEAT_MS`]), because a hand ages a row by
-/// the box's own `age_ms` and a playing screen the box stopped re-saying fell
-/// out of the hand's list.
+/// the **roster** (`stage`, the list a picker draws) is pinged when the row a
+/// picker *draws* changed, and nothing else — no timer and no budget decides it
+/// (`StageWrite::listed`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StageWrite {
 	/// The stored row moved — a group landed with a word that differs from the
@@ -1121,41 +1088,61 @@ pub struct StageWrite {
 	/// aside, so a beat that arrived after a `skip` writes nothing and the row
 	/// keeps the second the `skip` named.
 	pub applied: bool,
-	/// The picker's list changed — a screen appeared in it (or came back inside
-	/// [`STAGE_FRESH_MS`]), one already in it changed its `name`, `playing` or
-	/// `idle`, **a press chose something a picker carries** (a list, an item, a
-	/// record, a `show`, an idle — [`BedPatch::names_a_choice`],
-	/// [`ShowPatch::names_a_choice`]), **or one said itself again a beat later**
-	/// ([`STAGE_BEAT_MS`]): a hand ages each row by the served `age_ms`, so a
-	/// playing screen the box stopped re-saying dropped out of the hand's list
-	/// mid-song. The beat's bucket is the **device's own sample**
-	/// (`bed.sampled_at / STAGE_BEAT_MS`), so a hand's seek cannot re-list the
-	/// roster. A sample inside a beat does not.
+	/// The picker's list changed — **the row a picker draws moved**: a screen
+	/// appeared in it (or came back inside [`STAGE_FRESH_MS`]), or one already in
+	/// it changed its `name`, `idle`, what it plays, whether it is playing, its
+	/// **clock** (a beat's sample, a hand's seek) or its `show` — the whole of
+	/// [`ListedRow`]'s comparison. **The box's own stamps are not in it** (the
+	/// row's `at`/`by`, a group's `at`), so a write that only re-stamped a group
+	/// is silent even though it `applied`; and a **beat** does re-list, because a
+	/// picker draws the row's second and one ping a beat per screen is also what
+	/// keeps a screen inside the hand's fresh window (a picker ages each row by
+	/// the served `age_ms`, and a playing screen the box stopped re-saying fell
+	/// out of the hand's list mid-song).
 	pub listed: bool,
 }
 
 /// **What one listed screen contributes to the picker's answer** — the device,
-/// its `name`, whether it is `playing`, its `idle`, and **the beat bucket of the
-/// device's own sample clock** (`bed.sampled_at / STAGE_BEAT_MS`).
+/// and **the row as the picker draws it** ([`drawn`]), with the box's own stamps
+/// left out.
 ///
-/// The bed's clock, the index, the record and the `show` all move on a
-/// position-only write, and none of them is a change a picker draws. **The beat
-/// is** — and it is not a cosmetic one: a picker ages each row by the box's
-/// `age_ms` plus the time it has held the row (`web/apps/talebox/cue.js::age_of`),
-/// so a roster that stopped pinging between beats had every *playing* screen age
-/// out of the hand's list while the box still held it, and the hand's door to it
-/// disappeared (the owner: *"attaching and detaching multiple times … leaves it
-/// in a state where i don't see a button anymore … while the song on the screen
-/// is still playing"*, 2026-11-27). One ping a beat per screen is the same
-/// cadence the beat itself keeps (`STAGE_BEAT_MS`), and a redelivered or
-/// within-the-beat write is still silent.
+/// The row *is* what a picker reads: its `name`, its `idle`, the bed it plays
+/// (the list and the item, the device's seconds, the `sampled_at` anchor a bar
+/// ticks from, whether it is playing) and the `show` over it. **The clock is a
+/// fact a picker draws** — the words are drawn once, the second on every tick —
+/// so a beat or a seek that moves it must re-list, and the beat's ping is also
+/// what keeps a *playing* or *idle* screen inside [`STAGE_FRESH_MS`] on a hand
+/// that ages each row by the served `age_ms` (the owner: *"attaching and
+/// detaching multiple times … leaves it in a state where i don't see a button
+/// anymore … while the song on the screen is still playing"*, 2026-11-27).
 ///
-/// **The bucket is the device's sample clock, never the box's merge stamp**
-/// (`docs/vidni.md` §7.1): every accept moves a group's `at` to the box's clock,
-/// so a bucket derived from it would re-list the roster on every press — and a
-/// hand's seek would be a list change. The device's beat is what says a screen is
-/// still up, and its own sample is where that cadence is read.
-pub type ListedRow = (String, Option<String>, bool, Value, u64);
+/// **What is deliberately absent is every stamp**: the row's `at` and `by` and
+/// each group's `at` say *when* and *who*, not *what*, and every accepted act
+/// rewrites them — a fold that compared one would re-list the roster for a write
+/// that changed nothing a person can see. `age_ms` is not even a field of
+/// [`Stage`] (it is [`Stage::json_at`]'s arithmetic on `at`), and a fold built
+/// from a *served* row would compare a new number on every answer: the same
+/// mistake, as a steady stream.
+pub type ListedRow = (String, Value);
+
+/// **The row as a picker draws it** — [`Cues::listed`]'s fold, one spelling for
+/// "the content a picker reads". Every field the row carries is in, and the
+/// box's own stamps are out: the row's `at` and `by` and each group's `at`
+/// ([`Stage::to_json`] never carries `age_ms` — only [`Stage::json_at`] adds it,
+/// and it must never be compared).
+fn drawn(stage: &Stage) -> Value {
+	let mut row = stage.to_json();
+	if let Value::Object(row) = &mut row {
+		row.remove("at");
+		row.remove("by");
+		for group in ["bed", "show"] {
+			if let Some(Value::Object(group)) = row.get_mut(group) {
+				group.remove("at");
+			}
+		}
+	}
+	row
+}
 
 /// **The merge clock of one group** (`docs/vidni.md` §7.2) — **the box's own
 /// clock** (ms) when it accepted the last act that landed on it, **and the author
@@ -1182,18 +1169,12 @@ struct Writes {
 }
 
 /// **One screen as the box holds it**: the row a reader is handed, the merge
-/// clocks beside it, the device's last bed sample (the roster's own beat bucket)
-/// and the acts the box has accepted for it (a redelivery's memory). Only the
-/// row is the wire.
+/// clocks beside it, and the acts the box has accepted for it (a redelivery's
+/// memory). Only the row is the wire.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Held {
 	stage: Stage,
 	writes: Writes,
-	/// **The device's own clock of the bed group's last *sample***, ms — when the
-	/// device last said where its element was. Only a patch that carries a
-	/// `sampled_at` moves it, so a hand's press cannot re-bucket the roster
-	/// (`ListedRow`) and only the beat can say a screen is still up.
-	beat: u64,
 	/// **The acts this box has accepted for this row**, newest last — the memory a
 	/// redelivery is a no-op against (`docs/vidni.md` §7.2's idempotence). Bounded:
 	/// the replay a reconnect carries is the last act or two, and an archive of
@@ -1257,10 +1238,9 @@ impl DB {
 	pub fn screens_up(&self, now: u64) -> Vec<(&str, &Stage)> { self.cues.up(now) }
 
 	/// **The picker's answer at `now`**, as comparable values ([`ListedRow`]):
-	/// the screens that are up, each by the facts a picker draws that a clock
-	/// tick cannot change. Sorted by device, because the list's order is a
-	/// readable convenience and not a change a write can make. `now` is the box's
-	/// own clock.
+	/// the screens that are up, each by **the row a picker draws**. Sorted by
+	/// device, because the list's order is a readable convenience and not a change
+	/// a write can make. `now` is the box's own clock.
 	pub fn listed(&self, now: u64) -> Vec<ListedRow> { self.cues.listed(now) }
 
 	/// How many rows of each kind the box holds, for the "is this a record?"
@@ -1332,16 +1312,10 @@ impl Cues {
 		}
 		let stood = held.stage.clone();
 		let by = act.by.as_str();
-		// **Did the act choose something, as opposed to sample a clock?** A press
-		// (a name, a list, an item, a show, a playing) must reach every picker's
-		// copy of the row at once; a sample (`position`/`duration`/`sampled_at`) is
-		// the clock and only the beat's own bucket may re-list for it.
-		let mut chose = false;
 
 		if let Some(name) = &act.name {
 			let name = name.clone().filter(|name| !name.trim().is_empty());
 			self::Cues::land(&mut held.writes.name, now, by, &mut held.stage.name, name);
-			chose = true;
 		}
 		if let Some(idle) = &act.idle {
 			self::Cues::land(
@@ -1351,7 +1325,6 @@ impl Cues {
 				&mut held.stage.idle,
 				idle.clone(),
 			);
-			chose = true;
 		}
 		if let Some(bed) = &act.bed {
 			let mut next = held.stage.bed.clone();
@@ -1368,22 +1341,12 @@ impl Cues {
 				// the merge stamp is the box's; the sample anchor rode the patch
 				next.at = now;
 				next.validate()?;
-				if patch.names_a_choice() {
-					chose = true;
-				}
-				// a device's own sample is the roster's beat clock; an intent is not
-				if let Some(Some(sampled)) = patch.sampled_at
-					&& sampled > 0
-				{
-					held.beat = sampled;
-				}
 				self::Cues::land(&mut held.writes.bed, now, by, &mut held.stage.bed, next);
 			}
 		}
 		if let Some(show) = &act.show {
 			match show {
 				None => {
-					chose = true;
 					self::Cues::land(&mut held.writes.show, now, by, &mut held.stage.show, None);
 				},
 				Some(original) => {
@@ -1397,9 +1360,6 @@ impl Cues {
 						patch.onto(&mut next);
 						next.at = now;
 						next.validate()?;
-						if patch.names_a_choice() {
-							chose = true;
-						}
 						self::Cues::land(
 							&mut held.writes.show,
 							now,
@@ -1440,11 +1400,12 @@ impl Cues {
 			held.said.remove(0);
 		}
 		self.stages.insert(device.to_owned(), held);
-		// **The roster is a list, not a clock** (§7.1): it re-lists when a press
-		// chose something a picker draws or carries (`chose`), and once per beat of
-		// the *device's* own sample (`ListedRow`'s bucket — a hand's seek does not
-		// move it, a beat does).
-		let listed = applied && (chose || before != self.listed(now));
+		// **The roster is a list, not a clock** (§7.1): it re-lists exactly when the
+		// row a picker draws moved (`ListedRow` — the row without the box's stamps),
+		// so a beat's clock and a hand's seek both re-list it, and a write that only
+		// re-stamped a group does not. No budget, no bucket: a timer that expired is
+		// not a change a person can see.
+		let listed = before != self.listed(now);
 		Ok(StageWrite { applied, listed })
 	}
 
@@ -1481,26 +1442,17 @@ impl Cues {
 	}
 
 	/// **The picker's answer at `now`**, as values a write can compare: each
-	/// screen that is up, by the five facts a picker draws that a clock tick
-	/// cannot change ([`ListedRow`]). Sorted by device — the drawn order is the
-	/// newest-first of [`Cues::up`], which is a convenience of reading and not a
-	/// change a write can make. `now` is the box's clock, the only clock this
-	/// filter and the row's own `at` are compared on.
+	/// screen that is up, by its device and **the row a picker draws**
+	/// ([`ListedRow`] — the row with the box's stamps left out). Sorted by device —
+	/// the drawn order is the newest-first of [`Cues::up`], which is a convenience
+	/// of reading and not a change a write can make. `now` is the box's clock, the
+	/// only clock this filter and the row's own `at` are compared on.
 	pub fn listed(&self, now: u64) -> Vec<ListedRow> {
 		let mut rows: Vec<ListedRow> = self
 			.stages
 			.iter()
 			.filter(|(_, held)| now.saturating_sub(held.stage.at) <= STAGE_FRESH_MS)
-			.map(|(device, held)| {
-				let stage = &held.stage;
-				(
-					device.clone(),
-					stage.name.clone(),
-					stage.playing(),
-					stage.idle.clone(),
-					held.beat / STAGE_BEAT_MS,
-				)
-			})
+			.map(|(device, held)| (device.clone(), drawn(&held.stage)))
 			.collect();
 		rows.sort_by(|a, b| a.0.cmp(&b.0));
 		rows
@@ -2077,8 +2029,8 @@ mod tests {
 	/// statements; this is the box they are checked against.
 	#[test]
 	fn the_three_merge_laws_a_page_must_keep() {
-		// **1. an `until` change is a choice**: a hold re-stamps the row *and*
-		// re-lists the roster, because `ShowPatch::names_a_choice` includes it
+		// **1. an `until` change re-lists**: a hold re-stamps the row *and* moves a
+		// fact a picker draws (the `show`'s `until` is in `ListedRow`'s fold)
 		let mut cues = Cues::default();
 		let cast = present(1_000, "phone", "babab_daccc", "note");
 		assert!(cues.apply("tv", cast, 1_000).unwrap().applied);
@@ -2345,32 +2297,58 @@ mod tests {
 		);
 	}
 
-	/// **The picker's answer is the device and the facts a tick cannot change**
+	/// **The picker's answer is the row a picker draws, minus the box's stamps**
 	/// (`docs/vidni.md` §7.1): the comparison a write makes before it pings the
-	/// roster ([`StageWrite::listed`]). The device appearing, its `name`, its
-	/// `playing`, its `idle` **and the beat its row's `at` falls in** are the
-	/// answer; a position, an index, a record and a `show` are not. The beat is
-	/// there because a hand ages a row by its own `at`: a playing screen has to
-	/// be said again inside `STAGE_FRESH_MS` or the hand's door to it vanishes.
+	/// roster ([`StageWrite::listed`]). Everything the row *says* is in it — the
+	/// device, its `name`, its `idle`, what the bed plays, its clock and anchor,
+	/// whether it is playing, the `show` over it — and everything the box *stamps*
+	/// is out: the row's `at`/`by` and each group's `at`, which every accepted act
+	/// rewrites, and `age_ms`, which is recomputed on every answer.
+	///
+	/// Three statements, and the third is the one a tempting shortcut gets wrong:
+	/// **a clock that moved re-lists** (a beat's sample is a fact a picker draws,
+	/// and one ping a beat per screen is also what keeps a screen inside the hand's
+	/// fresh window); **a write that changed nothing a picker draws is silent**,
+	/// though the box stamped it; and **the fold does not move with the clock or
+	/// the answer** — a comparison that carried `age_ms` would re-list on every
+	/// write, and a bucket on it would re-list on a timer.
 	#[test]
-	fn the_pickers_answer_is_the_device_and_the_facts_a_tick_cannot_change() {
+	fn the_pickers_answer_is_the_row_it_draws_and_not_the_boxs_stamps() {
 		let mut cues = Cues::default();
-		let first = Act {
-			bed: Some(bed(1_000, 0.0, true)),
-			..act(1_000, "tv")
-		};
 		assert!(
-			cues.tell("tv", first).unwrap().listed,
+			cues
+				.tell("tv", Act {
+					bed: Some(bed(1_000, 0.0, true)),
+					..act(1_000, "tv")
+				})
+				.unwrap()
+				.listed,
 			"a screen appearing moves the list"
 		);
 		let before = cues.listed(1_000);
+		let (device, row) = &before[0];
+		assert_eq!(device, "tv");
+		assert_eq!(row["bed"]["position"], json!(0.0));
+		assert_eq!(row["bed"]["playing"], json!(true));
+		assert_eq!(row["idle"], json!("gear"));
 		assert_eq!(
-			before,
-			vec![("tv".into(), None, true, json!("gear"), 0)],
-			"the device, playing, the gear for an idle, in the first beat"
+			row["bed"]["sampled_at"],
+			json!(1_000),
+			"the anchor a picker ticks its bar from is drawn"
+		);
+		assert!(row.get("at").is_none(), "the row's stamp is not a drawing");
+		assert!(row.get("by").is_none(), "…nor is the author who stamped it");
+		assert!(row["bed"].get("at").is_none(), "…nor the group's stamp");
+		assert!(
+			row.get("age_ms").is_none(),
+			"and no answer's arithmetic is in the fold"
 		);
 
-		// a position tick: the row moves, the list does not
+		// **a clock that moved is a picker's change.** A beat says where the
+		// element is; a picker draws its second from `position`/`sampled_at`, and
+		// the same ping is what keeps a playing screen inside `STAGE_FRESH_MS` on
+		// the hand (`cue.js::fresh_rows` ages a row by its own `age_ms`), so a beat
+		// is a change the roster must say.
 		assert!(
 			cues
 				.tell("tv", Act {
@@ -2378,30 +2356,55 @@ mod tests {
 					..act(2_000, "tv")
 				})
 				.unwrap()
-				.applied
+				.listed,
+			"a beat's sample re-lists: the clock is drawn"
 		);
-		assert_eq!(cues.listed(2_000), before, "a tick is not a picker's change");
+		assert_ne!(cues.listed(2_000), before);
 
-		// **One ping a beat.** Nothing the picker draws moved here — the same
-		// position, still playing — but the row's `at` crossed into the next
-		// `STAGE_BEAT_MS`, and a hand ages each row by its own `at`
-		// (`cue.js::fresh_rows`): a playing screen left unpinged drops out of the
-		// hand's list mid-song. So the beat is a picker's change.
+		// **a hand's seek re-lists too** — the reason the page's old shortcut
+		// existed: an intent names a second and no anchor, and the picker's clock
+		// jumps to it.
 		assert!(
 			cues
 				.tell("tv", Act {
-					bed: Some(bed(16_500, 1.5, true)),
-					..act(16_500, "tv")
+					bed: Some(BedPatch {
+						position: Some(Some(42.0)),
+						..BedPatch::default()
+					}),
+					..act(2_500, "phone")
 				})
 				.unwrap()
 				.listed,
-			"a tick one beat on still lists: the roster keeps saying it is up"
+			"a seek moves a fact the picker draws"
 		);
-		assert_eq!(
-			cues.listed(16_500),
-			vec![("tv".into(), None, true, json!("gear"), 1)],
-			"the row is said again, in the next beat"
-		);
+		assert_eq!(cues.stage("tv").unwrap().bed.position, 42.0);
+
+		// **a write that changed nothing a picker draws is silent** — the same
+		// words again under a new stamp. `applied` is true (the box stamped the
+		// group and the row); `listed` must be false: a fold that compared `at`, a
+		// group's `at` or the served `age_ms` would say the list moved here, which
+		// is the mistake this rule exists to not make.
+		let stood = cues.stage("tv").unwrap().bed.clone();
+		let again = cues
+			.tell("tv", Act {
+				bed: Some(BedPatch {
+					position: Some(Some(stood.position)),
+					duration: Some(Some(stood.duration)),
+					playing: Some(Some(stood.playing)),
+					sampled_at: Some(Some(stood.sampled_at)),
+					..BedPatch::default()
+				}),
+				..act(3_000, "tv")
+			})
+			.unwrap();
+		assert!(again.applied, "the group was stamped again");
+		assert!(!again.listed, "and no picker could see it");
+
+		// **and the fold does not move with the clock**: `listed` is a function of
+		// the rows, not of the `now` it is asked at, so the same rows compare equal
+		// a good while later (inside the fresh window, so the filter is not what is
+		// being read)
+		assert_eq!(cues.listed(3_000), cues.listed(30_000), "no age in the fold");
 
 		// **a press that chose something re-lists** (`docs/vidni.md` §7.1): the
 		// roster row is the whole row a picker draws its words from, so a show

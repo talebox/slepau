@@ -7,9 +7,10 @@
  * The fake is a second implementation of the merge, so a room cell can go green
  * over a room the box would refuse. The three rules it had drifted on:
  *
- * 1. **an `until` change is a choice** — the box's `ShowPatch::names_a_choice`
- *    counts `until`, so a reel's hold moving re-lists every picker; the fake
- *    left it out of `chose` and its roster stayed silent.
+ * 1. **an `until` change re-lists the room** — a reel's hold is a fact every
+ *    picker's copy of the row carries (it is in `Cues::listed`'s fold, the row
+ *    without the box's stamps), so the box re-lists the roster for it; the fake
+ *    left it out of its roster comparison and stayed silent.
  * 2. **a refused act does not advance the box's clock** — the fake stepped its
  *    logical clock before the refusals, so an act nothing accepted made every
  *    row a tick older; and it wrote the earlier groups of a refused act before
@@ -48,7 +49,7 @@ test("the box's three merge laws, replayed in one page", async (t) => {
 	r.box.write(SCREEN, { at: 2, by: HAND, show: { until: 2_000 } })
 	await r.flush()
 	assert.equal(r.box.row(SCREEN).show.until, 2_000, "the hold is on the row")
-	assert.equal(roster_pings(r), before + 1, "an `until` change is a choice: the room re-lists for it")
+	assert.equal(roster_pings(r), before + 1, "an `until` change re-lists the room")
 
 	// **2. a refused act does not advance the box's clock, and lands nothing** —
 	// this `until` ends before the film's own sample

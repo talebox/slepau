@@ -24,10 +24,11 @@
  *     ping is never skipped*). The reader then asks again, and the answer is the
  *     new row — which is how a device hears its own act, and how a sample it
  *     wrote earlier comes back to it. The roster (`stage`) is pinged when a write
- *     changed what a picker draws — a press that chose something, a screen
- *     **appearing** with its first word, a `playing` that moved — and once per
- *     beat bucket of the device's own sample (`Cues::apply`'s `chose || before
- *     != listed(now)`, the box's own rule; `room_roster.test.js`).
+ *     moved **the row a picker draws** — a screen **appearing** with its first
+ *     word, a `playing`, a `name`, a `show`, the row's **clock** (a beat's
+ *     sample, a hand's seek) — and never for a write that only re-stamped a
+ *     group (`Cues::apply`'s `before != listed(now)` over the row without the
+ *     box's stamps, the box's own rule; `room_roster.test.js`).
  *   - **a read** answers `{resource, value}` with the row, or `null`.
  *   - **arrival is the order**: a frame is applied when `flush()` (or `step()`)
  *     delivers it, so a cell can put a sample *after* a skip's answer on purpose
@@ -64,10 +65,6 @@ import { back_with } from "./wire.js"
 export const SCREEN = "nunup_batum"
 /** The hand's own device id — the author of its acts, never the screen. */
 export const HAND = "babab_dabab"
-
-/** **How often a device's own sample re-lists the roster** (`db/cue.rs`'s
- *  `STAGE_BEAT_MS`), ms. */
-const STAGE_BEAT_MS = 15_000
 
 /** One media element, as much of it as the store touches: a body, its clock, and
  *  the events that say what it is doing. `play()`/`pause()` fire the events the
@@ -247,10 +244,6 @@ export function fake_box() {
 					show: null,
 				},
 				writes: {},
-				// **the device's own clock of the bed group's last sample**, ms — the
-				// roster's beat bucket (`Held::beat`): only a patch that names a
-				// `sampled_at` moves it, so a hand's press cannot re-list the room
-				beat: 0,
 				said: [],
 			})
 		return held.get(device)
@@ -271,21 +264,30 @@ export function fake_box() {
 			.filter(([, row]) => row.stage.at > 0)
 			.map(([device, row]) => ({ ...structuredClone(row.stage), device, age_ms: Math.max(0, clock - row.stage.at) }))
 
+	/** **The row as a picker draws it** (`db/cue.rs::drawn`, `Cues::listed`'s
+	 *  fold): the row with the box's own stamps left out — the row's `at` and
+	 *  `by` and each group's `at` say *when* and *who*, and every accepted act
+	 *  rewrites them, so a comparison that carried one would re-list the roster
+	 *  for a write no picker could see. Everything else a picker draws — the
+	 *  `name`, the `idle`, the bed's words and clock, the `show`, the `error` — is
+	 *  in it. */
+	const drawn = (stage) => {
+		const row = structuredClone(stage)
+		delete row.at
+		delete row.by
+		if (row.bed) delete row.bed.at
+		if (row.show) delete row.show.at
+		return row
+	}
+
 	/** **The picker's answer, as the box compares it** (`Cues::listed`): every
-	 *  fresh row by the five facts a clock tick cannot change — the device, its
-	 *  name, whether it is playing, its `idle` and the beat bucket of its last
-	 *  sample. A write re-lists the roster when this list changes, which is why a
-	 *  screen **appearing** pings it and a seek does not. */
+	 *  fresh row, by the device and the row a picker draws (`drawn`). A write
+	 *  re-lists the roster when this list changes, which is why a screen
+	 *  appearing, a seek and a beat's clock re-list it. */
 	const listed_now = () =>
 		[...held.entries()]
 			.filter(([, row]) => clock - row.stage.at <= STAGE_FRESH_MS)
-			.map(([device, row]) => [
-				device,
-				String(row.stage.name ?? ""),
-				!!row.stage.bed.playing || !!row.stage.show?.playing,
-				JSON.stringify(row.stage.idle),
-				Math.floor(row.beat / STAGE_BEAT_MS),
-			])
+			.map(([device, row]) => [device, drawn(row.stage)])
 
 	/** **The one "same"** (`cue.js::same_body`) — a clock sample is about the body
 	 *  it names, and the row's own body is read the same way on both ends, in the
@@ -307,7 +309,6 @@ export function fake_box() {
 		// refused act cannot half-write a name before the bed it names is refused
 		const row = structuredClone(held_row)
 		const stood = structuredClone(row.stage)
-		let chose = false
 		// **the stamp is this act's, taken once, and committed only on accept** — a
 		// refused act does not move the box's clock (the drift this cell pins: the
 		// old fake stepped it before the refusals below, so every later age was a
@@ -318,12 +319,10 @@ export function fake_box() {
 			if (act.name) row.stage.name = String(act.name)
 			else delete row.stage.name
 			wrote("name")
-			chose = true
 		}
 		if (act.idle !== undefined) {
 			row.stage.idle = act.idle
 			wrote("idle")
-			chose = true
 		}
 		if (act.bed !== undefined) {
 			const named = act.bed ?? {}
@@ -348,10 +347,6 @@ export function fake_box() {
 				if (!Number.isFinite(next.duration) || next.duration < 0) return { refused: "a bed's duration is seconds" }
 				if (next.source && next.record) return { refused: "a bed is a list or a lone record, not both" }
 				if (next.source && !next.kind) return { refused: "a bed on a list says its kind" }
-				if (["kind", "source", "record", "index"].some((field) => field in patch)) chose = true
-				// **the roster's beat is the device's own sample** (§7.1): a hand's seek
-				// does not re-list the room, a beat does
-				if (Number(patch.sampled_at) > 0) row.beat = Number(patch.sampled_at)
 				row.stage.bed = next
 				wrote("bed")
 			}
@@ -360,7 +355,6 @@ export function fake_box() {
 			if (act.show === null) {
 				row.stage.show = null
 				wrote("show")
-				chose = true
 			} else {
 				const named = act.show ?? {}
 				// a film's clock names its film too (`Body`): a sample of the film a
@@ -383,7 +377,6 @@ export function fake_box() {
 					// when the patch is an intent with no anchor (a hand's `present`)
 					if (next.until != null && Number(next.until) < Number(next.sampled_at ?? next.at))
 						return { refused: "a show that ends before it began" }
-					if (["record", "kind", "list", "index", "until"].some((field) => field in patch)) chose = true
 					row.stage.show = next
 					wrote("show")
 				}
@@ -408,10 +401,10 @@ export function fake_box() {
 		// so it never moved the clock and a redelivery returned before it
 		clock = at
 		held.set(device, row)
-		// **the roster is a list, not a clock** (§7.1): it re-lists when the act
-		// changed what a picker draws — a press that chose something (`chose`) or a
-		// row that appeared, moved, or said a new beat (`before != listed_now`)
-		const listed = applied && (chose || JSON.stringify(before) !== JSON.stringify(listed_now()))
+		// **the roster is a list, not a clock** (§7.1): it re-lists exactly when the
+		// row a picker draws moved (`before != listed_now()`), so a beat's clock and
+		// a hand's seek both re-list it and a re-stamp does not
+		const listed = JSON.stringify(before) !== JSON.stringify(listed_now())
 		return { applied, listed }
 	}
 
@@ -451,8 +444,8 @@ export function fake_box() {
 		frame.on_ok?.(row_json(device))
 		if (outcome.applied) {
 			// **a write pings its own row, and the writer hears it** (`socket.rs`), so
-			// a hand that pressed re-reads what it wrote; the roster only moves when a
-			// press chose something or a beat's bucket did
+			// a hand that pressed re-reads what it wrote; the roster only moves when
+			// the row a picker draws moved
 			deliver({ resource: frame.resource })
 			if (outcome.listed) deliver({ resource: "stage" })
 		}

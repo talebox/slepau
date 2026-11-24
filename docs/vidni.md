@@ -277,21 +277,22 @@ track stops there.
 
 **Every change is a ping; nothing is ever executed twice.** Nothing polls either
 row. A write to `stage/{device}` pings that row; the **roster** (`stage`, the
-picker's list) is pinged when its answer changes — a device appearing, or its
-`name`, `playing` or `idle` — **and on the screen's own beat** (`STAGE_BEAT_MS`),
-because a hand ages each row by its served `age_ms` against `STAGE_FRESH_MS` and a
-playing screen nobody re-said would drop out of the hand's list mid-song (the
-owner's vanishing door, 2026-11-27). A position tick inside a beat is a new row
-and the same list; one a beat on is the row said again. A `pose/{device}` write pings that row and never the roster. Both are
-`ChunkDB::quiet_resources` — a room's rows never turn the machine's gear — and
-the reader re-reads the row the ping names. **A row's ping re-reads the roster a
-hand draws it from as well** (`apps/chunk/store.js`): the picker's answer is
-built from these rows, so a hand holds a sample of a row it may not read — and a
-write that only moved the sample (a seek, a scrub) re-lists the roster for no
-one, so the card kept its last second and counted on from it while a play/pause
-fixed it at once (the owner, 2026-11-28). A change is written at once, so the
-beat is only the row's **liveness**. **A redelivered act changes nothing**
-(§7.2): the same `at` and the same words are the same row, so a resubscribed
+picker's list) is pinged when **the row a picker draws moved**
+(`db/cue.rs::StageWrite::listed`) — a device appearing, its `name`, `idle`,
+`playing`, what it plays, its `show` — and never for a write that only re-stamped
+a group. **The clock is one of those facts**: a picker draws its second from
+`position`/`sampled_at`, so a beat re-lists the roster too — and that ping is
+also what keeps a screen listed, since a hand ages each row by its served
+`age_ms` against `STAGE_FRESH_MS` and a playing screen nobody re-said would drop
+out of the hand's list mid-song (the owner's vanishing door, 2026-11-27). A
+hand's **seek** re-lists it for the same reason: an intent names a second the
+picker draws, so the page keeps **no second spelling** of "the roster changed"
+(`apps/chunk/store.js`) — a row's ping re-reads the row, and the roster's ping
+is the roster's. A `pose/{device}` write pings that row and never the roster.
+Both are `ChunkDB::quiet_resources` — a room's rows never turn the machine's
+gear — and the reader re-reads the row the ping names. A change is written at
+once, so the beat is only the row's **liveness**. **A redelivered act changes
+nothing** (§7.2): the same `at` and the same words are the same row, so a resubscribed
 read, a reconnecting socket and the app's focused-window edge (`wake() →
 refresh()`) are updates to *state*, never a second act — which is why the
 `skip` that skipped again on focus (the owner's report, 2026-11-21) cannot come
@@ -1443,19 +1444,23 @@ The row, in full — this is the whole of what a client may read:
   **age**): there is no other device directory here, and freshness is served,
   not subtracted — the box hands each row over with `age_ms` (its own clock
   minus the row's `at`), the page adds the time it has held it (`heard_at`), and
-  no reader's clock is ever compared with a writer's. A write pings its own row,
-  and pings the **roster** (`stage`) **when a press chose something** — a name,
-  an idle, a list, an item, a show, a playing — so every picker's copy refreshes
-  at once rather than one beat later, **and once per beat** (`STAGE_BEAT_MS`) so
-  a screen nobody pressed for stays listed: the beat's bucket is **the device's
-  own sample** (`bed.sampled_at / STAGE_BEAT_MS`), so a hand's seek cannot
-  re-list the room and a playing screen can. **The box's own rule is `applied &&
-  (chose || before != listed(now))`**: a press that chose something, or any
-  write that moved a fact a picker draws — a screen **appearing** with its first
-  word, a `playing` that changed — re-lists the room. (`db/cue.rs::Cues::apply`
-  is the truth, and `common/stores/room.js` models the same rule;
-  `room_roster.test.js`.) A sample inside a beat is a new row
-  and the same list.
+  no reader's clock is ever compared with a writer's. **A write pings its own
+  row, and pings the roster (`stage`) once** when the row a picker **draws**
+  moved — a screen appearing, its `name`, its `idle`, what it plays, whether it
+  is playing, its `show`, its `error`, and its **clock** (a beat's sample, a
+  hand's seek) — never for a write that only re-stamped a group. **The box's own
+  rule is `before != listed(now)` over the row minus the box's stamps**
+  (`db/cue.rs::drawn`: the row's `at`/`by` and each group's `at` are the merge
+  order, and the served `age_ms` is recomputed on every answer, so a fold over
+  either would re-list for nothing a person can see): a beat re-lists because
+  the clock it draws moved — the same ping that keeps a screen inside the hand's
+  fresh window — and a seek re-lists because its own write moved it.
+  **`db/cue.rs::Cues::apply` is the truth**, `common/stores/room.js` models the
+  same rule (`room_roster.test.js`, `room_listing.test.js`), and **the page keeps
+  no second spelling of it: a listing write pings the roster once, and the
+  roster's ask re-lists exactly when the picker would draw something different**
+  — one write, one ping, one ask (`apps/chunk/store.js`,
+  `apps/chunk/store.test.js`).
 
 ### 7.2 An act is state, and the list is a reference
 

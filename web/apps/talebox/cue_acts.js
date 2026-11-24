@@ -123,11 +123,14 @@ const step_of = (index, next) =>
  *
  * `row` is what the press was made against (the row the hand last read), which
  * the verbs that step or pause need: a `skip` names the next index, and a `pause`
- * the second it paused at. `null` is "this press asks for nothing this build can
- * say" — a `skip` with no list to step, a `seek` with no position — and the
- * caller writes no row at all.
+ * the second it paused at. `of` is the list's length when the presser knows it
+ * (the bar resolves the list it is on): a `skip` at the last item asks for
+ * nothing — a list is not a ring (§7.9) — so the act is `null` rather than an
+ * index no item has. `null` is "this press asks for nothing this build can say"
+ * — a `skip` with no list to step, a `seek` with no position — and the caller
+ * writes no row at all.
  */
-export function act_of(verb, { at = Date.now(), by = "", row = null, record = "", kind = "", session = null, position = null, index = null, name = "", present = "", pose = "", home = null } = {}) {
+export function act_of(verb, { at = Date.now(), by = "", row = null, record = "", kind = "", session = null, position = null, index = null, of = 0, name = "", present = "", pose = "", home = null } = {}) {
 	const when = Number(at) || Date.now()
 	const who = String(by ?? "")
 	const act = { at: when, by: who }
@@ -204,15 +207,28 @@ export function act_of(verb, { at = Date.now(), by = "", row = null, record = ""
 		// means (`prev_of`): a list too, a step back.
 		case "skip": {
 			const show = row?.show
+			const count = Math.max(0, Math.trunc(Number(of)) || 0)
 			if (show?.list) {
-				const of = step_of(index, Number(show.index) + 1)
+				const to = step_of(index, Number(show.index) + 1)
+				// **a list is not a ring** (§7.9): a step past its last item asks for
+				// nothing, and an index nobody holds is a room that blanks
+				if (count > 0 && to >= count) return null
 				// **the next item's hold is the device's to arm** (§7.3): a step clears
 				// the one it replaced rather than carrying a clock across bodies
-				return { ...act, show: { index: of, until: null } }
+				return { ...act, show: { index: to, until: null } }
 			}
 			const bed = row?.bed
 			if (!listed(bed)) return null
-			return { ...act, bed: { index: step_of(index, Number(bed.index) + 1), position: 0, playing: true } }
+			const to = step_of(index, Number(bed.index) + 1)
+			// **the last item's skip asks for nothing** (§7.9): `skip` is the next
+			// item, and a list is not a ring — the room's own arrow asks the same
+			// question of its own list (`stage.js::after_of`), and this is the hand's
+			// half of that one answer
+			if (count > 0 && to >= count) return null
+			// **the new body's length is zero, not the one it left**: a patch leaves
+			// the fields it does not name, and a `skip` that named `position: 0` alone
+			// carried the previous item's `duration` onto the new item's row
+			return { ...act, bed: { index: to, position: 0, duration: 0, playing: true } }
 		}
 		// **Nothing is left on a screen nobody asked for** (§7.5, §7.6): the bed and
 		// the show are emptied and the screen lands on its `idle`

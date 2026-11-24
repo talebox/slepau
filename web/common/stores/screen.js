@@ -37,7 +37,6 @@ import { media_url } from "../utils/origin.js"
 import {
 	act_of,
 	age_of,
-	bed_of,
 	home_key_of,
 	home_of,
 	listed,
@@ -140,9 +139,12 @@ let applied_pose = ""
 let booting = true
 /** **How many drawings are still starting** — `echo()` is silent while one is
  *  (`bed_start` plays the element from zero, so an echo in that window would
- *  write second zero over the second this page reloaded at; the drawing's own
- *  echo, after its seek, is the one that speaks). A counter, not a boolean: a
- *  cancelled drawing and the one that replaced it overlap. */
+ *  write second zero over the second this page reloaded at). The counter
+ *  silences an echo *inside* the start — the element's own `play`, a seek the
+ *  start applies — and never the echo that reports the start's result: that one
+ *  is the drawing's own sample, after its seek, and it says so (`echo(false,
+ *  true)`). A counter, not a boolean: a cancelled drawing and the one that
+ *  replaced it overlap. */
 let starting = 0
 /** The identity of the bed and the show this page has drawn — a change is a new
  *  body (`skip`, a cast, a reel's next item) and reconciles the element; the same
@@ -395,6 +397,22 @@ function body_of(bed) {
 	return String(item_of(now.list, bed.index)?.id ?? "")
 }
 
+/** **The body a clock is about, as the box knows it** (`docs/vidni.md` §7.1) —
+ *  the wire's guard beside a device's sample. It is the row's own fields (`kind`,
+ *  `source`, `index` for a list; `record` for a lone body), **never** the record
+ *  id `body_of` resolves: the item's id comes from the owner's list and the box
+ *  has never heard of it. A show's film reads the same way, with its reel's
+ *  `kind`/`source`.
+ */
+function wire_body(one) {
+	return {
+		kind: String(one?.kind ?? ""),
+		source: String(one?.source ?? ""),
+		index: Number(one?.index) || 0,
+		record: String(one?.record ?? ""),
+	}
+}
+
 /** The identity of a show: a cast record, or a list and the item it is on. */
 const show_key = (show) => (!show ? "" : show.list ? `list:${show.list.kind}:${show.list.source}#${show.index}` : `record:${show.record}`)
 
@@ -442,20 +460,34 @@ let wrote_film_playing = null
  * page: it is a hand's word, and a device that restated it would be the
  * restatement hack §7.1 removes.
  */
-function echo(beat = false) {
-	if (starting) return
+function echo(beat = false, after_start = false) {
+	// **the drawing's own sample is not an echo inside the start** (`starting`):
+	// it is the one that reports where the start left the element
+	if (starting && !after_start) return
 	const device = me()
 	if (!device || get(pose$) !== "screen") return
-	// **before a row exists this page still has a clock to state**: an empty bed,
-	// not playing — the one act that makes a screen a screen in the picker, and
-	// nothing a hand could have said
-	const bed = row?.bed ?? bed_of(null)
+	const at = Date.now()
+	// **a page that has not heard a row states its liveness, never a clock**
+	// (`docs/vidni.md` §7.1): such a page has no body to be a second of, and a
+	// `{position: 0, playing: false}` written from the empty row it never read
+	// lands after a hand's `load` — the cast paused, the element stopped, by the
+	// screen that was still booting. `bed: {}` names the group and changes none of
+	// its fields: it puts the screen in the picker, which is the whole of what a
+	// first word may do (a page cannot report a clock for a row it has not heard).
+	if (!row) {
+		send({ resource: CHUNK.stage(device), value: JSON.stringify({ at, by: device, bed: {} }) })
+		return
+	}
+	// the row's bed, and the body **this clock was read from** (§7.1) — the row
+	// names a list and an index, or a lone record, and those are what the box
+	// holds: the item's record id is this page's, resolved from the owner's list,
+	// and it means nothing to the box
+	const bed = row.bed
 	const on_bed = !!(bed.record || listed(bed))
 	const show = stage.show
 	const film = show?.mode === "video"
 	// the bed's own clock: the element's, **frozen while a film owns the room**
 	// (§7.3) — a film pauses the music and the music keeps its own position
-	const at = Date.now()
 	const clock = get(sound)
 	// **is the element on the body the row names?** — a clock sample states no
 	// body, so a sample taken of the old one lands on the item the screen just
@@ -476,6 +508,12 @@ function echo(beat = false) {
 		at,
 		by: device,
 		bed: {
+			// **the body this clock was read from** (§7.1): the box holds a list and
+			// an index (or a lone record), never the item's record id — so this is
+			// what the row names, and the box leaves the fields beside it aside when
+			// it is not the body that stands (a sample composed before a `skip`'s
+			// answer and delivered after it)
+			body: wire_body(bed),
 			// the row's own clock while the film owns the bed, while nothing is on it,
 			// and while the element is not on the body the row names — `sampled_at` is
 			// this page's own liveness word either way, so the screen stays *up*
@@ -491,6 +529,17 @@ function echo(beat = false) {
 	}
 	if (film) {
 		acted.show = {
+			// **a film's clock names its film too** (§7.1): a second read off the
+			// film a hand just replaced or dismissed is not the new picture's. The
+			// spelling is the **row's** — a reel and its index, or the lone record —
+			// never `stage.show`'s, which for a reel's item is the item's own record
+			// and no list at all: the box holds the reference, never the item
+			body: wire_body({
+				kind: row.show?.list?.kind,
+				source: row.show?.list?.source,
+				index: row.show?.index,
+				record: row.show?.record,
+			}),
 			position: film_now.position,
 			duration: film_now.duration,
 			sampled_at: at,
@@ -557,8 +606,15 @@ function press_here(verb, opts = {}) {
  *  remember it by. `stage.js::exclusive_of` decides, and nothing else does; the
  *  bug where a second film erased the music's return was a flag like that. */
 function sync_element() {
-	const on = !!want.playing && !exclusive_of(stage.show?.kind)
 	const clock = get(sound)
+	// **the element plays the row's body, or nothing** (§7.1): a bed item that is
+	// not a sound — a still in a playlist — has no body on the bed's element, so
+	// the track the row just left is not resumed under it. Resuming by `want`
+	// alone played the previous body under a picture: the row said `playing` about
+	// nobody, and the element was made to play a body the row does not name.
+	const body = body_of(row?.bed)
+	const on_body = !!body && String(clock.id ?? "") === body
+	const on = !!want.playing && on_body && !exclusive_of(stage.show?.kind)
 	if (on && !clock.playing) sound_resume()
 	else if (!on && clock.playing) sound_pause()
 }
@@ -661,9 +717,11 @@ async function start_bed_inner(bed, gen) {
 	if (Number(bed.position) > 0.5) sound_seek(bed.position)
 	sync_element()
 	// **the drawing's own sample, after its seek** — the one echo of this start
-	// (`echo()` is silent while `starting` is up): the row keeps the position and
-	// play state this page reloaded on instead of the element's second zero.
-	echo()
+	// that speaks (`echo(false, true)`: the counter silences an echo *inside* the
+	// start, never this one): the row keeps nothing of the start's own second
+	// zero, and the hand is never left reading a row whose `playing` is true and
+	// whose anchor is an intent (`sampled_at: 0`, which does not tick).
+	echo(false, true)
 	return true
 }
 
@@ -850,7 +908,11 @@ async function set_show(next) {
 		)
 	}
 	sync_element()
-	echo()
+	// **the show's own sample speaks too** (`echo(false, true)`): it is the
+	// drawing's result, not an echo inside the start — a note, a picture or a
+	// film that landed while a bed was starting still says where it left the
+	// page and that the screen is up.
+	echo(false, true)
 	return true
 }
 

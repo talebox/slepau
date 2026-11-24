@@ -327,8 +327,11 @@ test("a press becomes an act: each verb's own groups and fields", () => {
 	assert.equal(overrun.bed.position, 190, "the row it drew from is untouched")
 	assert.deepEqual(act("seek", { position: 61 }), { at, by: "phone", bed: { position: 61 } })
 	// **`skip` is the index and nothing else** — a hand that has no list still
-	// knows where the list is going, and the device resolves who is there
-	assert.deepEqual(act("skip"), { at, by: "phone", bed: { index: 3, position: 0, playing: true } })
+	// knows where the list is going, and the device resolves who is there. The
+	// new body's `duration` is **zero**, not the one it left: a patch leaves the
+	// fields it does not name, so a skip that named only `position: 0` carried the
+	// previous item's length onto the new item's row
+	assert.deepEqual(act("skip"), { at, by: "phone", bed: { index: 3, position: 0, duration: 0, playing: true } })
 	// a slideshow's skip is its own place, and a step clears the hold it replaced
 	const reel_row = row_of(state({ show: { list: { kind: "reel", source: "album:a" }, index: 0, at, until: at + 8_000 } }))
 	assert.deepEqual(act_of("skip", { at, by: "phone", row: reel_row }), {
@@ -337,7 +340,12 @@ test("a press becomes an act: each verb's own groups and fields", () => {
 		show: { index: 1, until: null },
 	})
 	// …and the room's own left arrow is the same act on a named place
-	assert.deepEqual(act_of("skip", { at, by: "phone", row, index: 1 }).bed, { index: 1, position: 0, playing: true })
+	assert.deepEqual(act_of("skip", { at, by: "phone", row, index: 1 }).bed, {
+		index: 1,
+		position: 0,
+		duration: 0,
+		playing: true,
+	})
 	// **`stop`/`release` empty both channels** and leave the idle alone (§7.5);
 	// `null` is how a field is gone, so no reader can take it for a body
 	const quiet = { kind: null, source: null, record: null, index: 0, position: 0, duration: 0, playing: false }
@@ -414,6 +422,26 @@ test("a press that asks for nothing writes no row at all", () => {
 	// next item is the room's own ±10 s, not a row
 	assert.equal(act_of("skip", { at, by: "phone", row: row_of(state({ bed: record_bed() })) }), null)
 	assert.equal(act_of("skip", { at, by: "phone", row: null }), null, "a hand that has read no row")
+	// **a list is not a ring** (§7.9): the last item's next names an item nobody
+	// holds — the device drew `unknown` and the room blanked — so a press that
+	// knows the list's length asks for nothing, while a step to a place it does
+	// hold (the left arrow) is still an act
+	const last = row_of(state({ bed: list_bed({ index: 2 }) }))
+	assert.equal(act_of("skip", { at, by: "phone", row: last, of: 3 }), null, "the last item's next is nothing")
+	assert.equal(
+		act_of("skip", { at, by: "phone", row: last, of: 0 }).bed.index,
+		3,
+		"…while a presser that has not resolved the list still names the step it always did",
+	)
+	assert.equal(
+		act_of("skip", { at, by: "phone", row: last, index: 1, of: 3 }).bed.index,
+		1,
+		"the room's own left arrow names a place the list holds",
+	)
+	// a slideshow's last item is the end of the reel too (a cast's reel does not
+	// loop — only a pinned one does, and that is the device's `after_of`)
+	const reel_last = row_of(state({ show: { list: { kind: "reel", source: "album:a" }, index: 2, at } }))
+	assert.equal(act_of("skip", { at, by: "phone", row: reel_last, of: 3 }), null)
 	// **a film's transport needs a film**: a still has no clock to press
 	const still = row_of(state({ show: { record: "r", kind: "raster", at } }))
 	assert.equal(act_of("present_toggle", { at, by: "phone", row: still }), null)
@@ -469,8 +497,11 @@ test("an act names the groups it is about, and no other", () => {
 	assert.deepEqual(groups_of("name", { name: "Kitchen" }), ["at", "by", "name"])
 	assert.deepEqual(groups_of("pin", { home: "gear" }), ["at", "bed", "by", "idle", "show"])
 	// and inside a group, only the fields the verb decides: a `skip` never restates
-	// the list it is stepping through, and a `pause` never names the record
-	assert.deepEqual(Object.keys(act_of("skip", { at, by: "phone", row }).bed).sort(), ["index", "playing", "position"])
+	// the list it is stepping through, and a `pause` never names the record. The
+	// new item's `duration` **is** named (`0`): a patch leaves the fields it does
+	// not name, and the previous body's length would otherwise ride the new body's
+	// row until its own first sample
+	assert.deepEqual(Object.keys(act_of("skip", { at, by: "phone", row }).bed).sort(), ["duration", "index", "playing", "position"])
 	assert.deepEqual(Object.keys(act_of("pause", { at, by: "phone", row }).bed).sort(), ["playing"])
 	// a film's transport names its own group and one word in it: a second here
 	// would be a sample a hand never took — `present_step` is the seek, and it

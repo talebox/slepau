@@ -12,6 +12,10 @@
  *     had) and each group the act names is stamped with **the box's own clock**,
  *     remembering the act's author. `name` and `idle` are whole values. A patch
  *     that would leave a group nobody could draw is refused, and the row stays.
+ *     A device's clock **names the body it was read from** (`bed.body`,
+ *     `show.body`, `db/cue.rs::Body`): a sample about a body the row does not
+ *     hold has its clock fields left aside, so an arrival-order race cannot fold
+ *     the old track's second onto the new item.
  *   - **the answer to a write is the row that stands** — read *after* the merge,
  *     served with the box's `age_ms` (`Stage::json_at`) — and a redelivered act
  *     (same clock, author and words) is not stamped again.
@@ -262,9 +266,35 @@ export function fake_box() {
 			.filter(([, row]) => row.stage.at > 0)
 			.map(([device, row]) => ({ ...structuredClone(row.stage), device, age_ms: Math.max(0, clock - row.stage.at) }))
 
+	/** **A body in its one spelling** (`db/cue.rs::Body::plain`) — the identity a
+	 *  device's clock sample names: a list is its kind, its source and its index;
+	 *  a lone body is its record. The half a shape does not use is empty, so an
+	 *  index a merged row left on a lone record cannot make one body read as two. */
+	const body_plain = (body) => {
+		const one = body && typeof body === "object" ? body : {}
+		const source = String(one.source ?? "")
+		if (!source) return { kind: "", source: "", index: 0, record: String(one.record ?? "") }
+		return { kind: String(one.kind ?? ""), source, index: Number(one.index) || 0, record: "" }
+	}
+	/** The same, for a show: its reel and the item it is on, or the one film. */
+	const show_plain = (show) => {
+		if (!show) return { kind: "", source: "", index: 0, record: "" }
+		const list = show.list && typeof show.list === "object" ? show.list : null
+		if (list)
+			return {
+				kind: String(list.kind ?? ""),
+				source: String(list.source ?? ""),
+				index: Number(show.index) || 0,
+				record: "",
+			}
+		return { kind: "", source: "", index: 0, record: String(show.record ?? "") }
+	}
+	const same_body = (one, other) => JSON.stringify(one) === JSON.stringify(other)
+
 	/** Fold one act in, group by group — `Cues::apply`, in one page. */
 	const apply = (device, act) => {
 		const row = row_of(device)
+		const existed = row.stage.at > 0
 		const id = `${act.at}|${act.by}|${JSON.stringify(act)}`
 		if (row.said.includes(id)) return { applied: false, listed: false, row }
 		const stood = structuredClone(row.stage)
@@ -283,40 +313,63 @@ export function fake_box() {
 			chose = true
 		}
 		if (act.bed !== undefined) {
-			const patch = act.bed ?? {}
+			const named = act.bed ?? {}
 			const next = { ...row.stage.bed }
-			for (const field of ["kind", "source", "record"]) if (field in patch) next[field] = patch[field] ?? ""
-			for (const field of ["index", "position", "duration", "playing", "sampled_at"]) if (field in patch) next[field] = patch[field] ?? 0
-			// **a second with no sample anchor is an intent, and it does not tick**:
-			// a hand's seek names where the room should go, not when it was read
-			if ("position" in patch && !("sampled_at" in patch)) next.sampled_at = 0
-			next.at = at
-			if (!Number.isFinite(next.position) || next.position < 0) return { refused: "a bed's position is seconds" }
-			if (!Number.isFinite(next.duration) || next.duration < 0) return { refused: "a bed's duration is seconds" }
-			if (next.source && next.record) return { refused: "a bed is a list or a lone record, not both" }
-			if (next.source && !next.kind) return { refused: "a bed on a list says its kind" }
-			if (["kind", "source", "record", "index"].some((field) => field in patch)) chose = true
-			// **the roster's beat is the device's own sample** (§7.1): a hand's seek
-			// does not re-list the room, a beat does
-			if (Number(patch.sampled_at) > 0) listed_at.set(device, Math.floor(Number(patch.sampled_at) / STAGE_BEAT_MS))
-			row.stage.bed = next
-			wrote("bed")
+			// **a clock sample names the body it was read from** (`db/cue.rs::Body`):
+			// a sample of the track a `skip` just left is no word about the item that
+			// stands, so its clock fields are left aside and the row keeps its own
+			// second. A stale sample is not the writer's fault, so this is not a
+			// refusal: the row that stands is the answer.
+			const stale = named.body !== undefined && !same_body(body_plain(named.body), body_plain(next))
+			const patch = { ...named }
+			delete patch.body
+			if (stale) for (const field of ["position", "duration", "playing", "sampled_at"]) delete patch[field]
+			if (Object.keys(patch).length) {
+				for (const field of ["kind", "source", "record"]) if (field in patch) next[field] = patch[field] ?? ""
+				for (const field of ["index", "position", "duration", "playing", "sampled_at"]) if (field in patch) next[field] = patch[field] ?? 0
+				// **a second with no sample anchor is an intent, and it does not tick**:
+				// a hand's seek names where the room should go, not when it was read
+				if ("position" in patch && !("sampled_at" in patch)) next.sampled_at = 0
+				next.at = at
+				if (!Number.isFinite(next.position) || next.position < 0) return { refused: "a bed's position is seconds" }
+				if (!Number.isFinite(next.duration) || next.duration < 0) return { refused: "a bed's duration is seconds" }
+				if (next.source && next.record) return { refused: "a bed is a list or a lone record, not both" }
+				if (next.source && !next.kind) return { refused: "a bed on a list says its kind" }
+				if (["kind", "source", "record", "index"].some((field) => field in patch)) chose = true
+				// **the roster's beat is the device's own sample** (§7.1): a hand's seek
+				// does not re-list the room, a beat does
+				if (Number(patch.sampled_at) > 0) listed_at.set(device, Math.floor(Number(patch.sampled_at) / STAGE_BEAT_MS))
+				row.stage.bed = next
+				wrote("bed")
+			}
 		}
 		if (act.show !== undefined) {
-			let next = null
-			if (act.show !== null) {
-				const patch = act.show ?? {}
-				next = { ...(row.stage.show ?? {}) }
-				for (const field of ["record", "kind", "list", "index", "position", "duration", "playing", "sampled_at", "until"])
-					if (field in patch) next[field] = patch[field] ?? undefined
-				next.at = at
-				// a film's second with no anchor is an intent (`BedPatch::onto`'s rule)
-				if ("position" in patch && !("sampled_at" in patch)) next.sampled_at = undefined
-				if (!next.record && !next.list) return { refused: "a show names a record or a list" }
+			if (act.show === null) {
+				row.stage.show = null
+				wrote("show")
+				chose = true
+			} else {
+				const named = act.show ?? {}
+				// a film's clock names its film too (`Body`): a sample of the film a
+				// hand replaced or dismissed is not the new picture's second, and it is
+				// no refusal either — there is nothing to land
+				const stale = named.body !== undefined && !same_body(body_plain(named.body), show_plain(row.stage.show))
+				const patch = { ...named }
+				delete patch.body
+				if (stale) for (const field of ["position", "duration", "playing", "sampled_at"]) delete patch[field]
+				if (Object.keys(patch).length) {
+					const next = { ...(row.stage.show ?? {}) }
+					for (const field of ["record", "kind", "list", "index", "position", "duration", "playing", "sampled_at", "until"])
+						if (field in patch) next[field] = patch[field] ?? undefined
+					next.at = at
+					// a film's second with no anchor is an intent (`BedPatch::onto`'s rule)
+					if ("position" in patch && !("sampled_at" in patch)) next.sampled_at = undefined
+					if (!next.record && !next.list) return { refused: "a show names a record or a list" }
+					if (["record", "kind", "list", "index"].some((field) => field in patch)) chose = true
+					row.stage.show = next
+					wrote("show")
+				}
 			}
-			if (act.show === null || ["record", "kind", "list", "index"].some((field) => field in (act.show ?? {}))) chose = true
-			row.stage.show = next
-			wrote("show")
 		}
 		if (act.pose !== undefined) {
 			if (act.pose) row.stage.pose = String(act.pose)
@@ -328,7 +381,7 @@ export function fake_box() {
 			else delete row.stage.error
 			wrote("error")
 		}
-		const applied = JSON.stringify(row.stage) !== JSON.stringify(stood)
+		const applied = !existed || JSON.stringify(row.stage) !== JSON.stringify(stood)
 		if (applied) {
 			row.stage.at = at
 			row.stage.by = String(act.by ?? "")

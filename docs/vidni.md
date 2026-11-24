@@ -1404,6 +1404,20 @@ The row, in full — this is the whole of what a client may read:
   The row carries the group's `at` and one `by`. The row's own `at`/`by` are the
   last act's, and are **not** authority: a device's beat is an act too, so
   `held by` is the reader's memory of the last row a hand wrote (§7.4).
+- **A device's clock names the body it was read from** — `bed.body` beside
+  `position`/`duration`/`sampled_at` (`show.body` for a film's clock). A clock
+  sample is a reading of *one body*, and the body is not on the row a sample
+  lands on: arrival is the order (§7.2), so a sample composed while the row
+  named item 0 can be folded onto item 1 after a hand's `skip`, and the new
+  track would start at the old one's second (the end-of-track jump
+  `web/common/stores/room_race.test.js` pins). So a patch that names a clock
+  also names the body as **the box knows it** — a list's `kind`/`source` plus
+  its `index`, or a lone `record`; never the item's record id, which the client
+  resolved from the list and the box has never heard of. The box compares it
+  with the body that stands and, on a mismatch, **leaves the clock fields
+  aside**: not an `Err` — a stale sample is not the writer's fault — and the row
+  that stands is the answer. **`body` is a guard, never a value**: no row stores
+  one, and a writer that does not send it has its clock applied as before.
 - **`show` is what is up over it** (§7.3): a note, a picture or a film, or a
   **reel** stepping through a list it names. `null` is nothing up, and it is
   said by the field being there — a reader never tells absence from silence.
@@ -1440,7 +1454,7 @@ list and a lone record at once:
 
 | press | the act |
 |---|---|
-| `skip` | `{bed: {index: i+1, position: 0, playing: true}}` |
+| `skip` | `{bed: {index: i+1, position: 0, duration: 0, playing: true}}` — and **nothing at the last item**: a list is not a ring, so a skip at the end asks for nothing (the act is `null`, and the caller does not press) |
 | `pause` | `{bed: {playing: false}}` |
 | `seek` | `{bed: {position: s}}` |
 | `present` | `{show: {record, kind}}` |
@@ -1448,6 +1462,7 @@ list and a lone record at once:
 | `load` | `{bed: {kind, source, record: null, index: 0, position: 0, playing: true}, show: null}` |
 | `name` | `{name: "Kitchen"}` (`null` or `""` un-names it) |
 | `pin` | `{idle: {record, kind}}`, `{idle: {kind, source}}`, or `{idle: "gear"}` |
+| a device's sample (the beat, the re-anchor after a seek it obeyed, the one a start writes) | `{bed: {body, position, duration, sampled_at, playing?}}` — `body` is the guard §7.1 describes: the body the seconds were read from, left aside with them when it is not the body that stands; a film's is `{show: {body, position, duration, sampled_at, playing?}}` |
 
 `record: null` is "a lone record becomes a list" and `source: null` its inverse;
 `list: null` steps a show back from a reel to one record; `idle` and `name` are
@@ -1495,6 +1510,19 @@ from it, `session.js::bar_at`). A patch that moves a position without a sample
 of its own is an **intent** and does not tick: `BedPatch::onto` clears the anchor
 (`sampled_at: 0`), and the device re-anchors on its next beat. `show`'s absence
 and `show: null` are two different words: untouched, and taken down.
+
+**A clock sample names the body it was read from** (§7.1): `bed.body` — and a
+film's `show.body` — beside `position`/`duration`/`sampled_at`. A sample is
+folded onto the newest row, so one composed before a `skip`'s answer and
+delivered after it would otherwise become the new item's second; the box compares
+the body with the one that stands and **drops the clock fields** (`position`,
+`duration`, `playing`, `sampled_at`) on a mismatch, landing nothing at all when
+the patch named nothing else — no `Err`, because a stale sample is not the
+writer's fault and the standing row is the answer. The body is the box's own
+identity (a list's `kind`/`source`/`index`, or a lone `record`), never the
+item's record id: that id comes from the list's owner and the box has never
+heard of it. A writer that does not send `body` — every client before the field
+— has its clock applied exactly as before.
 
 **The box records who wrote each group; it does not police who may.** The
 per-group `{at, by}` is the box's own record of the merge, but it publishes only

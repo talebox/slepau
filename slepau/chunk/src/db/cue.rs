@@ -235,6 +235,69 @@ impl Idle {
 	}
 }
 
+/// **Which body a clock was read from** (`docs/vidni.md` §7.1) — the one word a
+/// device's sample was missing.
+///
+/// `position`, `duration` and `sampled_at` are a *reading of a body*, and the
+/// body is not on the row the sample lands on: arrival is the order (§7.2), so a
+/// sample composed while the row named item 0 is folded onto item 1 after a
+/// hand's `skip`, and the new track starts at the old one's second — the
+/// end-of-track jump `web/common/stores/room_race.test.js` pins. So a patch that
+/// names a clock also names the body it was read from, and the box compares it
+/// with the body that stands: on a mismatch the clock fields are **left aside**,
+/// which is not an `Err` — a stale sample is not the writer's fault, and the row
+/// that stands is the answer.
+///
+/// **It is a guard, never a value**: nothing stores a `Body`, no row serves one,
+/// and a writer that does not send it (every client before this field) has its
+/// clock applied exactly as before. A body is a list — its `kind`, its `source`
+/// and its `index` — or a lone record; the half a shape does not use is empty, so
+/// two spellings of one body compare equal ([`Body::same`]). The item's *record
+/// id* is the client's (resolved from the list) and means nothing here: the box
+/// only knows the list and the index.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Body {
+	/// The list's kind (`album` | `playlist` | `reel`), or empty for a lone body.
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub kind: String,
+	/// The list's key, as its own owner resolves it — empty for a lone body.
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub source: String,
+	/// Which item of the list; `0` for a lone body.
+	#[serde(default)]
+	pub index: u64,
+	/// A lone body's record id — empty when the body is a list.
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub record: String,
+}
+
+impl Body {
+	/// **A body in its one spelling**: a list is its kind, its source and its
+	/// index; a lone body is its record. The fields the shape does not use are
+	/// empty/zero, so an index a merged row left on a lone record cannot make one
+	/// body read as two.
+	fn plain(&self) -> Body {
+		if self.source.is_empty() {
+			Body {
+				kind: String::new(),
+				source: String::new(),
+				index: 0,
+				record: self.record.clone(),
+			}
+		} else {
+			Body {
+				kind: self.kind.clone(),
+				source: self.source.clone(),
+				index: self.index,
+				record: String::new(),
+			}
+		}
+	}
+
+	/// **Is this the body that stands?** Both sides spelled one way ([`Body::plain`]).
+	fn same(&self, other: &Body) -> bool { self.plain() == other.plain() }
+}
+
 /// **What is playing through a screen** (`docs/vidni.md` §7.1): the list it is on
 /// (or the one record it holds) and the **device's own clock** — `position`,
 /// `duration`, `playing` are the element's readings, and the device is their one
@@ -310,6 +373,17 @@ impl Bed {
 			);
 		}
 		Ok(())
+	}
+
+	/// **The body this bed holds** — the identity a device's clock sample is about
+	/// ([`Body`]): the list and its item, or the lone record.
+	fn body(&self) -> Body {
+		Body {
+			kind: self.kind.clone(),
+			source: self.source.clone(),
+			index: self.index,
+			record: self.record.clone(),
+		}
 	}
 }
 
@@ -403,6 +477,23 @@ impl Show {
 		}
 		Ok(())
 	}
+
+	/// **The body this show holds** — the film's record, or the reel and the item it
+	/// is on ([`Body`], the same guard a bed's clock carries).
+	fn body(&self) -> Body {
+		match &self.list {
+			Some(list) => Body {
+				kind: list.kind.clone(),
+				source: list.source.clone(),
+				index: self.index.unwrap_or(0),
+				record: String::new(),
+			},
+			None => Body {
+				record: self.record.clone(),
+				..Body::default()
+			},
+		}
+	}
 }
 
 /// **A patch at the bed** (`docs/vidni.md` §7.2): the fields an act names, and
@@ -468,6 +559,12 @@ pub struct BedPatch {
 		skip_serializing_if = "Option::is_none"
 	)]
 	pub sampled_at: Option<Option<u64>>,
+	/// **The body the clock beside it was read from** ([`Body`]) — a guard, never
+	/// a value: a patch naming a body the bed no longer holds has its
+	/// `position`/`duration`/`playing`/`sampled_at` left aside, so a sample of the
+	/// track a `skip` just left cannot become the new item's second.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub body: Option<Body>,
 }
 
 /// **A patch at the show** (`docs/vidni.md` §7.2, §7.3), the same rule as
@@ -536,6 +633,11 @@ pub struct ShowPatch {
 		skip_serializing_if = "Option::is_none"
 	)]
 	pub until: Option<Option<u64>>,
+	/// **The body the film's clock was read from** ([`Body`]) — [`BedPatch::body`]'s
+	/// guard for the top channel: a film's second can land after a hand replaced
+	/// or dismissed the film it belongs to.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub body: Option<Body>,
 }
 
 /// `"field": null` and `"field"` absent are two different words — `Option<Option<…>>`
@@ -618,6 +720,42 @@ impl BedPatch {
 		}
 		Ok(())
 	}
+
+	/// **This patch with its clock fields left aside**, when `body` names a body
+	/// the bed no longer holds ([`Body`]) — `None` when the clock is about the
+	/// standing body, or the patch names no body at all (a client that does not
+	/// know the field: its clock applies exactly as before the guard existed).
+	/// `playing` is left aside with the seconds: it is the element's reading of
+	/// *that* body, and a `playing: false` about the track a `skip` just left is
+	/// no word about the item that stands.
+	fn about_another(&self, bed: &Bed) -> Option<BedPatch> {
+		let body = self.body.as_ref()?;
+		if body.same(&bed.body()) {
+			return None;
+		}
+		Some(BedPatch {
+			body: None,
+			position: None,
+			duration: None,
+			playing: None,
+			sampled_at: None,
+			..self.clone()
+		})
+	}
+
+	/// **Does this patch name no field of the bed at all?** A stale clock left as
+	/// an empty patch is nothing to land: the group is not stamped, so a sample
+	/// about another body is a complete no-op and the row keeps its own second.
+	fn empty(&self) -> bool {
+		self.kind.is_none()
+			&& self.source.is_none()
+			&& self.record.is_none()
+			&& self.index.is_none()
+			&& self.position.is_none()
+			&& self.duration.is_none()
+			&& self.playing.is_none()
+			&& self.sampled_at.is_none()
+	}
 }
 
 impl ShowPatch {
@@ -681,6 +819,42 @@ impl ShowPatch {
 			}
 		}
 		Ok(())
+	}
+
+	/// **This patch with its clock fields left aside**, when `body` names a film
+	/// the show no longer holds — [`BedPatch::about_another`]'s rule for the top
+	/// channel.
+	fn about_another(&self, show: Option<&Show>) -> Option<ShowPatch> {
+		let body = self.body.as_ref()?;
+		let standing = show.map(Show::body).unwrap_or_default();
+		if body.same(&standing) {
+			return None;
+		}
+		Some(ShowPatch {
+			body: None,
+			position: None,
+			duration: None,
+			playing: None,
+			sampled_at: None,
+			..self.clone()
+		})
+	}
+
+	/// **Does this patch name no field of the show at all?** —
+	/// [`BedPatch::empty`]'s rule: a stale film clock lands nothing, so a sample
+	/// that arrives after its film was dismissed is not an `Err` about a show
+	/// nobody named.
+	fn empty(&self) -> bool {
+		self.record.is_none()
+			&& self.kind.is_none()
+			&& self.list.is_none()
+			&& self.index.is_none()
+			&& self.position.is_none()
+			&& self.duration.is_none()
+			&& self.playing.is_none()
+			&& self.sampled_at.is_none()
+			&& self.at.is_none()
+			&& self.until.is_none()
 	}
 }
 
@@ -964,7 +1138,10 @@ impl Pose {
 pub struct StageWrite {
 	/// The stored row moved — a group landed with a word that differs from the
 	/// one that stood, or the device appeared in the map at all. A redelivered act
-	/// does not move it, and is therefore silent.
+	/// does not move it, and is therefore silent — and neither does a **sample
+	/// about a body the row does not hold** (`Body`): its clock fields are left
+	/// aside, so a beat that arrived after a `skip` writes nothing and the row
+	/// keeps the second the `skip` named.
 	pub applied: bool,
 	/// The picker's list changed — a screen appeared in it (or came back inside
 	/// [`STAGE_FRESH_MS`]), one already in it changed its `name`, `playing` or
@@ -1201,38 +1378,61 @@ impl Cues {
 		}
 		if let Some(bed) = &act.bed {
 			let mut next = held.stage.bed.clone();
-			bed.onto(&mut next);
-			// the merge stamp is the box's; the sample anchor rode the patch
-			next.at = now;
-			next.validate()?;
-			if bed.names_a_choice() {
-				chose = true;
+			// **a clock sample names the body it was read from** ([`Body`], §7.1): a
+			// sample of the track a `skip` just left is no word about the item that
+			// stands, so its seconds, its length, its `playing` and its anchor are
+			// left aside and the row keeps its own second. A stale sample is not the
+			// writer's fault, so this is not an `Err`: the row that stands is the
+			// answer.
+			let quiet = bed.about_another(&next);
+			let patch = quiet.as_ref().unwrap_or(bed);
+			if !patch.empty() {
+				patch.onto(&mut next);
+				// the merge stamp is the box's; the sample anchor rode the patch
+				next.at = now;
+				next.validate()?;
+				if patch.names_a_choice() {
+					chose = true;
+				}
+				// a device's own sample is the roster's beat clock; an intent is not
+				if let Some(Some(sampled)) = patch.sampled_at
+					&& sampled > 0
+				{
+					held.beat = sampled;
+				}
+				self::Cues::land(&mut held.writes.bed, now, by, &mut held.stage.bed, next);
 			}
-			// a device's own sample is the roster's beat clock; an intent is not
-			if let Some(Some(sampled)) = bed.sampled_at
-				&& sampled > 0
-			{
-				held.beat = sampled;
-			}
-			self::Cues::land(&mut held.writes.bed, now, by, &mut held.stage.bed, next);
 		}
 		if let Some(show) = &act.show {
-			let next = match show {
-				None => None,
-				Some(patch) => {
-					let mut next = held.stage.show.clone().unwrap_or_default();
-					patch.onto(&mut next);
-					next.at = now;
-					Some(next)
+			match show {
+				None => {
+					chose = true;
+					self::Cues::land(&mut held.writes.show, now, by, &mut held.stage.show, None);
 				},
-			};
-			if let Some(next) = &next {
-				next.validate()?;
+				Some(original) => {
+					// a film's clock carries its film's body too ([`Body`]): a sample
+					// of the film a hand just replaced or dismissed is not the new
+					// picture's second, and it is no `Err` either — nothing to land
+					let quiet = original.about_another(held.stage.show.as_ref());
+					let patch = quiet.as_ref().unwrap_or(original);
+					if !patch.empty() {
+						let mut next = held.stage.show.clone().unwrap_or_default();
+						patch.onto(&mut next);
+						next.at = now;
+						next.validate()?;
+						if patch.names_a_choice() {
+							chose = true;
+						}
+						self::Cues::land(
+							&mut held.writes.show,
+							now,
+							by,
+							&mut held.stage.show,
+							Some(next),
+						);
+					}
+				},
 			}
-			if show.as_ref().is_none_or(ShowPatch::names_a_choice) {
-				chose = true;
-			}
-			self::Cues::land(&mut held.writes.show, now, by, &mut held.stage.show, next);
 		}
 		if let Some(pose) = &act.pose {
 			self::Cues::land(
@@ -1388,6 +1588,7 @@ mod tests {
 			duration: Some(Some(242.0)),
 			playing: Some(Some(playing)),
 			sampled_at: Some(Some(at)),
+			body: None,
 		}
 	}
 
@@ -3027,6 +3228,224 @@ mod tests {
 		let held = cues.stage("tv").unwrap();
 		assert_eq!((held.bed.position, held.bed.sampled_at), (31.0, box_now));
 		assert_eq!(held.bed.at, box_now + 2, "the box stamped the beat");
+	}
+
+	/// **A clock sample names the body it was read from** (`docs/vidni.md` §7.1): a
+	/// sample is folded onto whatever row stands, so a beat composed while the row
+	/// named item 0 and delivered after a hand's `skip` must not become item 1's
+	/// second. The body is the box's own identity (the list and its index, or the
+	/// lone record) — never an item's record id, which the client resolved and the
+	/// box has never heard of.
+	#[test]
+	fn a_clock_sample_names_the_body_it_was_read_from() {
+		let list = |index: u64| Body {
+			kind: "album".into(),
+			source: "[\"Mira Vane\",\"Night Ferry\"]".into(),
+			index,
+			..Body::default()
+		};
+		let mut cues = Cues::default();
+		// a screen is playing item 0, and the box is the second the sample says
+		let mut first = bed(1_000, 0.0, true);
+		first.index = Some(Some(0));
+		assert!(
+			cues
+				.tell("tv", Act {
+					bed: Some(first),
+					..act(1_000, "tv")
+				})
+				.unwrap()
+				.applied
+		);
+		cues.tell("tv", skip(2_000, "phone", 1)).unwrap();
+		assert_eq!(cues.stage("tv").unwrap().bed.index, 1, "the skip stands");
+
+		// **the device's beat was composed before the skip's answer** and lands after
+		// it: it names item 0, so its second is not item 1's — and it is not an error
+		let stale = BedPatch {
+			position: Some(Some(185.0)),
+			duration: Some(Some(190.0)),
+			playing: Some(Some(false)),
+			sampled_at: Some(Some(2_500)),
+			body: Some(list(0)),
+			..BedPatch::default()
+		};
+		let wrote = cues
+			.apply("tv", Act { bed: Some(stale), ..act(2_500, "tv") }, 2_500)
+			.unwrap();
+		let held = cues.stage("tv").unwrap().bed.clone();
+		assert_eq!(
+			(held.index, held.position, held.playing),
+			(1, 0.0, true),
+			"the row keeps the skip's own second, and nothing of a body it left"
+		);
+		assert_eq!(held.duration, 242.0, "and the length the skip did not name");
+		assert_eq!(held.sampled_at, 0, "no stale anchor: the intent stands");
+		assert!(!wrote.applied, "a sample about another body applies nothing");
+		assert!(!wrote.listed, "…not even a beat of the roster");
+
+		// **the same sample about the body that stands is applied** — the guard is
+		// about identity, never about the clock being a beat
+		let fresh = BedPatch {
+			position: Some(Some(3.0)),
+			duration: Some(Some(200.0)),
+			playing: Some(Some(true)),
+			sampled_at: Some(Some(3_500)),
+			body: Some(list(1)),
+			..BedPatch::default()
+		};
+		let wrote = cues
+			.apply("tv", Act { bed: Some(fresh), ..act(3_500, "tv") }, 3_500)
+			.unwrap();
+		assert!(wrote.applied, "a sample of the item that stands lands");
+		let held = cues.stage("tv").unwrap().bed.clone();
+		assert_eq!((held.position, held.duration), (3.0, 200.0));
+		assert_eq!(held.sampled_at, 3_500, "and it carries the device's anchor");
+
+		// **a hand's `seek` names an intent and no body at all** — its path is
+		// unchanged: the second lands and the anchor is cleared with it
+		let wrote = cues
+			.apply(
+				"tv",
+				Act {
+					bed: Some(BedPatch {
+						position: Some(Some(61.0)),
+						..BedPatch::default()
+					}),
+					..act(4_000, "phone")
+				},
+				4_000,
+			)
+			.unwrap();
+		assert!(wrote.applied, "a hand's second still lands");
+		let held = cues.stage("tv").unwrap().bed.clone();
+		assert_eq!((held.position, held.sampled_at), (61.0, 0));
+
+		// **a writer that does not know the field keeps working**: a patch naming no
+		// body is a clock exactly as it was before `body` existed — the guard is
+		// opt-in, never a gate on an old client's beat
+		let old = BedPatch {
+			position: Some(Some(9.0)),
+			duration: Some(Some(200.0)),
+			playing: Some(Some(true)),
+			sampled_at: Some(Some(5_000)),
+			..BedPatch::default()
+		};
+		assert!(
+			cues
+				.apply("tv", Act { bed: Some(old), ..act(5_000, "tv") }, 5_000)
+				.unwrap()
+				.applied
+		);
+		assert_eq!(cues.stage("tv").unwrap().bed.position, 9.0);
+	}
+
+	/// **A film's clock names the film it was read from** — [`Body`]'s guard on the
+	/// top channel (`docs/vidni.md` §7.1, §7.3): a film's second can land after a
+	/// hand replaced the film or dismissed it, and it is neither the new picture's
+	/// second nor an `Err` about a show nobody named.
+	#[test]
+	fn a_films_clock_names_the_film_it_was_read_from() {
+		let mut cues = Cues::default();
+		assert!(
+			cues
+				.tell("tv", Act {
+					show: Some(Some(ShowPatch {
+						record: Some(Some("film_a".into())),
+						kind: Some(Some("video".into())),
+						position: Some(Some(31.5)),
+						duration: Some(Some(600.0)),
+						playing: Some(Some(true)),
+						sampled_at: Some(Some(1_000)),
+						..ShowPatch::default()
+					})),
+					..act(1_000, "tv")
+				})
+				.unwrap()
+				.applied
+		);
+		// a hand casts the next film over it, and the standing show is `film_b`
+		cues
+			.tell("tv", Act {
+				show: Some(Some(ShowPatch {
+					record: Some(Some("film_b".into())),
+					kind: Some(Some("video".into())),
+					list: Some(None),
+					until: Some(None),
+					..ShowPatch::default()
+				})),
+				..act(2_000, "phone")
+			})
+			.unwrap();
+
+		// the film's own beat, composed before that answer: it names `film_a`
+		let stale = ShowPatch {
+			position: Some(Some(120.0)),
+			duration: Some(Some(600.0)),
+			playing: Some(Some(false)),
+			sampled_at: Some(Some(2_500)),
+			body: Some(Body {
+				record: "film_a".into(),
+				..Body::default()
+			}),
+			..ShowPatch::default()
+		};
+		let wrote = cues
+			.apply("tv", Act { show: Some(Some(stale)), ..act(2_500, "tv") }, 2_500)
+			.unwrap();
+		let held = cues.stage("tv").unwrap().show.clone().unwrap();
+		assert_eq!(held.record, "film_b");
+		assert_eq!(
+			(held.position, held.playing),
+			(Some(31.5), Some(true)),
+			"the second and the play state belong to the film nobody is watching"
+		);
+		assert!(!wrote.applied, "a sample about another film applies nothing");
+
+		// **a sample of the film that stands lands**
+		let fresh = ShowPatch {
+			position: Some(Some(40.0)),
+			sampled_at: Some(Some(3_000)),
+			body: Some(Body {
+				record: "film_b".into(),
+				..Body::default()
+			}),
+			..ShowPatch::default()
+		};
+		assert!(
+			cues
+				.apply("tv", Act { show: Some(Some(fresh)), ..act(3_000, "tv") }, 3_000)
+				.unwrap()
+				.applied
+		);
+		assert_eq!(
+			cues.stage("tv").unwrap().show.as_ref().unwrap().position,
+			Some(40.0)
+		);
+
+		// **a dismissed film's last sample is no error** and puts nothing back up
+		cues
+			.tell("tv", Act {
+				show: Some(None),
+				..act(4_000, "phone")
+			})
+			.unwrap();
+		let late = ShowPatch {
+			position: Some(Some(599.0)),
+			sampled_at: Some(Some(4_500)),
+			body: Some(Body {
+				record: "film_b".into(),
+				..Body::default()
+			}),
+			..ShowPatch::default()
+		};
+		cues
+			.apply("tv", Act { show: Some(Some(late)), ..act(4_500, "tv") }, 4_500)
+			.unwrap();
+		assert!(
+			cues.stage("tv").unwrap().show.is_none(),
+			"nothing is up, and a stale clock does not raise a show"
+		);
 	}
 
 	/// **Neither map is an archive** (`docs/vidni.md` §7.1): a row the picker could

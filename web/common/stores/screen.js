@@ -10,7 +10,11 @@
  * one film element and its roost, and the beat that says the screen is up. So
  * do the acts a person presses *on the room*: [`press_here`] and the arrows, a
  * film that played out, a reel's next item and a failure's landing are acts
- * like a hand's, written here because the person is standing at the screen.
+ * like a hand's, written here because the person is standing at the screen —
+ * and so are **the plays this page performs** (`docs/rilti.md` §1): a cast list
+ * is sung by this element, so the listen is reported from here, one fact per
+ * track start, in Rilti's own shape (the section below says why it lives
+ * there).
  *
  * **What is not here**: any reading of *another* screen — no claims, no roster,
  * no attachment. A device is one row and its own body; the hand's half
@@ -32,7 +36,7 @@ import { get, writable } from "svelte/store"
 import { CHUNK } from "./resources/chunk.ts"
 import { device$, pose$, turn as turn_pose } from "./pose.js"
 import { kind_of, PICTURE_STAGE_Q, VIDEO_STAGE_Q } from "../utils/media.js"
-import { fetchE } from "../utils/network.ts"
+import { fetchE, fetchJson } from "../utils/network.ts"
 import { media_url } from "../utils/origin.js"
 import {
 	act_of,
@@ -59,6 +63,11 @@ import {
 	IMAGE_KINDS,
 	left_of,
 } from "../../apps/talebox/stage.js"
+// **Rilti owns the fact, the room owns the element** (`docs/rilti.md` §1): the
+// shape and the one rule (a fact per track *start*, sent when the track is
+// left) are `apps/rilti/report.js`'s and are reused, never re-spelled — see the
+// section below.
+import { plays } from "../../apps/rilti/report.js"
 import {
 	forward,
 	pause as sound_pause,
@@ -91,6 +100,59 @@ export const showing$ = writable({ bed: null, show: null })
  *  across a reload. It is *not* the bed's clock: while a film owns the screen the
  *  bed's element is paused and keeps its own frozen position. */
 export const present$ = writable({ playing: false, position: 0, duration: 0 })
+
+
+// ── the plays this device performs ──────────────────────────────────────
+/**
+ * **A listen the device performs is a fact** (`docs/rilti.md` §1) — the room's
+ * other half reports too: a list **cast to a screen** is sung by *this* page's
+ * element, and a family that listens on the television teaches the ranker
+ * exactly as much as the one holding the phone.
+ *
+ * **The shape is Rilti's, and it stays in Rilti** (`apps/rilti/report.js`, the
+ * module `@stores/queue` already reports through): one fact per track *start*,
+ * sent when the track is *left* — `{id, at, heard_ms, ended}`, `ended` being
+ * the one word only a departure knows. A second shape here would be a second
+ * history, and the rank reads one (`slepau/rilti/src/rank.rs`); `report.js` is
+ * pure (no element, no store, no socket), so importing it across this line is
+ * the tree's own layering (`@stores/screens` already imported
+ * `apps/talebox/session.js`). What that module does not own is *where* a fact
+ * goes, and that is this page's: `POST /rilti/played`, the door §1 built.
+ */
+const to_box = (fact) =>
+	fetchJson("/rilti/played", { body: fact, quiet: true, keepalive: true })
+/** Where a fact leaves by. A test puts its own door in front of the box's
+ *  (`route_played`, the shape `./wire.js::back_with` has one level down), so a
+ *  cell reads what this half reports with no network at all. */
+let fact_door = to_box
+export const route_played = (send) => {
+	fact_door = send ?? to_box
+}
+
+/**
+ * **One fact at a time, in the order the plays were heard** — best effort by
+ * design, and the queue's own chain for the queue's own reason: the spine mints
+ * a fact's counter at *commit*, so two posts in flight can fold in either
+ * order, and the ranker reads the session's run off that order. The device's
+ * **starts** are sequential (one element, one body), but its *departures* are
+ * not ordered by construction — a skip lands a second after the start it cuts
+ * short — so a second post can be in the air before the first is answered. The
+ * chain is what makes one page's facts fold as they were heard; a refusal is
+ * swallowed, so a fact the box will not take never stops the music nor the
+ * facts after it. One chain per reporter (the queue keeps its own): the two
+ * halves never play at once, so the weave *between* them is not a fact anyone
+ * reads.
+ */
+let reporting = Promise.resolve()
+const post_fact = (fact) => {
+	reporting = reporting.then(() => fact_door(fact)).catch(() => {})
+}
+/** **The device's one reporter** — `report.js`'s rules, this page's door: a
+ *  track start is one fact (a re-render is not a second listen, and a body this
+ *  page did not start is the other half's), and a departure with no start
+ *  behind it reports nothing — so a settle that runs twice (the bed's empty
+ *  row, then the room landing on its idle) is still one fact. */
+const device_plays = plays(post_fact)
 
 
 // ── the screen's own half ────────────────────────────────────────────────
@@ -282,6 +344,14 @@ export function watch() {
 	globalThis.addEventListener?.("pointerdown", resume_on_gesture, { passive: true })
 	globalThis.addEventListener?.("keydown", resume_on_gesture)
 	release = () => {
+		// **the page that played is the page that leaves last** (`docs/rilti.md`
+		// §1): the shell tearing the device half down ends the listen it was
+		// performing, and the fact goes out best effort — `keepalive` (the door
+		// above) is what lets a closing page's last write through. A tab or a
+		// process that is *killed* takes its last fact with it (there is no
+		// synchronous road here, and nothing may be invented at one), which §1
+		// says out loud.
+		left_bed("stop")
 		stop_row()
 		stop_pose_watch()
 		stop_pose()
@@ -619,11 +689,43 @@ function sync_element() {
 	else if (!on && clock.playing) sound_pause()
 }
 
+/** **Did the bed move on inside the list it was already on?** — the ranker's
+ *  `skip` (one item left for the next, `docs/rilti.md` §3) against a cast that
+ *  replaced the body whole. `bed_now` is the list this page resolved, and it is
+ *  still the one the element is playing when `draw_bed` is asked for the next
+ *  body. */
+const moved_on = (bed) =>
+	listed(bed) &&
+	!!bed_now?.list &&
+	String(bed.kind) === String(bed_now.list.kind) &&
+	String(bed.source) === String(bed_now.list.key)
+
+/**
+ * **The listen is left** (`docs/rilti.md` §1) — the one fact a departure owes.
+ * `why` is the ranker's word for the road that left it; the element's own
+ * `ended` overrides it, because **"played out" is the element's answer**
+ * (`@stores/queue::finished`, never a clock): a last item that ran out is `done`
+ * whichever road then emptied the bed, and the `clear`/`stop`/`release` a second
+ * later cannot turn a finished track into a stop.
+ */
+function left_bed(why = "stop") {
+	const clock = get(sound)
+	return device_plays.left(clock, finished(clock) ? "done" : why)
+}
+
 /** **The bed, drawn** — a list or a record, its identity reconciled to the row
  *  and its clock to a hand's act. `gen` is the row's own mark, as in
  *  [`draw_show`]. */
 async function draw_bed(bed, gen) {
 	const key = bed_key(bed)
+	// **a new body leaves the one before it** (`docs/rilti.md` §1): the fact is
+	// owed when the track is *left*, and this is the one place a bed changes
+	// bodies — a list's next item, a cast over a playing bed, the bed cleared.
+	// The settle comes first, while the element still holds the body being left,
+	// so `heard_ms` is that body's second and never the next one's zero. `skip`
+	// only when the list walked on; a body replaced or a bed emptied is a `stop`
+	// (a hand that opens another album leaves this one, it does not skip it).
+	if (key !== bed_drawn) left_bed(moved_on(bed) ? "skip" : "stop")
 	if (!key) {
 		bed_drawn = ""
 		bed_now = null
@@ -686,6 +788,30 @@ async function start_bed(bed, gen) {
 	}
 }
 
+/**
+ * **The listen this drawing started** (`docs/rilti.md` §1) — the device's claim
+ * on the play it performs, made once, by the half that started it.
+ *
+ * **The guard is the element's own body** (`docs/vidni.md` §7.2's one element):
+ * one document may run both halves, and `@stores/sound` is one element, so a
+ * body the element *already held* was started by the other half (the hand's
+ * queue) and that half is the one owed the fact — the same listen is never two
+ * facts. And **the row must name the body** (`body_of`): a cast's bed is a
+ * listen, while the screen's own idle pin is the room's home drawing, not a
+ * play anyone asked for. So the device claims a body it put there itself, for
+ * the row's own bed, while the row asks to hear it (`want.playing`: a bed a
+ * reload found paused is not a listen), and only if the element really started
+ * it — a body that refused (`error`, or no `playing`) is not a play, and
+ * inventing one would record a listen nobody heard.
+ */
+function claim_listen(id, before) {
+	const clock = get(sound)
+	if (!want.playing || !id || String(body_of(row?.bed)) !== String(id)) return
+	if (String(clock.id) !== String(id) || String(clock.id) === String(before)) return
+	if (!clock.playing || clock.error) return
+	device_plays.started({ id })
+}
+
 async function start_bed_inner(bed, gen) {
 	// **the next thing that plays clears the word** (§7.6): an `error` is about
 	// the last thing a hand asked for, and a body that plays is a new answer — a
@@ -740,6 +866,7 @@ async function bed_start(truth, record, said_kind, { clears = false } = {}) {
 	// the screen until it ends
 	if (clears && stage.show && stage.show.mode !== "video") end_show("bed")
 	idle_drawn = ""
+	const before = String(get(sound).id ?? "")
 	await sound_play({
 		src: `/kurji/kurji/${state.item.id}`,
 		id: state.item.id,
@@ -750,6 +877,9 @@ async function bed_start(truth, record, said_kind, { clears = false } = {}) {
 		preload: "auto",
 	})
 	set_bed({ mode: "sound", item: state.item })
+	// **the device's listen** (`docs/rilti.md` §1) — claimed on the element's own
+	// body, once, by the half that started it (see [`claim_listen`])
+	claim_listen(state.item.id, before)
 	// **no echo here** (§7.1): the element has just started at zero, and the row's
 	// own second is applied by the caller after this returns (`start_bed`) — one
 	// sample per start, at the right second, instead of two racing ones
@@ -759,7 +889,15 @@ async function bed_start(truth, record, said_kind, { clears = false } = {}) {
 /** **A record drawn on the channel its own kind decides** (§7.3) — the one place
  *  the two channels are chosen, for a hand's act and for the idle alike. */
 async function draw_truth(truth, record, said_kind, { reel = false, pin = false, clears = false } = {}) {
-	if (channel_of(truth.kind) === "bed") return bed_start(truth, record, said_kind, { clears })
+	if (channel_of(truth.kind) === "bed") {
+		// **the screen's own home takes the element** (`docs/rilti.md` §1): a pin
+		// that is a sound replaces whatever the bed was singing, so the listen a
+		// cast began is left here — the one drawing that changes the bed's element
+		// outside `draw_bed` (a pin of a note or a picture leaves the music playing
+		// under it, and is not asked).
+		left_bed("stop")
+		return bed_start(truth, record, said_kind, { clears })
+	}
 	await present_truth(truth, record, said_kind, { reel, pin })
 	return true
 }
@@ -1231,6 +1369,11 @@ async function draw_idle(gen = generation) {
 	const pin = home_of(idle)
 	if (pin === "gear") {
 		idle_drawn = key
+		// **the room going quiet leaves the listen too** (`docs/rilti.md` §1):
+		// the same fact `draw_bed`'s empty branch owes, from the road that stops
+		// the element directly — and `plays` makes a second settle of one listen
+		// report nothing, so the two roads cannot double a fact.
+		left_bed("stop")
 		if (stage.show) end_show("home", gen)
 		if (stage.bed) set_bed(null)
 		want = { playing: false }

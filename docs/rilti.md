@@ -102,6 +102,33 @@ ended}`, with `Stamped`'s `counter` beside it — the resource path's subject ri
 because a spine's fact is one JSON value. `id` is kurji's media id (the shelf's `Track::id`),
 a bare string nothing here parses.
 
+**Who writes a play — the element that performed it** (2026-11-29). A play is a fact
+about what a device's element actually sang, so the report lives with the half that
+owns the element: the **hand's queue** (`web/common/stores/queue.js`) for a record the
+palm plays, and **the screen's device half** (`web/common/stores/screen.js`) for a list
+*cast to a screen* — the bed's element is what plays it, so a television reports its own
+listening. Before that, only the queue ever wrote a fact (`report.js` was constructed
+beside the palm's element and called only from there), so a family that listened on the
+television taught the ranker nothing at all — the owner's *"the TV feeds nothing"*.
+
+Both halves write **the one shape** and keep **the one rule**: `web/apps/rilti/report.js`
+owns `fact_of` (`{id, at, heard_ms, ended}`, `at` the second the listen *started*) and
+`plays` (**one fact per track start, sent when the track is left**, because `ended` is the
+thing only a departure knows). A re-render is not a second listen; a device that starts
+the same record again is. A half claims only a listen **it** started on `@stores/sound`'s
+one element, so a page that runs both halves (`hand.js` and `screen.js` are one document)
+says one listen once. The word is the departure's: `done` when the element ran out
+(`@stores/queue::finished`, never a clock), `skip` when the list walked on or a hand
+stepped, `stop` when the room let go — a `clear`, a `release`, a `pin`, or the screen
+half being torn down.
+
+**Best effort by design** (`POST /rilti/played`, `ends.rs::played`): a refused or failed
+post is swallowed and never stops the music, and each half chains its posts in the order
+the plays were heard (the spine mints a fact's counter at *commit*, so two in flight can
+fold either way). A page that is **killed** — a tab closed, a process ended, the network
+gone at the wrong second — takes its last fact with it: the teardown posts with
+`keepalive` and hopes, and nothing is invented at a door that is already shut.
+
 **The playlist, as built** (`slepau/rilti/src/playlist.rs`, slice 4): one op per change,
 `playlist {id, name, tracks, at, deleted?}`, with the same `counter` beside it and the same
 flattened-body reason. `id` is the list's identity, `tracks` are kurji record ids in the order
@@ -521,7 +548,8 @@ Each ships alone and has its proof; "plain work" means no decision is owed first
    (`[datasets.rilti] blobs = 0`, `docs/doc_format.toml`), the spine schema
    with no state table, the facts face, and two doors: `POST /rilti/played`
    and `GET /rilti/history` (a fold on read). The app reports every track it
-   starts (`web/apps/rilti/report.js`); rilti's section is in
+   plays — the hand's queue, and since 2026-11-29 the screen's device half too
+   (§1) — in `web/apps/rilti/report.js`'s one shape; rilti's section is in
    `docs/family_services.md`. *Proof:*
    `two_spines_and_plays_in_both_orders_fold_to_one_history`,
    `a_play_made_on_one_box_is_visible_on_the_other`,

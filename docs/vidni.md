@@ -1426,6 +1426,14 @@ The row, in full — this is the whole of what a client may read:
 - **`pose` and `error` are the device's own two words**: the pose it took
   (§7.10) and the name of what it last refused (§7.6). A hand asks for a pose on
   `pose/{device}`; it never writes either of these onto a screen's row.
+- **A listen the device performs is a `rilti` fact, never a row**
+  (`docs/rilti.md` §1, 2026-11-29): the bed's element is what sings a list cast
+  to a screen, so the device half reports the play itself
+  (`web/common/stores/screen.js`'s `claim_listen`/`left_bed`, in
+  `web/apps/rilti/report.js`'s one shape) to `POST /rilti/played` — one fact per
+  track start, sent when the track is left (`done`/`skip`/`stop`), best effort.
+  A page's two halves never both claim one listen: the half that started the
+  body on `@stores/sound`'s one element is the half that reports it.
 - **The picker is the fresh rows and nothing else** (`STAGE_FRESH_MS` = 45 s of
   **age**): there is no other device directory here, and freshness is served,
   not subtracted — the box hands each row over with `age_ms` (its own clock

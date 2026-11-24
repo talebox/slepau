@@ -219,9 +219,14 @@ test("the card's top channel is its transport's, and one act has one word", () =
 	assert.match(CAST, /on:click=\{film_toggle\}/)
 	assert.match(CAST, /present_toggle\(device\)/)
 	assert.match(CAST, /present_step\(seconds, device\)/)
-	// the sound slot's own play/pause and seek follow the same truth
-	assert.match(SHELL, /\$bar\.film\s*\?\s*Promise\.resolve\(present_toggle\(\$bar\.device\)\)/)
-	assert.match(SHELL, /Promise\.resolve\(present_step\(Number\(detail\) - \$bar\.position, \$bar\.device\)\)/)
+	// the sound slot's own play/pause and seek follow the same truth — and they are
+	// the store's, read by both pages that draw the pill (§7.2, `screens.js`'s
+	// `bar_toggle`/`bar_seek`: one translation, never two copies of which channel
+	// a press belongs to)
+	assert.match(SCREENS, /export const bar_toggle = \(\) => \{/)
+	assert.match(SCREENS, /if \(bar\.film\) return Promise\.resolve\(present_toggle\(bar\.device\)\)/)
+	for (const page of [SHELL, HOME])
+		assert.match(page, /import \{[^}]*\bbar_toggle\b[^}]*\} from "@stores\/screens"/, "a page reads the store's press")
 	// **a pick closes the card** (§7.13): the bar it leaves behind is the
 	// confirmation; only a screen's name and a pin's own `home:` line re-open it
 	assert.match(CAST, /if \(naming \|\| stay\) open_card\(\);/)

@@ -87,11 +87,12 @@
 	import Identity from "@comps/Identity.svelte";
 	import SoundPill from "@comps/SoundPill.svelte";
 	import { bar$ as bar } from "@stores/bar";
-	import { cast as cast_at, present_step, present_toggle } from "@stores/screens";
+	import { bar_skip, bar_seek, bar_toggle } from "@stores/screens";
 	import { toggle_card } from "./cast.js";
 	import UserImg from "@comps/UserImg.svelte";
 	import Safety from "./Safety.svelte";
-	import { sound, toggle as sound_toggle, seek as sound_seek, retire as sound_retire } from "@stores/sound";
+	import { sound, retire as sound_retire } from "@stores/sound";
+	import { finished as played_out } from "@stores/queue";
 
 	/** true on the guest door: the train snaps to the top and fades below */
 	export let door = false;
@@ -179,46 +180,23 @@
 	 * because they are the same component with the same props (`sound_pill.test.js`).
 	 */
 	$: held = !!$bar.remote || !!$bar.src;
-	/** **A transport press goes where the bar's truth is** (§7.2): the screen's
-	 *  echo takes `play`/`pause` and `seek` as cues while attached; only a
-	 *  detached hand's pill moves its own element. **The top channel wins** (the
-	 *  surface audit, 2026-11-27): a film's own clock while it owns the screen,
-	 *  the bed's otherwise — the bed cannot act under a film. */
-	const bar_toggle = () =>
-		$bar.film
-			? Promise.resolve(present_toggle($bar.device)).catch(() => {})
-			: $bar.remote
-				? cast_at($bar.device, $bar.playing ? "pause" : "play").catch(() => {})
-				: sound_toggle();
-	const bar_seek = (detail) =>
-		$bar.film
-			? Promise.resolve(present_step(Number(detail) - $bar.position, $bar.device)).catch(() => {})
-			: $bar.remote
-				? cast_at($bar.device, "seek", { position: detail }).catch(() => {})
-				: sound_seek(detail, true);
-	/** **Skip is the session's next item** (§7.3) — a session exists only while
-	 *  the hand is attached to one, so a detached palm has no next. */
-	const bar_skip = () =>
-		$bar.remote && !$bar.film
-			? cast_at($bar.device, "skip").catch(() => {})
-			: Promise.resolve();
 	/**
-	 * **…and a finished item retires itself**, six seconds after the end — the
-	 * shell's own rule, and now the sound's to keep: `@stores/sound`'s `retire`
-	 * owns the timer, because a page cannot. Home is an island and a crossing
-	 * destroys it (`@stores/islands`), while a `setTimeout` armed here outlived
-	 * it: six seconds later `sound_stop()` landed on whatever the *next* island
-	 * had started — a voice note heard out on home, rilti opened, another record
-	 * pressed, and its pill vanished mid-track. The sound outlives the island, so
-	 * its timer does too, and any transport press cancels it.
+	 * **The pill's three presses are the store's** (§7.2, §7.3): which truth a
+	 * press goes to — a film's own clock, the screen's echo, or this page's own
+	 * element — is a rule about the bar, and it lives where a press is translated
+	 * (`@stores/screens::bar_toggle`/`bar_seek`/`bar_skip`, the same three the
+	 * launcher's corner reads).
 	 *
-	 * `ended` is the element's own word for "played out" (`@stores/sound`),
-	 * never a clock that cannot tell a seek from an ending.
+	 * **…and so is its end**: `@stores/queue::finished` is the one answer to
+	 * "played out" (the element's own `ended`, never a clock that cannot tell a
+	 * seek from an ending), and `@stores/sound`'s `retire` is the one timer — a
+	 * page cannot own it, because home is an island and a crossing destroys it
+	 * while a `setTimeout` it armed outlived it (`home.test.js`'s cell says the
+	 * story).
 	 */
-	$: finished = !$bar.remote && !!$sound.src && $sound.ended === true;
+	$: finished = !$bar.remote && played_out($sound);
 	$: if (finished) sound_retire();
 	else sound_retire(0);
-
 	$: safety_down = safety === UNREACHABLE;
 	// Offline is not a verdict on the data: the strip is silent for it, the
 	// same as a refusal, because the machine's hue is already saying it.

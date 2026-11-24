@@ -1729,13 +1729,19 @@ crash, and not sit mute.
   and `STAGE_FRESH_MS` (§7.1) already make: one house, one clock within seconds.
   The read comparisons are clamped at zero (`saturating_sub` / `now − at >= 0`),
   so a row whose clock is **ahead** of the reader's is skew and never age. But a
-  clock much further ahead cannot be *read* away: a group's merge clock only ever
+  clock much further out cannot be *read* away: a group's merge clock only ever
   moves forward, so a row from the future could never be superseded and one
   device an hour fast would freeze its own row while every later act answered
-  `Ok` with the row that stood — silence. So **the box refuses a write more than
-  two minutes ahead of its own clock**, on both arms, in a sentence naming the
-  skew ("this device's clock is 3600 s ahead of the box"), and the repair is the
-  clock. A couple of seconds ahead is jitter and stands.
+  `Ok` with the row that stood — silence. A clock *behind* the box is the same
+  silence the other way: a device ten minutes slow still sees its own echoes
+  land, but [`fresh_rows`]' window judges the row by its own `at`, so the screen
+  never appears in any picker and on boot it sends itself to its idle instead
+  of the room it was playing. So **the box refuses a write more than
+  `CUE_STALE_MS` (two minutes) from its own clock, on either side, on both
+  write arms** (`stage/{device}` and `pose/{device}`), in a sentence naming the
+  direction and the seconds — "this device's clock is 3600 s ahead of the box",
+  or "… 3600 s behind the box" (`db/cue.rs::clock_skew`) — and the repair is
+  the clock. An act a couple of seconds either way is jitter and stands.
 
 - **What a waking screen does with a stale row: nothing, and then its idle.** The
   row is **not the room**, so it is not drawn and nothing is written back — there

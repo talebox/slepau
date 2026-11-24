@@ -44,17 +44,17 @@
 	import Identity from "@comps/Identity.svelte";
 	import SoundPill from "@comps/SoundPill.svelte";
 	import { bar$ as bar } from "@stores/bar";
-	import { cast as cast_at, present_step, present_toggle } from "@stores/screens";
+	import { bar_skip, bar_seek, bar_toggle, watch as watch_screen } from "@stores/screens";
 	import Vidni from "./Vidni.svelte";
 	import Pair from "./Pair.svelte";
 	import Cast from "./Cast.svelte";
 	import { toggle_card } from "./cast.js";
 	import { pose$ } from "@stores/pose";
-	import { watch as watch_screen } from "@stores/screens";
+	import { finished as played_out } from "@stores/queue";
 	import { DIALECTS } from "@utils/atoms";
 	import { island$, search_sources } from "@stores/islands";
 	import { berth$, search$, open_search } from "@stores/chrome";
-	import { sound, toggle as sound_toggle, seek as sound_seek, stop as sound_stop } from "@stores/sound";
+	import { retire as sound_retire, sound } from "@stores/sound";
 	import { cover$, leaving$, leaving_dark$, arriving$, raised, UP, DOWN } from "@stores/cover";
 	import { CALM } from "@utils/calm";
 	import { HOME, SIZES } from "@stores/registry";
@@ -104,44 +104,25 @@
 	 * *chrome* — the machine's corner, the serration, the launcher.
 	 */
 	$: held = !!$bar.remote || !!$bar.src;
-	/** **A transport press goes where the bar's truth is** (§7.2, §7.3): the
-	 *  screen's echo takes `play`/`pause` and `seek` as cues while attached, and
-	 *  only a detached hand's pill moves its own element. **The top channel wins**
-	 *  (the surface audit, 2026-11-27): while a **film** owns the screen its own
-	 *  clock is the bar's, so the pill's play/pause and seek are the film's acts —
-	 *  the bed's `play`/`pause` cannot act under a film, which was the phone and
-	 *  the TV disagreeing. A still keeps the bed's transport: the music is still
-	 *  playing under it. */
-	const bar_toggle = () =>
-		$bar.film
-			? Promise.resolve(present_toggle($bar.device)).catch(() => {})
-			: $bar.remote
-				? cast_at($bar.device, $bar.playing ? "pause" : "play").catch(() => {})
-				: sound_toggle();
-	const bar_seek = (detail) =>
-		$bar.film
-			? Promise.resolve(present_step(Number(detail) - $bar.position, $bar.device)).catch(() => {})
-			: $bar.remote
-				? cast_at($bar.device, "seek", { position: detail }).catch(() => {})
-				: sound_seek(detail, true);
-	/** **Skip** is the session's next item (§7.3), and a session exists only while
-	 *  the hand is attached to one — a detached palm has no next, and a film has
-	 *  no next item at all (its own ±10 s are the card's row 1). */
-	const bar_skip = () =>
-		$bar.remote && !$bar.film
-			? cast_at($bar.device, "skip").catch(() => {})
-			: Promise.resolve();
-	$: finished =
-		!$bar.remote &&
-		held &&
-		!$bar.playing &&
-		$bar.duration > 0 &&
-		$bar.position >= $bar.duration - 0.25;
-	let retiring;
-	$: if (finished) {
-		clearTimeout(retiring);
-		retiring = setTimeout(() => sound_stop(), 6000);
-	} else clearTimeout(retiring);
+	/**
+	 * **The pill's three presses are the store's** (§7.2, §7.3): which truth a
+	 * press goes to — a film's own clock, the screen's echo, or this page's own
+	 * element — is a rule about the bar, and it lives where a press is translated
+	 * (`@stores/screens::bar_toggle`/`bar_seek`/`bar_skip`, the same three home's
+	 * strip reads). Two copies of it is how the phone and the TV came to disagree
+	 * about a film once already.
+	 *
+	 * **…and so is its end.** A finished item retires itself six seconds after
+	 * the end, and that is `@stores/queue::finished` (the element's own `ended`,
+	 * never a clock: a seek to the end is not an ending) and `@stores/sound`'s
+	 * `retire` (the one timer, which any press cancels). A timer of this page's
+	 * own outlived nothing here — the shell is mounted once — but it was a second
+	 * answer to "what is played out", and the local clock read a paused track's
+	 * last second as an ending.
+	 */
+	$: finished = !$bar.remote && played_out($sound);
+	$: if (finished) sound_retire();
+	else sound_retire(0);
 
 	/**
 	 * **The islands with something to say** — home's news, and the whole of

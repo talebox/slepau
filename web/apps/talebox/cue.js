@@ -34,7 +34,7 @@
  * `pose` is §7.10's word for what this device should be — the device's own to
  * write, in a row of its own ([`POSE`]).
  */
-import { PICTURE_STAGE_Q, POSTER_Q, poster_at } from "../../common/utils/media.js"
+import { PICTURE_STAGE_Q, POSTER_Q, duration_pretty, poster_at } from "../../common/utils/media.js"
 import { bed_under, exclusive_of, present_row, word_of } from "./stage.js"
 import { expected_at } from "./session.js"
 
@@ -689,14 +689,13 @@ export function dismissable_of(row) {
 }
 
 /** One clock, `m:ss` — and **never a dash**: a strip that said `—:—` would be
- *  a screen telling a hand nothing (`docs/vidni.md` §7.7's proof). Not a
- *  Number, or less than nothing, is `0:00`. */
-export function clock(seconds) {
-	const s = Math.max(0, Math.floor(Number.isFinite(Number(seconds)) ? Number(seconds) : 0))
-	const m = Math.floor(s / 60)
-	const rest = s % 60
-	return `${m}:${String(rest).padStart(2, "0")}`
-}
+ *  a screen telling a hand nothing (`docs/vidni.md` §7.7's proof). The spelling
+ *  is `@utils/media::duration_pretty`'s, the house's one clock; the second is
+ *  floored here, at the call site, because the owner rounds and a strip that
+ *  read a second ahead is a display nobody asked to change (`Player.svelte`'s
+ *  note says why). Not a number, less than nothing, or a length nobody knows is
+ *  `0:00` — the owner's `—:—` is for a face that has a dash to say it with. */
+export const clock = (seconds) => duration_pretty(Math.floor(Number(seconds) || 0)) ?? "0:00"
 
 /** The row's clock as a hand's strip draws it: `m:ss / m:ss`. */
 export const clock_of = (position, duration) => `${clock(position)} / ${clock(duration)}`

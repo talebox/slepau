@@ -24,11 +24,13 @@
  *   never moved.
  * - **a video is exclusive**: it pauses the bed and hides the cover (no cover
  *   behind it), and it owns the screen until it ends or a hand stops it.
- * - **a bed action never dismisses a note** ([`clears_presentation`]): skip
+ * - **a bed action never dismisses a note**: skip
  *   advances the bed and the note stays. Two things do clear it — a `dismiss`
  *   (the hand taking it down) and a **new bed** (`load`, or a `play` of a song:
  *   asking for a song is asking for the song), which is the owner's answer of
- *   2026-11-21.
+ *   2026-11-21 — and a `release`/`stop` clears the whole room (§7.3: a cast ends
+ *   on `home`). The acts are `cue.js::act_of`'s and the ending is
+ *   `screens.js::end_show`'s; this table holds no copy of either.
  * - **the transport under a note is a hairline** ([`drawn`]): the bed's own
  *   controls, thin and quiet at the bottom of the room, still tappable.
  * - **a video's transport is a guest** ([`transport_shown`]): away while it
@@ -63,18 +65,11 @@
  *  same pace. */
 export const REEL_MS = 8_000
 
-/** **The three lifetimes**, as words (§7.3): a cast, a reel, a pin. */
-export const MODES = ["cast", "reel", "pin"]
-
 /** **Which lifetime a presentation is living.** A reel is asked first: a
  *  pinned reel still advances on the reel's clock (and loops, [`after_of`]),
  *  while a pin of one record never ends. A cast of one record has no clock. */
 export const mode_of = ({ reel = false, pin = false } = {}) =>
 	reel ? "reel" : pin ? "pin" : "cast"
-
-/** **Does this mode end by itself?** Only a reel's clock does: a cast waits for
- *  a hand or a replacement, and a pin waits forever — the whole correction. */
-export const lasts_by_itself = (mode) => String(mode) === "reel"
 
 /** **How long a video's transport stays after a gesture**, ms (§7.3) — three
  *  seconds of nothing and it is gone. A film is looked at, and the transport
@@ -123,12 +118,6 @@ export const BED_KINDS = ["audio"]
 
 /** The picture kinds — `kind_of`'s three, and the ones a reel can show. */
 export const IMAGE_KINDS = ["raster", "raw", "vector"]
-
-/** The kinds this stage draws a presentation for — the whole `kind_of` table
- *  plus `note`, which is chunk's own word for a record that is not media
- *  (`cue.js::NOTE`). Anything absent here is a presentation too (§4: an
- *  `unknown` draws the id and one sentence, and no element). */
-export const PRESENT_KINDS = ["note", "raster", "raw", "vector", "video", "document", "unknown"]
 
 /** **The kinds that are chunk's, not kurji's**: a note is a chunk record
  *  (`cue.js::NOTE`), so kurji's record doors — `/{id}/facts`, `/{id}/peaks` —
@@ -205,31 +194,7 @@ export function after_of(session, { pin = false } = {}) {
 	return pin ? 0 : null
 }
 
-/** Has a presentation's own end arrived? (`until` absent is "a hand's to end") */
-export const expired = (present, now = Date.now()) =>
-	!!present && Number(present.until) > 0 && Number(now) >= Number(present.until)
-
-/**
- * **Which acts clear a presentation** (§7.3's owner rule, and no fourth rule):
- *
- * - `dismiss` — the hand taking it down;
- * - a **new bed**: a `load` (a session) or a `play` whose record is a bed
- *   record. Asking for a song is asking for the song;
- * - `stop` — nothing is left on a screen nobody asked for (§7.6).
- *
- * **Never a bed action**: `skip` advances the bed and the note stays, and
- * `pause`/`seek`/`name` do not even change what is on. A `play`/`present` of a
- * presentation is the presentation itself, not a clearance.
- */
-export function clears_presentation(verb, channel = "") {
-	const v = String(verb)
-	if (v === "dismiss" || v === "stop") return true
-	if (v === "load") return true
-	return v === "play" && String(channel) === "bed"
-}
-
-/**
- * **Is the room's transport on the glass?** (§7.3) The bed's (`full`,
+/** **Is the room's transport on the glass?** (§7.3) The bed's (`full`,
  *  `hairline`) always is: those are the room's own controls, and the picture
  *  under them is a cover or a note a hand asked to see. A **video's** is away
  *  by default and comes back on a gesture (`touched` — a `performance.now()

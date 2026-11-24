@@ -685,8 +685,7 @@ fn dispatch(
 			// **A clock far ahead of the box's is a refusal, not a row** (§7.6): a
 			// group's clock only moves forward, so a row from the future could never
 			// be superseded and its writer would stand frozen behind it.
-			if let Some(why) = crate::db::cue::ahead_of_the_box(act.at, common::utils::get_ms())
-			{
+			if let Some(why) = crate::db::cue::clock_skew(act.at, common::utils::get_ms()) {
 				return Err(why);
 			}
 			// A patch that merges into a group nobody could draw is refused here, with
@@ -725,9 +724,7 @@ fn dispatch(
 			}
 			let pose = crate::db::cue::Pose::parse(&raw)?;
 			// The same skew law as the row's own write (§7.6).
-			if let Some(why) =
-				crate::db::cue::ahead_of_the_box(pose.at, common::utils::get_ms())
-			{
+			if let Some(why) = crate::db::cue::clock_skew(pose.at, common::utils::get_ms()) {
 				return Err(why);
 			}
 			if db::write(db).pose_apply(device, pose) {
@@ -5206,16 +5203,19 @@ mod tests {
 		);
 	}
 
-	/// **A device whose clock runs far ahead is refused by name** (`docs/vidni.md`
-	/// §7.6): a group's clock only ever moves forward, so a row from the future can
-	/// never be superseded — both write arms judge `at` against the box's clock and
-	/// answer a sentence naming the skew. Silence there is a device frozen for as
-	/// long as its clock is wrong. A couple of seconds ahead is jitter, and stands.
+	/// **A device whose clock is far from the box's is refused by name**
+	/// (`docs/vidni.md` §7.6): a group's clock only ever moves forward, so a row
+	/// from the future can never be superseded — and a row from a clock ten
+	/// minutes slow is already outside every picker's window, which is the same
+	/// silent death from the other side. Both write arms judge `at` against the
+	/// box's clock and answer a sentence naming the skew. A couple of seconds
+	/// either way is jitter, and stands.
 	#[test]
-	fn a_clock_far_ahead_of_the_box_is_refused_on_both_write_arms() {
+	fn a_clock_far_from_the_box_is_refused_on_both_write_arms() {
 		let (db, ctx, _rx) = test_setup();
 		let now = common::utils::get_ms();
 		let hour = now + 3_600_000;
+		let slow = now - 3_600_000;
 
 		let mut echo = msg("stage/nunup_batum");
 		echo.value = Some(stage_act(hour, 0.0, false));
@@ -5242,7 +5242,44 @@ mod tests {
 			"nothing was stored"
 		);
 
-		// a couple of seconds ahead is jitter, and both arms take it
+		// A clock an hour *behind* is the same silence, refused the same way.
+		let mut echo = msg("stage/nunup_batum");
+		echo.value = Some(stage_act(slow, 0.0, false));
+		let why = dispatch(echo, &ctx, &db, &user("john"), test_ip()).unwrap_err();
+		assert!(
+			why.contains("s behind the box"),
+			"the row names the skew: {why}"
+		);
+		assert!(
+			db::read(&db).stage("nunup_batum").is_none(),
+			"nothing was stored"
+		);
+
+		let mut ask = msg("pose/nunup_batum");
+		ask.value =
+			Some(json!({"word": "hand", "at": slow, "by": "hahad_bodok"}).to_string());
+		let why = dispatch(ask, &ctx, &db, &user("john"), test_ip()).unwrap_err();
+		assert!(why.contains("s behind the box"), "the ask's row too: {why}");
+		assert!(
+			db::read(&db).pose("nunup_batum").is_none(),
+			"nothing was stored"
+		);
+
+		// A couple of seconds late is jitter, and both arms take it.
+		let late = now - 2_000;
+		let mut echo = msg("stage/nunup_batum");
+		echo.value = Some(stage_act(late, 0.0, false));
+		dispatch(echo, &ctx, &db, &user("john"), test_ip()).unwrap();
+		let mut ask = msg("pose/nunup_batum");
+		ask.value =
+			Some(json!({"word": "hand", "at": late, "by": "hahad_bodok"}).to_string());
+		dispatch(ask, &ctx, &db, &user("john"), test_ip()).unwrap();
+		let read = db::read(&db);
+		assert_eq!(read.stage("nunup_batum").unwrap().at, late);
+		assert_eq!(read.pose("nunup_batum").unwrap().at, late);
+		drop(read);
+
+		// …and so is a couple of seconds ahead.
 		let soon = now + 2_000;
 		let mut echo = msg("stage/nunup_batum");
 		echo.value = Some(stage_act(soon, 0.0, false));

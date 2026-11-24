@@ -17,6 +17,7 @@ import {
 	GROUPS,
 	NOTE,
 	STAGE_FRESH_MS,
+	STAGE_BEAT_MS,
 	QUIET_SAID,
 	act_of,
 	bed_of,
@@ -249,6 +250,17 @@ test("a press becomes an act: each verb's own groups and fields", () => {
 		at,
 		by: "phone",
 		bed: { playing: false, position: 12 },
+	})
+	// **a pause cannot write a second past the track's own end** (`session.js::
+	// expected_at`): a frozen playing sample five minutes old answers its length,
+	// so the act that freezes the screen freezes on 200, not on 490
+	const overrun = row_of(
+		state({ bed: list_bed({ position: 190, duration: 200, playing: true, at: at - 300_000 }) }),
+	)
+	assert.deepEqual(act_of("pause", { at, by: "phone", row: overrun }), {
+		at,
+		by: "phone",
+		bed: { playing: false, position: 200 },
 	})
 	assert.deepEqual(act("seek", { position: 61 }), { at, by: "phone", bed: { position: 61 } })
 	// **`skip` is the index and nothing else** — a hand that has no list still
@@ -674,4 +686,24 @@ test("a pose row carries the wire's word, and the device turns once when it hear
 	assert.deepEqual(turned, ["hand"])
 	assert.equal(await obey_pose(pose_row("tv"), turn), "")
 	assert.deepEqual(turned, ["hand"], "a word this build cannot obey turns nothing")
+})
+
+/**
+ * **The box keeps no per-group hand record; authority is the hand's own page**
+ * (`docs/vidni.md` §7.4). `slepau/chunk/src/db/cue.rs` used to maintain a
+ * `(group, at, by)` "last hand act" beside the merge clocks — `writ`, `hand`,
+ * `held_at` — and nothing in the tree read it: the wire carries each group's
+ * `at` and one `by` (the last act's, which after a beat is the device), and a
+ * hand's `held by` is its own claim's memory. The record was deleted, and this
+ * cell is the grep.
+ */
+test("the box keeps no per-group hand record, and a beat is nobody's", () => {
+	const BOX = readFileSync(new URL("../../../slepau/chunk/src/db/cue.rs", import.meta.url), "utf8")
+	assert.doesNotMatch(BOX, /fn held_at|fn hand\(|fn writ\(/, "the unread per-group hand record is gone")
+	assert.doesNotMatch(BOX, /hand: Option</, "…and the field it was kept in")
+	// the page's own memory is the claim's `spoke`, and it is another hand's by
+	// construction: the device's own beat (`by` == its id) is nobody's
+	assert.match(SCREENS, /if \(held\.from\) spoke\[device\] = \{ from: held\.from, at: held\.at \}/)
+	const beat = state({ by: "kitchen", when: at + STAGE_BEAT_MS })
+	assert.equal(holder_of(beat, "kitchen", at + STAGE_BEAT_MS + 1).from, "", "a beat cannot say `Held by` the screen")
 })

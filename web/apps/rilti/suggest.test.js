@@ -86,6 +86,20 @@ test("the same shelf in the same hour asks the same question twice", () => {
 		!index.includes("$last$ !== ranked)"),
 		"the departure-only cue is gone",
 	);
+	// **…and only the newest answer draws** (the owner's own list, 2026-11-28):
+	// a start and a departure can be milliseconds apart — pressing play on the
+	// rail's lead is both — and two asks come back in whatever order the wire and
+	// the rank finish, so the slower one used to draw the rail from the history it
+	// asked before the press.
+	assert.ok(index.includes("const mine = ++asking"), "each ask takes a turn's number");
+	assert.ok(
+		index.includes("if (mine !== asking) return;"),
+		"a slower answer lands and draws nothing",
+	);
+	assert.ok(
+		index.indexOf("++asking") < index.indexOf('fetchJson("/rilti/suggest"'),
+		"the number is taken when the ask goes out, not when it lands",
+	);
 });
 
 test("the device's clock is unix seconds, injectable", () => {

@@ -194,8 +194,16 @@
 	 * same hour answers the same pick, so a reload asks again rather than
 	 * remembering. A refusal leaves no rail rather than a wrong one, and never
 	 * stops the music.
+	 *
+	 * **One answer at a time, and only the newest one draws** (`asking`): a start
+	 * and a departure can be milliseconds apart (press play on the rail's own
+	 * lead), and the box answers two asks in whatever order the wire and the rank
+	 * finish — the slower one used to land last and draw the rail from the
+	 * history it asked *before* the press.
 	 */
+	let asking = 0
 	async function refresh() {
+		const mine = ++asking;
 		if (!albums.length) {
 			picks = [];
 			quiet = false;
@@ -210,6 +218,8 @@
 				}),
 				quiet: true,
 			}).then((r) => r.json());
+			// **the newest ask is the one that draws** (`asking` above)
+			if (mine !== asking) return;
 			picks = picks_of(answer);
 			cold = cold_of(answer);
 			quiet = quiet_of(answer);

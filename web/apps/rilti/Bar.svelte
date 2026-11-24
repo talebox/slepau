@@ -960,7 +960,11 @@
 		width: 100%;
 		max-width: 68em;
 		margin: 0 auto;
-		padding: 0 1.05em;
+		/* the row's own padding plus this makes **one left edge** with the sleeve
+		   above it (`1.15em`, the strip's padding): a list that starts a hair right
+		   of the head it belongs to is the sort of thing the eye catches and cannot
+		   name */
+		padding: 0 0.7em;
 		list-style: none;
 	}
 	.queue button {
@@ -969,7 +973,7 @@
 		align-items: center;
 		gap: 0.7em;
 		width: 100%;
-		padding: 0.5em 0.5em;
+		padding: 0.5em 0.45em;
 		border: 0;
 		border-radius: 8px;
 		background: none;

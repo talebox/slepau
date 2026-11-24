@@ -396,6 +396,16 @@ hairline is also grabbable — it already *is* the track's position, so that is 
 hand's: a screen's clock is the screen's to move (§7.2). A shade under the panel closes it, a press
 on the title area closes it, and <kbd>Escape</kbd> does.
 
+**One gate on the panel, and it is the trunk's rule read from here.** The panel above opens only
+while the bar is this hand's own queue *and no screen owns it* (`own`): while a cast stands the
+echo — even a blank one — is the bar's truth, so nothing of this hand's own queue is laid out under
+an attached screen. That is `@stores/bar`'s `blank` rule (§7.2, the attached screen that names
+nothing lends the bar nothing) said once more as a gate rather than restated: the bar's "what is on"
+fold, its channels and its press words are `@stores/bar::bar$` and `cue.js::holds_of` /
+`channel_of` / `press_of` / `rest_of` in the trunk, and this screen still folds them locally (it did
+at `53d38ba0`). The merge is a swap of that fold for the shared one; the panel's gate is written so
+the swap moves no pixel.
+
 **A cast record is the same bar, on the screen's side** (2026-11-27). The strip while a hand follows a
 screen is the *screen's*: its clock, and — when the screen is on a single record, with no session to
 name it by — **the record the screen's echo is holding**. The echo carries `record`/`kind` (the id is

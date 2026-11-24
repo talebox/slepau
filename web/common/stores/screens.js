@@ -14,11 +14,16 @@
  * row stopped saying what was playing).
  *
  * **The screen echoes; the hand reads.** While the screen plays it writes its
- * stage every `STAGE_BEAT_MS`, and every `IDLE_BEAT_MS` when it is idle — the
- * old `here`, now a row of its own — with the element's *real* `position`,
- * `duration` and `playing`, so a hand's clock is the screen's clock and not a
- * second guess. A hand's `claim()` watches both rows: the cue for "who has the
- * screen", the stage for the live strip.
+ * stage every `STAGE_BEAT_MS` — the old `here`, now a row of its own — with the
+ * element's *real* `position`, `duration` and `playing`, so a hand's clock is
+ * the screen's clock and not a second guess. **The wire carries samples for
+ * liveness; the page carries the clock**: the echo's `position` is the
+ * element's reading at the row's own `at`, and a bar between echoes is
+ * `session.js::bar_at`'s arithmetic, repainted on this page's own tick. So the
+ * beat no longer has to be fast enough to look like a clock, only fast enough
+ * to keep a screen in the picker (`STAGE_FRESH_MS`), and every actual change is
+ * still written at once. A hand's `claim()` watches both rows: the cue for "who
+ * has the screen", the stage for the live strip.
  *
  * **A screen plays through the shell's one sound** (§3): an audio is
  * `@stores/sound`'s element with the cover blurred behind it — the **bed** —
@@ -33,7 +38,7 @@
  * somebody said something), a video pauses it and is resumed when it ends, and
  * the two rules that end a presentation live in `apps/talebox/stage.js`.
  */
-import { get, writable } from "svelte/store"
+import { get, readable, writable } from "svelte/store"
 import { db } from "../../apps/chunk/store.js"
 import { CHUNK } from "./resources/chunk.ts"
 import { device$, pose$, turn as turn_pose } from "./pose.js"
@@ -41,11 +46,11 @@ import { kind_of, PICTURE_STAGE_Q, VIDEO_STAGE_Q } from "../utils/media.js"
 import { fetchE } from "../utils/network.ts"
 import { media_url } from "../utils/origin.js"
 import {
-	IDLE_BEAT_MS,
 	NOTE,
 	STAGE_BEAT_MS,
 	cast as make_cue,
 	contested,
+	fresh_rows,
 	holder_of,
 	home_of,
 	obey_pose,
@@ -61,6 +66,7 @@ import {
 } from "../../apps/talebox/cue.js"
 import {
 	accept,
+	bar_at,
 	correction_of,
 	drift_of,
 	expect_of,
@@ -94,12 +100,38 @@ import {
 import { remote$ } from "./bar.js"
 import { attached$, route_music, take } from "./queue.js"
 
-/** **The screens that are up** — the hand's picker, straight off the box
- *  (`Chunk::Stages`: the fresh `stage/{device}` rows, whose freshness window is
- *  `db/cue.rs::STAGE_FRESH_MS`). Nothing here filters: "up" is the box's
- *  answer, judged on the one clock that receives the rows. Each row carries the
- *  screen's `device` beside its echo. */
-export const screens$ = db.subscribeTo(CHUNK.stages, { init_with: [] })
+/** **The box's last answer to the picker's read** — every `stage` row it sent
+ *  (`Chunk::Stages`), with the screen's `device` beside its echo. Freshness is
+ *  judged above (`fresh_rows`), because the wire only pings this resource when
+ *  the answer *changes*. */
+const rows$ = db.subscribeTo(CHUNK.stages, { init_with: [] })
+
+/** **How often the picker re-judges its list on this page's clock**, ms. The box
+ *  pings `stage` only when the picker's answer *changes* (`db/cue.rs::StageWrite`),
+ *  so a screen that merely went quiet sends nothing: the row ages out here,
+ *  against `cue.js::up`'s `STAGE_FRESH_MS`, on a tick rather than a frame. */
+const FRESH_TICK_MS = 5_000
+
+/** **The screens that are up** — the hand's picker, off the box's `stage` rows
+ *  (`Chunk::Stages`) with the ones whose `at` is outside `STAGE_FRESH_MS`
+ *  dropped on *this* page's clock (`cue.js::fresh_rows`). Nothing else filters:
+ *  "up" is the box's window, and the page keeps the same window so a picker
+ *  left open still loses a screen that stopped echoing — the wire no longer
+ *  sends a ping to age it out. Each row carries the screen's `device` beside
+ *  its echo. */
+export const screens$ = readable([], (set) => {
+	let rows = []
+	const push = () => set(fresh_rows(rows, Date.now()))
+	const stop = rows$.subscribe((next) => {
+		rows = Array.isArray(next) ? next : []
+		push()
+	})
+	const beat = setInterval(push, FRESH_TICK_MS)
+	return () => {
+		clearInterval(beat)
+		stop()
+	}
+})
 
 /** Ask the box again for the screens that are up — a picker opening is exactly
  *  the moment a stale list would offer a screen that went away. */
@@ -218,6 +250,12 @@ const requests = {}
 /** Each live `claim`'s repaint by device, so a tap shows its request on the
  *  next frame rather than after the write's round trip. */
 const publishers = {}
+/** **How often a claimed bar repaints between echoes**, ms — the page's own
+ *  clock, never a wire cadence. One second is the strip's resolution (its
+ *  words are `m:ss`), and the arithmetic (`session.js::bar_at`) is a
+ *  multiplication, so a frame-per-second repaint costs nothing it did not
+ *  already cost. */
+const CLOCK_TICK_MS = 1_000
 
 /** Set (or, with `null`, drop) the request in flight and repaint the bar now. */
 function in_flight(device, want) {
@@ -480,13 +518,22 @@ route_music((device, verb, queue) =>
  * **The drift correction rides here** (§7.2): every echo is compared with the
  * hand's expectation, and one `seek` is written when the two are past
  * `DRIFT_S` — no faster than `DRIFT_MIN_MS` apart, so a buffering screen cannot
- * cause a storm. The counter is exported for the lane. Returns the release.
+ * cause a storm. The counter is exported for the lane.
+ *
+ * **And the bar's clock rides here too** (§7.1): `publish` reads the echo as a
+ * *sample* (`session.js::bar_at`) and `CLOCK_TICK_MS` repaints it between
+ * echoes — the wire carries liveness, this page carries the clock. Returns the
+ * release, which clears the tick with the subscriptions.
  */
 export function claim(device) {
 	if (!device) return () => {}
 	let cue_row = null
 	let echo = null
 	const publish = () => {
+		// **The page's clock, from the echo's sample** (`docs/vidni.md` §7.1): the
+		// row says where the element was at its own `at`; the bar between echoes is
+		// this page's arithmetic, so the wire's cadence is liveness, not a clock.
+		const now = Date.now()
 		// **The request in flight, or nothing** (§7.2): an echo that reflects it —
 		// or one *newer* than it that does not — has answered it, and the request
 		// is dropped here so the bar draws the echo alone. An echo older than the
@@ -537,9 +584,13 @@ export function claim(device) {
 				artist: String(item?.artist ?? ""),
 				place: shown_session ? place_of({ ...shown_session, index: echo.index }) : "",
 				of: shown_session?.items?.length ?? 0,
-				position: echo?.position ?? 0,
+				position: bar_at(expect[device], echo, now),
 				duration: echo?.duration ?? 0,
 				playing: !!echo?.playing,
+				// **the sample's own anchor**, so a surface that needs it reconstructs
+				// the clock from the same arithmetic (`session.js::expected_at`)
+				// instead of re-inventing it — `@comps/Serration`'s `position_at` only
+				// smooths between paints now.
 				at: echo?.at ?? 0,
 				pending: want,
 				// **the item's own id (the pill's wave and the facts ask) and what is
@@ -635,6 +686,13 @@ export function claim(device) {
 	// what puts "sending…" on the bar — a slow or sleeping screen is exactly
 	// when a person needs to see the request went out.
 	publishers[device] = publish
+	// **A bar ticks between echoes, on this page** (§7.1): the wire's `position`
+	// is a sample, and a strip that only moved when a row landed would be as
+	// stale as the beat is slow. No frame is sent, and the tick is cleared with
+	// the claim.
+	const tick = setInterval(() => {
+		if (expect[device]?.playing || echo?.playing) publish()
+	}, CLOCK_TICK_MS)
 	// **Coming back asks for the echo again** (`docs/vidni.md` §6): a hidden
 	// page can miss a ping; the row is state, so a re-read is the repair — and
 	// it executes nothing. The `cue` row is deliberately *not* re-read here: a
@@ -647,6 +705,7 @@ export function claim(device) {
 	globalThis.document?.addEventListener?.("visibilitychange", reread)
 	globalThis.addEventListener?.("focus", reread)
 	return () => {
+		clearInterval(tick)
 		stop_cue()
 		stop_stage()
 		stop_attached()
@@ -787,11 +846,13 @@ export function watch() {
 		else echo(stage, true)
 	})
 	echo(stage, true)
-	// One tick, two cadences: a playing screen echoes every 2 s (its position
-	// moves, so the row is never the same twice), an idle one every 15 s. **The
-	// tick is a clock, never the sync** (§6): every change writes its own row at
-	// once, so a throttled tick costs a hand a stale *second*, never a stale
-	// item — and the event below repairs even that.
+	// **One beat** — a playing screen and an idle one echo alike, every
+	// `STAGE_BEAT_MS` (15 s): the row is a *sample*, and a hand's bar carries its
+	// own clock between samples (`bar_at`), so the beat's one job is to keep a
+	// screen provably up (`STAGE_FRESH_MS`). **The tick is a clock, never the
+	// sync** (§6): every change writes its own row at once, so a throttled tick
+	// costs a hand a stale *sample*, never a stale item — and the event below
+	// repairs even that.
 	const beat = setInterval(() => echo(stage), STAGE_BEAT_MS)
 	// **Coming back says where the screen really is** (`docs/vidni.md` §6): a
 	// hidden page's tick is throttled and its element may have been paused by
@@ -1658,7 +1719,7 @@ function echo(state, force = false) {
 		error: stage_error,
 	})
 	const key = `${state?.bed?.mode ?? "idle"}|${state?.bed?.item?.id ?? ""}|${row.session}:${row.index}|${Math.round(row.position)}|${row.playing}|${row.name}|${row.present?.record ?? ""}|${row.present?.kind ?? ""}|${row.home === "gear" ? "gear" : row.home.record ?? row.home.session?.id ?? ""}|${stage_error}`
-	const gap = clock.playing ? STAGE_BEAT_MS : IDLE_BEAT_MS
+	const gap = STAGE_BEAT_MS
 	if (!force && key === last_echo.key && row.at - last_echo.at < gap) return
 	// the first echo this page writes: a row **older** than it, found on our own
 	// `stage` resource, is a page before this one (§7.4's boot read)

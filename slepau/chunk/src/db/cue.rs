@@ -8,11 +8,14 @@
 //!
 //! - **`stage/{device}` — the screen's echo.** `{at, name?, home, session?,
 //!   index, position, duration, playing, present?, error?}`. Written **only by
-//!   the screen**, every ~[`STAGE_BEAT_MS`] while something plays and every
-//!   ~[`IDLE_BEAT_MS`] when it is idle (the old `here`, now a row of its own).
-//!   Newest wins — one writer needs no tie-break. **It is what makes a screen
-//!   pickable**: the picker is the fresh `stage` rows ([`Cues::up`]), judged by
-//!   [`STAGE_FRESH_MS`].
+//!   the screen**, every [`STAGE_BEAT_MS`] (the old `here`, now a row of its
+//!   own) and at once for every change. Newest wins — one writer needs no
+//!   tie-break. **It is what makes a screen pickable**: the picker is the fresh
+//!   `stage` rows ([`Cues::up`]), judged by [`STAGE_FRESH_MS`]. **The echo's
+//!   `position` is a sample**, and a hand's bar ticks between samples on the
+//!   page's own arithmetic — the wire carries liveness, the page the clock.
+//!   A write always pings its own row; it pings the **roster** (`stage`) only
+//!   when the picker's answer changed ([`StageWrite`], [`Cues::listed`]).
 //! - **`cue/{device}` — a hand's intent.** `{at, from, verb, ...}`. Written
 //!   **only by a hand**, and **later wins by `(at, from)`** — no queue, no
 //!   merge, because it is an act and not a value to reconcile. `from` is the
@@ -70,20 +73,23 @@ pub const POSE_WORDS: [&str; 3] = ["auto", "screen", "hand"];
 /// cue cannot be a bulk carrier.
 pub const SESSION_ITEMS_MAX: usize = 100;
 
-/// **How long a `stage` row is fresh**, ms. A playing screen echoes every
-/// [`STAGE_BEAT_MS`]; three idle beats ([`IDLE_BEAT_MS`]) are a screen that
-/// went away, and a picker that still offered it would be offering a black
-/// rectangle. The window is the old cue's (§7.1 keeps it).
+/// **How long a `stage` row is fresh**, ms. A screen echoes every
+/// [`STAGE_BEAT_MS`]; three beats are a screen that went away, and a picker
+/// that still offered it would be offering a black rectangle. The window is the
+/// old cue's (§7.1 keeps it).
 pub const STAGE_FRESH_MS: u64 = 45_000;
 
-/// How often a **playing** screen echoes its stage, ms — the two-second clock a
-/// hand's strip reads (`web/common/stores/screens.js`). The one number both
-/// sides share.
-pub const STAGE_BEAT_MS: u64 = 2_000;
-
-/// How often an **idle** screen echoes, ms — the old `here`'s heartbeat, now
-/// the stage row's slow beat.
-pub const IDLE_BEAT_MS: u64 = 15_000;
+/// **How often a screen echoes its stage**, ms — one beat for a playing screen
+/// and an idle one alike (`web/apps/talebox/cue.js::STAGE_BEAT_MS`). The one
+/// number both sides share.
+///
+/// **The wire carries samples for liveness; the page carries the clock**
+/// (`docs/vidni.md` §7.1): the echo's `position` is the element's reading at the
+/// row's own `at`, and a hand's bar ticks between echoes on its own arithmetic
+/// (`web/apps/talebox/session.js::bar_at`). The beat's one job is therefore to
+/// keep a screen provably up inside [`STAGE_FRESH_MS`] — it is no longer the
+/// clock a strip reads, so it does not have to be fast.
+pub const STAGE_BEAT_MS: u64 = 15_000;
 
 /// **How old a cue may be and still be obeyed**, ms (`docs/vidni.md` §7.6): a
 /// screen that wakes goes to its **home** rather than starting a ten-minute-old
@@ -649,16 +655,49 @@ impl Cue {
 	pub fn to_json(&self) -> Value { serde_json::to_value(self).unwrap_or(Value::Null) }
 }
 
+/// **What a `stage` write did to the picker's answer** (`docs/vidni.md` §7.1).
+/// The row itself pings on every kept write; the **roster** (`stage`, the list a
+/// picker draws) is pinged only when its answer actually changed, because a
+/// position tick cannot change it and a hand that re-read the list every beat
+/// was reading for the clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StageWrite {
+	/// The row was not older than the one that stood and was kept.
+	pub applied: bool,
+	/// The picker's list changed — a screen appeared in it (or came back inside
+	/// [`STAGE_FRESH_MS`]), or one already in it changed its `name`, `playing`
+	/// or `home`. A tick of the clock, a seek, a new item or a presentation does
+	/// not: none of those is drawn by the picker.
+	pub listed: bool,
+}
+
+/// **What one listed screen contributes to the picker's answer** — the device,
+/// its `name`, whether it is `playing`, and its `home`. `at`, `position`,
+/// `index`, `duration`, the record and the presentation all move on a
+/// position-only echo, and none of them is a change a picker draws.
+pub type ListedRow = (String, Option<String>, bool, Option<Value>);
+
 impl DB {
 	/// **One screen's echo** — what a hand's strip reads, and what the picker
 	/// lists.
 	pub fn stage(&self, device: &str) -> Option<&Stage> { self.cues.stage(device) }
 
-	/// **Fold the screen's echo in**: the newest `at` wins, and the answer is
-	/// whether it was kept. The screen is the row's only writer, so there is no
-	/// author to break a tie with.
-	pub fn stage_set(&mut self, device: &str, stage: Stage) -> bool {
-		self.cues.stage_set(device, stage)
+	/// **Fold the screen's echo in**: the newest `at` wins. The screen is the
+	/// row's only writer, so there is no author to break a tie with. Answers
+	/// whether the row was kept and whether the **picker's answer** moved
+	/// ([`StageWrite`]) — the write arm pings the roster off that, not off the
+	/// clock.
+	pub fn stage_set(&mut self, device: &str, stage: Stage) -> StageWrite {
+		// The picker's answer is judged at the incoming row's own clock: that is
+		// the moment the box is being told about, and it is the same `now` every
+		// reader of this write would use (`stage.at` is also what `up` lists by).
+		let now = stage.at;
+		let before = self.cues.listed(now);
+		let applied = self.cues.stage_set(device, stage);
+		if !applied {
+			return StageWrite { applied, listed: false };
+		}
+		StageWrite { applied, listed: before != self.cues.listed(now) }
 	}
 
 	/// **One screen's cue** — what the screen reads on every ping.
@@ -675,6 +714,12 @@ impl DB {
 
 	/// The screens that are up at `now`, newest first — the picker's list.
 	pub fn screens_up(&self, now: u64) -> Vec<(&str, &Stage)> { self.cues.up(now) }
+
+	/// **The picker's answer at `now`**, as comparable values ([`ListedRow`]):
+	/// the screens that are up, each by the facts a picker draws that a clock
+	/// tick cannot change. Sorted by device, because the list's order is a
+	/// readable convenience and not a change a write can make.
+	pub fn listed(&self, now: u64) -> Vec<ListedRow> { self.cues.listed(now) }
 
 	/// How many rows of each kind the box holds, for the "is this a record?"
 	/// tests — neither row may leak into a listing.
@@ -746,6 +791,22 @@ impl Cues {
 				true
 			},
 		}
+	}
+
+	/// **The picker's answer at `now`**, as values a write can compare: each
+	/// screen that is up, by the four facts a picker draws that a clock tick
+	/// cannot change ([`ListedRow`]). Sorted by device — the drawn order is the
+	/// newest-first of [`Cues::up`], which is a convenience of reading and not a
+	/// change a write can make.
+	pub fn listed(&self, now: u64) -> Vec<ListedRow> {
+		let mut rows: Vec<ListedRow> = self
+			.stages
+			.iter()
+			.filter(|(_, stage)| now.saturating_sub(stage.at) <= STAGE_FRESH_MS)
+			.map(|(device, stage)| (device.clone(), stage.name.clone(), stage.playing, stage.home.clone()))
+			.collect();
+		rows.sort_by(|a, b| a.0.cmp(&b.0));
+		rows
 	}
 
 	/// **The screens that are up, right now**: `stage` rows whose clock is
@@ -1272,6 +1333,45 @@ mod tests {
 		assert_eq!(cues.stage("tv").unwrap().position, 2.0);
 		assert_eq!(cues.get("tv").unwrap().verb, "pause");
 		assert_eq!(cues.counts(), (1, 1), "still one of each");
+	}
+
+	/// **The picker's answer is a list of four facts, and a clock tick moves
+	/// none of them** (`docs/vidni.md` §7.1): the comparison a `stage` write
+	/// makes before it pings the roster (`StageWrite::listed`). The device
+	/// appearing, its `name`, its `playing` and its `home` are the answer;
+	/// `at`, `position`, `index`, `duration`, the record and the presentation
+	/// are the clock, the item and the layer, and a picker draws none of them.
+	#[test]
+	fn the_pickers_answer_is_the_device_and_the_four_facts_a_tick_cannot_change() {
+		let mut cues = Cues::default();
+		cues.stage_set("tv", stage(1_000, 0.0, true));
+		let before = cues.listed(1_000);
+		assert_eq!(before, vec![("tv".into(), None, true, None)], "the device, playing, home the gear");
+
+		// a position tick: the row moves, the list does not
+		cues.stage_set("tv", stage(2_000, 1.5, true));
+		assert_eq!(cues.listed(2_000), before, "a tick is not a picker's change");
+
+		// playing, name and home are
+		cues.stage_set("tv", stage(3_000, 1.5, false));
+		assert_ne!(cues.listed(3_000), before, "playing is drawn by the picker");
+		let paused = cues.listed(3_000);
+		let mut named = stage(4_000, 1.5, false);
+		named.name = Some("the kitchen".into());
+		cues.stage_set("tv", named);
+		assert_ne!(cues.listed(4_000), paused, "a name is drawn by the picker");
+		let named_row = cues.listed(4_000);
+		let mut pinned = stage(5_000, 1.5, false);
+		pinned.name = Some("the kitchen".into());
+		pinned.home = Some(json!({ "record": "babab_dabab", "kind": "audio" }));
+		cues.stage_set("tv", pinned);
+		assert_ne!(cues.listed(5_000), named_row, "a home is drawn by the picker");
+
+		// and the list is a set: a device appearing, and no row past the window
+		cues.stage_set("phone", stage(5_000, 0.0, false));
+		let two = cues.listed(5_000);
+		assert_eq!(two.len(), 2, "a second screen appears");
+		assert_eq!(cues.listed(5_000 + STAGE_FRESH_MS + 1), Vec::new(), "quiet past the window is not up");
 	}
 
 	/// **The picker is the fresh `stage` rows and nothing else.**

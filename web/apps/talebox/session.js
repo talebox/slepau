@@ -182,6 +182,26 @@ export function expected_at(expect, at = Date.now()) {
 	return Math.max(0, Number(expect.position) || 0) + elapsed
 }
 
+/**
+ * **Where the bar is between two echoes** — the one arithmetic of a clock read
+ * off a *sample*. An echo is `{position, at, playing}` and says only where the
+ * element was at the moment it wrote; a hand's expectation is that same sample,
+ * re-anchored by its own intent. While the sample is playing the bar is
+ * [`expected_at`] (position + the seconds since its own `at`); a paused sample
+ * does not tick, so its bar is the echo's own number.
+ *
+ * **The wire carries samples for liveness, the page carries the clock**
+ * (`docs/vidni.md` §7.1): `@stores/screens::claim` repaints this on a local
+ * tick, so a strip moves between pings without a frame being sent — and the
+ * echo's cadence is free to be as slow as freshness needs.
+ */
+export const bar_at = (expect, echo, now = Date.now()) => {
+	const sample = expect ?? echo
+	if (!sample) return 0
+	if (sample.playing) return expected_at(sample, now)
+	return Math.max(0, Number(echo?.position ?? sample.position) || 0)
+}
+
 /** **Signed drift**, seconds: the echo's position against the expectation at the
  *  echo's own `at` (the screen's clock at the moment it wrote), so a slow
  *  socket is never mistaken for a drifting screen. */

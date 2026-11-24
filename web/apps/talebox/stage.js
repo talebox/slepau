@@ -107,13 +107,13 @@ export const left_of = (position, secs = LEFT_MS / 1000) =>
 	Number(position) > Number(secs) ? "start" : "prev"
 
 /** **How long a record that will not play holds the room before it fades home**,
- *  ms (§7.6) — four seconds. Not a number off a hat: it is **two echo beats**
- *  (`cue.js::STAGE_BEAT_MS`), so the refusal is written once, read by the hand's
- *  strip, and written again by the next beat while the sentence is still up — a
- *  window one beat wide could be missed by a throttled screen, and a hand would
- *  then see the room go home for a reason it never got to read. Four is half of
- *  a reel's 8 s beat ([`REEL_MS`]) because a refusal is *news*, not content:
- *  the room should not be held hostage by a card that says nothing plays. */
+ *  ms (§7.6) — four seconds. It is **not** an echo beat any more: the refusal is
+ *  a *change*, written and pinged at once (`screens.js::echo`, `force`), so the
+ *  hand's strip reads it before the room moves however slow the sampled beat is
+ *  (`cue.js::STAGE_BEAT_MS`, 15 s). What four seconds buys is a person's eyes:
+ *  long enough to read the sentence on the strip, and half of a reel's 8 s hold
+ *  ([`REEL_MS`]) because a refusal is *news*, not content — the room should not
+ *  be held hostage by a card that says nothing plays. */
 export const ERROR_MS = 4_000
 
 /** The kinds that are a **bed** (`docs/vidni.md` §7.3's table): music, and only

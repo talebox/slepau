@@ -256,6 +256,7 @@ import { ARRIVAL_FLOWS, ARRIVAL_NAMED, drive_arrival } from "./arrival.mjs"
 import { VIDNI_FLOWS, VIDNI_NAMED, drive_vidni } from "./vidni.mjs"
 import { PAIR_FLOWS, PAIR_NAMED, drive_vidni_pair } from "./pair.mjs"
 import { HOME_FLOWS, drive_home } from "./home.mjs"
+import { ECHO_FLOWS, drive_echo } from "./echo.mjs"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -1203,7 +1204,7 @@ function args(argv) {
 		else if (a === "--no-touch") out.touch = false
 		else if (a === "--help") {
 			console.log(
-				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-arrival|kurji-refused|kurji-zoom|kurji-audio|play-audio|rilti-albums|rilti-library|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media|tavla-audio|tavla-acts|tavla-days|home-gears|vidni|vidni-web|vidni-pair]\n" +
+				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-arrival|kurji-refused|kurji-zoom|kurji-audio|play-audio|rilti-albums|rilti-library|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media|tavla-audio|tavla-acts|tavla-days|home-gears|vidni|vidni-web|vidni-pair|echo]\n" +
 					"       [--sizes 1600x1000,390x844] [--out <dir>] [--base <url>] [--user alice] [--pass …] [--token <file>]\n" +
 					"       [--keep-stack] [--no-touch] [--only <checkpoint>]…   (vidni: run one checkpoint alone)"
 			)
@@ -1267,7 +1268,7 @@ try {
 			// `vidni` casts the hand's **rilti** queue, and rilti is not one of the
 			// services a per-service stack raises (`stack`'s `STACK_RAISABLE`), so
 			// that walk runs the one binary — as the rilti walks already do.
-			one_binary: opts.tavla || opts.rilti || opts.flow === "vidni",
+			one_binary: opts.tavla || opts.rilti || opts.flow === "vidni" || opts.flow === "echo",
 		})
 		BASE = stack.node
 		console.log(`[pixels] stack up at ${BASE} (shift dir ${stack.dir})`)
@@ -1351,6 +1352,7 @@ try {
 	} else if (
 		opts.flow === "vidni" ||
 		opts.flow === "vidni-web" ||
+		opts.flow === "echo" ||
 		PAIR_FLOWS.includes(opts.flow)
 	) {
 		// The screen's ground is its own pose, seeded **in the page** (`vidni.mjs`),
@@ -1623,6 +1625,16 @@ try {
 		else if (opts.flow === "kurji-refused") await drive_refused(page, size, shoot)
 		else if (HOME_FLOWS.includes(opts.flow))
 			await drive_home(opts.flow, page, size, shoot, { base: BASE, token })
+		else if (ECHO_FLOWS.includes(opts.flow))
+			await drive_echo(opts.flow, page, size, shoot, {
+				base: BASE,
+				token,
+				// **A hand is a second page** (`docs/vidni.md` §2): the screen a hand casts
+				// to is a real browser page, and `echo.mjs` opens it itself.
+				browser,
+				out: opts.out,
+				evidence: (name, value) => (measurements.evidence[name] = value),
+			})
 		else if (opts.flow === "kurji-zoom")
 			await drive_zoom(page, size, shoot, {
 				base: BASE,

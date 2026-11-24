@@ -7,12 +7,14 @@
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 
 import {
 	DRIFT_MIN_MS,
 	DRIFT_S,
 	ITEMS_MAX,
 	accept,
+	bar_at,
 	correction_of,
 	drift_of,
 	expect_of,
@@ -122,6 +124,37 @@ test("the expectation advances with the clock, and the echo is judged at its own
 	assert.equal(drift_of(want, row), 0, "the echo agrees")
 	assert.equal(drift_of(want, stage({ at: 3_500, position: 14.5 })), 2, "two seconds ahead")
 	assert.equal(drift_of(null, row), null)
+})
+
+test("the bar's clock is the echo's sample, not the wire's next frame", () => {
+	// **The wire carries samples for liveness, the page carries the clock**
+	// (§7.1): `bar_at` is the one arithmetic a strip between echoes uses, and
+	// `@stores/screens::claim` repaints it on a local tick.
+	const echo = stage({ at: 1_000, position: 10 })
+	assert.equal(bar_at(null, echo, 1_000), 10, "the echo's own sample, exactly")
+	assert.equal(bar_at(null, echo, 3_500), 12.5, "…and the seconds since its own `at`")
+
+	// a hand's expectation, when it holds one, is the sample it re-anchored
+	const want = expect_of({ position: 10, at: 1_000, playing: true })
+	assert.equal(bar_at(want, echo, 3_500), 12.5)
+	assert.equal(bar_at(expect_of({ position: 10, at: 1_000, playing: false }), echo, 9_000), 10)
+
+	// a paused screen does not tick: the bar is the echo's own number
+	assert.equal(bar_at(null, stage({ at: 1_000, position: 10, playing: false }), 9_000), 10)
+	assert.equal(bar_at(null, null, 9_000), 0, "no sample is no clock, not a throw")
+})
+
+test("a claimed bar repaints between echoes on the page's own tick", () => {
+	// The store has no unit-test host here, so the wiring is read the way
+	// `expiry.test.js` reads it: a rule that exists only in a paragraph is the
+	// failure this cell is for.
+	const SCREENS = readFileSync(new URL("../../common/stores/screens.js", import.meta.url), "utf8")
+	assert.match(SCREENS, /position: bar_at\(expect\[device\], echo, now\)/)
+	assert.match(SCREENS, /const tick = setInterval\(\(\) => \{[\s\S]*?publish\(\)[\s\S]*?\}, CLOCK_TICK_MS\)/)
+	assert.match(SCREENS, /clearInterval\(tick\)/, "the tick dies with the claim")
+	// and the roster's own ageing is the page's: a local tick over `fresh_rows`
+	assert.match(SCREENS, /setInterval\(push, FRESH_TICK_MS\)/)
+	assert.match(SCREENS, /fresh_rows\(rows, Date\.now\(\)\)/)
 })
 
 test("one seek past ~1.5 s, none below it, and never in a storm", () => {

@@ -9,9 +9,9 @@ import assert from "node:assert/strict"
 
 import {
 	AUTHORITY_MS,
+	fresh_rows,
 	CUE_STALE_MS,
 	ERRORS,
-	IDLE_BEAT_MS,
 	NOTE,
 	POSE_WORDS,
 	STAGE_BEAT_MS,
@@ -214,9 +214,31 @@ test("only a fresh stage row is a screen a hand may pick", () => {
 	assert.ok(up(fresh, at), "the beat itself is fresh")
 	assert.ok(!up(stage_of(play()), at), "a hand's cast is not a screen saying it is up")
 	assert.ok(!up(null, at))
-	assert.ok(STAGE_BEAT_MS * 3 <= STAGE_FRESH_MS, "a playing screen's beats fit the window")
-	assert.ok(IDLE_BEAT_MS < STAGE_FRESH_MS, "…and an idle screen's slow beat does too")
-	assert.ok(STAGE_BEAT_MS < IDLE_BEAT_MS, "playing beats faster than idle")
+	// **one beat, for the row's liveness** — the position is the page's clock now
+	// (`session.js::bar_at`), so the wire only has to keep the screen fresh, and
+	// three of its samples fit the 45 s window: one lost beat is not a screen gone
+	assert.equal(STAGE_BEAT_MS, 15_000, "the box's own beat")
+	assert.ok(STAGE_BEAT_MS * 3 <= STAGE_FRESH_MS, "a screen's beats fit the window")
+	assert.ok(STAGE_BEAT_MS * 2 < STAGE_FRESH_MS, "…with one to lose")
+})
+
+test("the picker drops a row that went quiet on its own clock", () => {
+	// **The wire no longer pings the roster to age a row out** (§7.1): the box
+	// pings `stage` only when the list changes, so `@stores/screens::screens$`
+	// re-filters the box's last answer with this rule on a local tick.
+	const rows = [
+		{ device: "tv", at: at },
+		{ device: "tablet", at: at - STAGE_FRESH_MS },
+		{ device: "phone", at: at - STAGE_FRESH_MS - 1 },
+	]
+	assert.deepEqual(
+		fresh_rows(rows, at).map((r) => r.device),
+		["tv", "tablet"],
+		"the window's own edge is still up; a millisecond past it is not",
+	)
+	assert.deepEqual(fresh_rows(rows, at + 1).map((r) => r.device), ["tv"])
+	assert.deepEqual(fresh_rows(null, at), [], "no answer is no list, not a throw")
+	assert.deepEqual(fresh_rows([{ device: "tv" }], at), [], "a row with no clock is no screen")
 })
 
 test("the echo's clock is m:ss / m:ss, and never a dash", () => {

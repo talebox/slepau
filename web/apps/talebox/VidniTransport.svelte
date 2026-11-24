@@ -39,8 +39,19 @@
 	export let peaks = null;
 	/** The length the ring's buckets were built at, seconds. */
 	export let secs = 0;
+	/** The presentation video's own clock and name (`@stores/screens::present$`, and
+	 *  the layer's `item.title`) — a film's transport is its own (`§7.3`). */
+	export let present_position = 0;
+	export let present_duration = 0;
+	export let present_title = "";
 
 	const dispatch = createEventDispatcher();
+
+	/** `m:ss`, the house's one clock spelling (`Player.svelte`, `SoundPill`). */
+	const clock = (n) => {
+		const s = Math.max(0, Math.floor(Number(n) || 0));
+		return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+	};
 
 	/** the transport's strip, bound: the one focusable thing a room has */
 	let strip;
@@ -101,6 +112,21 @@
 				on:seek={(e) => dispatch("seek", e.detail)}
 			/>
 		</div>
+	{/if}
+	{#if transport === "video"}
+		<!-- **A film's chrome** (§7.3): the title at the top, the clock at the
+		     bottom, and a black gradient from each edge — present only while the
+		     strip is (`shown`), so a film with no gesture on it is the film
+		     alone. Fixed, so the title is at the room's top whatever the bottom
+		     strip's own box is. -->
+		<div class="video-scrim top" aria-hidden="true"></div>
+		<div class="video-top">
+			{#if present_title}<p class="video-title">{present_title}</p>{/if}
+		</div>
+		<div class="video-scrim bottom" aria-hidden="true"></div>
+		{#if present_duration > 0}
+			<p class="video-time">{clock(present_position)} / {clock(present_duration)}</p>
+		{/if}
 	{/if}
 	<div class="row">
 		<button
@@ -164,6 +190,11 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
+		/* **one proportion for every shape**: the skips are a fixed fraction of
+		   the play, so the ring, the hairline and a video's strip read as one
+		   family — each shape changes `--go` only. */
+		--go: clamp(5.5rem, 14vmin, 9rem);
+		--skip: calc(var(--go) * 0.72);
 		gap: clamp(1.5rem, 5vw, 3.5rem);
 		/* the strip is the whole room so the group can sit on its centre; only
 		   the controls take a press (`@stores/screens`' hairline is under a note) */
@@ -185,7 +216,6 @@
 	   is the worst of both). */
 	.transport.ring {
 		--go: clamp(5rem, 11vmin, 7rem);
-		--skip: clamp(2.2rem, 7vmin, 4rem);
 		/* the rim's own half, less the control's: the row is centred on the room, so
 		   each gap places a skip just past the band (measured: the four-fifths bound
 		   the lane holds is met at both sizes) */
@@ -213,22 +243,12 @@
 		pointer-events: none;
 	}
 
-	.transport.ring button {
-		width: var(--skip);
-		height: var(--skip);
-	}
-
-	.transport.ring .go {
-		width: var(--go);
-		height: var(--go);
-	}
-
 	.transport button {
 		pointer-events: auto;
 		display: grid;
 		place-items: center;
-		width: clamp(4rem, 10vmin, 7rem);
-		height: clamp(4rem, 10vmin, 7rem);
+		width: var(--skip);
+		height: var(--skip);
 		padding: 0;
 		border-radius: 999px;
 		border: 2px solid rgba(255, 255, 255, 0.65);
@@ -265,46 +285,34 @@
 	}
 
 	.transport .go {
-		width: clamp(5.5rem, 14vmin, 9rem);
-		height: clamp(5.5rem, 14vmin, 9rem);
+		width: var(--go);
+		height: var(--go);
 	}
 
 	/* **The hairline** (`docs/vidni.md` §7.3, the owner's word): the bed's own
-	   ten-foot controls, thinned to a quiet strip along the bottom of the room
-	   while a note or a picture has the middle. Still tappable — a hand on the
-	   glass can still pause what is playing under the words — so the buttons are
-	   small, not absent, and a 1px rule says the strip is there. */
+	   ten-foot controls, thinned to a quiet cluster in the **bottom-right
+	   corner** while a note or a picture has the middle. **Not** a bottom-centre
+	   strip: that is a video player's shape, and a picture with those controls
+	   reads as a film (the owner, 2026-11-26) — a corner pill says "the music is
+	   still here" without borrowing a video's chrome. Still tappable — a hand on
+	   the glass can pause what is playing under the words. */
 	.transport.hairline {
-		inset: auto 0 0 0;
-		height: clamp(2.6rem, 5.6vmin, 3.4rem);
-		align-items: center;
-		gap: clamp(1rem, 3vw, 2rem);
-		background: linear-gradient(to top, rgba(0, 0, 0, 0.55), rgba(0, 0, 0, 0));
-	}
-
-	.transport.hairline::before {
-		content: "";
-		position: absolute;
-		left: 0;
-		right: 0;
-		top: 0;
-		height: 1px;
-		background: rgba(247, 247, 247, 0.22);
+		--go: clamp(2.2rem, 4.2vmin, 2.8rem);
+		inset: auto clamp(1rem, 3vw, 2.4rem) clamp(1rem, 3vh, 2.4rem) auto;
+		height: auto;
+		gap: clamp(0.6rem, 1.6vw, 1rem);
+		padding: 0.4rem 0.6rem;
+		border-radius: 999px;
+		border: 1px solid rgba(247, 247, 247, 0.18);
+		background: rgba(0, 0, 0, 0.35);
 	}
 
 	.transport.hairline button,
 	.transport.hairline .go {
-		width: clamp(1.9rem, 3.6vmin, 2.4rem);
-		height: clamp(1.9rem, 3.6vmin, 2.4rem);
 		border-width: 1px;
 		border-color: rgba(255, 255, 255, 0.34);
 		background: rgba(0, 0, 0, 0.3);
 		opacity: 0.82;
-	}
-
-	.transport.hairline .go {
-		width: clamp(2.2rem, 4.2vmin, 2.8rem);
-		height: clamp(2.2rem, 4.2vmin, 2.8rem);
 	}
 
 	/* **The video's own transport** (`docs/vidni.md` §7.3): the same three
@@ -314,12 +322,65 @@
 	   hairline's word for "the bed is under a note or a picture", and a video has
 	   nothing under it. */
 	.transport.video {
+		/* **smaller than the sofa's 140 px**, but never under the lane's 56 px
+		   reach (`docs/vidni.md` §7.3: a control read from a sofa, even while a
+		   film plays) — `--skip` is 0.72 of this. */
+		--go: clamp(4.9rem, 8vmin, 5.2rem);
 		inset: auto 0 0 0;
-		height: clamp(6.5rem, 16vmin, 9.5rem);
+		height: clamp(6rem, 15vmin, 9rem);
 		align-items: center;
 		gap: clamp(2rem, 6vw, 4.5rem);
-		background: linear-gradient(to top, rgba(0, 0, 0, 0.78), rgba(0, 0, 0, 0));
 		transition: opacity 200ms ease-in-out, visibility 0s;
+	}
+
+	/* the two gradient edges a film's chrome needs, and nothing else: a title's
+	   band at the top and the controls' band at the bottom */
+	.video-scrim {
+		position: fixed;
+		left: 0;
+		right: 0;
+		pointer-events: none;
+	}
+
+	.video-scrim.top {
+		top: 0;
+		height: clamp(6rem, 16vmin, 10rem);
+		background: linear-gradient(to bottom, rgba(0, 0, 0, 0.78), rgba(0, 0, 0, 0));
+	}
+
+	.video-scrim.bottom {
+		bottom: 0;
+		height: clamp(7rem, 18vmin, 11rem);
+		background: linear-gradient(to top, rgba(0, 0, 0, 0.82), rgba(0, 0, 0, 0));
+	}
+
+	.video-top {
+		position: fixed;
+		top: clamp(1rem, 3vh, 2rem);
+		left: clamp(1rem, 3vw, 2.4rem);
+		right: clamp(1rem, 3vw, 2.4rem);
+		pointer-events: none;
+	}
+
+	.video-title {
+		margin: 0;
+		font-size: clamp(1.05rem, 2.4vmin, 1.7rem);
+		font-weight: 600;
+		color: #f7f7f7;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.video-time {
+		position: fixed;
+		right: clamp(1rem, 3vw, 2.4rem);
+		bottom: clamp(0.5rem, 1.4vh, 0.9rem);
+		margin: 0;
+		font-size: clamp(0.72rem, 1.5vmin, 1rem);
+		font-variant-numeric: tabular-nums;
+		color: rgba(247, 247, 247, 0.72);
+		pointer-events: none;
 	}
 
 	/* **Away** (§7.3): not drawn, not pressed, not focused and not read. An

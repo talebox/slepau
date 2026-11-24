@@ -1450,7 +1450,11 @@ Rules the owner settled:
 - **The bed's own transport is the ring** (§1): one transport, not two — the
   centred strip is gone, the dial is the same three buttons' home, and the
   *hairline* it becomes under a note or a picture is the same three buttons,
-  thinner. A video's own transport is still the video's, and it is a guest.
+  thinner — a **quiet cluster in a corner**, never a bottom-centre strip: a
+  picture with a video player's bar reads *as a video* (the owner, 2026-11-26).
+  That corner also wears the sound page's own now-playing line (title, artist,
+  album, `position / duration`). A video's own transport is still the video's,
+  and it is a guest.
 - **The gear is the bed's "nothing"**: idle → playing and playing → idle are one
   **2 s** cross-fade in place, the gear's outline going out as the ring comes up
   (and back when the bed stops), so `opacity(gear) + opacity(ring) ≈ 1`
@@ -1462,8 +1466,9 @@ Rules the owner settled:
 - **A video's transport is a guest** (the owner's report, 2026-11-21: *"when
   playing a video the controls stay stuck in the middle of the screen
   obstructing the video view"*). The same three controls, on a strip along the
-  **bottom** of the room: a gradient scrim to black, no 1px rule (a rule is the
-  hairline's word for the bed under a note) and the buttons left at sofa size.
+  **bottom** of the room: a gradient scrim to black, no 1px rule and no corner
+  pill (that cluster is the hairline's shape, not a film's) and the buttons
+  left at sofa size.
   It is **away by default** and comes back on a gesture — a pointer move or a
   tap on the stage, or any of the keys `remote_key` and the hold already read —
   then leaves after **three seconds of nothing** (`stage.js::STRIP_MS`): one

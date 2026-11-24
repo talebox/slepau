@@ -18,7 +18,8 @@
 	 *   without a recast or a reload.
 	 * - **Fitted or crawled** (`./note.js`): the title is pinned and the body
 	 *   scrolls itself at `READING_PX_S` when it is taller than the room, then
-	 *   holds at its last line. Short notes sit centred. Under
+	 *   holds at its last line, jumps to the top, holds there and goes
+	 *   again (`HOLD_MS`). Short notes sit centred. Under
 	 *   `prefers-reduced-motion` nothing moves: the note is drawn from its top and
 	 *   cut where the room ends (a crawl is an animation, and the cut is this
 	 *   house's one answer to one).
@@ -49,9 +50,11 @@
 		raf = 0
 	}
 
-	/** **A crawl from where the note stands to its new end.** `shift` is kept
-	 *  across a live edit, so a note that grows continues from the line the room
-	 *  was on rather than jumping back to its top. */
+	/** **A crawl from where the note stands to its new end, and then round
+	 *  again.** `shift` is kept across a live edit, so a note that grows continues
+	 *  from the line the room was on rather than jumping back to its top. The
+	 *  loop is [`crawl_at`]'s: down, hold at the last line (`HOLD_MS`), a cut to
+	 *  the top, hold there (`HOLD_MS`), and down again — the owner, 2026-11-26. */
 	function crawl() {
 		stop()
 		if (!plan.scroll || still) {
@@ -59,20 +62,17 @@
 			shift = 0
 			return
 		}
-		const from = Math.min(shift, plan.distance)
-		const distance = plan.distance - from
-		if (distance <= 0) {
-			box.scrollTop = plan.distance
-			shift = plan.distance
-			return
-		}
-		const ms = Math.max(1, Math.round((distance / plan.distance) * plan.ms))
-		const began = performance.now()
+		// continue from where the wall stands, inside the loop's own clock
+		const at = Math.min(shift, plan.distance)
+		const offset =
+			at >= plan.distance ? plan.ms : Math.round((plan.ms * at) / plan.distance)
+		const began = performance.now() - offset
 		const step = (now) => {
-			const at = from + crawl_at({ scroll: true, distance, ms }, now - began)
-			shift = at
-			box.scrollTop = at
-			raf = at < plan.distance ? requestAnimationFrame(step) : 0
+			const y = crawl_at(plan, now - began)
+			shift = y
+			box.scrollTop = y
+			// **the loop never stops**: one frame per rAF, like the gear's own clock
+			raf = requestAnimationFrame(step)
 		}
 		raf = requestAnimationFrame(step)
 	}

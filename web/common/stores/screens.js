@@ -1135,10 +1135,20 @@ function set_bed(bed) {
  * it is, and the only two things left when it is not (+10 s, the start), so the
  * strip's own ⏮/⏭ can name the press they will make without asking the box
  * (`Vidni.svelte`'s `songs`). It rides the published object rather than a store
- * of its own: one stage, one publication.
+ * of its own: one stage, one publication. The session object (not a boolean) is
+ * what a room reads for the bed's artist and album — `Vidni.svelte`'s `songs`
+ * is its truthiness.
  */
 function publish_stage() {
-	showing$.set({ ...stage, session: !!playing_session })
+	showing$.set({
+		...stage,
+		// the session **as the screen stands on it**, never a copy: its fields may
+		// live on a prototype, and a spread would drop them. `track` is the one
+		// item `playing_session.index` names (the wire session's own index is
+		// where the cast started), so a room can say what is playing.
+		session: playing_session?.session ?? null,
+		track: playing_session ? item_of(playing_session.session, playing_session.index) : null,
+	})
 }
 
 /** **The session as it stands** — the wire session with the item the screen is

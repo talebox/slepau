@@ -18,10 +18,21 @@
 export const READING_PX_S = 40
 
 /**
+ * **How long a long note rests at each end**, ms (the owner, 2026-11-26: *after
+ * it finishes 10s at the bottom should start at the top and after 10s begin
+ * scrolling towards the bottom again*). The crawl is a loop now: down, hold at
+ * the last line, jump to the top, hold there, down again — a wall that turns
+ * itself over rather than a page that stops dead.
+ */
+export const HOLD_MS = 10_000
+
+/**
  * **Does this note fit the room, and how long is its crawl?** `content` is the
  * body's own height, `room` the box it is drawn in, both in CSS px. A body that
  * fits — or exactly fills — does not scroll; a taller one moves `distance` px at
- * `rate`, which is `distance / rate` seconds and then stops at its last line.
+ * `rate`, which is `distance / rate` seconds; it holds at its last line, jumps
+ * to the top, holds there, and goes again (`HOLD_MS`, the owner's 2026-11-26
+ * loop).
  */
 export function scroll_of({ content = 0, room = 0, rate = READING_PX_S } = {}) {
 	const content_px = Math.max(0, Number(content) || 0)
@@ -33,14 +44,22 @@ export function scroll_of({ content = 0, room = 0, rate = READING_PX_S } = {}) {
 }
 
 /**
- * **How far down the note should be, `elapsed` ms into its crawl** — clamped to
- * `distance`, so a timer that fires a frame late holds at the end rather than
- * running past it. Pure, so the "moves down over time and stops" half is a cell
- * too; `Note.svelte` only writes the answer onto the element.
+ * **How far down the note should be, `elapsed` ms into its loop** — one cycle is
+ * the crawl (`ms`), the hold at the last line (`HOLD_MS`), then the hold at the
+ * top (`HOLD_MS`); the jump between them is a cut, not a reverse scroll. Pure,
+ * so the loop is a cell (`note.test.js`) and `Note.svelte` only writes the
+ * answer onto the element.
+ *
+ * A plan that does not scroll is at the top whatever the clock says. The arm
+ * during the crawl still clamps at `distance`, so a late frame never runs past
+ * the last line.
  */
 export function crawl_at(plan, elapsed = 0) {
 	if (!plan?.scroll) return 0
 	const ms = Math.max(1, Number(plan.ms) || 0)
-	const t = Math.max(0, Number(elapsed) || 0)
-	return Math.min(plan.distance, (plan.distance * t) / ms)
+	const cycle = ms + 2 * HOLD_MS
+	const t = Math.max(0, Number(elapsed) || 0) % cycle
+	if (t < ms) return Math.min(plan.distance, (plan.distance * t) / ms)
+	if (t < ms + HOLD_MS) return plan.distance
+	return 0
 }

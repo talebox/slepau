@@ -44,6 +44,7 @@ const vidni_stage = [
 	"./VidniGear.svelte",
 	"./VidniTransport.svelte",
 	"./VidniSheet.svelte",
+	"./VidniNowPlaying.svelte",
 ]
 	.map((rel) => code(rel))
 	.join("\n");

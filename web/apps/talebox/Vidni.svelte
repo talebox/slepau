@@ -53,6 +53,7 @@
 	import VidniGear from "./VidniGear.svelte";
 	import VidniTransport from "./VidniTransport.svelte";
 	import VidniSheet from "./VidniSheet.svelte";
+	import VidniNowPlaying from "./VidniNowPlaying.svelte";
 
 	/** one entry per drawing; at most one live per channel, plus what is fading */
 	let layers = [];
@@ -77,6 +78,13 @@
 	 *  The fact is published with the stage (`screens.js::publish_stage`), so the
 	 *  words cannot disagree with the act. */
 	$: songs = !!$showing$.session;
+	/** **The bed's own words** (§7.3): the session's item carries the track title
+	 *  and artist the hand's queue read from the tags — the bed layer's `item` can
+	 *  be the file's own name when the probe had nothing better. A single record
+	 *  (no session) falls back to that item and has no artist/album to name. */
+	$: now_title = $showing$.track?.title || $showing$.bed?.item?.title || $sound.title || "";
+	$: now_artist = $showing$.track?.artist || $showing$.session?.artist || $sound.artist || "";
+	$: now_album = $showing$.session?.title || $sound.album || "";
 	/** is a note or an image over the cover? then the cover is dimmed under it */
 	let dim = false;
 	/** the key of the layer the room's centre shows (the presentation, else the
@@ -456,10 +464,27 @@
 			position={$sound.position}
 			peaks={face?.peaks ?? null}
 			secs={dial_secs}
+			present_position={$present$.position}
+			present_duration={$present$.duration}
+			present_title={$showing$.present?.item?.title ?? ""}
 			on:seek={(e) => seek(e.detail)}
 			on:toggle={() => (transport === "video" ? present_toggle() : toggle())}
 			on:back={() => (transport === "video" ? present_step(-10) : rewind())}
 			on:forward={() => (transport === "video" ? present_step(10) : skip())}
+		/>
+	{/if}
+
+	<!-- **The music's name** (§7.3): the bed is the room's subject, so it says
+	     what it is — under the ring, or in the corner while a note or a picture
+	     holds the middle. Never over a video: a film has no bed behind it. -->
+	{#if bed_here && transport !== "video"}
+		<VidniNowPlaying
+			title={now_title}
+			artist={now_artist}
+			album={now_album}
+			position={$sound.position}
+			duration={$sound.duration}
+			shape={transport === "full" ? "ring" : "corner"}
 		/>
 	{/if}
 

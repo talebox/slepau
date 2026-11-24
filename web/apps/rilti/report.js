@@ -1,11 +1,17 @@
 /**
- * **The play, said once** — a queue transition becomes one `rilti` fact
- * (`docs/rilti.md` §1, slice 2).
+ * **The play, said once** — a track start on a device's element becomes one
+ * `rilti` fact (`docs/rilti.md` §1, slice 2).
  *
- * Pure like `@stores/queue`: no socket, no `<audio>`, no store. The component hands
- * this the track it started and the shell's sound when it leaves it; this
- * file says *what* the fact is and *when* one is owed, and the caller says
- * where it goes.
+ * Pure like `@stores/queue`: no socket, no `<audio>`, no store. The caller hands
+ * this the track it started and the device's sound when it leaves it; this file
+ * says *what* the fact is and *when* one is owed, and the caller says where it
+ * goes.
+ *
+ * **Two callers, one rule** (since 2026-11-29): the hand's queue
+ * (`@stores/queue`) reports the records the palm plays, and the screen's device
+ * half (`@stores/screen`) reports what a cast list plays on the room's element.
+ * Each keeps one reporter, and each reporter only settles the starts it made — a
+ * listen is the element-and-half that performed it, never a page's guess.
  *
  * **One shape, no second one.** A track heard out is `ended: "done"`, a track
  * the hand left is `ended: "skip"` with `heard_ms` saying where on the bar,

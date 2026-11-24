@@ -1,6 +1,7 @@
 /**
  * **The peaks door's cell** (`@stores/peaks`): one ask per record, `202` waited
- * out, everything else a `null` a face can still be drawn over.
+ * out, a refusal remembered, everything else a `null` a face can still be drawn
+ * over.
  *
  * No server: `globalThis.fetch` is a stub whose answers are written by hand, so
  * the retry budget, the length check and the in-flight promise can all be
@@ -102,12 +103,39 @@ test("no record, a refusal, a payload we cannot read — all one flat face", asy
 	assert.equal(await peaks_of("offline"), null, "an unreachable door is not a verdict");
 });
 
-test("a refused record is not remembered: the next mount asks again", async () => {
+// **A refusal is an answer** (the owner's report, 2026-11-22): the door's `404`
+// — and the `400` it answers an id it cannot parse — is the record's verdict,
+// remembered for the page session. A screen echoes every couple of seconds;
+// without this a record that does not exist is re-asked on every beat.
+test("a refused record is one ask, not one per tick", async () => {
+	const asked = door({ "*": answer(404, null) });
+	for (let tick = 0; tick < 5; tick++) assert.equal(await peaks_of("tick_gone"), null);
+	assert.equal(asked.length, 1, "404 is remembered: the page asks once");
+
+	// …and a `400` (an id this door cannot parse) is the same class of answer:
+	// a record that is not there.
+	const malformed = door({ "*": answer(400, null) });
+	assert.equal(await peaks_of("tadok_lifap"), null);
+	assert.equal(await peaks_of("tadok_lifap"), null);
+	assert.equal(malformed.length, 1, "a malformed id is a record that is gone");
+});
+
+test("what is not a verdict is not remembered: the next mount asks again", async () => {
 	let n = 0;
 	const asked = door({
-		"*": () => (++n === 1 ? answer(404, null) : good([9])),
+		"*": () => (++n === 1 ? new Error("offline") : good([9])),
 	});
 	assert.equal(await peaks_of("cold"), null);
-	assert.deepEqual([...(await peaks_of("cold")).peaks], [9], "the build landed, so the record answers now");
-	assert.equal(asked.length, 2, "absence is not cached — only the answer is");
+	assert.deepEqual(
+		[...(await peaks_of("cold")).peaks],
+		[9],
+		"the door was reachable now, so the record answers now"
+	);
+	assert.equal(asked.length, 2, "an unreachable door is not the record's verdict");
+
+	// a build that never lands is the same kind of silence: owed, not refused
+	const building = door({ "*": answer(202, null, { "retry-after": "0" }) });
+	assert.equal(await peaks_of("never"), null);
+	assert.equal(await peaks_of("never"), null);
+	assert.equal(building.length, 2 * ATTEMPTS, "each mount spends the budget again");
 });

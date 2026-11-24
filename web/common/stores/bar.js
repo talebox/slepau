@@ -16,13 +16,25 @@
  * room was playing another. rilti's bar was right because it already read the
  * echo. One derivation, three call sites, no fourth copy.
  *
- * **This module imports `@stores/sound` and nothing else.** `remote$` lives
- * here rather than in `@stores/screens` so a common component (the serration)
- * can read the bar without pulling chunk's socket store into a login page;
+ * **A record's kind says which door has its face** (`apps/talebox/stage.js`):
+ * audio, video and the pictures are kurji's, and a presentation of one of them
+ * is named by its own `/{id}` and `/{id}/facts`; a **note** is chunk's record
+ * ([`chunk_owned`], `cue.js::NOTE`), drawn on the screen by its own words and
+ * never by this bar — kurji's record doors can only refuse a note's id. So a
+ * note over the bed leaves the bar on the bed, whose record does have a face and
+ * whose clock the bar wears anyway (§7.3). The owner's report (2026-11-22): a
+ * chunk page asked `/kurji/kurji/tadok_lifap/peaks` and `/facts` every echo —
+ * the note's id, at a door that never had it.
+ *
+ * **This module imports `@stores/sound` and one pure table** — `stage.js`, which
+ * holds no store and no socket, so a login page still does not pull chunk's
+ * socket in. `remote$` lives here rather than in `@stores/screens` so a common
+ * component (the serration) can read the bar without pulling that store;
  * `@stores/screens` sets it and re-exports it, so every existing import is
  * unchanged.
  */
 import { derived, writable } from "svelte/store"
+import { chunk_owned } from "../../apps/talebox/stage.js"
 import { sound } from "./sound.js"
 
 /** **The attached screen's echo, as a bar draws it** — `null` when no cast
@@ -55,21 +67,36 @@ export const empty_bar = () => ({
  * (`true`, with its `device` so a transport press knows where to write) or this
  * device's own element (`false`).
  *
- * A **presentation** over the bed (`echo.present`, §7.3) names *that* record:
- * the words are the record's own (`@comps/SoundPill` asks the facts door with
- * the id) and the clock stays the bed's, because the bed is what is playing.
+ * A **presentation** over the bed (`echo.present`, §7.3) names *that* record
+ * when the record is kurji's: the words are its own (`@comps/SoundPill` asks
+ * the facts door with the id) and the clock stays the bed's, because the bed is
+ * what is playing. A **note** is not kurji's (`stage.js::chunk_owned`), so it
+ * names nothing here and the bar keeps the bed.
  */
 export const bar$ = derived([remote$, sound], ([$remote, $sound]) => {
 	if ($remote) {
 		const present = $remote.present?.record ?? ""
-		const id = present || $remote.id || ""
-		// **An id with no title means "ask the facts door"** — the rule the
-		// presentation case already follows. A record the screen is holding on its
-		// own has no title on the echo (the row's closed shape carries its id and
-		// kind, not a name), so the bar says nothing rather than the screen's name
-		// standing in for a title; `@comps/SoundPill` reads the empty word and asks
-		// `@stores/facts` with `id`, exactly as it does for a presentation.
-		const unnamed = !present && !!$remote.id && !$remote.title
+		const present_kind = String($remote.present?.kind ?? "")
+		// **Only a kind with a kurji face is the bar's to name.** A note is
+		// chunk's record: its id belongs to no `/{id}/facts` or `/{id}/peaks`,
+		// and its words are drawn on the screen by `Note.svelte`, so the bar
+		// falls back to the bed — the record that is playing.
+		const presents = !!present && !chunk_owned(present_kind)
+		const named = presents ? present : String($remote.id ?? "")
+		const kind = presents ? present_kind : String($remote.kind ?? "")
+		const id = named && !chunk_owned(kind) ? named : ""
+		// **The bar's own word for the record it names** — the caller's title when
+		// it has one, `""` when `@stores/facts` must name it with `id` (a
+		// presentation's own name, or a record the screen holds with no title on
+		// the echo). A screen holding nothing says its name only as *where* it
+		// plays, never as a title.
+		const word = presents
+			? ""
+			: id
+				? String($remote.title ?? "")
+				: present
+					? ""
+					: $remote.title || $remote.name || ""
 		return {
 			remote: true,
 			device: $remote.device ?? "",
@@ -78,8 +105,8 @@ export const bar$ = derived([remote$, sound], ([$remote, $sound]) => {
 			name: $remote.name || $remote.device || "",
 			id,
 			src: id ? `/kurji/kurji/${id}` : "",
-			title: present || unnamed ? "" : $remote.title || $remote.name || "",
-			under: present || unnamed ? "" : $remote.title || $remote.name || "",
+			title: word,
+			under: word,
 			playing: !!$remote.playing,
 			position: Number($remote.position) || 0,
 			duration: Number($remote.duration) || 0,

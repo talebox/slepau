@@ -4357,6 +4357,66 @@ mod tests {
 		assert_eq!(cors_of(&absent).as_deref(), Some("*"));
 	}
 
+	/// **A record that is not there answers `404`; only a path that is not a
+	/// record id at all answers `400`.** The owner's devtools (2026-11-22) saw
+	/// both classes at `/{id}/peaks` and `/{id}/facts`, and they were read as a
+	/// door contradicting itself: a chunk note's id — `tadok_lifap`, two chunk
+	/// proquint words — is not a [`MediaId`] (a `u64` is four words), so the
+	/// path extractor refuses it as malformed, while a four-word id nobody holds
+	/// gets the doors' own `404`. Both doors already say "gone" for a record
+	/// that is gone; this cell pins the split beside the cells above so a later
+	/// edit cannot blur them into one answer — and pins that a chunk note's id
+	/// is *malformed* here, never "gone": the mistake was the ask, not the
+	/// answer.
+	#[tokio::test]
+	async fn a_record_that_is_not_there_is_a_404_and_a_path_that_is_not_a_record_id_is_a_400() {
+		crate::test_env::init();
+		crate::test_env::own_home();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let (tx, _rx) = tokio::sync::broadcast::channel(4);
+		let app = || {
+			crate::serve::router(
+				crate::serve::AppState::for_test(db.clone(), tx.clone()),
+				common::fenced::Fence::solo("north", "north/media"),
+			)
+		};
+		let ask = |uri: String| {
+			let app = app();
+			async move {
+				use tower::ServiceExt;
+				let req = hyper::Request::builder()
+					.method("GET")
+					.uri(uri)
+					.header("x-real-ip", "127.0.0.1")
+					.body(axum::body::Body::empty())
+					.unwrap();
+				app.oneshot(req).await.unwrap().status()
+			}
+		};
+
+		// **A record this box does not hold**: a well-formed id, and the door's
+		// own "not there" — never a hint that it once existed.
+		let absent = MediaId::from(9999u64).to_string();
+		for door in ["facts", "peaks"] {
+			assert_eq!(
+				ask(format!("/kurji/{absent}/{door}")).await,
+				StatusCode::NOT_FOUND,
+				"a record that is not there is a 404 ({door})"
+			);
+		}
+
+		// …and **a chunk note's id is not a record id at all**: the door says so
+		// in the one word a malformed path gets, which is a different answer from
+		// "gone" — the whole reason a page must send kurji's ids to kurji.
+		for door in ["facts", "peaks"] {
+			assert_eq!(
+				ask(format!("/kurji/tadok_lifap/{door}")).await,
+				StatusCode::BAD_REQUEST,
+				"an id this door cannot parse is the 400 ({door})"
+			);
+		}
+	}
+
 	/// **A save lands under the record's own name**, not the URL's path: the
 	/// bytes of an original arrive from `/kurji/kurji/{id}`, so without a
 	/// disposition a browser names a saved record after its id — a spelling

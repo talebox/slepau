@@ -19,11 +19,17 @@
  * plays (`@comps/Waveform`). Nothing waits on this store — no spinner, no
  * placeholder, no blocked play button.
  *
- * Failures are **not** remembered: the answer is cached, the absence is not, so
- * a record whose peaks land the moment the service is restarted is asked again
- * by the next strip that mounts instead of wearing a hairline for the session.
- * A grid of cold sounds therefore asks once per tile, which is what the poster
- * door has always cost.
+ * **A refusal is an answer, and the session keeps it.** The door refuses a
+ * record it does not have (`404`) or an id it cannot parse (`400`) — and that
+ * verdict is remembered for the page session as a *miss*, so a screen echoing
+ * every couple of seconds asks once and not once per beat (the owner's report,
+ * 2026-11-22: a note's id at kurji's door, re-asked forever).
+ *
+ * **What is not remembered is what is not a verdict**: an unreachable door, a
+ * payload this client cannot read, a build whose `202` never lands. Those are
+ * this side's failure, not the record's, and the next mount asks again — a
+ * record whose peaks land after the restart is drawn by the next strip instead
+ * of wearing a hairline for the session.
  */
 import { unpack } from "../utils/peaks.js";
 import { record_id } from "../utils/record.js";
@@ -54,10 +60,14 @@ export const peaks_url = (id) => `${PEAKS_DOOR}/${encodeURIComponent(id)}/peaks`
  */
 export { record_id as id_of };
 
-/** answered records: id → `{peaks, secs}` */
+/** answered records: id → `{peaks, secs}`, or [`MISS`] */
 const cache = new Map();
 /** records being asked: id → the one promise (two strips never both ask) */
 const flight = new Map();
+
+/** **The door's refusal, remembered** — a sentinel rather than `null`, because
+ *  `null` is also "this ask failed on our side, ask again". */
+const MISS = Symbol("no such record");
 
 const sleep = (ms) => new Promise((yes) => setTimeout(yes, ms));
 
@@ -80,7 +90,9 @@ function read(body) {
 	return { peaks, secs: Number.isFinite(secs) && secs > 0 ? secs : 0 };
 }
 
-/** One record, waited out: the numbers, or `null`. */
+/** One record, waited out: the numbers, `MISS` for a record the door refused,
+ *  `null` for an ask that did not get an answer (offline, a payload we cannot
+ *  read, a build that never landed). */
 async function ask(id) {
 	const url = peaks_url(id);
 	for (let tries = 0; tries < ATTEMPTS; tries++) {
@@ -95,6 +107,9 @@ async function ask(id) {
 			await sleep(wait_of(r) * 1000);
 			continue;
 		}
+		// **A refusal is the record's own answer** — no such record, an id this
+		// door cannot parse, one nobody may read. Remembered, not re-asked.
+		if (r.status === 400 || r.status === 404) return MISS;
 		if (!r.ok) return null;
 		try {
 			return read(await r.json());
@@ -107,20 +122,25 @@ async function ask(id) {
 
 /**
  * `{peaks, secs}` for a record — its bytes and the length they were built at —
- * or `null`. Always a promise; never throws; one ask per id in flight.
+ * or `null`. Always a promise; never throws; one ask per id in flight, and a
+ * refused id is asked once for the page session.
  */
 export function peaks_of(id) {
 	const key = String(id ?? "");
 	if (!key) return Promise.resolve(null);
-	if (cache.has(key)) return Promise.resolve(cache.get(key));
+	if (cache.has(key)) {
+		const v = cache.get(key);
+		return Promise.resolve(v === MISS ? null : v);
+	}
 	if (flight.has(key)) return flight.get(key);
 	const p = ask(key)
 		// never: a door that throws where we did not look is still one flat face
 		.catch(() => null)
 		.then((v) => {
 			flight.delete(key);
-			if (v) cache.set(key, v);
-			return v;
+			if (v === MISS) cache.set(key, MISS);
+			else if (v) cache.set(key, v);
+			return v === MISS ? null : v;
 		});
 	flight.set(key, p);
 	return p;

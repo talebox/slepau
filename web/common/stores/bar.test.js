@@ -140,7 +140,7 @@ test("a request in flight rides the bar without becoming its word", () => {
 	assert.equal(bar.pending.title, "Slack Tide", "…and the request is said beside it")
 })
 
-test("a presentation names its own record, while the bed keeps the clock", () => {
+test("a presented picture names its own record, while the bed keeps the clock", () => {
 	reset()
 	sound.set({ id: "", src: "", title: "", playing: false, position: 0, duration: 0, error: null })
 	remote$.set({
@@ -158,12 +158,95 @@ test("a presentation names its own record, while the bed keeps the clock", () =>
 		playing: true,
 		at: 1_700_000_000_000,
 		pending: null,
-		present: { record: "babab_daddd", kind: "note", at: 1_700_000_000_000 },
+		present: { record: "babab_daddd", kind: "raster", at: 1_700_000_000_000 },
 	})
 	const bar = get(bar$)
-	assert.equal(bar.id, "babab_daddd", "the presented record is what the bar names")
+	assert.equal(bar.id, "babab_daddd", "the presented picture is kurji's, and the bar names it")
 	assert.equal(bar.src, "/kurji/kurji/babab_daddd")
 	assert.equal(bar.title, "", "its own name comes from the facts door, not a guess")
 	assert.equal(bar.position, 40, "the clock is still the bed's")
 	assert.equal(bar.playing, true)
+})
+
+// **A note is chunk's record** (`stage.js::chunk_owned`): its id at kurji's
+// `/{id}/peaks` and `/{id}/facts` can only be refused — the owner's report
+// (2026-11-22) is exactly these two requests, every echo. The bar must keep the
+// bed and hand the pill/ear nothing else, while a note is up.
+test("a note over the bed is drawn nowhere by the bar — the bed keeps the pill", () => {
+	reset()
+	remote$.set({
+		device: "nunup-batum",
+		name: "Kitchen",
+		session: "album:k",
+		index: 0,
+		id: "babab_daccc",
+		title: "Slack Tide",
+		artist: "",
+		place: "1 of 3",
+		of: 3,
+		position: 40,
+		duration: 200,
+		playing: true,
+		at: 1_700_000_000_000,
+		pending: null,
+		present: { record: "tadok_lifap", kind: "note", at: 1_700_000_000_000 },
+	})
+	const bar = get(bar$)
+	assert.equal(bar.id, "babab_daccc", "the note's id is never the bar's record")
+	assert.equal(bar.src, "/kurji/kurji/babab_daccc", "the music still has its face")
+	assert.equal(bar.title, "Slack Tide", "the bed is what is playing")
+	assert.equal(bar.under, "Slack Tide")
+	assert.equal(bar.position, 40, "the clock is still the bed's")
+	assert.equal(bar.present.record, "tadok_lifap", "the card still says the note is up (§7.13)")
+})
+
+// **The spy**: the pill asks `@stores/peaks`/`@stores/facts` with `bar.id` and
+// the ear parses `bar.src` — those are kurji's record doors, so a note's id must
+// never reach `fetch` through the bar.
+test("a note's id is never asked at kurji's doors, and a picture's is", async () => {
+	const { id_of, peaks_of } = await import("./peaks.js")
+	const { facts_of } = await import("./facts.js")
+	const asked = []
+	globalThis.fetch = async (url) => {
+		asked.push(String(url))
+		return { status: 404, ok: false, headers: { get: () => null }, json: async () => null }
+	}
+	reset()
+	const echo = (present) => ({
+		device: "nunup-batum",
+		name: "Kitchen",
+		session: "album:k",
+		index: 0,
+		id: "babab_daccc",
+		title: "Slack Tide",
+		artist: "",
+		place: "1 of 3",
+		of: 3,
+		position: 40,
+		duration: 200,
+		playing: true,
+		at: 1_700_000_000_000,
+		pending: null,
+		present,
+	})
+
+	remote$.set(echo({ record: "tadok_lifap", kind: "note", at: 1_700_000_000_000 }))
+	const bar = get(bar$)
+	// what the two faces of the bar actually ask for
+	await Promise.all([peaks_of(bar.id), facts_of(bar.id), peaks_of(id_of(bar.src))])
+	assert.equal(bar.id, "babab_daccc", "the note's id is never the bar's record")
+	assert.ok(
+		asked.every((url) => !url.includes("tadok_lifap")),
+		`a note's id reached a kurji door: ${asked}`
+	)
+
+	remote$.set(echo({ record: "babab_dacee", kind: "raster", at: 1_700_000_000_000 }))
+	const picture = get(bar$)
+	await Promise.all([peaks_of(picture.id), facts_of(picture.id)])
+	assert.equal(picture.id, "babab_dacee")
+	assert.ok(
+		asked.some((url) => url.includes("babab_dacee")),
+		"a picture is kurji's: its own face and facts are asked"
+	)
+	delete globalThis.fetch
 })

@@ -35,7 +35,10 @@ const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8")
 const CAST = read("./Cast.svelte")
 const DOOR = read("./cast.js")
 const STAGE = read("./stage.js")
-const CUE = read("./cue.js")
+/** **The barrel and its four subjects, as one text** — a cell below holds a
+ *  *rule* (`cue.js::active_of`, `strip_of_bar`), and the split moved which file
+ *  writes the rule, never what it says. */
+const CUE = ["./cue.js", "./cue_acts.js", "./cue_read.js", "./cue_age.js", "./cue_said.js"].map(read).join("\n")
 const SCREENS = read("../../common/stores/screens.js")
 const BAR = read("../../common/stores/bar.js")
 /** **The one owner of attach/detach and its claim** — home, rilti's bar and this

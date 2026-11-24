@@ -27,7 +27,11 @@ import { readFileSync } from "node:fs"
 import { act_of, row_of } from "./cue.js"
 
 const SCREENS = readFileSync(new URL("../../common/stores/screens.js", import.meta.url), "utf8")
-const CUE = readFileSync(new URL("./cue.js", import.meta.url), "utf8")
+/** **The barrel and its four subjects, as one text** — this cell is about the
+ *  *wire* (`VERBS`, a refusal), and the split moved which file says so. */
+const CUE = ["./cue.js", "./cue_acts.js", "./cue_read.js", "./cue_age.js", "./cue_said.js"]
+	.map((path) => readFileSync(new URL(path, import.meta.url), "utf8"))
+	.join("\n")
 
 test("there is no cue row and no refusal: nothing is answered, so nothing can answer itself", () => {
 	// **no `cue/{device}` anywhere**: the one row is the screen's state

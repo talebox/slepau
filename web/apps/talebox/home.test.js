@@ -27,7 +27,11 @@ const HOLD = readFileSync(new URL("../../common/stores/screen_door.js", import.m
 const SLOT = readFileSync(new URL("./Screens.svelte", import.meta.url), "utf8")
 /** the row's own questions — *is there something on it*, *which channel*, *which
  *  press* — are `cue.js`'s, beside `active_of` */
-const CUE = readFileSync(new URL("./cue.js", import.meta.url), "utf8")
+/** **The barrel and its four subjects, as one text** — the cells below hold where
+ *  a rule is written (`press_of`'s one glyph), and the split moved the file. */
+const CUE = ["./cue.js", "./cue_acts.js", "./cue_read.js", "./cue_age.js", "./cue_said.js"]
+	.map((path) => readFileSync(new URL(path, import.meta.url), "utf8"))
+	.join("\n")
 
 test("the strips' fetch tells offline from refused and from unreachable", () => {
 	assert.match(src, /import \{ fetchE, is_offline \} from "@utils\/network"/)

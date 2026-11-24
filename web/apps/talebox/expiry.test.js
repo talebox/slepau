@@ -39,7 +39,10 @@ const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8")
 
 const SCREENS = read("../../common/stores/screens.js")
 const CAST = read("./Cast.svelte")
-const CUE = read("./cue.js")
+/** **The barrel and its four subjects, as one text** — the cells below hold a
+ *  *rule* (`row_of`'s `error` line, `age_of`'s shape), and the split moved
+ *  which file writes the rule, never what it says. */
+const CUE = ["./cue.js", "./cue_acts.js", "./cue_read.js", "./cue_age.js", "./cue_said.js"].map(read).join("\n")
 const BOX = read("../../../slepau/chunk/src/db/cue.rs")
 const POSE_STORE = read("../../common/stores/pose.js")
 const VIDNI_CORE = read("../../../app/src-tauri/src/core/vidni.rs")

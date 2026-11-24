@@ -664,9 +664,11 @@ fn dispatch(
 
 		// **One screen's echo** (`docs/vidni.md` §7.1): the screen's own row, the
 		// one a hand's strip reads (`{index, position, duration, playing}`). The
-		// writer is the screen; any member may read it. A write pings its own
-		// row and the picker's list, because a stage landing is the list itself
-		// moving.
+		// writer is the screen; any member may read it. **A write pings its own
+		// row; the picker's list (`stage`) is pinged only when its answer
+		// changed** ([`crate::db::cue::StageWrite`]): a position tick is a new
+		// row and the same list, and a hand that re-read the whole roster every
+		// beat was reading for the clock the page now carries.
 		Chunk::Stage => {
 			let device = hit.param("device").unwrap_or_default();
 			let Some(raw) = m.value else {
@@ -682,10 +684,14 @@ fn dispatch(
 			if let Some(why) = crate::db::cue::ahead_of_the_box(stage.at, common::utils::get_ms()) {
 				return Err(why);
 			}
-			let applied = db::write(db).stage_set(device, stage);
-			if applied {
-				for resource in [format!("stage/{device}"), "stage".into()] {
-					ctx.notify(authored(ResourceMessage::from(resource.as_str()), user));
+			let wrote = db::write(db).stage_set(device, stage);
+			if wrote.applied {
+				ctx.notify(authored(ResourceMessage::from(format!("stage/{device}").as_str()), user));
+				// **The roster is a list, not a clock** (§7.1): a screen appearing in
+				// it, or changing a fact a picker draws — its `name`, `playing`,
+				// `home` — is the only thing that moves this ping.
+				if wrote.listed {
+					ctx.notify(authored(ResourceMessage::from("stage"), user));
 				}
 			}
 			// The row that stands, whether this echo was the newer word or not —
@@ -4867,22 +4873,68 @@ mod tests {
 		);
 		dispatch(cast, &ctx, &db, &user("john"), test_ip()).unwrap();
 
-		// the screen's echo, twice
-		for (at, position) in [(now, 0.0), (now + 2_000, 2.0)] {
-			let mut echo = msg("stage/nunup_batum");
-			echo.value = Some(stage_value(at, position, true));
-			let reply = dispatch(echo, &ctx, &db, &user("john"), test_ip())
-				.unwrap()
-				.unwrap();
-			assert_eq!(value_json(&reply)["position"], position, "the echo answered back");
+		// the screen's first echo: it appears in the picker, so both ping
+		let mut echo = msg("stage/nunup_batum");
+		echo.value = Some(stage_value(now, 0.0, true));
+		dispatch(echo, &ctx, &db, &user("john"), test_ip()).unwrap();
+		let mut pings = Vec::new();
+		while let Ok(ping) = rx.try_recv() {
+			pings.push(ping.message.resource);
 		}
-		// one echo, two pings: its own row and the picker's list
+		assert!(pings.iter().any(|r| r == "stage/nunup_batum"), "the echo's own row");
+		assert!(pings.iter().any(|r| r == "stage"), "a new screen moves the picker's list");
+
+		// **a position tick is a row, not a list** (§7.1): the same screen,
+		// playing the same thing, at a new second — its row pings and the roster
+		// does not, because a picker draws none of that
+		let mut tick = msg("stage/nunup_batum");
+		tick.value = Some(stage_value(now + 2_000, 2.0, true));
+		let reply = dispatch(tick, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&reply)["position"], 2.0, "the echo answered back");
+		let mut pings = Vec::new();
+		while let Ok(ping) = rx.try_recv() {
+			pings.push(ping.message.resource);
+		}
+		assert!(pings.iter().any(|r| r == "stage/nunup_batum"), "the row still pings");
+		assert!(
+			!pings.iter().any(|r| r == "stage"),
+			"a position tick is not a change the picker draws"
+		);
+
+		// **a fact the picker draws moves both**: the screen gets a name (§7.4),
+		// and a play→pause is the same branch (the picker says `playing`)
+		let mut named = msg("stage/nunup_batum");
+		named.value = Some(
+			json!({
+				"at": now + 3_000,
+				"name": "the kitchen",
+				"session": "babab_dabab",
+				"index": 0,
+				"position": 2.0,
+				"duration": 242.0,
+				"playing": true,
+			})
+			.to_string(),
+		);
+		dispatch(named, &ctx, &db, &user("john"), test_ip()).unwrap();
 		let mut pings = Vec::new();
 		while let Ok(ping) = rx.try_recv() {
 			pings.push(ping.message.resource);
 		}
 		assert!(pings.iter().any(|r| r == "stage/nunup_batum"));
-		assert!(pings.iter().any(|r| r == "stage"));
+		assert!(pings.iter().any(|r| r == "stage"), "a name is a picker's change");
+
+		let mut paused = msg("stage/nunup_batum");
+		paused.value = Some(stage_value(now + 4_000, 2.0, false));
+		dispatch(paused, &ctx, &db, &user("john"), test_ip()).unwrap();
+		let mut pings = Vec::new();
+		while let Ok(ping) = rx.try_recv() {
+			pings.push(ping.message.resource);
+		}
+		assert!(pings.iter().any(|r| r == "stage/nunup_batum"));
+		assert!(pings.iter().any(|r| r == "stage"), "playing is drawn by the picker");
 
 		// **The two rows are independent**, and neither cleared the other
 		{
@@ -4892,7 +4944,7 @@ mod tests {
 			let stage = read.stage("nunup_batum").unwrap();
 			assert_eq!(
 				(stage.position, stage.duration, stage.playing),
-				(2.0, 242.0, true),
+				(2.0, 242.0, false),
 				"the screen's echo is the element's real clock"
 			);
 			let cue = read.cue("nunup_batum").unwrap();

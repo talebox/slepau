@@ -64,7 +64,11 @@ export const POSE_WORDS = ["auto", "screen", "hand"]
 export const NOTE = "note"
 
 /** How long a screen's echo makes it a screen that is up, ms — the box's own
- *  window (`db/cue.rs::STAGE_FRESH_MS`); a picker never judges freshness. */
+ *  window (`db/cue.rs::STAGE_FRESH_MS`). Three wire beats ([`STAGE_BEAT_MS`])
+ *  fit it, so one lost beat is not a screen gone. The picker judges the same
+ *  window on its own clock ([`fresh_rows`]): the wire no longer pings the
+ *  roster to age a row out, so a row that merely went quiet is the page's to
+ *  drop. */
 export const STAGE_FRESH_MS = 45_000
 
 /** **How long a hand holds a screen it spoke to**, ms (`docs/vidni.md` §7.4):
@@ -74,9 +78,15 @@ export const STAGE_FRESH_MS = 45_000
  *  (`db/cue.rs::AUTHORITY_MS`). */
 export const AUTHORITY_MS = 30 * 60_000
 
-/** How often a **playing** screen echoes its stage, ms
- *  (`db/cue.rs::STAGE_BEAT_MS`): the two-second clock a hand's strip reads. */
-export const STAGE_BEAT_MS = 2_000
+/** **How often a screen echoes its stage**, ms (`db/cue.rs::STAGE_BEAT_MS`) —
+ *  one beat for a playing screen and an idle one alike, because the echo is no
+ *  longer the clock a hand reads. **The wire carries samples for liveness; the
+ *  page carries the clock**: an echo says where the element was at its own `at`,
+ *  and a bar between echoes is `session.js::bar_at`'s arithmetic, repainted on
+ *  the page's own tick (`@stores/screens::claim`). Every *change* is still
+ *  written at once, so this cadence is only what makes a screen that is up
+ *  provably up. */
+export const STAGE_BEAT_MS = 15_000
 
 /** **How old a cue may be and still be obeyed**, ms (`docs/vidni.md` §7.6) — the
  *  box's own number, spelled once here (`db/cue.rs::CUE_STALE_MS`). Two minutes:
@@ -126,11 +136,6 @@ export const error_said_of = (error) => {
 	if (!word) return ""
 	return `won't play: ${ERROR_WORDS[word] ?? "the screen could not play it"}`
 }
-
-/** How often an **idle** screen echoes, ms (`db/cue.rs::IDLE_BEAT_MS`) — the
- *  old `here`'s heartbeat, now the stage row's slow beat. Three fit the window
- *  above, so one lost beat is not a screen gone. */
-export const IDLE_BEAT_MS = 15_000
 
 /**
  * **A cue row, as the box reads it** — a JSON string (the socket's `value`) or
@@ -352,6 +357,15 @@ export const fold_stage = (held, next) => (!held || !next ? next ?? held : next.
  *  picker's whole directory, and a `cue` row is never one. */
 export const up = (stage, now, window = STAGE_FRESH_MS) =>
 	!!stage && Number.isFinite(stage.at) && now - stage.at <= window
+
+/** **The rows of a picker's list that are still screens that are up** —
+ *  [`up`] applied to the box's answer, on this page's own clock. The box pings
+ *  the `stage` roster only when the answer changes (`db/cue.rs::StageWrite`),
+ *  so a row that merely went quiet is the page's to drop: `@stores/screens::
+ *  screens$` re-filters with this on a local tick, and never on a wire the
+ *  roster no longer sends. */
+export const fresh_rows = (rows, now = Date.now()) =>
+	(Array.isArray(rows) ? rows : []).filter((row) => up(row, now))
 
 /**
  * **An intent is obeyed at most once** (`docs/vidni.md` §7.2). A screen holds

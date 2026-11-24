@@ -41,11 +41,11 @@ test("the two numbers are the box's, and the beat has a reason", () => {
 	// same edge (`a_cue_older_than_two_minutes_is_not_a_cue`)
 	assert.equal(CUE_STALE_MS, 2 * 60_000)
 	assert.match(CUE, /export const CUE_STALE_MS = 2 \* 60_000/)
-	// **four seconds** is two echo beats — so a throttled screen's first write is
-	// read before the room changes — and half a reel's beat, because a refusal
-	// is news, not content
+	// **four seconds** is a person's reading window, not an echo beat: a refusal
+	// is a *change*, written and pinged at once, so the strip reads it before the
+	// room moves however slow the sampled beat is — and it is half a reel's
+	// hold, because a refusal is news, not content
 	assert.equal(ERROR_MS, 4_000)
-	assert.equal(ERROR_MS, 2 * 2_000, "two beats")
 	assert.ok(ERROR_MS < REEL_MS && ERROR_MS > STRIP_MS)
 	// …and the closed set is `db/cue.rs::ERRORS`, word for word, with a sentence
 	// for each

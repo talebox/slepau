@@ -191,10 +191,16 @@ restarted owes nobody a replay (a screen re-echoes on boot and a hand re-casts).
 
 - **`stage` is the screen's echo**, and it is what makes a screen pickable: the
   picker is the `stage` rows whose `at` is fresh (45 s, `STAGE_FRESH_MS`), and
-  there is no other device directory here. A screen echoes every 2 s while
-  something plays and every 15 s when it is idle — the old `here`, now a field —
-  with the element's *real* `position`, `duration` and `playing`, which is why
-  "what's it playing, where's it at?" has an answer a hand can read.
+  there is no other device directory here. A screen echoes every **15 s**
+  (`STAGE_BEAT_MS`) — the old `here`, now a field — with the element's *real*
+  `position`, `duration` and `playing`, which is why "what's it playing,
+  where's it at?" has an answer a hand can read.
+- **The wire carries samples for liveness, the page carries the clock.** The
+  echo's `position` is where the element was at the row's own `at`; a bar
+  between echoes is `session.js::bar_at`'s arithmetic, repainted by the hand's
+  own one-second tick (`@stores/screens::claim`) with no frame sent. So the
+  beat only has to keep a screen provably up, and a position tick no longer
+  rides the wire at all.
 - **`cue` is a hand's intent**: `play` names a record by id (`record`, plus the
   `kind` the sender believed — a hint, §4), `pause`, `skip` and `stop` are the
   built acts, and `refused` is the screen's one answer in a hand's row. **Slice
@@ -291,14 +297,17 @@ out moves on to the next item itself; an album is not a ring, so its last track
 stops there.
 
 **Every change is a ping; every intent is executed once.** Nothing polls either
-row. A `stage` write pings `stage/{device}` and a `cue` write pings
-`cue/{device}` (both are `ChunkDB::quiet_resources` — a room's two rows never
-turn the machine's gear); the reader re-reads the row the ping names. The 2 s
-beat is only the *clock* — the row a playing screen echoes so a hand's strip
-moves — and every actual change (`load`, `play`, `pause`, `skip`, `stop`,
-`seek`, `present`, `dismiss`, `name`, a track that played out) writes its own row
-at once. A throttled timer therefore costs a hand a stale *second*, never a
-stale *item*.
+row. A `stage` write pings `stage/{device}`; the **roster** (`stage`, the
+picker's list) is pinged only when its answer changes — a device appearing, or
+its `name`, `playing` or `home` — because a position tick is a new row and the
+same list. A `cue` write pings `cue/{device}` (all are `ChunkDB::quiet_resources`
+— a room's two rows never turn the machine's gear); the reader re-reads the row
+the ping names. The 15 s beat is only the row's **liveness** — the sample a
+hand's bar extrapolates from (`session.js::bar_at`) — and every actual change
+(`load`, `play`, `pause`, `skip`, `stop`, `seek`, `present`, `dismiss`, `name`, a
+track that played out) writes its own row at once. **The wire carries samples for
+liveness, the page carries the clock**: a throttled timer costs a hand a stale
+*sample*, never a stale *second* and never a stale *item*.
 
 **The screen remembers the `(at, from)` of the last cue it *obeyed***
 (`cue.js::obeyed`, §6's `background-resume`). A row that comes back — a
@@ -597,8 +606,10 @@ assertions throw (the lane's habit since `tavla-chat`'s `drop-middle`):
   `^\d+:\d{2} / \d+:\d{2}$` (**the shape, not a fixed number** — nothing this
   walk wrote), it is **strictly growing** between the samples, the strip says
   `playing`, and it names the screen (the device id: no hand has named one in
-  this checkpoint, D). A PNG of the hand's strip (`echo-hand-<w>x<h>.png`) and
-  one of the screen (`echo-<w>x<h>.png`).
+  this checkpoint, D). **Since the clock stopped riding the wire**, `--flow
+  echo` (`pixels/echo.mjs`) is the sharper cell: the bar moves ~4 s with **no
+  echo frame between the samples**, because the page carries the clock. A PNG of the
+  hand's strip (`echo-hand-<w>x<h>.png`) and one of the screen (`echo-<w>x<h>.png`).
 - **`skip-key`** — **the room's own arrows are the timeline** (§7.3; the owner,
   2026-11-25). Three keys on the screen, and each leg is read **off the screen's
   own element**, not off the strip's echo: the keys land inside one echo beat,
@@ -705,10 +716,10 @@ screen replaying its last cue when focused). One cell per promise, both sizes,
   delivers while hidden, which is why the browser is the *less* broken place),
   and the screen is still *playing* while nobody looks: the cell reads **the
   element's own clock** (measured **0.26 s → 2.67 s** in 2.4 s, never paused, in
-  a hidden document), not the echo's — a hidden tab's 2 s beat is Chromium's to
-  delay (measured 566 ms … 1.7 s late) and sampling it short would measure the
-  browser. A second cell holds the other half: **one fresh beat since the
-  sample**, within 30 s. PNG `background`.
+  a hidden document), not the echo's — a hidden tab's beat is Chromium's to
+  delay (measured 566 ms … 1.7 s late on the old 2 s cadence) and sampling it
+  short would measure the browser. A second cell holds the other half: **one
+  fresh beat since the sample**, within 30 s. PNG `background`.
 - **`background-pending`** — the screen's page is **frozen**
   (`Page.setWebLifecycleState`), the app's state when WebKitGTK gives a hidden
   window no JS at all, and the hand starts another item. The bar must keep the
@@ -1328,7 +1339,7 @@ to the hands"*.
 
 | row | written by | shape | law |
 |---|---|---|---|
-| `stage/{device}` | **the screen** — every ~2 s while it plays, every 15 s idle | `{at, name?, home, session?, index, position, duration, playing, present?, error?}` | newest wins; the hand never writes it |
+| `stage/{device}` | **the screen** — every ~15 s (`STAGE_BEAT_MS`); every change at once | `{at, name?, home, session?, index, position, duration, playing, present?, error?}` | newest wins; the hand never writes it; a tick pings the row only, a picker-visible change also pings `stage` |
 | `cue/{device}` | **a hand** | `{at, from, verb, session?, index?, position?, present?, name?, home?}` | LWW by `(at, from)`; the screen never writes it |
 
 Both stay on chunk's memory-only table (`db/cue.rs`): never in the graph, the
@@ -1710,11 +1721,12 @@ crash, and not sit mute.
   that makes it playable.
 
   **Who writes it.** The screen's one writer, the echo (`screens.js::echo`
-  reads `stage_error`), exactly as it writes the name and the home. **The beat
-  is 4 s** (`stage.js::ERROR_MS`): two echo beats, so even a throttled hidden
-  screen's first write is on the row and read by the hand's strip *before* the
-  room changes; and half an image's 8 s hold because a refusal is **news**, not
-  content — the room must not be held hostage by a card that says nothing plays.
+  reads `stage_error`), exactly as it writes the name and the home. **The room
+  holds it 4 s** (`stage.js::ERROR_MS`): the refusal is a *change*, written and
+  pinged at once, so the strip reads it before the room moves however slow the
+  sampled beat is — and four is half an image's 8 s hold because a refusal is
+  **news**, not content — the room must not be held hostage by a card that says
+  nothing plays.
   **Cleared when the next thing plays** — a `play`, a `present` or a `load` — and
   by nothing else: a `stop`, a `release` or a `pin` leaves the word on the row,
   because it is *why* the room went home and the hand is owed the sentence until

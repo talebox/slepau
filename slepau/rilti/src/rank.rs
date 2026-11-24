@@ -23,12 +23,12 @@
 //! | a skip, and where on the bar | `ended: skip` + `heard_ms` | *you skip it after 12 s* / *at 2:10* |
 //! | **recency** — every play above, aged | each play's `at` against the ask's `now` | (it scales the points, not the sentence) |
 //! | **repetition** — the album itself, lately | its latest `at` | *you just heard this* / *you've played it twice today* |
-//! | album/artist affinity | the same plays, summed across the artist's albums | *you've played them 12 times* |
-//! | **the run** — the artist on the deck in the last 90 minutes | each play's `at`, and the candidate's own | *you were just playing them* |
-//! | an artist you've left alone | the artist's latest `at` | *nothing from them in a week* |
-//! | time of day | each play's `at` against the ask's hour of day | *you play it around this hour* |
+//! | album/artist affinity | the same plays, summed across the artist's albums | *you've played Mira Vane 12 times* |
+//! | **the run** — the artist on the deck in the last 90 minutes | each play's `at`, and the candidate's own | *you were just playing Mira Vane* |
+//! | an artist you've left alone | the artist's latest `at` | *nothing from Mira Vane in a week* |
+//! | time of day | each play's `at` against the ask's hour of day, in the member's own hour | *you play it around this hour* |
 //! | playlist membership | the `playlist` facts, folded and handed in | *it's on your Sunday list* |
-//! | **the collection's shape** — how deep the library is on the artist, for a record with no play of its own | the pool itself | *your library keeps 8 of their albums* |
+//! | **the collection's shape** — how deep the library is on the artist, for a record with no play of its own | the pool itself | *your library keeps 8 of Mira Vane's albums* |
 //! | what is playing, what just ended | the asker's [`Seed`] | *it's on now* / *it just played* |
 //!
 //! **Why the four bold ones are the upgrade.** v1 counted a play once and
@@ -43,22 +43,30 @@
 //! cold start has: with no plays of its own, the artist the library keeps most of
 //! is the one the rail can honestly open on.
 //!
-//! **The clock is read in buckets**, never in seconds: a UTC day, a UTC hour of
-//! day and a few spans (six hours, ninety minutes, a day, a week, a month), all
+//! **The clock is read in buckets**, never in seconds: a day, an hour of day
+//! and a few spans (six hours, ninety minutes, a day, a week, a month), all
 //! compared against the `now` the device hands in. So "the same inputs" means
 //! the same history *and the same hour*, and a reload a minute later folds the
-//! same pick — the claim this slice's proof rests on. A member's local hour
-//! would be a second field in the ask, and §3's signature carries only `now`;
-//! the hour bucket is the one both the box and the phone compute from the same
-//! number.
+//! same pick — the claim this slice's proof rests on. **The day and the hour
+//! are the person's, not UTC's**: the ask carries the device's own
+//! `tz_offset` in minutes (`Date.getTimezoneOffset()`'s sign) and both ends of
+//! every comparison are shifted into local time first. Without it, *you play
+//! it around this hour* and *you heard it today* were habits of the meridian
+//! the box happens to keep, not of the member.
 //!
 //! **A skip is only worth ranking because it carries its position**: a skip at
 //! 12 s says the album never got a chance, and one at 2:10 says something
-//! else. Slice 2's `heard_ms` answers *skipped at 2:10* exactly; what v1
-//! cannot say is *skipped at 2:10 of 3:20* — the shelf carries each track's
-//! own duration (the app's track list prints `4:21`), but a [`Candidate`] is an
-//! album and nothing sums its tracks, so its `duration` is 0 and unused and no
-//! signal here divides by it.
+//! else. The rungs are read *relative to the album* when its length is known —
+//! the shelf's tracks each carry kurji's own duration and `suggest::candidate`
+//! sums them — so 30 s into a single is a different hand from 30 s into a
+//! double album. The printed sentence stays absolute (*you skip it at 2:10*),
+//! because a person's bar is in seconds.
+//!
+//! **A stop counts for nothing** (the owner, 2026-11-28): `ended: "stop"` is
+//! *I chose it and left it* — neither a like nor a skip, and only the skip
+//! carries where the hand left the bar, which is the signal a rung reads. The
+//! fact is still recorded (`play.rs::Ended::Stop`); the rank simply stopped
+//! reading it as praise (`a_stop_is_not_a_like`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -71,24 +79,20 @@ use crate::play::{Ended, History, Play};
 /// is the sentence [`Ranked::why`] prints, so every answer carries its
 /// arithmetic.
 ///
-/// The numbers are the argument, not a fit: a skip before 20 s outweighs one
-/// play that ran out, an album heard within six hours gives way to one that was
-/// not, and what is on the bar right now is not a suggestion. `spread` is not a
-/// term — it is the set's rule, subtracted only while choosing the order
-/// ([`spread`]), never from a pick's own score. Slice 6's `smuni` would add a
-/// signal beside these, never replace them.
+/// The numbers are the argument, not a fit: a skip inside the album's first
+/// twentieth outweighs one play that ran out, an album heard within six hours
+/// gives way to one that was not, and what is on the bar right now is not a
+/// suggestion. `spread` is not a term — it is the set's rule, subtracted only
+/// while choosing the order ([`spread`]), never from a pick's own score. Slice
+/// 6's `smuni` would add a signal beside these, never replace them.
 struct Weights {
 	/// A play that ran out, before recency.
 	done: i64,
-	/// A play the album's own stop cut short.
-	stop: i64,
-	/// How many stop points one album may collect.
-	stop_cap: i64,
-	/// A skip before 20 s — a hand that never settled.
+	/// A skip inside the album's first twentieth — a hand that never settled.
 	skip_soon: i64,
-	/// A skip with 20 s to 2 minutes behind it.
+	/// A skip past that, inside the album's first quarter.
 	skip: i64,
-	/// A skip after 2 minutes — a hand that nearly stayed.
+	/// A skip past the first quarter — a hand that nearly stayed.
 	skip_far: i64,
 	/// How far the history term reaches, up and down: an album heard twenty
 	/// times is a favourite, not twenty times more of one.
@@ -129,8 +133,6 @@ struct Weights {
 
 const W: Weights = Weights {
 	done: 40,
-	stop: 8,
-	stop_cap: 40,
 	skip_soon: -70,
 	skip: -45,
 	skip_far: -20,
@@ -151,15 +153,32 @@ const W: Weights = Weights {
 	spread: 60,
 };
 
-/// A skip's points by where the hand left the bar (`heard_ms`) — the one
-/// place the position enters the arithmetic.
-fn skip_points(heard_ms: u64) -> i64 {
-	if heard_ms < 20_000 {
-		W.skip_soon
-	} else if heard_ms < 120_000 {
-		W.skip
+/// A skip's points by **where in the album** the hand left the bar (`heard_ms`,
+/// against the album's summed length) — the one place the position enters the
+/// arithmetic.
+///
+/// Three rungs by fraction when the length is known: inside the first
+/// twentieth the hand never settled, inside the first quarter it gave the
+/// record a try, and past that it nearly stayed. When the album's length is
+/// unknown (`duration == 0`) the absolute `heard_ms` says the same three
+/// things — 20 s and 2 min — exactly as it did before there was a ruler.
+fn skip_points(heard_ms: u64, duration: u64) -> i64 {
+	let soon = if duration == 0 {
+		heard_ms < 20_000
 	} else {
+		heard_ms.saturating_mul(20) < duration
+	};
+	let far = if duration == 0 {
+		heard_ms >= 120_000
+	} else {
+		heard_ms.saturating_mul(4) >= duration
+	};
+	if soon {
+		W.skip_soon
+	} else if far {
 		W.skip_far
+	} else {
+		W.skip
 	}
 }
 
@@ -202,9 +221,10 @@ pub struct Candidate {
 	/// The album tag this candidate belongs to (the same string as `title`
 	/// for an album candidate).
 	pub album: String,
-	/// The album's length in milliseconds when the asker knows it — unused by
-	/// v1's terms, which read the absolute `heard_ms`, so 0 is an honest
-	/// unknown.
+	/// The album's length in milliseconds when the asker knows it — the sum of
+	/// its tracks' lengths (`suggest::candidate`), which `skip_points` divides by
+	/// to read *how far into the album* the hand got. 0 is an honest unknown,
+	/// and the skip rungs fall back to the absolute `heard_ms`.
 	pub duration: u64,
 	/// The ids its plays are keyed by.
 	pub tracks: Vec<String>,
@@ -237,12 +257,24 @@ pub struct Ranked {
 /// best first *as a set*: the order [`spread`] chose, and each pick's `score`
 /// the arithmetic its own album earned.
 ///
+/// **Only a positive score is an offer** (the owner, 2026-11-28). A pool the
+/// member skipped from top to bottom has nothing to recommend it — the
+/// least-hated album wearing *you skip it after 12 s* as its reason is the
+/// least-hated, not the next — so the rail is as long as there are positive
+/// candidates: possibly shorter than `limit`, possibly empty. `suggest::
+/// Answer::quiet` is the screen's word for the empty one; nothing out here
+/// fabricates a zero into a pick.
+///
+/// `tz_offset` is the device's own, in minutes (`Date.getTimezoneOffset()`'s
+/// sign): the clock's day and hour are the person's, never UTC's.
+///
 /// Deterministic to the last digit: the score is integer arithmetic over the
 /// history and the clock's buckets, and every tie is broken by the candidate's
 /// `id` — never by the order the pool arrived in, because a fold that depends
 /// on arrival order is the bug this design exists to refuse.
 pub fn rank(
 	now: u64,
+	tz_offset: i32,
 	history: &History,
 	pool: &[Candidate],
 	seed: Seed,
@@ -273,8 +305,15 @@ pub fn rank(
 				.map(Vec::as_slice)
 				.unwrap_or(&[]);
 			let artist_albums = depth.get(candidate.artist.as_str()).copied().unwrap_or(1);
-			let (score, why) =
-				score_of(now, &index, artist_plays, artist_albums, candidate, &seed);
+			let (score, why) = score_of(
+				now,
+				tz_offset,
+				&index,
+				artist_plays,
+				artist_albums,
+				candidate,
+				&seed,
+			);
 			(candidate, score, why)
 		})
 		.collect();
@@ -291,6 +330,12 @@ pub fn rank(
 /// shelf's first three. Nothing about a pick's own `score` moves: the discount
 /// is the order's, and a picture of the arithmetic stays true.
 ///
+/// **A pick must have a positive score** (the owner, 2026-11-28): a candidate
+/// whose own arithmetic is a brake or a shrug is skipped here, never offered
+/// with its brake as the reason. The set rule can still take an adjusted score
+/// below zero — the discount is the order's — but only after the album earned
+/// an offer of its own.
+///
 /// Complexity is `limit × pool`, and `limit` is capped at the door (`suggest::
 /// MOST`), so this is the same order of work as scoring the pool once.
 fn spread(scored: &[(&Candidate, i64, String)], limit: usize) -> Vec<Ranked> {
@@ -300,7 +345,7 @@ fn spread(scored: &[(&Candidate, i64, String)], limit: usize) -> Vec<Ranked> {
 	while taken.len() < limit.min(scored.len()) {
 		let mut best: Option<(i64, &str, usize)> = None;
 		for (at, (candidate, score, _)) in scored.iter().enumerate() {
-			if used[at] {
+			if used[at] || *score <= 0 {
 				continue;
 			}
 			let repeats = same_artist
@@ -340,6 +385,7 @@ fn spread(scored: &[(&Candidate, i64, String)], limit: usize) -> Vec<Ranked> {
 /// One candidate's score and the sentence the term that won earned it.
 fn score_of(
 	now: u64,
+	tz_offset: i32,
 	index: &Index<'_>,
 	artist_plays: &[&Play],
 	artist_albums: i64,
@@ -350,7 +396,6 @@ fn score_of(
 	let age = |at: u64| now.saturating_sub(at);
 
 	let done = mine.iter().filter(|p| p.ended == Ended::Done).count() as i64;
-	let stops = mine.iter().filter(|p| p.ended == Ended::Stop).count() as i64;
 	let skips: Vec<&Play> = mine
 		.iter()
 		.copied()
@@ -380,32 +425,20 @@ fn score_of(
 			terms.push((points, "you finish this one".into()));
 		}
 	}
-	if stops > 0 {
-		let points: i64 = mine
-			.iter()
-			.filter(|p| p.ended == Ended::Stop)
-			.map(|p| aged(W.stop, age(p.at)))
-			.sum::<i64>()
-			.min(W.stop_cap);
-		if points > 0 {
-			terms.push((points, "you stop it partway".into()));
-		}
-	}
 	if let Some(last) = skips.iter().max_by_key(|p| p.at) {
 		let points = skips
 			.iter()
-			.map(|p| aged(skip_points(p.heard_ms), age(p.at)))
+			.map(|p| aged(skip_points(p.heard_ms, candidate.duration), age(p.at)))
 			.sum::<i64>()
 			.max(-W.cap);
-		let sentence = if last.heard_ms < 20_000 {
-			format!("you skip it after {}", held(last.heard_ms))
-		} else {
-			format!("you skip it at {}", held(last.heard_ms))
-		};
-		terms.push((points, sentence));
+		terms.push((points, skip_said(last.heard_ms)));
 	}
 
 	// Album/artist affinity: what the artist's albums have earned together.
+	// **The sentence names the artist**: *them* is a pronoun with no antecedent
+	// on the screen, and the candidate's artist is right here.
+	let who = who_of(candidate);
+	let whose = whose_of(candidate);
 	let affinity = (artist_done * W.affinity).min(W.affinity_cap);
 	if affinity > 0 {
 		let times = if artist_done == 1 {
@@ -413,7 +446,7 @@ fn score_of(
 		} else {
 			format!("{artist_done} times")
 		};
-		terms.push((affinity, format!("you've played them {times}")));
+		terms.push((affinity, format!("you've played {who} {times}")));
 	}
 
 	// **The run** (§3's session momentum): an artist on the deck in the last
@@ -424,11 +457,14 @@ fn score_of(
 	let artist_in_run = artist_plays.iter().any(run);
 	let album_in_run = mine.iter().any(run);
 	if artist_in_run && !album_in_run {
-		terms.push((W.momentum, "you were just playing them".into()));
+		terms.push((W.momentum, format!("you were just playing {who}")));
 	}
 
 	// Time of day: plays at the hour being asked about, a small habit signal.
-	let habit = mine.iter().filter(|p| near_hour(p.at, now)).count() as i64;
+	let habit = mine
+		.iter()
+		.filter(|p| near_hour(p.at, now, tz_offset))
+		.count() as i64;
 	let habit = (habit * W.habit).min(W.habit_cap);
 	if habit > 0 {
 		terms.push((habit, "you play it around this hour".into()));
@@ -440,8 +476,16 @@ fn score_of(
 	if let Some(last) = mine.iter().map(|p| p.at).max() {
 		if age(last) < FRESH {
 			terms.push((W.fresh, "you just heard this".into()));
-		} else if mine.iter().filter(|p| p.at / DAY == now / DAY).count() > 0 {
-			let today = mine.iter().filter(|p| p.at / DAY == now / DAY).count();
+		} else if mine
+			.iter()
+			.filter(|p| day_of(p.at, tz_offset) == day_of(now, tz_offset))
+			.count()
+			> 0
+		{
+			let today = mine
+				.iter()
+				.filter(|p| day_of(p.at, tz_offset) == day_of(now, tz_offset))
+				.count();
 			let said = match today {
 				1 => "you heard it today".to_string(),
 				2 => "you've played it twice today".to_string(),
@@ -454,7 +498,7 @@ fn score_of(
 	// An artist left alone for a week is worth a nudge back.
 	let artist_last = artist_plays.iter().map(|p| p.at).max();
 	if artist_last.is_some_and(|at| age(at) >= WEEK) {
-		terms.push((W.returning, "nothing from them in a week".into()));
+		terms.push((W.returning, format!("nothing from {who} in a week")));
 	}
 
 	// A track on a list a hand made: the one signal that is not arithmetic
@@ -478,7 +522,7 @@ fn score_of(
 	if deep > 0 {
 		terms.push((
 			(deep * W.core).min(W.core_cap),
-			format!("your library keeps {artist_albums} of their albums"),
+			format!("your library keeps {artist_albums} of {whose} albums"),
 		));
 	}
 
@@ -500,9 +544,30 @@ fn score_of(
 
 	let score = terms.iter().map(|(points, _)| points).sum();
 	// Nothing says anything about an album nobody has played: the honest line
-	// is the one that admits it, printed only when no term has points at all.
+	// is the one that admits it. A zero score is never offered (`spread`), so
+	// this is the arithmetic's fallback, not a rail reason.
 	let why = why_of(score, &terms).unwrap_or_else(|| "you haven't played it yet".into());
 	(score, why)
+}
+
+/// **The artist's name, for a sentence that is about the artist.** A blank
+/// `artist` tag is the shelf's own bucket (`shelf.rs`), and it has no name to
+/// give — *them* is the only honest word left.
+fn who_of(candidate: &Candidate) -> &str {
+	if candidate.artist.is_empty() {
+		"them"
+	} else {
+		&candidate.artist
+	}
+}
+
+/// `Mira Vane's`, or the old *their* for the blank artist above.
+fn whose_of(candidate: &Candidate) -> String {
+	if candidate.artist.is_empty() {
+		"their".into()
+	} else {
+		format!("{}'s", candidate.artist)
+	}
 }
 
 /// **The sentence that won** — the largest term *of the score's own sign*, so
@@ -578,12 +643,27 @@ const RUN: u64 = 90 * 60;
 /// …and the span in which an album is "just heard" rather than "heard today".
 const FRESH: u64 = 6 * HOUR;
 
-/// The hour of the UTC day a second falls in.
-fn hour_of(at: u64) -> u64 { (at / HOUR) % 24 }
+/// **The second in the person's own day.** `tz_offset` is the device's own,
+/// in minutes and with `Date.getTimezoneOffset()`'s sign — minutes to add to
+/// local time to get UTC — so local = UTC − offset. The device's clock is the
+/// only one that knows what time it is where the member is; the box's UTC is
+/// an artefact of where the box sits.
+fn local(at: u64, tz_offset: i32) -> i64 { at as i64 - i64::from(tz_offset) * 60 }
 
-/// Is `at` within an hour of `now`, the long way round the day included?
-fn near_hour(at: u64, now: u64) -> bool {
-	let (a, b) = (hour_of(at), hour_of(now));
+/// The hour of the person's day a second falls in.
+fn hour_of(at: u64, tz_offset: i32) -> i64 {
+	local(at, tz_offset).rem_euclid(HOUR as i64 * 24) / HOUR as i64
+}
+
+/// The person's day a second falls in — the bucket *today* means
+/// (`Weights::repeat_today`), and the one a +2 member's evening crosses before
+/// UTC's does.
+fn day_of(at: u64, tz_offset: i32) -> i64 { local(at, tz_offset).div_euclid(DAY as i64) }
+
+/// Is `at` within an hour of `now`, the long way round the day included? Both
+/// ends are bucketed in the person's hour, never UTC's.
+fn near_hour(at: u64, now: u64, tz_offset: i32) -> bool {
+	let (a, b) = (hour_of(at, tz_offset), hour_of(now, tz_offset));
 	let apart = a.abs_diff(b);
 	apart <= 1 || apart >= 23
 }
@@ -595,6 +675,17 @@ fn held(heard_ms: u64) -> String {
 		format!("{seconds} s")
 	} else {
 		format!("{}:{:02}", seconds / 60, seconds % 60)
+	}
+}
+
+/// **The skip's sentence is absolute** — *at 2:10*, *after 12 s* — even though
+/// the rung it earns is a fraction of the album: a person's bar is in seconds,
+/// and the shelf's `4:21` lengths are the only ones that divide.
+fn skip_said(heard_ms: u64) -> String {
+	if heard_ms < 20_000 {
+		format!("you skip it after {}", held(heard_ms))
+	} else {
+		format!("you skip it at {}", held(heard_ms))
 	}
 }
 
@@ -649,21 +740,23 @@ mod tests {
 	fn a_playlist_membership_is_a_reason() {
 		let mut listed = pool();
 		listed[0].playlists = vec!["Sunday".into()];
-		let ranked = rank(NOW, &History::default(), &listed, Seed::default(), 5);
-		assert_eq!(ranked[0].id, "a", "the listed album comes first");
-		assert_eq!(ranked[0].why, "it's on your Sunday list");
+		let ranked = rank(NOW, 0, &History::default(), &listed, Seed::default(), 5);
 		assert_eq!(
-			ranked[1].why, "you haven't played it yet",
-			"an unlisted album keeps the honest line"
+			ranked.len(),
+			1,
+			"only the listed album has a yardstick to be offered by"
 		);
-		assert!(
-			ranked[0].score > ranked[1].score,
-			"membership moves the score, not only the sentence"
-		);
+		assert_eq!(ranked[0].id, "a", "the listed album is the offer");
+		assert_eq!(ranked[0].why, "it's on your Sunday list");
+		assert_eq!(ranked[0].score, W.listed);
 
-		// The list is the pool's, so a pool without it answers as before.
-		let plain = rank(NOW, &History::default(), &pool(), Seed::default(), 5);
-		assert_eq!(plain[0].why, "you haven't played it yet");
+		// The list is the pool's, so a pool without it has nothing positive to
+		// say about an album nobody has played — and a zero is not an offer
+		// (`a_rail_never_opens_on_a_brake`).
+		assert!(
+			rank(NOW, 0, &History::default(), &pool(), Seed::default(), 5).is_empty(),
+			"unlisted, unplayed, unshaped: nothing to offer"
+		);
 	}
 
 	/// **The track index answers exactly what the scan did.** The history is
@@ -683,7 +776,7 @@ mod tests {
 			play("a2", NOW - 100, 3_000, Ended::Skip),
 			play("z9", NOW - 100, 210_000, Ended::Done),
 		]);
-		let ranked = rank(NOW, &heard, &pool, Seed::default(), 5);
+		let ranked = rank(NOW, 0, &heard, &pool, Seed::default(), 5);
 		let said: Vec<(&str, i64, &str)> = ranked
 			.iter()
 			.map(|r| (r.id.as_str(), r.score, r.why.as_str()))
@@ -693,19 +786,21 @@ mod tests {
 			vec![
 				// the album the artist's other record is playing: the run, and
 				// a small affinity — never a play of its own
-				("b", 41, "you were just playing them"),
-				// one play heard out (+40), one skip at 3 s (-70), affinity
-				// (+6), the ask's own hour (+8) and the repetition brake (-45)
-				("a", -61, "you skip it after 3 s"),
+				("b", 41, "you were just playing Mira Vane"),
 			],
 			"the exact scores the whole-history scan gave"
 		);
+		// …and `a`'s own arithmetic — one play heard out (+40), one skip at
+		// 3 s (-70), affinity (+6), the ask's own hour (+8) and the
+		// repetition brake (-45), `-61` — is a brake, so the album is not
+		// offered at all (`a_rail_never_opens_on_a_brake`).
+		assert!(!ranked.iter().any(|r| r.id == "a"), "{ranked:?}");
 
 		let mut shuffled = heard.clone();
 		shuffled.plays.reverse();
 		assert_eq!(
 			ranked,
-			rank(NOW, &shuffled, &pool, Seed::default(), 5),
+			rank(NOW, 0, &shuffled, &pool, Seed::default(), 5),
 			"the plays' arrival order is not an input"
 		);
 	}
@@ -725,7 +820,7 @@ mod tests {
 			play("b3", NOW - 50, 20_000, Ended::Skip),
 		]);
 
-		let forward = rank(NOW, &heard, &pool(), Seed::default(), 5);
+		let forward = rank(NOW, 0, &heard, &pool(), Seed::default(), 5);
 		assert_eq!(forward[0].id, "a", "the album heard whole ranks first");
 		assert_eq!(forward[0].why, "you finish this one");
 
@@ -733,43 +828,35 @@ mod tests {
 		reversed.reverse();
 		assert_eq!(
 			forward,
-			rank(NOW, &heard, &reversed, Seed::default(), 5),
+			rank(NOW, 0, &heard, &reversed, Seed::default(), 5),
 			"the pool's order is not an input"
 		);
 	}
 
 	/// **The skip is only worth ranking because it carries its position.** An
-	/// album abandoned before 20 s ranks below one played to its end, and the
-	/// reason says where the hand landed — `heard_ms` alone answers "at 2:10".
+	/// album abandoned before 20 s is a brake and earns no offer, while the one
+	/// played to its end is the pick — and the sentence a skip earns stays
+	/// absolute, because a person's bar is in seconds.
 	#[test]
 	fn a_skip_before_twenty_seconds_falls_below_a_play_heard_to_the_end() {
 		let heard = history(vec![
 			play("a1", NOW - 200, 5_000, Ended::Skip),
 			play("b1", NOW - 200, 210_000, Ended::Done),
 		]);
-		let ranked = rank(NOW, &heard, &pool(), Seed::default(), 5);
+		let ranked = rank(NOW, 0, &heard, &pool(), Seed::default(), 5);
 		assert_eq!(ranked[0].id, "b");
-		assert!(
-			ranked.iter().any(|r| r.why == "you skip it after 5 s"),
-			"the skip's place on the bar is the sentence: {ranked:?}"
+		assert_eq!(
+			ranked.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+			["b"],
+			"the skip's arithmetic is a brake, so it is no offer: {ranked:?}"
 		);
 
-		// The same album skipped later is a milder miss, and the sentence says
-		// the position it was left at — read off a skip old enough that the
-		// repetition brake is not the louder of the two.
-		let late = history(vec![
-			play("a1", NOW - 3 * DAY, 130_000, Ended::Skip),
-			play("b1", NOW - 3 * DAY, 210_000, Ended::Done),
-		]);
-		let two = vec![
-			album("a", "Mira Vane", "Night Ferry", &["a1"]),
-			album("b", "Otto Rell", "Paper Sun", &["b1"]),
-		];
-		let ranked = rank(NOW, &late, &two, Seed::default(), 5);
-		assert!(
-			ranked.iter().any(|r| r.why == "you skip it at 2:10"),
-			"{ranked:?}"
-		);
+		// The words are the hand's own bar, in seconds: the skip's sentence
+		// can never dress a pick because it is a brake, not because it moved
+		// (`a_rail_never_opens_on_a_brake`).
+		assert_eq!(skip_said(5_000), "you skip it after 5 s");
+		assert_eq!(skip_said(30_000), "you skip it at 30 s");
+		assert_eq!(skip_said(130_000), "you skip it at 2:10");
 	}
 
 	/// **Recency**: the same skip, a month apart, is a different fact. An album
@@ -781,13 +868,17 @@ mod tests {
 			album("a", "Mira Vane", "Night Ferry", &["a1"]),
 			album("b", "Otto Rell", "Paper Sun", &["b1"]),
 		];
-		// Both albums were skipped at 5 s; one last night, one a month ago. The
-		// recent one is the one that stays down.
+		// The same album heard out and then left at 2:10: once yesterday, once a
+		// month ago. The recent skip is the one that stays down, and the
+		// month-old one has faded enough that its album is still offered.
 		let heard = history(vec![
-			play("a1", NOW - DAY, 5_000, Ended::Skip),
-			play("b1", NOW - 40 * DAY, 5_000, Ended::Skip),
+			play("a1", NOW - 3 * DAY, 210_000, Ended::Done),
+			play("a1", NOW - DAY, 130_000, Ended::Skip),
+			play("b1", NOW - 3 * DAY, 210_000, Ended::Done),
+			play("b1", NOW - 40 * DAY, 130_000, Ended::Skip),
 		]);
-		let ranked = rank(NOW, &heard, &pool, Seed::default(), 5);
+		let ranked = rank(NOW, 0, &heard, &pool, Seed::default(), 5);
+		assert_eq!(ranked.len(), 2, "both albums still earn an offer");
 		assert_eq!(ranked[0].id, "b", "the month-old skip has faded");
 		assert!(ranked[0].score > ranked[1].score);
 
@@ -802,7 +893,7 @@ mod tests {
 		let mut pool = pool.clone();
 		pool[0].tracks = vec!["a1".into(), "a2".into()];
 		pool[1].tracks = vec!["b1".into(), "b2".into()];
-		let ranked = rank(NOW, &heard, &pool, Seed::default(), 5);
+		let ranked = rank(NOW, 0, &heard, &pool, Seed::default(), 5);
 		assert_eq!(
 			ranked[0].id, "b",
 			"the same two listens, two days old, beat a month old: {ranked:?}"
@@ -823,7 +914,7 @@ mod tests {
 			play("a1", NOW - 3_600, 210_000, Ended::Done),
 			play("b1", NOW - 7 * HOUR, 210_000, Ended::Done),
 		]);
-		let ranked = rank(NOW, &heard, &pool, Seed::default(), 5);
+		let ranked = rank(NOW, 0, &heard, &pool, Seed::default(), 5);
 		assert_eq!(ranked[0].id, "b", "the one heard longer ago is the offer");
 		assert_eq!(
 			ranked[0].score, 26,
@@ -834,22 +925,25 @@ mod tests {
 			"…and the album an hour ago is that play less the fresh brake"
 		);
 
-		// With nothing else said about it, the brake is the sentence too — an
-		// album started and stopped an hour ago is not an offer, it is the one
-		// that just went by.
+		// With nothing else said about it, a stop earns nothing: the fact is
+		// still recorded, the rank reads no praise in it, and the fresh brake
+		// is all the arithmetic has — so the rail is empty rather than opening
+		// on the brake (`a_stop_is_not_a_like`).
 		let alone = rank(
 			NOW,
+			0,
 			&history(vec![play("a1", NOW - 3_600, 8_000, Ended::Stop)]),
 			&pool[..1],
 			Seed::default(),
 			5,
 		);
-		assert_eq!(alone[0].why, "you just heard this");
+		assert!(alone.is_empty(), "{alone:?}");
 
 		// Six hours past the fresh rung and it is the day's brake, less than half
 		// as hard: the play, less twenty.
 		let morning = rank(
 			NOW,
+			0,
 			&history(vec![play("a1", NOW - 8 * HOUR, 210_000, Ended::Done)]),
 			&pool[..1],
 			Seed::default(),
@@ -871,13 +965,13 @@ mod tests {
 			play("a1", NOW - 600, 210_000, Ended::Done),
 			play("c1", NOW - 40 * DAY, 210_000, Ended::Done),
 		]);
-		let ranked = rank(NOW, &heard, &pool, Seed::default(), 5);
+		let ranked = rank(NOW, 0, &heard, &pool, Seed::default(), 5);
 		assert_eq!(
 			ranked[0].id, "b",
 			"the record in the run gives way to another of theirs: {ranked:?}"
 		);
 		assert_eq!(
-			ranked[0].why, "you were just playing them",
+			ranked[0].why, "you were just playing Mira Vane",
 			"and the reason names the run: {ranked:?}"
 		);
 		assert_eq!(
@@ -892,9 +986,11 @@ mod tests {
 			play("a1", NOW - DAY - 600, 210_000, Ended::Done),
 			play("c1", NOW - 40 * DAY, 210_000, Ended::Done),
 		]);
-		let ranked = rank(NOW, &stale, &pool, Seed::default(), 5);
+		let ranked = rank(NOW, 0, &stale, &pool, Seed::default(), 5);
 		assert!(
-			!ranked.iter().any(|r| r.why == "you were just playing them"),
+			!ranked
+				.iter()
+				.any(|r| r.why == "you were just playing Mira Vane"),
 			"no run, no sentence: {ranked:?}"
 		);
 	}
@@ -909,23 +1005,28 @@ mod tests {
 			album("b", "Mira Vane", "Paper Sun", &["b1"]),
 			album("c", "Otto Rell", "Harbour", &["c1"]),
 		];
-		// Every album at rest: all scores are 0, so the pool's order would be
-		// the ids' — a, b, c. The set puts a stranger between the two.
-		let ranked = rank(NOW, &History::default(), &pool, Seed::default(), 5);
+		// Every album carries the same list, so every score is the same 25 and
+		// the pool's order would be the ids' — a, b, c. The set puts a stranger
+		// between the two.
+		let mut pool = pool;
+		for candidate in &mut pool {
+			candidate.playlists = vec!["Sunday".into()];
+		}
+		let ranked = rank(NOW, 0, &History::default(), &pool, Seed::default(), 5);
 		assert_eq!(
 			ranked.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
 			["a", "c", "b"],
 			"one artist, a stranger, then the second album"
 		);
 		assert_eq!(
-			ranked[2].score, 0,
+			ranked[2].score, W.listed,
 			"the discount is the order's, not the pick's: {ranked:?}"
 		);
 
 		// A library with nothing but one artist's records is still answered —
 		// there is no stranger to prefer, so the rail is that artist's albums.
 		let alone = vec![pool[0].clone(), pool[1].clone()];
-		let ranked = rank(NOW, &History::default(), &alone, Seed::default(), 5);
+		let ranked = rank(NOW, 0, &History::default(), &alone, Seed::default(), 5);
 		assert_eq!(ranked.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), [
 			"a", "b"
 		]);
@@ -933,7 +1034,9 @@ mod tests {
 
 	/// **A cold start reads the shape of the collection**: with nothing played,
 	/// the artist the library keeps most of is the one the rail opens on, and
-	/// the sentence says so instead of pretending to know the member.
+	/// the sentence says so instead of pretending to know the member. A record
+	/// the shape says nothing about is not offered at all — a zero is not an
+	/// offer (`a_rail_never_opens_on_a_brake`).
 	#[test]
 	fn a_cold_start_reads_the_shape_of_the_library() {
 		let pool = vec![
@@ -943,29 +1046,32 @@ mod tests {
 			album("a4", "Mira Vane", "Low Tide", &["x4"]),
 			album("b1", "Otto Rell", "The Long Way", &["y1"]),
 		];
-		let ranked = rank(NOW, &History::default(), &pool, Seed::default(), 5);
+		let ranked = rank(NOW, 0, &History::default(), &pool, Seed::default(), 5);
 		assert_eq!(ranked[0].id, "a1", "the deep artist opens the rail");
 		assert_eq!(
-			ranked[0].why, "your library keeps 4 of their albums",
+			ranked[0].why, "your library keeps 4 of Mira Vane's albums",
 			"and the reason is the collection's own shape: {ranked:?}"
 		);
-		assert_eq!(
-			ranked[1].id, "b1",
-			"the stranger is offered before the deep artist's second record: {ranked:?}"
+		assert!(
+			!ranked.iter().any(|r| r.id == "b1"),
+			"a one-album artist's record has no shape to lean on: {ranked:?}"
 		);
 
 		// Two albums are not a centre of gravity: the shape term stays out of
-		// it, and the honest cold line stands.
+		// it, and every score is zero — so nothing is offered, and the screen's
+		// word is *nothing stands out* (`Answer::quiet`).
 		let shallow = vec![pool[0].clone(), pool[1].clone()];
-		let ranked = rank(NOW, &History::default(), &shallow, Seed::default(), 5);
-		assert_eq!(ranked[0].why, "you haven't played it yet");
+		assert!(
+			rank(NOW, 0, &History::default(), &shallow, Seed::default(), 5).is_empty(),
+			"two albums earn nothing and offer nothing"
+		);
 
 		// …and the pool's order is still not an input.
 		let mut reversed = pool.clone();
 		reversed.reverse();
 		assert_eq!(
-			rank(NOW, &History::default(), &pool, Seed::default(), 5),
-			rank(NOW, &History::default(), &reversed, Seed::default(), 5)
+			rank(NOW, 0, &History::default(), &pool, Seed::default(), 5),
+			rank(NOW, 0, &History::default(), &reversed, Seed::default(), 5)
 		);
 	}
 
@@ -984,12 +1090,12 @@ mod tests {
 		// One album heard out, a day and a half ago: the run is over, so the
 		// only things in play are the play and the shelf.
 		let heard = history(vec![play("x1", NOW - 30 * HOUR, 210_000, Ended::Done)]);
-		let ranked = rank(NOW, &heard, &pool, Seed::default(), 5);
+		let ranked = rank(NOW, 0, &heard, &pool, Seed::default(), 5);
 		let said = |id: &str| ranked.iter().find(|r| r.id == id).unwrap();
 		assert_eq!(said("a1").why, "you finish this one");
 		assert_eq!(
 			said("a2").why,
-			"your library keeps 4 of their albums",
+			"your library keeps 4 of Mira Vane's albums",
 			"an unheard record leans on the shelf: {ranked:?}"
 		);
 		assert!(
@@ -998,24 +1104,36 @@ mod tests {
 		);
 	}
 
-	/// An empty history answers something sane: every album in the library, in
-	/// a deterministic order, with the one honest sentence — not a panic and
-	/// not an empty list.
+	/// **An empty history with nothing to read is an empty rail** — not a zero
+	/// dressed as a pick. Every album at rest scores exactly zero (no play to
+	/// praise, no shape to lean on), and zero is not an offer
+	/// (`a_rail_never_opens_on_a_brake`); where the collection has a shape, that
+	/// shape is the first pick instead.
 	#[test]
-	fn an_empty_history_answers_a_sane_first_pick() {
-		let ranked = rank(NOW, &History::default(), &pool(), Seed::default(), 5);
-		assert_eq!(
-			ranked.len(),
-			2,
-			"the library has albums; the answer has them"
-		);
-		assert_eq!(ranked[0].id, "a", "a tie breaks on the id, never the pool");
-		assert_eq!(ranked[0].why, "you haven't played it yet");
-		assert_eq!(ranked[0].score, 0);
+	fn an_empty_history_offers_nothing_rather_than_a_zero() {
 		assert!(
-			rank(NOW, &History::default(), &[], Seed::default(), 5).is_empty(),
+			rank(NOW, 0, &History::default(), &pool(), Seed::default(), 5).is_empty(),
+			"two albums at rest are two zeros, and a zero is not an offer"
+		);
+		assert!(
+			rank(NOW, 0, &History::default(), &[], Seed::default(), 5).is_empty(),
 			"an empty library is an empty answer"
 		);
+
+		// …but a library with a centre of gravity answers its first pick from
+		// the shape, in a deterministic order.
+		let deep = vec![
+			album("a1", "Mira Vane", "Night Ferry", &["x1"]),
+			album("a2", "Mira Vane", "Paper Sun", &["x2"]),
+			album("a3", "Mira Vane", "Harbour", &["x3"]),
+		];
+		let ranked = rank(NOW, 0, &History::default(), &deep, Seed::default(), 5);
+		assert_eq!(ranked[0].id, "a1", "a tie breaks on the id, never the pool");
+		assert_eq!(
+			ranked[0].why, "your library keeps 3 of Mira Vane's albums",
+			"the shape is what a cold start has"
+		);
+		assert_eq!(ranked[0].score, W.core);
 	}
 
 	/// **Determinism**, and the claim the reload rests on: the same history
@@ -1027,11 +1145,11 @@ mod tests {
 			play("a1", NOW - 200, 210_000, Ended::Done),
 			play("b1", NOW - 200, 4_000, Ended::Skip),
 		]);
-		let once = rank(NOW, &heard, &pool(), Seed::default(), 5);
-		assert_eq!(once, rank(NOW, &heard, &pool(), Seed::default(), 5));
-		assert_eq!(once, rank(NOW + 60, &heard, &pool(), Seed::default(), 5));
+		let once = rank(NOW, 0, &heard, &pool(), Seed::default(), 5);
+		assert_eq!(once, rank(NOW, 0, &heard, &pool(), Seed::default(), 5));
+		assert_eq!(once, rank(NOW + 60, 0, &heard, &pool(), Seed::default(), 5));
 		// …and the limit is a cut of that order, never a second order.
-		let three = rank(NOW, &heard, &pool(), Seed::default(), 1);
+		let three = rank(NOW, 0, &heard, &pool(), Seed::default(), 1);
 		assert_eq!(three, once[..1].to_vec());
 	}
 
@@ -1059,8 +1177,8 @@ mod tests {
 		];
 		let log = Log::fold(&facts);
 
-		let anna = rank(NOW, &log.of("anna"), &pool(), Seed::default(), 5);
-		let bob = rank(NOW, &log.of("bob"), &pool(), Seed::default(), 5);
+		let anna = rank(NOW, 0, &log.of("anna"), &pool(), Seed::default(), 5);
+		let bob = rank(NOW, 0, &log.of("bob"), &pool(), Seed::default(), 5);
 		assert_eq!(anna[0].id, "a", "anna's own listening");
 		assert_eq!(bob[0].id, "b", "bob's own listening");
 
@@ -1068,12 +1186,13 @@ mod tests {
 		let anna_alone = Log::fold(&facts[..2]);
 		assert_eq!(
 			anna,
-			rank(NOW, &anna_alone.of("anna"), &pool(), Seed::default(), 5)
+			rank(NOW, 0, &anna_alone.of("anna"), &pool(), Seed::default(), 5)
 		);
 	}
 
 	/// What is on the bar is not a suggestion, and the album that just left
-	/// gives way — the seed is the one thing the history cannot say.
+	/// gives way — the seed is the one thing the history cannot say, and it
+	/// pushes an album past zero, so the rail does not offer it at all.
 	#[test]
 	fn the_playing_album_is_not_the_pick() {
 		let heard = history(vec![
@@ -1084,26 +1203,24 @@ mod tests {
 			playing: Some("a2".into()),
 			..Seed::default()
 		};
-		let ranked = rank(NOW, &heard, &pool(), seed, 5);
+		let ranked = rank(NOW, 0, &heard, &pool(), seed, 5);
 		assert_eq!(ranked[0].id, "b");
 		assert!(
-			ranked.iter().any(|r| r.id == "a" && r.why == "it's on now"),
-			"the playing album says why it is last: {ranked:?}"
+			!ranked.iter().any(|r| r.id == "a"),
+			"the album on the bar is not offered at all: {ranked:?}"
 		);
 
-		// The one that just left is the seed's other half, and it gives way
-		// without disappearing from the rail.
+		// The one that just left is the seed's other half: its album gives way
+		// the same way, and the room's only offer is the other record.
 		let seed = Seed {
 			ended: Some("b1".into()),
 			..Seed::default()
 		};
-		let ranked = rank(NOW, &heard, &pool(), seed, 5);
+		let ranked = rank(NOW, 0, &heard, &pool(), seed, 5);
 		assert_eq!(ranked[0].id, "a");
 		assert!(
-			ranked
-				.iter()
-				.any(|r| r.id == "b" && r.why == "it just played"),
-			"{ranked:?}"
+			!ranked.iter().any(|r| r.id == "b"),
+			"the record that just played is a brake, not an offer: {ranked:?}"
 		);
 	}
 
@@ -1121,7 +1238,7 @@ mod tests {
 			play("a1", NOW - 3_600, 210_000, Ended::Done),
 			play("b1", NOW - 3 * DAY, 210_000, Ended::Done),
 		]);
-		let ranked = rank(NOW, &today, &pool, Seed::default(), 5);
+		let ranked = rank(NOW, 0, &today, &pool, Seed::default(), 5);
 		assert_eq!(ranked[0].id, "b", "the album heard today gives way");
 
 		let older = history(vec![
@@ -1129,9 +1246,228 @@ mod tests {
 			play("b1", NOW - 3 * DAY, 210_000, Ended::Done),
 		]);
 		assert_eq!(
-			rank(NOW, &older, &pool, Seed::default(), 5)[0].id,
+			rank(NOW, 0, &older, &pool, Seed::default(), 5)[0].id,
 			"a",
 			"the same listen, a week older, is the pick"
+		);
+	}
+
+	/// **A stop is not a like** (the owner, 2026-11-28). `ended: "stop"` is *I
+	/// chose it and left it* — neither a like nor a skip — and the rank reads no
+	/// points in it; only the repetitions of the play itself, which every play
+	/// earns. The fact is still recorded (`play.rs::Ended::Stop`); this is the
+	/// ranking's silence about it.
+	#[test]
+	fn a_stop_is_not_a_like() {
+		let pool = vec![album("a", "Mira Vane", "Night Ferry", &["a1"])];
+		// Five days and three hours back: no fresh brake, no hour, no week. The
+		// play is the only term, and a stop adds nothing to it — the old term
+		// would have made this 8 points, aged to 4.
+		let heard = history(vec![play(
+			"a1",
+			NOW - 5 * DAY - 3 * HOUR,
+			130_000,
+			Ended::Stop,
+		)]);
+		assert!(
+			rank(NOW, 0, &heard, &pool, Seed::default(), 5).is_empty(),
+			"a stop alone is a zero, and a zero is not an offer"
+		);
+
+		// The same stop, read through a positive term: the list's 25 and
+		// nothing else. A stop that had earned its 8 (aged to 4) would show.
+		let mut listed = pool;
+		listed[0].playlists = vec!["Sunday".into()];
+		let ranked = rank(NOW, 0, &heard, &listed, Seed::default(), 5);
+		assert_eq!(
+			ranked[0].score, W.listed,
+			"the list alone: the stop added nothing"
+		);
+		assert_eq!(ranked[0].why, "it's on your Sunday list");
+	}
+
+	/// **A rail never opens on a brake** (the owner, 2026-11-28). A pool where
+	/// everything was skipped would lead with the least-hated album and print
+	/// *you skip it after 12 s* as if that were a recommendation. A pick must
+	/// have a positive score, so the rail is as long as the positive candidates
+	/// — possibly shorter than `limit`, possibly empty, and then the screen says
+	/// *nothing stands out* (`suggest::Answer::quiet`).
+	#[test]
+	fn a_rail_never_opens_on_a_brake() {
+		let pool = vec![
+			album("a", "Mira Vane", "Night Ferry", &["a1"]),
+			album("b", "Otto Rell", "Paper Sun", &["b1"]),
+		];
+		// Every album in the pool was skipped: each score is a brake.
+		let heard = history(vec![
+			play("a1", NOW - 12_000, 12_000, Ended::Skip),
+			play("b1", NOW - 12_000, 30_000, Ended::Skip),
+		]);
+		let ranked = rank(NOW, 0, &heard, &pool, Seed::default(), 5);
+		assert!(
+			ranked.is_empty(),
+			"a pool of brakes is an empty rail, not the least-hated album: {ranked:?}"
+		);
+
+		// One positive candidate among the brakes: the rail is that one, and a
+		// one-row rail is shorter than the limit because nothing else earned a
+		// row — never because the ranker stopped looking.
+		let mut pool = pool;
+		pool.push(album("c", "Ana Ruiz", "Marble", &["c1"]));
+		pool[2].playlists = vec!["Sunday".into()];
+		let ranked = rank(NOW, 0, &heard, &pool, Seed::default(), 5);
+		assert_eq!(
+			ranked.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+			["c"],
+			"the rail is as long as the positive candidates: {ranked:?}"
+		);
+		assert!(ranked[0].score > 0, "the one pick earned its place");
+	}
+
+	/// **The hour and the day are the person's, not UTC's** (the owner,
+	/// 2026-11-28). Two witnesses, because a whole-hour offset rotates both ends
+	/// of a comparison together — the *distance* between two readings of the
+	/// clock only changes in a zone that is not a whole number of hours from the
+	/// meridian (India's +5:30 here). The +2 member's difference is the **day**:
+	/// their evening's play and their morning's ask are the same local day while
+	/// UTC has already turned the page.
+	#[test]
+	fn the_hour_is_the_persons_hour() {
+		// The habit window: 20:10 and 21:50 are one hour apart in UTC and two
+		// in +5:30, where the member's clock reads 01:40 and 03:20.
+		let at = NOW - 140 * 60;
+		let now = NOW - 40 * 60;
+		assert!(
+			near_hour(at, now, 0),
+			"21:50 and 20:10 are an hour apart in UTC"
+		);
+		assert!(
+			!near_hour(at, now, -330),
+			"…and two in +5:30, where the person's clock reads 03:20 and 01:40"
+		);
+
+		// The day: 06:00 UTC is 08:00 for a member two hours east, and the
+		// album they finished at 00:30 their time is *today's* — while the same
+		// two readings under UTC are two different days.
+		let t = NOW + 15 * HOUR / 2;
+		let pool = vec![
+			album("a", "Anna", "One", &["a1"]),
+			album("b", "Bob", "Two", &["b1"]),
+		];
+		let heard = history(vec![
+			play("a1", t - 15 * HOUR / 2, 210_000, Ended::Done),
+			play("b1", t - 10 * HOUR, 210_000, Ended::Done),
+		]);
+		let utc = rank(t, 0, &heard, &pool, Seed::default(), 5);
+		let east = rank(t, -120, &heard, &pool, Seed::default(), 5);
+		assert_eq!(utc.len(), 2, "both albums are offered either way");
+		assert_eq!(east.len(), 2, "both albums are offered either way");
+		assert_eq!(
+			utc[0].id, "a",
+			"equal under UTC, the tie breaks on the id: {utc:?}"
+		);
+		assert_eq!(
+			east[0].id, "b",
+			"…and +2 gives the played-today album away: {east:?}"
+		);
+		assert_eq!(utc[0].score, utc[1].score, "equal under UTC");
+		assert_eq!(
+			east[0].score, utc[0].score,
+			"the evening album keeps its score"
+		);
+		assert_eq!(
+			east[1].score,
+			utc[1].score + W.repeat_today,
+			"…and the one played this morning, local, gives the day's 20 away"
+		);
+	}
+
+	/// **A skip is relative to the album's length** (the owner, 2026-11-28):
+	/// the shelf's tracks carry kurji's durations and `suggest::candidate` sums
+	/// them, so the rung reads *how far into the album* the hand got — 30 s into
+	/// a single is not 30 s into a double album. An album of unknown length
+	/// answers exactly as it did before there was a ruler, and the printed
+	/// sentence stays absolute, because a person's bar is in seconds.
+	#[test]
+	fn a_skip_is_relative_to_the_albums_length() {
+		// 30 s of a three-minute single is a try; 30 s of a forty-minute album
+		// is a hand that never settled.
+		assert_eq!(skip_points(30_000, 3 * 60_000), W.skip);
+		assert_eq!(skip_points(30_000, 40 * 60_000), W.skip_soon);
+		assert_ne!(
+			skip_points(30_000, 3 * 60_000),
+			skip_points(30_000, 40 * 60_000),
+			"the same 30 s, two albums, two rungs"
+		);
+		// Past a quarter of the album, the hand nearly stayed.
+		assert_eq!(skip_points(60_000, 3 * 60_000), W.skip_far);
+
+		// Unknown length (0) keeps the absolute rungs this ranker always used:
+		// 20 s and 2 min.
+		assert_eq!(skip_points(19_999, 0), W.skip_soon);
+		assert_eq!(skip_points(20_000, 0), W.skip);
+		assert_eq!(skip_points(120_000, 0), W.skip_far);
+
+		// …and the sentence stays the hand's own bar in seconds, whichever
+		// rung the length earned.
+		assert_eq!(skip_said(30_000), "you skip it at 30 s");
+		assert_eq!(skip_said(130_000), "you skip it at 2:10");
+	}
+
+	/// **The reason names its subject** (the owner, 2026-11-28): several of the
+	/// sentences said *them* with no antecedent on the screen, and the
+	/// candidate's artist is right there. Every sentence that is about an artist
+	/// names the artist; the album's own terms keep *this* / *it*.
+	#[test]
+	fn the_reason_names_the_artist() {
+		// **Affinity**: the artist's records have been finished, this one has
+		// not — a small, positive, artist-shaped reason.
+		let pool = vec![
+			album("a", "Mira Vane", "Night Ferry", &["a1"]),
+			album("b", "Mira Vane", "Paper Sun", &["b1"]),
+		];
+		let heard = history(vec![play("a1", NOW - 3 * DAY, 210_000, Ended::Done)]);
+		let ranked = rank(NOW, 0, &heard, &pool, Seed::default(), 5);
+		let b = ranked
+			.iter()
+			.find(|r| r.id == "b")
+			.expect("an unheard album");
+		assert_eq!(b.why, "you've played Mira Vane once", "{ranked:?}");
+
+		// **The run**: an artist on the deck a few minutes ago, and this album
+		// is another of their records.
+		let mut pool = pool;
+		pool.push(album("c", "Otto Rell", "Harbour", &["c1"]));
+		let heard = history(vec![
+			play("a1", NOW - 600, 210_000, Ended::Done),
+			play("c1", NOW - 40 * DAY, 210_000, Ended::Done),
+		]);
+		let ranked = rank(NOW, 0, &heard, &pool, Seed::default(), 5);
+		assert_eq!(
+			ranked[0].why, "you were just playing Mira Vane",
+			"{ranked:?}"
+		);
+
+		// **An artist left alone**: nothing of theirs for a week.
+		let heard = history(vec![play("a1", NOW - 8 * DAY, 210_000, Ended::Done)]);
+		let ranked = rank(NOW, 0, &heard, &pool[..2], Seed::default(), 5);
+		let b = ranked
+			.iter()
+			.find(|r| r.id == "b")
+			.expect("an unheard album");
+		assert_eq!(b.why, "nothing from Mira Vane in a week", "{ranked:?}");
+
+		// …and **the collection's shape** names the artist too, in the cold
+		// start's own sentence.
+		let deep = vec![
+			album("a1", "Mira Vane", "Night Ferry", &["x1"]),
+			album("a2", "Mira Vane", "Paper Sun", &["x2"]),
+			album("a3", "Mira Vane", "Harbour", &["x3"]),
+		];
+		let ranked = rank(NOW, 0, &History::default(), &deep, Seed::default(), 5);
+		assert_eq!(
+			ranked[0].why, "your library keeps 3 of Mira Vane's albums",
+			"{ranked:?}"
 		);
 	}
 }

@@ -70,7 +70,7 @@
 	import { last$, queue$, track_of } from "@stores/queue";
 	import { fetchJson } from "@utils/network";
 	import { load_shelf } from "./shelf.js";
-	import { ask_of, cold_of, now_s, picks_of } from "./suggest.js";
+	import { ask_of, cold_of, now_s, picks_of, quiet_of } from "./suggest.js";
 	import { album_of as shelf_album_of, artist_of, artists_of } from "./browse.js";
 	import {
 		at_rest,
@@ -96,21 +96,28 @@
 	let place = at_rest();
 	let albums = [];
 	let picks = [];
-	/** **Has this member played anything at all?** The box's own word with the
-	 *  picks (`suggest.js::cold_of`), worn by the Play tab's lede — a rail over an
-	 *  empty log is the one place the screen must not sound like a memory. */
+	/** **Has this member played enough to be a history?** The box's own word with
+	 *  the picks (`suggest.js::cold_of` — thinness, not emptiness), worn by the
+	 *  Play tab's lede — a rail over a thin log is the one place the screen must
+	 *  not sound like a memory. */
 	let cold = false;
-	/** …and the ranker's own refusal, said in the tab instead of an empty rail
-	 *  that would read as "nothing to suggest". */
+	/** …and the ranker's own refusal of a rail: every candidate was a brake or a
+	 *  shrug, so the tab says *nothing stands out* instead of drawing an empty
+	 *  list (`suggest.js::quiet_of`). */
+	let quiet = false;
+	/** …and the box's refusal, said in the tab instead of an empty rail that
+	 *  would read as "nothing to suggest". */
 	let ask_said = "";
 	let rows = [];
 	let loading = true;
 	let complete = true;
 	let said = "";
 	let refused = "";
-	/** The departure the rail was last asked about (the store's `last$` object,
-	 *  so the same stop never asks twice and a mount that finds one asks once). */
-	let ranked = $last$;
+	/** The departure the rail was last asked about, and the queue's own key —
+	 *  the store's `last$` object so the same stop never asks twice, and the
+	 *  album on the bar so a press of play asks at once (the seed's `playing`
+	 *  is what keeps it off the rail, and a stale answer never shows it). */
+	let ranked = { last: $last$, key: $queue$?.key };
 	/** The bar's own height, in px — measured by the bar, worn by the corner
 	 *  door above it (`ScreenDoor`). */
 	let bar_h = 0;
@@ -191,6 +198,7 @@
 	async function refresh() {
 		if (!albums.length) {
 			picks = [];
+			quiet = false;
 			ask_said = "";
 			return;
 		}
@@ -204,22 +212,27 @@
 			}).then((r) => r.json());
 			picks = picks_of(answer);
 			cold = cold_of(answer);
+			quiet = quiet_of(answer);
 			ask_said = "";
 		} catch {
 			// **A refusal is not an empty library.** Saying nothing here drew a
 			// rail-less Play tab that read as "there is nothing to suggest",
 			// which is a claim about the member's library the box never made.
 			picks = [];
+			quiet = false;
 			ask_said = "The box didn't answer with a pick.";
 		}
 	}
 
-	/** **The ranker is asked again when a queue is left** — by the bar's ✕ or by
-	 *  the last track running out, which can happen with another island on
-	 *  screen (the store advances the queue wherever you are). `last$` is the
-	 *  store's word for that departure, a fresh object each time. */
-	$: if ($last$ !== ranked) {
-		ranked = $last$;
+	/** **The ranker is asked again when the music moves** — when a queue is left
+	 *  (the bar's ✕ or the last track running out) *and* when one starts, which
+	 *  is the queue's own `key`: pressing play must take the album on the bar out
+	 *  of the rail in the same breath, or the seed's `playing` brake never gets
+	 *  to say *it's on now* (`docs/rilti.md` §3). `last$` is the store's word for
+	 *  a departure, a fresh object each time; a track step inside one album
+	 *  keeps both, and none of them is news. */
+	$: if ($last$ !== ranked.last || $queue$?.key !== ranked.key) {
+		ranked = { last: $last$, key: $queue$?.key };
 		refresh();
 	}
 </script>
@@ -312,8 +325,8 @@
 						<p class="said">
 							Nothing to play yet — the library has no albums in it.
 						</p>
-					{:else if picks.length}
-						<Play {picks} />
+					{:else if picks.length || quiet}
+						<Play {picks} {quiet} />
 					{:else if !ask_said}
 						<p class="said">No pick right now.</p>
 					{/if}

@@ -62,16 +62,17 @@ export const title_of = (tab, level, opened, band) =>
  * like a manual: *grouped by the tags kurji read…*. A drilled level says only
  * what it is standing in: whose albums, which album's tracks and how many.
  *
- * **Play's line is the one that depends on the member.** With nothing played
- * the ranker can only answer from the collection's own shape
- * (`slepau/rilti/src/rank.rs::Weights::core`), and a rail of offers that said
- * *next, from what you've been listening to* over an empty log would be the lie
- * the cold-start state exists to refuse.
+ * **Play's line is the one that depends on the member.** With a thin history —
+ * nothing played, or so little that the shelf's shape is still most of the
+ * answer (`slepau/rilti/src/suggest.rs::COLD_PLAYS`) — the ranker cannot sound
+ * like a memory, and a rail of offers that said *next, from what you've been
+ * listening to* over two plays would be the lie the cold-start state exists to
+ * refuse.
  */
 export const blurb_of = (tab, level, opened, band, cold = false) =>
 	tab === "play"
 		? cold
-			? "Nothing played yet — so these come from the shape of your library."
+			? "Hardly anything played yet — so these come from the shape of your library."
 			: "Next, from what you've been listening to."
 		: tab === "playlists"
 			? "The family's lists, newest first."

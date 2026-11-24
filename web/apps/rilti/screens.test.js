@@ -386,7 +386,7 @@ test("the artist page is the header §3.3 draws (C1)", () => {
 	has(INDEX, "artist: true, cover: band.cover");
 	// …and its fact line is `drill.js::artist_facts` (§5.1's *the artist page's
 	// facts*), pinned driven in `drill.test.js`
-	has(INDEX, "blurb_of(place.tab, level, opened, band, cold)");
+	has(INDEX, "blurb_of(place.tab, level, opened, band, cold, { artists, albums })");
 	// **and a list's page wears its own face** (§3.6): the artist's pose at
 	// `7.5em`/`8.5em`, the same `Cover` every other sleeve is
 	has(INDEX, "class:list={face.list}");
@@ -525,5 +525,109 @@ test("＋ Add tracks acts: the library sheet writes one change (C11, §3.8b)", (
 		"Pick something",
 		'aria-label="Close"',
 		"Already on the list",
+	]);
+});
+
+test("the panel's After this is the queue's tail, and every row drops with a ✕ (C12)", () => {
+	// **F5's second half** (`docs/ui/rilti.md` §3.9, §4.5): the section was
+	// honest about the empty case only. A record a hand put after the album is
+	// drawn with the album it came from and a ✕ that drops it — and when nothing
+	// is queued the album's own end is still the line the lane's `through` pins.
+	has_all(BAR, [
+		'aria-label="Queued after the album"',
+		"$queue$.after",
+		"drop_after(one.id)",
+		"Drop “${one.title}”",
+		"d={CROSS}",
+		"waiting_of($queue$)",
+	]);
+	// the tail is drawn only over rows; the album's end is the line under it
+	assert.match(
+		BAR,
+		/\{#if \$queue\$\.after\?\.length\}[\s\S]*?\{:else\}[\s\S]{0,300}?Then it ends — the album runs out\./,
+		"the empty case is still the album's own end",
+	);
+	// **the bar's place stays the album's** (§3.9): the index clamp and the
+	// `+ n` over what waits — never a second album's numbering
+	has(BAR, "Math.min($queue$.index, $queue$.tracks.length - 1) + 1");
+	has(BAR, "${place_of($queue$)}${waiting ? ` + ${waiting}` : \"\"}");
+});
+
+test("Play next is real, and disabled with its sentence when nothing is on (C12, §3.7)", () => {
+	// **§3.7's own words**: *its words when it has nothing to follow* — the row
+	// is disabled with the sentence, never hidden. It is the first row of a
+	// record's menu, and an album's menu does not grow one.
+	has_all(MENU, [
+		'word: "Play next"',
+		"Nothing is on. Play the album to start from here.",
+		"play_next(subject.after)",
+		"disabled: !can_next",
+		"can_next = !!$queue$ && !$attached$",
+		':else if row.id === "next"',
+	]);
+	assert.match(MENU, /\.\.\.\(subject\.after/, "the row is drawn only for a record's subject");
+	// …and a list's own record row hands the tail's entry with its subject, so
+	// the same surface offers the same verb on a list's page (a record the
+	// library no longer names has no bytes to queue, so it has no entry)
+	has_all(LIST_PAGE, ["queued(row_menu.track", "after: row_menu.track.missing"]);
+});
+
+test("the library's search and its kind switch are the screen at 100 albums (C13)", () => {
+	// **F12** (`docs/ui/rilti.md` §3.2–§3.2b): the field filters in place — the
+	// design's placeholder, the clear press, the drawn mark — and the switch is
+	// three counted words, never a second tab strip.
+	has_all(INDEX, [
+		'placeholder="Find an album, an artist, a track"',
+		'aria-label="Clear the search"',
+		"d={SEARCH}",
+		"bind:value={query}",
+		'class="kinds"',
+		'class="kind"',
+		"class:active={kind === one.kind}",
+		"into_kind(place, one.kind)",
+		"KINDS.map",
+	]);
+	// the switch is drawn only while the field is empty — one question at a time
+	assert.match(INDEX, /\{#if !searching\}[\s\S]{0,500}?class="kinds"/, "the switch goes while searching");
+	// **its h1 is the kind and its level says `all-`** (§3.2, §9)
+	has(INDEX, "title_of(place.tab, level, opened, band, kind)");
+	has(INDEX, 'screen_level("artists", level, kind)');
+	// the matches: a count line, the kind groups and §5.2's empty sentence
+	has_all(DRILL, [
+		"search_of(albums, query)",
+		"{matches_said(found.count)}",
+		'class="group">Artists',
+		'class="group">Albums',
+		'class="group">Tracks',
+		"Nothing matches “{query}”.",
+		"Clear the search",
+		"on_find(album, track)",
+	]);
+	// …and a found record is **marked and scrolled into view, never played**
+	// (§3.2b: an inert reveal, and browsing never starts a sound by surprise)
+	has_all(TRACKS, [
+		"export let reveal",
+		"class:found={reveal === track.id}",
+		"scrollIntoView",
+		"bind:this={list}",
+	]);
+	assert.doesNotMatch(
+		DRILL,
+		/on_find\(album, track\)[\s\S]{0,120}?begin\(/,
+		"a found record opens its album; it does not play",
+	);
+});
+
+test("the library sheet's search is the same one, one search two callers (C19)", () => {
+	// **§3.8b's one L's missing half**: the sheet lists and ticks; now it also
+	// finds. One rule (`search.js`), so a query means the same in both fields.
+	has_all(LIBRARY, [
+		'placeholder="Find a track"',
+		"search_of(albums, query)",
+		"shelf_tracks(albums)",
+		"grouped_of(",
+		"Nothing matches “{query}”.",
+		'aria-label="Clear the search"',
+		"d={SEARCH}",
 	]);
 });

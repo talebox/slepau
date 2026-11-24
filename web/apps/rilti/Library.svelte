@@ -5,14 +5,11 @@
 	 * and settled, the ones chosen ticked and ready, and one press that writes
 	 * them all.
 	 *
-	 * **What this is not yet** — C19's enlargements: a search field and a
-	 * grouping of its own. The page already holds the shelf, and a family this
-	 * small does not need a filter; the surface says the head and the one write
-	 * the design gives it, and the sheet closes on the fold's answer
-	 * (`lists.js::add`, one `Change` carrying the whole ordered `tracks` array).
-	 * The design's own sequencing keeps the search for last (`§7` C19); what it
-	 * must not do is leave `＋ Add tracks` a press that cannot act — a control
-	 * that cannot act is broken, not quiet (§8).
+	 * **The search is `search.js`'s** (§3.8b, §7 C19): *Find a track* filters
+	 * the shelf in place — the same rule the artists' root's field uses, so a
+	 * query means the same thing in both fields — and the groups' album lines
+	 * are the albums that still have a record under them. A record already on
+	 * the list stays ticked and disabled wherever it is drawn.
 	 *
 	 * **A record already on the list cannot be unticked here** (§3.8b): taking
 	 * one off is the list's row menu, where the ✕ means something. The tick is
@@ -26,9 +23,10 @@
 	 * writes one change"), and `lists.js::add` is the one `Change` it writes.
 	 */
 	import Modal from "@comps/Modal.svelte";
-	import { CROSS, TICK } from "@comps/marks.js";
+	import { CROSS, SEARCH, TICK } from "@comps/marks.js";
 	import { duration_pretty } from "@utils/media";
 	import { count_said } from "./drill.js";
+	import { grouped_of, is_query, search_of, shelf_tracks } from "./search.js";
 
 	/** the list the records are going onto */
 	export let list;
@@ -38,6 +36,11 @@
 	export let store;
 	/** the surface closed where it was opened */
 	export let on_close = () => {};
+
+	/** **the field's words** (C19): the sheet's own search, matched in place */
+	let query = "";
+	/** the albums' groups the query left — the whole shelf when it is empty */
+	$: groups = grouped_of(is_query(query) ? search_of(albums, query).tracks : shelf_tracks(albums));
 
 	/** the ids chosen in this surface — the list's own ids are its state, and
 	 *  the press says the count, never a second tick */
@@ -72,11 +75,46 @@
 				<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d={CROSS} /></svg>
 			</button>
 		</div>
+		<!-- **Find a track** (§3.8b, §7 C19): the same rule as the library's own
+		     field (`search.js`), filtering the shelf in place — a group's line is
+		     drawn only over the albums its query still has records in. -->
+		<div class="find">
+			<svg
+				class="lens-mark"
+				viewBox="0 0 16 16"
+				fill="none"
+				stroke="currentColor"
+				stroke-width="1.6"
+				stroke-linecap="round"
+				aria-hidden="true"><path d={SEARCH} /></svg
+			>
+			<input
+				class="query"
+				type="search"
+				bind:value={query}
+				placeholder="Find a track"
+				aria-label="Find a track"
+				enterkeyhint="search"
+				autocomplete="off"
+			/>
+			{#if query}
+				<button
+					class="clear"
+					on:click={() => (query = "")}
+					aria-label="Clear the search"
+					title="Clear the search"
+				>
+					<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+						><path d={CROSS} /></svg
+					>
+				</button>
+			{/if}
+		</div>
 		<ul class="rows">
-			{#each albums as album (album.key)}
+			{#each groups as group (group.album.key)}
 				<!-- §3.8b's group line: the album's name, quiet, over its records -->
-				<li class="group" aria-hidden="true">{album.title}</li>
-				{#each album.tracks as track (track.id)}
+				<li class="group" aria-hidden="true">{group.album.title}</li>
+				{#each group.tracks as track (track.id)}
 					<li>
 						<button
 							class="row"
@@ -108,6 +146,9 @@
 				{/each}
 			{/each}
 		</ul>
+		{#if is_query(query) && !groups.length}
+			<p class="said">Nothing matches “{query}”.</p>
+		{/if}
 		{#if refused}
 			<p class="said bad">{refused}</p>
 		{/if}
@@ -131,6 +172,69 @@
 		display: flex;
 		align-items: center;
 		gap: 0.6em;
+	}
+	/* **Find a track** (§3.8b, §7 C19): the library's own field, at the sheet's
+	   width — a 44px pill, the mark and the clear press inside it. */
+	.find {
+		display: flex;
+		align-items: center;
+		gap: 0.55em;
+		box-sizing: border-box;
+		width: 100%;
+		min-height: 2.6rem;
+		padding: 0 0.55em 0 0.75em;
+		border-radius: 999px;
+		background: var(--background-alt);
+		box-shadow: inset 0 0 0 1px var(--border);
+	}
+	.find .lens-mark {
+		flex: none;
+		width: 1em;
+		height: 1em;
+		color: var(--text-muted);
+	}
+	.find .query {
+		flex: 1;
+		min-width: 0;
+		padding: 0.45em 0;
+		border: 0;
+		background: none;
+		color: var(--text-bright);
+		font: inherit;
+	}
+	.find .query:focus {
+		outline: none;
+	}
+	.find .query::placeholder {
+		color: var(--text-muted);
+	}
+	.find .query::-webkit-search-cancel-button {
+		display: none;
+	}
+	.clear {
+		display: grid;
+		place-items: center;
+		flex: none;
+		width: 2.6rem;
+		height: 2.6rem;
+		margin-right: -0.25em;
+		padding: 0;
+		border: 0;
+		border-radius: 999px;
+		background: none;
+		color: var(--text-muted);
+		cursor: pointer;
+	}
+	.clear svg {
+		width: 0.85em;
+		height: 0.85em;
+	}
+	.clear:hover {
+		color: var(--text-bright);
+		background: color-mix(in srgb, var(--text-muted) 14%, transparent);
+	}
+	.clear:active {
+		background: color-mix(in srgb, var(--text-muted) 22%, transparent);
 	}
 	.title {
 		flex: 1;

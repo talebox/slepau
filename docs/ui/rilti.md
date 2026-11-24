@@ -1453,6 +1453,55 @@ play press; `.head .more` (opened here instead of the old `.drop`); the tab's
    `.rilti .songs .more`; the row says the album it came from where the album
    page says the length.
 
+### As built (slice three, 2026-11-30): C12, C13, C19's search — no patch
+
+The last functional slice. **The lane file is untouched and needs no edits**:
+nothing it clicks, types or reads moved, and two of the three changes are only
+drawn when a hand does something the walk never does.
+
+- **C12 — `Play next` / *After this*.** The walk never presses *Play next* and
+  adds nothing to the tail, so `after` is empty in every queue it opens and
+  **nothing appends to it by itself** — that is the store's rule, not the
+  walk's restraint (`@stores/queue::queue_after` is only reached from the
+  menu's row, and `queue.test.js`'s *an album with nothing after it still ends
+  where it ends* is the cell). `through` therefore still ends at the album's
+  last record, `departure` still says `done`, the bar still goes, and
+  `data-place` is the album's `1 of 9` for every checkpoint: the `+ n` is
+  composed only while a tail waits (`waiting_of`), and `data-index`/
+  `data-tracks` stay the album's while the queue stands in the tail
+  (`Math.min(index, tracks.length - 1)`). `NOW`/`BAR_FIT` read the same
+  `.now`, `.at` and `.place` objects. A run that *did* press the row would see
+  the panel's *After this* rows with a ✕ and a place reading `9 of 9 + 1`;
+  no checkpoint does, and that is the point.
+- **C13 — the library's search + kind switch.** The walk never types (there is
+  no `Input.insertText` or key event in `rilti.mjs`) and never presses a kind,
+  so every artists' root it reaches is the artists kind: `data-level="artists"`,
+  `header h1` *Artists*, no `.back`. The switch's words are `.kinds .kind`,
+  **never** `.tabs .lens`, so `HEAD`'s `tabs` is still the three places; the
+  `artists` checkpoint's `CARDS` are the same artist cards' markup
+  (`.shelf li .name/.by`, no `.play`, no `.foot`). While a query holds words
+  the switch goes and the shelf is the matches — a state no checkpoint enters.
+  The root's lede is now the library's own fact (*The library — 1 artist,
+  2 albums, 14 tracks.*, `drill.js::library_said`), which `HEAD.lede` records
+  as evidence and no checkpoint asserts; `notch` holds `header h1/p/back`, and
+  the field and switch sit **below** the places row, outside the header block.
+- **C19's search — the library sheet.** No checkpoint opens the sheet. The
+  sheet's head, rows, ticks and one `Change` are unchanged; the field and the
+  album groups are drawn only while it is open.
+
+**Two deviations from §3.2's drawings, each deliberate:**
+
+1. **The search field is under the places row at both sizes** — full column
+   width on a hand, capped at `20em` and right-aligned at the desk — rather
+   than in the desk masthead's band beside the h1. One DOM order serves both
+   drawings, and the band's hooks (`header h1/p/back`) are the page's: a field
+   inside the header would put a second control in the block the lane's `notch`
+   checkpoint measures.
+2. **An album opened from the root's *Albums* list goes back to its artist**,
+   not to the flat list — the drill's only level above an album is its artist's
+   albums (§3.3), and a second way back would be a second place. The back chip
+   is the one the lane's `tracks` checkpoint already reads.
+
 ### The lane's own last state
 
 Read against the patched walk, **every other checkpoint still passes**:

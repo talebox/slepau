@@ -15,25 +15,48 @@
 	 * as on art. An artist's card is the first of those; it has nothing to play
 	 * yet, so it has no ▶ and no foot.
 	 *
+	 * **The root has three kinds and a search** (`docs/ui/rilti.md` §3.2–§3.2b,
+	 * §7 C13): the switch's words are the root's h1 (`kind`, `drill.js::KINDS`),
+	 * and the field filters the library in place — while it holds a query the
+	 * shelf is the matches, grouped by the kinds that answered. The search is
+	 * `search.js`'s (one rule, two callers: the library sheet has the other),
+	 * and **nothing here plays**: an artist card opens the artist, an album card
+	 * opens the album, and a record found opens its album's page with that row
+	 * marked and scrolled into view (`on_find`) — an inert reveal.
+	 *
 	 * Where a person is standing is the page's (`drill.js`), so a tap here asks
 	 * it to move rather than moving a copy: `on_into_artist`, `on_into_album`,
 	 * `on_keep`.
 	 */
 	import { begin, queue$ } from "@stores/queue";
+	import { duration_pretty } from "@utils/media";
 	import { PLAY, PLUS } from "@comps/marks.js";
 	import { albums_said, length_said } from "./browse.js";
 	import Cover from "./Cover.svelte";
-	import { count_said, ALBUM_NOTE, SHELF_NOTE } from "./drill.js";
+	import { count_said, ALBUM_NOTE, FIND_NOTE, SHELF_NOTE } from "./drill.js";
+	import { is_query, matches_said, search_of, shelf_tracks } from "./search.js";
 	import Tracks from "./Tracks.svelte";
 
 	/** which of the drill's levels is open: `artists`, `albums` or `tracks` */
 	export let level = "artists";
 	/** the artists the shelf folds to (`browse.js::artists_of`) */
 	export let artists = [];
+	/** the shelf's albums — the root's *Albums* and *Tracks* kinds, and the
+	 *  search's own material (§3.2, §3.2b) */
+	export let albums = [];
 	/** the artist whose albums are open, or `null` at the root */
 	export let band = null;
 	/** the album whose tracks are open, or `null` above it */
 	export let opened = null;
+	/** **which kind the root is showing** (`drill.js::KINDS`, §3.2): `artists`,
+	 *  `albums` or `tracks` — the h1's word and the shelf's shape */
+	export let kind = "artists";
+	/** **the search field's words** (§3.2b) — the shelf is the matches while
+	 *  this holds a query */
+	export let query = "";
+	/** **the record a result opened its album on** (§3.2b): the album page
+	 *  marks that row and scrolls it into view — inert, nothing plays */
+	export let reveal = null;
 
 	/** a tap on an artist — the page moves the drill */
 	export let on_into_artist = () => {};
@@ -45,97 +68,170 @@
 	 *  (`Menu.svelte`), so one picker serves the rail and this list */
 	export let on_more = () => {};
 	export let on_picker = () => {};
+	/** **a record found** (§3.2b): its album's page, that row marked */
+	export let on_find = () => {};
+	/** the search's *Clear the search* press — the page owns the field */
+	export let on_clear = () => {};
+
+	$: searching = is_query(query);
+	$: found = search_of(albums, query);
+	/** **What this level draws**, in the design's order: one artist's albums at
+	 *  the drill's middle level, the root's kind while it is not searching, and
+	 *  the matches while it is. One fold, so a card and a row are drawn once
+	 *  (§3.2–§3.2b: the switch and the search are the same shelf, filtered). */
+	$: groups =
+		level === "albums"
+			? { artists: [], albums: band?.albums ?? [], tracks: [] }
+			: searching
+				? found
+				: kind === "albums"
+					? { artists: [], albums, tracks: [] }
+					: kind === "tracks"
+						? { artists: [], albums: [], tracks: shelf_tracks(albums) }
+						: { artists, albums: [], tracks: [] };
 </script>
 
-{#if level === "albums"}
-	<!-- **One artist's albums**, in album-title order, as the same sleeve cards
-	     the root draws — and each one's ▶ puts that album in the queue as the
-	     album and starts it, which is the owner's *quickly put it AS the
-	     playlist and play it*. The sleeve itself opens the tracks. -->
-	<ul class="shelf" title={ALBUM_NOTE}>
-		{#each band.albums as album (album.key)}
-			<li class:on={$queue$?.key === album.key}>
-				<div class="sleeve">
-					<button
-						class="open"
-						on:click={() => on_into_album(album)}
-						title={`Open “${album.title}”`}
-						aria-label={`${album.title} — ${count_said(album.tracks.length)}`}
-					>
-						<Cover src={album.cover} lit={$queue$?.key === album.key} />
-					</button>
-					<!-- The quick play: the album as the queue, from its first track. -->
-					<button
-						class="play"
-						on:click={() => begin(album)}
-						aria-label={`Play “${album.title}”`}
-						title="Play this album"
-					>
-						<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-							><path d={PLAY} /></svg
-						>
-					</button>
-				</div>
-				<button class="pick" on:click={() => on_into_album(album)}>
-					<span class="name">{album.title}</span>
-					<span class="by">{album.artist || "Unknown artist"}</span>
-				</button>
-				<div class="foot">
-					<span class="count">
-						{count_said(album.tracks.length)}
-					</span>
-					{#if length_said(album)}
-						<span class="length">{length_said(album)}</span>
-					{/if}
-					<button
-						class="keep"
-						on:click={() => on_keep(album)}
-						title={`Make a list from “${album.title}”`}
-					>
-						<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-							><path d={PLUS} /></svg
-						>
-						<!-- **the design's shorter word** (§3.3's `[＋ list]`, §4.1; audit
-						     row 14): with the count and the length beside it the 390 foot is
-						     three things in a 168px card, and `playlist` is the one that
-						     doesn't fit. -->
-						<span>list</span>
-					</button>
-				</div>
-			</li>
-		{/each}
-	</ul>
-{:else if level === "tracks"}
-	<Tracks {opened} {on_more} {on_picker} />
+{#if level === "tracks"}
+	<Tracks {opened} {on_more} {on_picker} {reveal} />
 {:else}
-	<!-- **Artists first** (the owner's drill, 2026-11-22): a person knows who
-	     before they know which record, so the first level is the tags' own
-	     names — a sleeve per artist, borrowed from one of their albums, and the
-	     album count under it. The sleeve is *lit* while that artist's record is
-	     the one on the bar. -->
-	<ul class="shelf" title={SHELF_NOTE}>
-		{#each artists as entry (entry.artist)}
-			<li class:on={!!$queue$ && $queue$.artist === entry.artist}>
-				<div class="sleeve">
-					<button
-						class="open"
-						on:click={() => on_into_artist(entry)}
-						title={`Open ${entry.name}`}
-						aria-label={`${entry.name} — ${albums_said(entry.albums.length)}`}
-					>
-						<Cover
-							src={entry.cover}
-							lit={!!$queue$ && $queue$.artist === entry.artist}
-						/>
+	{#if searching && found.count}
+		<!-- §3.2b's count line: every hit once, over the groups that answered. -->
+		<p class="matches">{matches_said(found.count)}</p>
+	{/if}
+
+	{#if groups.artists.length}
+		{#if searching}
+			<h2 class="group">Artists</h2>
+		{/if}
+		<!-- **Artists first** (the owner's drill, 2026-11-22): a person knows who
+		     before they know which record, so the first level is the tags' own
+		     names — a sleeve per artist, borrowed from one of their albums, and the
+		     album count under it. The sleeve is *lit* while that artist's record is
+		     the one on the bar. -->
+		<ul class="shelf" title={SHELF_NOTE}>
+			{#each groups.artists as entry (entry.artist)}
+				<li class:on={!!$queue$ && $queue$.artist === entry.artist}>
+					<div class="sleeve">
+						<button
+							class="open"
+							on:click={() => on_into_artist(entry)}
+							title={`Open ${entry.name}`}
+							aria-label={`${entry.name} — ${albums_said(entry.albums.length)}`}
+						>
+							<Cover
+								src={entry.cover}
+								lit={!!$queue$ && $queue$.artist === entry.artist}
+							/>
+						</button>
+					</div>
+					<button class="pick" on:click={() => on_into_artist(entry)}>
+						<span class="name">{entry.name}</span>
+						<span class="by">{albums_said(entry.albums.length)}</span>
 					</button>
-				</div>
-				<button class="pick" on:click={() => on_into_artist(entry)}>
-					<span class="name">{entry.name}</span>
-					<span class="by">{albums_said(entry.albums.length)}</span>
-				</button>
-			</li>
-		{/each}
-	</ul>
+				</li>
+			{/each}
+		</ul>
+	{/if}
+
+	{#if groups.albums.length}
+		{#if searching}
+			<h2 class="group">Albums</h2>
+		{/if}
+		<!-- **One artist's albums** at the drill's middle level, the library's
+		     whole shelf at the root's *Albums* kind, and the albums a query found —
+		     one card, in album-title order, each one's ▶ putting that album in the
+		     queue as the album, the sleeve opening its tracks. -->
+		<ul class="shelf" title={ALBUM_NOTE}>
+			{#each groups.albums as album (album.key)}
+				<li class:on={$queue$?.key === album.key}>
+					<div class="sleeve">
+						<button
+							class="open"
+							on:click={() => on_into_album(album)}
+							title={`Open “${album.title}”`}
+							aria-label={`${album.title} — ${count_said(album.tracks.length)}`}
+						>
+							<Cover src={album.cover} lit={$queue$?.key === album.key} />
+						</button>
+						<!-- The quick play: the album as the queue, from its first track. -->
+						<button
+							class="play"
+							on:click={() => begin(album)}
+							aria-label={`Play “${album.title}”`}
+							title="Play this album"
+						>
+							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+								><path d={PLAY} /></svg
+							>
+						</button>
+					</div>
+					<button class="pick" on:click={() => on_into_album(album)}>
+						<span class="name">{album.title}</span>
+						<span class="by">{album.artist || "Unknown artist"}</span>
+					</button>
+					<div class="foot">
+						<span class="count">
+							{count_said(album.tracks.length)}
+						</span>
+						{#if length_said(album)}
+							<span class="length">{length_said(album)}</span>
+						{/if}
+						<button
+							class="keep"
+							on:click={() => on_keep(album)}
+							title={`Make a list from “${album.title}”`}
+						>
+							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+								><path d={PLUS} /></svg
+							>
+							<!-- **the design's shorter word** (§3.3's `[＋ list]`, §4.1; audit
+							     row 14): with the count and the length beside it the 390 foot is
+							     three things in a 168px card, and `playlist` is the one that
+							     doesn't fit. -->
+							<span>list</span>
+						</button>
+					</div>
+				</li>
+			{/each}
+		</ul>
+	{/if}
+
+	{#if groups.tracks.length}
+		{#if searching}
+			<h2 class="group">Tracks</h2>
+		{/if}
+		<!-- **A record, flat** (§3.2b): the sleeve 2.6em, the title, the album it
+		     came from and its length. A press opens the album at that record —
+		     marked and scrolled into view — and **nothing plays**: browsing never
+		     starts a sound by surprise (`§2.4`), and this list is browsing. -->
+		<ul class="tracks" title={FIND_NOTE}>
+			{#each groups.tracks as { album, track } (album.key + ":" + track.id)}
+				<li>
+					<button
+						class="track"
+						on:click={() => on_find(album, track)}
+						title={`Open “${album.title}” at “${track.title}”`}
+					>
+						<span class="sleeve"><Cover src={album.cover} /></span>
+						<span class="say">
+							<span class="name">{track.title}</span>
+							<span class="by"
+								>{[album.artist, album.title].filter(Boolean).join(" · ")}</span
+							>
+						</span>
+						<span class="time">{duration_pretty(track.duration) ?? ""}</span>
+					</button>
+				</li>
+			{/each}
+		</ul>
+	{/if}
+
+	{#if searching && !found.count}
+		<!-- §5.2's own words, and the press that empties the field — a sentence
+		     that names a door is a door. -->
+		<p class="said">Nothing matches “{query}”.</p>
+		<button class="try" on:click={on_clear}>Clear the search</button>
+	{/if}
 {/if}
 
 <style>
@@ -351,5 +447,111 @@
 	.keep svg {
 		width: 0.95em;
 		height: 0.95em;
+	}
+
+	/* ── the root's search: a count line, the groups, and a record flat ───── */
+
+	/* §3.2b's count line: 0.82em muted, over the groups it counts. */
+	.matches {
+		margin: 0;
+		color: var(--text-muted);
+		font-size: 0.82em;
+	}
+	/* the group line: a reading aid, once each — the same voice the panel's
+	   section lines wear (`Bar.svelte`'s `.section`) */
+	.group {
+		margin: 0;
+		color: var(--text-muted);
+		font-size: 0.8em;
+		font-weight: 600;
+		line-height: 1.2;
+	}
+	.tracks {
+		display: flex;
+		flex-direction: column;
+		max-width: 46em;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+	.tracks li {
+		min-width: 0;
+	}
+	.track {
+		display: grid;
+		grid-template-columns: 2.6em minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 0.7em;
+		box-sizing: border-box;
+		width: 100%;
+		/* **the thumb floor**: a track row is a press like any other (§6) */
+		min-height: 2.6rem;
+		padding: 0.4em 0.3em;
+		border: 0;
+		border-radius: 8px;
+		background: none;
+		color: inherit;
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+		transition: background 0.12s ease;
+	}
+	.track:hover {
+		background: color-mix(in srgb, var(--text-muted) 9%, transparent);
+	}
+	.track:active {
+		background: color-mix(in srgb, var(--text-muted) 16%, transparent);
+	}
+	/* the sleeve: the record's own album, drawn by the one `Cover` */
+	.tracks .sleeve {
+		display: block;
+		width: 2.6em;
+		flex: none;
+	}
+	.track .say {
+		display: grid;
+		gap: 0.1em;
+		min-width: 0;
+	}
+	.track .name {
+		font-weight: 600;
+	}
+	.track .by {
+		font-size: 0.86em;
+	}
+	.track .time {
+		color: var(--text-muted);
+		font-size: 0.8em;
+		font-variant-numeric: tabular-nums;
+	}
+	.said {
+		margin: 0;
+		color: var(--text-muted);
+	}
+	/* the page's one quiet pill, the same object a refusal's *Try again* is
+	   (`Index.svelte`'s `.try`) — the press §5.2's empty search names */
+	.try {
+		align-self: start;
+		justify-self: start;
+		display: inline-flex;
+		align-items: center;
+		box-sizing: border-box;
+		min-height: 2.6rem;
+		padding: 0.35em 0.8em;
+		border: 1px solid transparent;
+		border-radius: 999px;
+		background: color-mix(in srgb, var(--text-muted) 10%, transparent);
+		color: var(--text-muted);
+		font: inherit;
+		font-size: 0.82em;
+		line-height: 1;
+		cursor: pointer;
+	}
+	.try:hover {
+		color: var(--text-bright);
+		background: color-mix(in srgb, var(--text-muted) 18%, transparent);
+	}
+	.try:active {
+		transform: scale(0.97);
 	}
 </style>

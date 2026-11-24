@@ -73,7 +73,7 @@
 	import Modal from "@comps/Modal.svelte";
 	import Notifications from "@comps/Notifications.svelte";
 	import ScreenDoor from "@comps/ScreenDoor.svelte";
-	import { CHEVRON, DISC_HOLE, DISC_OUT, LIST, PLAY, PLUS } from "@comps/marks.js";
+	import { CHEVRON, CROSS, DISC_HOLE, DISC_OUT, LIST, PLAY, PLUS, SEARCH } from "@comps/marks.js";
 	import { user_assert_logged_in } from "@stores/user";
 	import { screen_door } from "@stores/screen_door";
 	import { app_href } from "@stores/registry";
@@ -89,14 +89,19 @@
 		blurb_of,
 		into_album,
 		into_artist,
+		into_kind,
+		KINDS,
+		kind_of,
 		level_of,
 		lists_said,
+		screen_level,
 		title_of,
 		to_tab,
 		up_of,
 		up_word_of,
 	} from "./drill.js";
 	import { make_lists } from "./lists.js";
+	import { is_query } from "./search.js";
 	import Bar from "./Bar.svelte";
 	import Cover from "./Cover.svelte";
 	import Drill from "./Drill.svelte";
@@ -106,10 +111,20 @@
 	import Play from "./Play.svelte";
 
 	/** **Where the drill is standing** (`drill.js`): the tab, the artist tag
-	 *  tapped (`""` is the blank bucket, `null` the root) and the album key
-	 *  opened below it. Three words of the island's own — none of this is a
-	 *  fact, and no box is told where anybody is looking. */
+	 *  tapped (`""` is the blank bucket, `null` the root), the album key
+	 *  opened below it, and — at the artists' root — which of the library's
+	 *  three kinds it is showing (`artists` / `albums` / `tracks`, §3.2). Four
+	 *  words of the island's own — none of this is a fact, and no box is told
+	 *  where anybody is looking. */
 	let place = at_rest();
+	/** **The artists' root's search** (`docs/ui/rilti.md` §3.2b, §7 C13): the
+	 *  words in the field. Matched in place (`search.js` — no submit, no ask),
+	 *  and cleared when the press goes anywhere else: a place is not a query. */
+	let query = "";
+	/** **The record a search result opened its album on** (§3.2b): the page's
+	 *  row wears the mark and is scrolled into view. An inert reveal — nothing
+	 *  plays — and it is not part of the drill's own place. */
+	let reveal = null;
 	let albums = [];
 	let picks = [];
 	/** **Has this member played enough to be a history?** The box's own word with
@@ -208,6 +223,20 @@
 	$: band = artist_of(albums, place.artist);
 	$: opened = shelf_album_of(albums, place.album_key);
 	$: level = level_of(opened, band);
+	/** **The artists' root's kind** (§3.2, §7 C13) — read off the place, so a
+	 *  tab press and a reload both land on the artists ('artists all the way
+	 *  down' is a root's own word, never a mode the page remembers). */
+	$: kind = kind_of(place);
+	$: searching = is_query(query);
+	/** …and the switch's own counts: the artists and albums the shelf holds and
+	 *  the records in them — the facts §3.2's `Artists 2 · Albums 10 · Tracks
+	 *  44` says, never a badge. */
+	$: counts = {
+		artists: artists.length,
+		albums: albums.length,
+		tracks: albums.reduce((n, album) => n + (album?.tracks?.length ?? 0), 0),
+	};
+	$: kinds = KINDS.map((one) => ({ ...one, count: counts[one.kind] }));
 	/** …and the words the page says about it: the heading, the line under it,
 	 *  and the name the back chip wears (the level it goes back to). */
 	$: up_word = up_word_of(level, band, opened);
@@ -217,8 +246,10 @@
 	$: open_list = place.tab === "playlists" && list_open
 		? ($lists.lists.find((list) => list.id === list_open) ?? null)
 		: null;
-	$: title = open_list ? open_list.name : title_of(place.tab, level, opened, band);
-	$: blurb = open_list ? facts_of(open_list, rows) : blurb_of(place.tab, level, opened, band, cold);
+	$: title = open_list ? open_list.name : title_of(place.tab, level, opened, band, kind);
+	$: blurb = open_list
+		? facts_of(open_list, rows)
+		: blurb_of(place.tab, level, opened, band, cold, { artists, albums });
 	/** **Lately** (`docs/ui/rilti.md` §3.1, §7 C9): the last albums played,
 	 *  resolved against the shelf this page already holds and said in the
 	 *  ranker's own whens (`lately.js`) — no new door, no stored view. */
@@ -246,7 +277,10 @@
 
 	/** One level up: an album back to its artist's albums, an artist back to
 	 *  the root. */
-	const up = () => (place = up_of(place, level));
+	const up = () => {
+		reveal = null;
+		place = up_of(place, level);
+	};
 	/** **The back chip on a list's page** — one level up is the tab (§3.6). */
 	const close_list = () => {
 		list_open = null;
@@ -254,9 +288,12 @@
 		list_edit = "";
 	};
 	const on_tab = (name) => {
-		// a tab press is the tab's root: a list's page is one level down and a
-		// drill's levels belong to the artists' place (`drill.js::to_tab`)
+		// a tab press is the tab's root: a list's page is one level down, a
+		// drill's levels and the root's kind belong to the artists' place
+		// (`drill.js::to_tab`), and a query belongs to nowhere
 		close_list();
+		query = "";
+		reveal = null;
 		place = to_tab(place, name);
 	};
 	/** **A list's sleeve / the desk's *Your lists***: open the list's page
@@ -265,13 +302,32 @@
 		place = { ...place, tab: "playlists" };
 		list_open = list.id;
 	};
-	const on_artist = (entry) => (place = into_artist(place, entry));
-	const on_album = (album) => (place = into_album(place, album));
+	const on_artist = (entry) => {
+		query = "";
+		reveal = null;
+		place = into_artist(place, entry);
+	};
+	const on_album = (album) => {
+		query = "";
+		reveal = null;
+		place = into_album(place, album);
+	};
+	/** **A record found in the library** (`docs/ui/rilti.md` §3.2b, §7 C13): its
+	 *  album's page, that row marked and scrolled into view — an inert reveal,
+	 *  nothing plays. The query goes: the page it opens is the answer. */
+	const on_find = (album, track) => {
+		query = "";
+		reveal = track.id;
+		place = into_album({ ...place, tab: "artists", artist: album.artist }, album);
+	};
 	/** **A rail row's *Go to the album*** (`docs/ui/rilti.md` §3.7): the album
 	 *  page lives in the artists' drill, so the press moves the tab with it —
 	 *  the one place the rail sends a hand to a page it does not own. */
-	const on_go_album = (album) =>
-		(place = into_album({ ...place, tab: "artists", artist: album.artist }, album));
+	const on_go_album = (album) => {
+		query = "";
+		reveal = null;
+		place = into_album({ ...place, tab: "artists", artist: album.artist }, album);
+	};
 
 	/** The page's one surface for a row's `⋯` (`Menu.svelte`). */
 	const open_more = (subject, anchor) => (menu = { subject, anchor, step: "actions" });
@@ -512,7 +568,11 @@
 	     thing that does not scroll with it. -->
 	<main
 		class="rilti"
-		data-level={place.tab === "artists" ? level : open_list ? "list" : place.tab}
+		data-level={open_list
+			? "list"
+			: place.tab === "artists"
+				? screen_level("artists", level, kind)
+				: place.tab}
 	>
 		<div class="scroll">
 			<!-- The notch discipline, paid once for everything below:
@@ -646,6 +706,67 @@
 					{/each}
 				</nav>
 
+				{#if place.tab === "artists" && level === "artists" && !loading && !refused}
+					<!-- **The library's search** (`docs/ui/rilti.md` §3.2b, §7 C13): the
+					     field sits under the places row and filters in place — no submit,
+					     no ask. While it holds words the shelf is the matches (§3.2b) and
+					     the switch goes: one question at a time, and the groups' own lines
+					     say which kinds answered. The mark is the design's `SEARCH`,
+					     drawn — a `⌕` is a glyph the reader's font owns. -->
+					<div class="find">
+						<svg
+							class="lens-mark"
+							viewBox="0 0 16 16"
+							fill="none"
+							stroke="currentColor"
+							stroke-width="1.6"
+							stroke-linecap="round"
+							aria-hidden="true"><path d={SEARCH} /></svg
+						>
+						<input
+							class="query"
+							type="search"
+							bind:value={query}
+							placeholder="Find an album, an artist, a track"
+							aria-label="Find an album, an artist, a track"
+							enterkeyhint="search"
+							autocomplete="off"
+						/>
+						{#if query}
+							<button
+								class="clear"
+								on:click={() => (query = "")}
+								aria-label="Clear the search"
+								title="Clear the search"
+							>
+								<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+									><path d={CROSS} /></svg
+								>
+							</button>
+						{/if}
+					</div>
+					{#if !searching}
+						<!-- **The kind switch** (§3.2, §7 C13): three counted words, not a
+						     second tab strip — the active one bright at 700 with a 2px
+						     `--selection` rule hugging its own width. Its words are the
+						     root's h1 (`drill.js::kind_word`). -->
+						<div class="kinds" role="group" aria-label="The library's kinds">
+							{#each kinds as one (one.kind)}
+								<button
+									class="kind"
+									class:active={kind === one.kind}
+									aria-pressed={kind === one.kind}
+									aria-label={`${one.word}, ${one.said(one.count)}`}
+									on:click={() => (place = into_kind(place, one.kind))}
+								>
+									<span class="word">{one.word}</span>
+									<span class="n" aria-hidden="true">{one.count}</span>
+								</button>
+							{/each}
+						</div>
+					{/if}
+				{/if}
+
 				{#if refused}
 					<!-- **A refusal is loud and has a door** (`docs/ui/rilti.md` §5.3, §7
 					     C15): the screen's own words in `--tone-bad`, and one press that
@@ -720,13 +841,19 @@
 						<Drill
 							{level}
 							{artists}
+							{albums}
 							{band}
 							{opened}
+							{kind}
+							{query}
+							{reveal}
 							on_into_artist={on_artist}
 							on_into_album={on_album}
 							on_keep={keep}
 							on_more={open_more}
 							on_picker={open_picker}
+							on_find={on_find}
+							on_clear={() => (query = "")}
 						/>
 					{/if}
 				{:else}
@@ -1295,6 +1422,127 @@
 	}
 	.lens.active + .count {
 		color: color-mix(in srgb, var(--text-main) 80%, transparent);
+	}
+
+	/* **The library's search field** (`docs/ui/rilti.md` §3.2b, §7 C13): a
+	   44px pill under the places row — `--background-alt`, a hairline ring,
+	   radius 999, the mark and the clear press inside it. At the desk it caps at
+	   the drawing's 20em and stands at the column's right, where the masthead
+	   puts it. */
+	.find {
+		display: flex;
+		align-items: center;
+		gap: 0.55em;
+		box-sizing: border-box;
+		width: 100%;
+		min-height: 2.6rem;
+		padding: 0 0.55em 0 0.75em;
+		border-radius: 999px;
+		background: var(--background-alt);
+		box-shadow: inset 0 0 0 1px var(--border);
+	}
+	@media (min-width: 42rem) {
+		.find {
+			max-width: 20em;
+			margin-left: auto;
+		}
+	}
+	.find .lens-mark {
+		flex: none;
+		width: 1em;
+		height: 1em;
+		color: var(--text-muted);
+	}
+	.find .query {
+		flex: 1;
+		min-width: 0;
+		padding: 0.45em 0;
+		border: 0;
+		background: none;
+		color: var(--text-bright);
+		font: inherit;
+	}
+	.find .query:focus {
+		outline: none;
+	}
+	.find .query::placeholder {
+		color: var(--text-muted);
+	}
+	/* the UA's own clear cross is a glyph in the reader's font (and a second
+	   press beside the one this page draws) */
+	.find .query::-webkit-search-cancel-button {
+		display: none;
+	}
+	.clear {
+		display: grid;
+		place-items: center;
+		flex: none;
+		width: 2.6rem;
+		height: 2.6rem;
+		margin-right: -0.25em;
+		padding: 0;
+		border: 0;
+		border-radius: 999px;
+		background: none;
+		color: var(--text-muted);
+		cursor: pointer;
+	}
+	.clear svg {
+		width: 0.85em;
+		height: 0.85em;
+	}
+	.clear:hover {
+		color: var(--text-bright);
+		background: color-mix(in srgb, var(--text-muted) 14%, transparent);
+	}
+	.clear:active {
+		background: color-mix(in srgb, var(--text-muted) 22%, transparent);
+	}
+
+	/* **The kind switch** (§3.2, §7 C13): three counted words on one line — never
+	   a second tab strip. The active one is `--text-bright` at 700 with a 2px
+	   `--selection` rule under its own width; the count is a fact (0.72em,
+	   muted), and the whole word is a 44px press. */
+	.kinds {
+		display: flex;
+		align-items: center;
+		gap: 1.15em;
+	}
+	.kind {
+		display: inline-flex;
+		align-items: baseline;
+		gap: 0.35em;
+		box-sizing: border-box;
+		min-height: 2.6rem;
+		padding: 0.55em 0.1em 0.45em;
+		border: 0;
+		border-bottom: 2px solid transparent;
+		background: none;
+		color: var(--text-muted);
+		font: inherit;
+		line-height: 1;
+		cursor: pointer;
+		transition:
+			color 0.12s ease,
+			border-color 0.12s ease;
+	}
+	.kind .word {
+		font-size: 0.88em;
+		font-weight: 600;
+	}
+	.kind .n {
+		font-size: 0.72em;
+		font-variant-numeric: tabular-nums;
+	}
+	.kind:hover {
+		color: var(--text-bright);
+	}
+	.kind.active {
+		border-bottom-color: var(--selection);
+		color: var(--text-bright);
+	}
+	.kind.active .word {
+		font-weight: 700;
 	}
 
 	/* **Waiting has the level's shape** (§5.3, §6, §7 C15): three quiet plates at

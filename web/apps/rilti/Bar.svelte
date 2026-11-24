@@ -61,6 +61,7 @@
 	import {
 		attached$,
 		begin_at,
+		drop_after,
 		finished,
 		item_of,
 		next,
@@ -70,6 +71,7 @@
 		step,
 		stop,
 		track_of,
+		waiting_of,
 	} from "@stores/queue";
 	import { bar$ as bar } from "@stores/bar";
 	import { duration_pretty, time_readout } from "@utils/media";
@@ -81,7 +83,7 @@
 		QUIET_SAID,
 		strip_of_bar,
 	} from "../talebox/cue.js";
-	import { BACK, FORWARD, HEARD, PAUSE, PLAY, SCREEN, STOP } from "@comps/marks.js";
+	import { BACK, CROSS, FORWARD, HEARD, PAUSE, PLAY, SCREEN, STOP } from "@comps/marks.js";
 	import Waveform from "@comps/Waveform.svelte";
 	import Cover from "./Cover.svelte";
 
@@ -199,7 +201,13 @@
 	 *  `strip.place`) so the two bars describe one screen one way; this hand's
 	 *  queue's name and artist while the bar is its own; and the sentences a
 	 *  screen owes: an act in flight or lost, another hand's takeover, a refusal,
-	 *  and the age of a screen that stopped answering. */
+	 *  and the age of a screen that stopped answering.
+	 *
+	 *  **A record queued from another album says that album's name** (§7 C12):
+	 *  the tail's entry carries its own `artist`/`album` (`menu.js::queued`), so
+	 *  a hand that put *Venus* after *Night Ferry* reads *ARTPOP · Lady Gaga*
+	 *  under it — the album the record is from, never the one that ran out. An
+	 *  album's own track carries neither and is the queue's, as it always was. */
 	$: album_line = strip
 		? strip.blank
 			? strip.name
@@ -213,7 +221,12 @@
 			: pose === "landing"
 				? LANDING_SAID
 				: on_queue
-					? `${$queue$?.title ?? ""}${$queue$?.artist ? ` · ${$queue$.artist}` : ""}`
+					? [
+							current?.album ?? $queue$?.title,
+							current?.artist ?? $queue$?.artist,
+						]
+							.filter(Boolean)
+							.join(" · ")
 					: [$sound.album, $sound.artist].filter(Boolean).join(" · ");
 	$: screen_said = claim_said({ quiet: pose === "quiet", taken: $bar.taken, held_by: $bar.held_by });
 	$: sending = pending_said($bar.pending);
@@ -240,11 +253,27 @@
 			? 0
 			: strip.index + 1
 		: on_queue
-			? $queue$.index + 1
+			? Math.min($queue$.index, $queue$.tracks.length - 1) + 1
 			: 0;
 	$: of_queue = strip ? ($bar.film ? 0 : strip.of) : on_queue ? $queue$.tracks.length : 0;
 	$: queue_key = strip ? ($bar.film ? "" : strip.session) : on_queue ? $queue$.key : "";
-	$: place = strip ? ($bar.film ? "" : strip.place) : on_queue ? place_of($queue$) : "";
+	/** **The place is the album's** (§3.9, §7 C12): while the queue stands in the
+	 *  hand's tail, `place_of` clamps to the album's last place and the tail is
+	 *  said as `+ 2` — the records that *wait*, never a second album's numbering. */
+	$: waiting = on_queue && !strip ? waiting_of($queue$) : 0;
+	$: place = strip
+		? $bar.film
+			? ""
+			: strip.place
+		: on_queue
+			? `${place_of($queue$)}${waiting ? ` + ${waiting}` : ""}`
+			: "";
+	/** Where the queue stands in the hand's tail, or `null` while it is on the
+	 *  album — the panel's own mark (§3.9: *After this*'s rows are the queue's). */
+	$: tail_at =
+		$queue$?.after?.length && $queue$.index >= $queue$.tracks.length
+			? $queue$.index - $queue$.tracks.length
+			: null;
 
 	/** **The sleeve is the room's** (§7.13): the same record the bar names — a
 	 *  still's own picture while a still is up, a film's poster while one owns the
@@ -632,14 +661,15 @@
 					<span class="end">{duration_pretty(shown_at.duration) ?? "—:—"}</span>
 				</div>
 				<!-- **What is next, and what is after it** (`docs/ui/rilti.md` §3.9, §7
-				     C7): two sections with their own lines, because *what happens next* is
+				     C7/C12): two sections with their own lines, because *what happens next* is
 				     the one question a listening person has at 0:02 of the last track —
 				     and today the answer was a strip that vanished (F5). The records sit
 				     on the left, *After this* on the right at a desk and under them on a
-				     hand. The after-list itself is `@stores/queue`'s `after` — §7 C12,
-				     the shared store, which is a later slice; until it lands the section
-				     says the album's own end, which is the fact the lane's `through`
-				     checkpoint pins. -->
+				     hand. The after-list is `@stores/queue`'s `after` — the records a hand
+				     put there, each with a ✕ — and when nothing is queued the section says
+				     the album's own end, which is the fact the lane's `through` checkpoint
+				     pins. **Nothing is ever queued by itself**: an album with no tail ends
+				     where it ends. -->
 				<div class="panel">
 					<div class="half on">
 						<h2 class="section">What's on</h2>
@@ -668,7 +698,34 @@
 					</div>
 					<div class="half off">
 						<h2 class="section">After this</h2>
-						<p class="nothing">Then it ends — the album runs out.</p>
+						{#if $queue$.after?.length}
+							<!-- **The hand's tail** (§3.9, §4.5, §7 C12): each record the hand put
+							     after the album, with the album it came from and a ✕ that drops it.
+							     The one the queue is standing on wears the meter's ink, the ones it
+							     has left are quiet — the same marks *What's on* uses one half over. -->
+							<ul class="tail" aria-label="Queued after the album">
+								{#each $queue$.after as one, i (one.id + ":" + i)}
+									<li class:on={i === tail_at} class:past={tail_at !== null && i < tail_at}>
+										<span class="title">{one.title}</span>
+										<span class="over">{one.album}</span>
+										<button
+											class="drop"
+											on:click={() => drop_after(one.id)}
+											aria-label={`Drop “${one.title}”`}
+											title={`Drop “${one.title}”`}
+										>
+											<svg
+												viewBox="0 0 16 16"
+												fill="currentColor"
+												aria-hidden="true"><path d={CROSS} /></svg
+											>
+										</button>
+									</li>
+								{/each}
+							</ul>
+						{:else}
+							<p class="nothing">Then it ends — the album runs out.</p>
+						{/if}
 					</div>
 				</div>
 				<!-- **The corner's door, said in words where it used to float.** The pill
@@ -1068,6 +1125,83 @@
 		color: var(--text-muted);
 		font-size: 0.86em;
 		line-height: 1.3;
+	}
+	/* **The hand's tail** (§3.9, §4.5, §7 C12): one row per queued record — its
+	   name, the album it came from, and a 44×44 ✕ at the row's end. The row the
+	   queue is standing on wears the bright ink; the ones it has left are quiet.
+	   No hairlines, the same as *What's on*: a rule between two halves of air is
+	   the panel's edges fighting themselves. */
+	.tail {
+		flex: none;
+		/* a tail long enough to run past the panel scrolls inside it — the wave and
+		   the strip above stay put, the same discipline `What's on` keeps */
+		max-height: 40vh;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+	.tail li {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto 2.6rem;
+		align-items: center;
+		gap: 0.45em;
+		padding: 0.15em 0 0.15em 0.45em;
+		font-size: 0.9em;
+	}
+	.tail .title {
+		overflow: hidden;
+		color: var(--text-main);
+		font-weight: 600;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.tail .over {
+		overflow: hidden;
+		max-width: 10em;
+		color: var(--text-muted);
+		font-size: 0.86em;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.tail li.on .title {
+		color: var(--text-bright);
+	}
+	.tail li.on {
+		border-radius: 8px;
+		background: color-mix(in srgb, var(--serration) 7%, transparent);
+	}
+	.tail li.past .title,
+	.tail li.past .over {
+		color: var(--text-muted);
+	}
+	.tail .drop {
+		display: grid;
+		place-items: center;
+		box-sizing: border-box;
+		width: 2.6rem;
+		height: 2.6rem;
+		padding: 0;
+		border: 0;
+		border-radius: 999px;
+		background: none;
+		color: var(--text-muted);
+		cursor: pointer;
+		transition:
+			color 0.12s ease,
+			background 0.12s ease;
+	}
+	.tail .drop svg {
+		width: 0.85em;
+		height: 0.85em;
+	}
+	.tail .drop:hover {
+		color: var(--text-bright);
+		background: color-mix(in srgb, var(--tone-bad, var(--text-main)) 14%, transparent);
+	}
+	.tail .drop:active {
+		background: color-mix(in srgb, var(--tone-bad, var(--text-main)) 24%, transparent);
 	}
 	/* **What is next**: number, name, length — the album's own order down the
 	   panel, the row that is on marked, the ones behind it quiet. **No hairlines**

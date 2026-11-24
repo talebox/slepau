@@ -23,18 +23,30 @@
  *
  * The shape of a queue is flat, because the bar reads it that way:
  *
- *     {kind: "album" | "playlist", key, title, artist, cover, tracks, index}
+ *     {kind: "album" | "playlist", key, title, artist, cover, tracks, index, after}
  *
  * `key` is still the shelf's album key (or a playlist's `playlist:<id>`, the
  * same spelling `playlists.js`'s `album_of` hands the queue), so the island can
  * still mark the card or the row that is on. `index` is `null` for a queue with
  * no tracks — a shelf of zero tracks, which is not a queue at all.
  *
+ * **The hand's tail** (`after`, `docs/ui/rilti.md` §4.3, §4.5, §7 C12): the
+ * records a hand put *after* the album, in the order it put them. The album is
+ * still the queue — `tracks` is its records and the bar's place is its place —
+ * and the tail is a tail: the queue steps into it when the album's last record
+ * is left, and never before. **Nothing appends to it by itself**: an album with
+ * nothing after it ends where it ends, which is the fact the pixel lane's
+ * `through` checkpoint pins. `index` counts through both segments, so `next`
+ * walks the album's records and then the tail, `track_of` answers whichever
+ * segment it stands in, and `place_of` stays the album's own place (the
+ * session's rule clamps a tail place to the album's last).
+ *
  * Two halves, and the seam between them is [`departure`]:
  *
  *   pure      `item_of`, `queue_of`, `queue_at`, `next`, `previous`, `track_of`,
- *             `finished`, `departure`, `place_of` — no socket, no element, no
- *             store (`queue.test.js`, which drives the store half too, on a
+ *             `place_of`, `finished`, `departure`, `queue_after`,
+ *             `after_dropped`, `waiting_of` — no socket, no element, no store
+ *             (`queue.test.js`, which drives the store half too, on a
  *             stand-in element)
  *   the store `queue$` — what is loaded and where in it, plus **one**
  *             subscription below that makes a track heard out advance it
@@ -62,8 +74,11 @@ export const item_of = (album, track) => ({
 	// Absent is a track — every shelf row is one.
 	kind: String(track.kind || "audio"),
 	title: track.title,
-	artist: album.artist,
-	album: album.title,
+	// **a tail entry knows the record it came from** (`after`, §7 C12): it was
+	// queued from an album that is not the one on the bar, so its own two names
+	// win. An album's own track carries neither and is the queue's — unchanged.
+	artist: track.artist ?? album.artist,
+	album: track.album ?? album.title,
 });
 
 /**
@@ -82,6 +97,10 @@ export const queue_of = (album) => ({
 	artist: album?.artist ?? "",
 	cover: album?.cover ?? null,
 	tracks: album?.tracks ?? [],
+	// **opening the album's own page again keeps its tail** (§7 C12): a What's on
+	// row calls `begin_at($queue$, i)`, and the records a hand put after the
+	// album are still after it. A *different* album is a new queue and no tail.
+	after: Array.isArray(album?.after) ? [...album.after] : [],
 	index: album?.tracks?.length ? 0 : null,
 });
 
@@ -102,11 +121,20 @@ export const queue_at = (album, index) => {
 	return { ...queue, index: at };
 };
 
-/** One step, or `null` when it would leave the album. */
+/** **The line a queue plays through**: the album's records, then the hand's
+ *  tail — the order [`next`], [`previous`] and [`track_of`] walk. */
+const line_of = (queue) => {
+	const tracks = queue?.tracks ?? [];
+	const after = queue?.after ?? [];
+	return after.length ? [...tracks, ...after] : tracks;
+};
+
+/** One step, or `null` when it would leave the queue — the album's last record
+ *  steps into the tail, and the tail's last item is the end. */
 function step_of(queue, by) {
 	if (queue?.index == null) return null;
 	const at = queue.index + by;
-	return at >= 0 && at < queue.tracks.length ? { ...queue, index: at } : null;
+	return at >= 0 && at < line_of(queue).length ? { ...queue, index: at } : null;
 }
 
 /** The queue on the next track, or `null` when the album is over. */
@@ -116,8 +144,10 @@ export const next = (queue) => step_of(queue, 1);
  *  album is an album, not a ring. */
 export const previous = (queue) => step_of(queue, -1);
 
-/** The track the queue is on, or `undefined` for an empty/torn queue. */
-export const track_of = (queue) => queue?.tracks?.[queue.index];
+/** The track the queue is on — the album's, or the hand's tail's (`after`) —
+ *  and `undefined` for an empty/torn queue. */
+export const track_of = (queue) =>
+	queue?.index == null ? undefined : line_of(queue)[queue.index];
 
 /** `2 of 9` — the album or playlist's place, said beside the clock and never
  *  instead of it (the two numbers were one, and that was the owner's report).
@@ -128,7 +158,12 @@ export const track_of = (queue) => queue?.tracks?.[queue.index];
  *  itself (and unclamped) until a bar could read two places for one album. A
  *  queue only names its items `tracks`, which is the whole of the difference;
  *  `index: null` is a queue with nothing to be in, answered before the rule is
- *  asked. */
+ *  asked.
+ *
+ *  **The tail is not a second album** (§7 C12): while the queue stands in
+ *  `after`, `index` counts past `tracks`, and the session's clamp answers the
+ *  album's own last place — the bar's place word stays the album's, which is
+ *  exactly what the design asks for. */
 export const place_of = (queue) =>
 	queue?.index == null ? "" : session_place_of({ items: queue?.tracks, index: queue.index });
 
@@ -168,6 +203,47 @@ export const departure = (queue, sound) => {
 	const track = track_of(queue);
 	if (!track || track.id !== sound.id) return null;
 	return next(queue) ? "advance" : "done";
+};
+
+/**
+ * **What the hand put after the album** (`docs/ui/rilti.md` §4.3, §7 C12) — the
+ * queue with the entry appended. *Play next* pressed twice puts two records
+ * after the album, in the order they were pressed; nothing here sorts, folds
+ * or dedupes, because a tail is a list a person built.
+ *
+ * The entry is the record and the names a row says (`menu.js::queued`), never
+ * a second queue: the album is still the queue and this rides behind it.
+ */
+export const queue_after = (queue, entry) =>
+	!queue || !entry?.id ? queue : { ...queue, after: [...(queue.after ?? []), entry] };
+
+/**
+ * **The tail with one entry gone** — the panel's ✕ (§4.5). An entry the queue
+ * has already stepped past sits *behind* the cursor, so the place comes down
+ * with it; otherwise the bar would point one place too far into a list that
+ * shrank under it. An id the queue does not hold is the same queue, not a copy
+ * of it.
+ */
+export const after_dropped = (queue, id) => {
+	const after = queue?.after ?? [];
+	const at = after.findIndex((one) => one?.id === id);
+	if (at < 0) return queue;
+	const cut = { ...queue, after: after.filter((_, i) => i !== at) };
+	const line = (queue.tracks?.length ?? 0) + at;
+	if (queue.index > line) cut.index = queue.index - 1;
+	return cut;
+};
+
+/**
+ * **How many tail entries still wait** — the bar's `+ 2` (`docs/ui/rilti.md`
+ * §3.9), which is the whole of the number: the entry the queue is standing on
+ * is *on*, not waiting, and an entry it has left is behind it.
+ */
+export const waiting_of = (queue) => {
+	const after = queue?.after ?? [];
+	const tracks = queue?.tracks?.length ?? 0;
+	const on = Math.max(0, (queue?.index ?? 0) - tracks + 1);
+	return after.length - Math.min(after.length, on);
 };
 
 // ── the store ──────────────────────────────────────────────────────────
@@ -364,6 +440,45 @@ export function step(by) {
 export function stop() {
 	listening.left(get(sound), "stop");
 	halt();
+}
+
+/**
+ * **Play next** (`docs/ui/rilti.md` §4.3, §7 C12): put a record after the album
+ * — the tail the panel draws and the bar's place counts (`+ n`, `§3.9`). The
+ * album is untouched: its records, its place and its cover are the queue, and
+ * this rides behind them. Nothing is started; the record plays when the album
+ * runs out, and not a moment before.
+ */
+export function play_next(entry) {
+	const queue = get(queue$);
+	if (!queue || !entry?.id) return false;
+	queue$.set(queue_after(queue, entry));
+	return true;
+}
+
+/**
+ * **Drop it** — the panel's *After this* ✕ (`§4.5`): the entry leaves the
+ * queue. Dropping the entry that is *on* is a skip with the hand's own word: it
+ * is a `stop` fact, and the queue moves to the entry behind it — or the album's
+ * end has come and the bar goes.
+ */
+export function drop_after(id) {
+	const queue = get(queue$);
+	if (!queue) return false;
+	const cut = after_dropped(queue, id);
+	if (cut === queue) return false;
+	const on = track_of(queue);
+	const was_on = queue.index >= (queue.tracks?.length ?? 0) && on?.id === id;
+	if (!was_on) {
+		queue$.set(cut);
+		return true;
+	}
+	listening.left(get(sound), "stop");
+	queue$.set(cut);
+	const to = track_of(cut);
+	if (to) start(cut);
+	else halt();
+	return true;
 }
 
 /**

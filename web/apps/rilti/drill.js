@@ -9,7 +9,7 @@
  * no box is told, and two phones cannot disagree about it because nobody is
  * asked. `browse.js` says what the shelf *is*; this says where a hand walks it.
  */
-import { albums_said, artist_name, length_said, time_said } from "./browse.js";
+import { albums_said, artist_name, artists_said, length_said, time_said } from "./browse.js";
 
 /** `3 tracks`, `1 track` — the screen's one plural, wherever a track count is
  *  said (an album's card, its opened list's lede, a playlist's head). */
@@ -46,11 +46,13 @@ export const identity_said = (album) =>
 
 /** **At rest**: the Play tab, at its first level. Play first — §5's first
  *  screen — and a fresh object, because a page's own place is never shared. */
-export const at_rest = () => ({ tab: "play", artist: null, album_key: null });
+export const at_rest = () => ({ tab: "play", artist: null, album_key: null, kind: "artists" });
 
 /** **A tap on the tab is a tap on its first level** — the tab is the screen's,
- *  so asking for it again asks for the artists. */
-export const to_tab = (place, tab) => ({ tab, artist: null, album_key: null });
+ *  so asking for it again asks for the artists, whatever kind of the root it
+ *  was showing (`docs/ui/rilti.md` §3.2: the kind switch is not a second tab
+ *  strip, so the lens resets it). */
+export const to_tab = (place, tab) => ({ tab, artist: null, album_key: null, kind: "artists" });
 
 /** **One level up**: an album back to its artist's albums, an artist back to
  *  the root. */
@@ -68,12 +70,54 @@ export const into_album = (place, album) => ({ ...place, album_key: album.key })
  *  a level rather than drawing a stale row. */
 export const level_of = (opened, band) => (opened ? "tracks" : band ? "albums" : "artists");
 
+/**
+ * **The artists' root's three kinds** (`docs/ui/rilti.md` §3.2, §7 C13): the
+ * switch is three counted words, not a second tab strip. Each is a level of its
+ * own for anything that reads `data-level` — `artists`, `all-albums`,
+ * `all-tracks` — and **never** `albums`/`tracks`, which are the drill's two
+ * levels (§9): a lane that cannot tell the library's flat list from one
+ * artist's shelf would be reading two screens as one.
+ */
+export const KINDS = [
+	{ kind: "artists", word: "Artists", level: "artists", said: artists_said },
+	{ kind: "albums", word: "Albums", level: "all-albums", said: albums_said },
+	{ kind: "tracks", word: "Tracks", level: "all-tracks", said: count_said },
+];
+
+/** The kind a place is standing in — a word nobody named is the artists, so a
+ *  reloaded page never draws an empty root it cannot name. */
+export const kind_of = (place) =>
+	KINDS.some((one) => one.kind === place?.kind) ? place.kind : "artists";
+
+/** A press on the kind switch: the root in that kind, its drill words cleared
+ *  (the switch is the root's, and the root is one level). */
+export const into_kind = (place, kind) => ({ ...place, kind: kind_of({ kind }) });
+
+/** The word a kind wears as the page's h1 (§3.2: *its h1 is the kind*). */
+export const kind_word = (kind) => KINDS.find((one) => one.kind === kind_of({ kind })).word;
+
+/** **The level the page says it is on** — the drill's own, and the root's kind
+ *  spelled as `all-albums` / `all-tracks` (`docs/ui/rilti.md` §3.2, §9). A
+ *  tab that is not the artists' is its own word and has no kinds. */
+export const screen_level = (tab, level, kind) => {
+	const at = kind_of({ kind });
+	return tab !== "artists" || level !== "artists"
+		? level
+		: at === "albums"
+			? "all-albums"
+			: at === "tracks"
+				? "all-tracks"
+				: "artists";
+};
+
 /** …and the word the back chip wears: the level it goes back to. */
 export const up_word_of = (level, band, opened) =>
 	level === "tracks" ? (band?.name ?? artist_name(opened?.artist)) : "Artists";
 
-/** The heading: which of the three screens, or which level of the drill. */
-export const title_of = (tab, level, opened, band) =>
+/** The heading: which of the three screens, or which level of the drill — and
+ *  at the artists' root, the kind the switch is standing in (§3.2: *its h1 is
+ *  the kind*). */
+export const title_of = (tab, level, opened, band, kind = "artists") =>
 	tab === "play"
 		? "Play"
 		: tab === "playlists"
@@ -82,7 +126,21 @@ export const title_of = (tab, level, opened, band) =>
 				? opened.title
 				: level === "albums"
 					? band.name
-					: "Artists";
+					: kind_word(kind);
+
+/**
+ * **The artists' root's one fact line** (`docs/ui/rilti.md` §3.2's drawing):
+ * *The library — 2 artists, 10 albums, 44 tracks.* A fact about what is held,
+ * under all three kinds of the switch — never a spec, and never a sentence
+ * about taps. The counts are the page's own fold (`browse.js::artists_of` and
+ * the shelf), so two phones read the same line from the same answer.
+ */
+export const library_said = (artists, albums) =>
+	`The library — ${artists_said((artists ?? []).length)}, ${albums_said(
+		(albums ?? []).length,
+	)}, ${count_said(
+		(albums ?? []).reduce((n, album) => n + (album?.tracks?.length ?? 0), 0),
+	)}.`;
 
 /**
  * **One quiet line a tab, never the spec.** The longer truth lives where a
@@ -96,6 +154,13 @@ export const title_of = (tab, level, opened, band) =>
  * `8 albums · 44 tracks · 5 h 12 min` — not a sentence about how to press a
  * card. (The card's ▶ and sleeve say that themselves, §3.3's drawing.)
  *
+ * **The artists' root is the library's fact** (`docs/ui/rilti.md` §3.2, §7
+ * C13): the sentence above the switch says what is held, not how to walk it —
+ * the switch's own words (*Artists 2*, *Albums 10*, *Tracks 44*) are the
+ * kinds, and a line about taps over them would be a second instruction. The
+ * caller hands the shelf in because the root is the only level whose fact is
+ * about the whole library.
+ *
  * **Play's line is the one that depends on the member.** With a thin history —
  * nothing played, or so little that the shelf's shape is still most of the
  * answer (`slepau/rilti/src/suggest.rs::COLD_PLAYS`) — the ranker cannot sound
@@ -103,7 +168,7 @@ export const title_of = (tab, level, opened, band) =>
  * listening to* over two plays would be the lie the cold-start state exists to
  * refuse.
  */
-export const blurb_of = (tab, level, opened, band, cold = false) =>
+export const blurb_of = (tab, level, opened, band, cold = false, shelf = null) =>
 	tab === "play"
 		? cold
 			? "Hardly anything played yet — so these come from the shape of your library."
@@ -114,7 +179,9 @@ export const blurb_of = (tab, level, opened, band, cold = false) =>
 				? identity_said(opened)
 				: level === "albums"
 					? artist_facts(band)
-					: "The library by artist — a tap lists their albums.";
+					: shelf
+						? library_said(shelf.artists, shelf.albums)
+						: "The library by artist — a tap lists their albums.";
 
 /** The tooltip on the artists' root. */
 export const SHELF_NOTE = "An artist is the artist tag kurji read; a tap lists that artist's albums.";
@@ -126,6 +193,10 @@ export const ALBUM_NOTE =
  *  album *there*. */
 export const TRACKS_NOTE =
 	"The shelf's order is the filename's — kurji reads no track number. A tap starts the album at that track.";
+/** …and on the library's flat records (the root's *Tracks* kind, a search's
+ *  results): a tap opens the album at that record, marked — browsing never
+ *  starts a sound by surprise (`§2.4`). */
+export const FIND_NOTE = "A tap opens the album at that record, marked — nothing plays.";
 /** …and on the family's lists. */
 export const LISTS_NOTE =
 	"A tap on the name plays the list; the sleeve opens it — its records, and the menu that renames or deletes it.";

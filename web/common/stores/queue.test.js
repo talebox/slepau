@@ -39,16 +39,30 @@ const list = {
 };
 
 const {
+	after_dropped,
 	departure,
 	finished,
 	item_of,
 	next,
 	place_of,
 	previous,
+	queue_after,
 	queue_at,
 	queue_of,
 	track_of,
+	waiting_of,
 } = await import("./queue.js");
+
+/** One tail entry — a record queued from an album that is not the one on the
+ *  bar (`menu.js::queued`'s shape, `docs/ui/rilti.md` §7 C12). */
+const venus = {
+	id: "babab_daccc",
+	kind: "audio",
+	title: "Venus",
+	artist: "Lady Gaga",
+	album: "ARTPOP",
+};
+const rain = { ...venus, id: "babab_daccd", title: "Rain On Me" };
 
 // ── the pure half ──────────────────────────────────────────────────────
 
@@ -198,6 +212,110 @@ test("what a sound state means for the queue: advance, done, or not ours", () =>
 	);
 });
 
+test("the hand's tail plays after the album and nothing before it (C12)", () => {
+	// **`docs/ui/rilti.md` §3.9, §7 C12**: the album is still the queue — its
+	// records, its place — and `after` is a tail behind them.
+	const first = queue_of(album);
+	assert.deepEqual(first.after, [], "an album opens with nothing after it");
+	const queued = queue_after(queue_after(first, venus), rain);
+	assert.deepEqual(queued.after.map((one) => one.title), ["Venus", "Rain On Me"], "in the order pressed");
+	assert.equal(track_of(queued).title, "First", "the album's record is still on");
+	assert.equal(place_of(queued), "1 of 3", "the place is the album's");
+	assert.equal(waiting_of(queued), 2, "two wait");
+
+	// the album plays through, then the tail — and only then
+	const second = next(queued);
+	const last = next(second);
+	assert.equal(track_of(last).title, "Tenth", "the album's last record, never the tail");
+	assert.equal(place_of(last), "3 of 3");
+	assert.equal(waiting_of(last), 2, "still two waiting while the album plays");
+
+	const into_tail = next(last);
+	assert.equal(track_of(into_tail).title, "Venus", "the album's end steps into the tail");
+	assert.equal(place_of(into_tail), "3 of 3", "**the place word stays the album's** (§3.9)");
+	assert.equal(waiting_of(into_tail), 1, "the record that is on is not waiting");
+
+	const tail_last = next(into_tail);
+	assert.equal(track_of(tail_last).title, "Rain On Me");
+	assert.equal(place_of(tail_last), "3 of 3");
+	assert.equal(waiting_of(tail_last), 0);
+
+	// back walks the tail too, and the album's end is the queue's end
+	assert.equal(track_of(previous(into_tail)).title, "Tenth");
+	assert.equal(next(tail_last), null, "the tail's last is the end — nothing loops");
+});
+
+test("an album with nothing after it still ends where it ends (C12)", () => {
+	// **the pixel lane's `through` is this cell**: nothing may queue itself.
+	const queue = queue_of(album);
+	const last = queue_at(album, 2);
+	assert.equal(next(last), null, "the last record has nothing behind it");
+	assert.equal(waiting_of(queue), 0);
+	assert.equal(
+		departure(last, { id: "babab_dabaf", ended: true, playing: false, duration: 2, position: 2 }),
+		"done",
+		"played out with no tail is the album's own end",
+	);
+	// …and with a tail, the same ending advances into it
+	const tail = queue_after(last, venus);
+	assert.equal(
+		departure(tail, { id: "babab_dabaf", ended: true, playing: false, duration: 2, position: 2 }),
+		"advance",
+	);
+	const on = next(tail);
+	assert.equal(
+		departure(on, { id: venus.id, ended: true, playing: false, duration: 2, position: 2 }),
+		"done",
+		"the tail's last record's end is the queue's end",
+	);
+});
+
+test("the tail's entry is the record it was queued from (C12)", () => {
+	// `item_of` prefers a tail entry's own album and artist — a record queued
+	// from another album says that album's name in the bar, not the queue's
+	const tail = queue_after(queue_of(album), venus);
+	const on = next(next(next(tail)));
+	const item = item_of(tail, track_of(on));
+	assert.equal(item.id, venus.id);
+	assert.equal(item.src, "/kurji/kurji/babab_daccc", "kurji's one url` spelling");
+	assert.equal(item.title, "Venus");
+	assert.equal(item.album, "ARTPOP");
+	assert.equal(item.artist, "Lady Gaga");
+	// an album's own track carries neither and is the queue's, as before
+	assert.equal(item_of(album, album.tracks[0]).album, "The Fame");
+});
+
+test("dropping a tail entry is the panel's ✕, and the place follows it (C12)", () => {
+	const tail = queue_after(queue_after(queue_of(album), venus), rain);
+	// a waiting entry goes; nothing else moves
+	const without = after_dropped(tail, rain.id);
+	assert.deepEqual(without.after.map((one) => one.title), ["Venus"]);
+	assert.equal(without.index, tail.index);
+	// an id the queue does not hold is the same queue, not a copy of it
+	assert.equal(after_dropped(tail, "nothing"), tail);
+	// an entry the queue has already stepped past sits behind the cursor: the
+	// place comes down with it, or the bar points one place too far into a list
+	// that shrank under it
+	const on_rain = next(next(next(next(tail))));
+	assert.equal(track_of(on_rain).title, "Rain On Me");
+	const cut = after_dropped(on_rain, venus.id);
+	assert.equal(track_of(cut).title, "Rain On Me", "still the record that is on");
+	assert.equal(cut.index, on_rain.index - 1);
+	assert.equal(waiting_of(cut), 0);
+});
+
+test("re-opening the same album keeps its tail; another album is a new queue (C12)", () => {
+	// a What's on row calls `begin_at($queue$, i)` — the records a hand put
+	// after the album are still after it
+	const tail = queue_after(queue_of(album), venus);
+	const again = queue_at(tail, 1);
+	assert.equal(again.index, 1, "the row's own place");
+	assert.deepEqual(again.after.map((one) => one.title), ["Venus"]);
+	// …while a shelf album carries no tail at all
+	assert.deepEqual(queue_at(album, 0).after, []);
+	assert.deepEqual(queue_of(list).after, []);
+});
+
 // ── the store half, on a stand-in element ──────────────────────────────
 
 /** The one `<video>`, as much of it as the store touches. */
@@ -288,7 +406,7 @@ globalThis.fetch = async (url, init = {}) => {
 	return { ok: true, status: 200, json: async () => ({}) };
 };
 
-const { attached$, begin, begin_at, last$, queue$, route_music, step, stop, take } = await import("./queue.js")
+const { attached$, begin, begin_at, drop_after, last$, play_next, queue$, route_music, step, stop, take } = await import("./queue.js")
 // **the reading's own facts**, imported for their subscription: `@stores/bar` is
 // what clears them on `attached$`'s empty edge, and it is the only closer this
 // file's world has (`@stores/screens` is not loaded here — `route_music` is the
@@ -573,5 +691,95 @@ test("take it with me lets go of the screen with no cast installed at all", asyn
 	assert.equal(get(attach$).quiet, false);
 	assert.equal(track_of(get(queue$)).title, "No Cast");
 	assert.equal(fake.currentTime, 3);
+	await new Promise((r) => setTimeout(r, 0));
+});
+
+// ── the tail: what a hand put after the album (C12) ────────────────────
+
+test("play next puts a record after the album, and nothing plays yet", async () => {
+	attached$.set(null);
+	stop();
+	begin(album);
+	const was = state();
+
+	assert.equal(play_next(venus), true);
+	assert.deepEqual(at().after.map((one) => one.title), ["Venus"]);
+	assert.equal(at().index, 0, "the album is still where it was");
+	assert.equal(state(), was, "nothing was started, paused or handed to the element");
+
+	// a second press queues behind the first — the order the hand pressed them
+	assert.equal(play_next(rain), true);
+	assert.deepEqual(at().after.map((one) => one.title), ["Venus", "Rain On Me"]);
+	// no queue, no tail: *play next* with nothing on is not a queue of one
+	stop();
+	assert.equal(play_next(venus), false);
+	assert.equal(at(), null);
+	await new Promise((r) => setTimeout(r, 0));
+});
+
+test("the tail plays after the album's last record, and only then", async () => {
+	posted.length = 0;
+	attached$.set(null);
+	stop();
+	begin(album);
+	play_next(venus);
+
+	// the album plays through, its own records first
+	played_out();
+	assert.equal(track_of(at()).title, "Second");
+	played_out();
+	assert.equal(track_of(at()).title, "Tenth", "the album's last record, never the tail");
+	assert.equal(state().id, "babab_dabaf");
+
+	// …and its end steps into the hand's tail
+	played_out();
+	assert.equal(track_of(at()).title, "Venus");
+	assert.equal(state().id, venus.id, "the element is playing the queued record");
+	assert.equal(state().playing, true);
+	assert.equal(place_of(at()), "3 of 3", "the bar's place stays the album's");
+	assert.equal(waiting_of(at()), 0);
+
+	// the tail's last record's end is the queue's end — the album's own end
+	played_out();
+	assert.equal(at(), null, "the queue is over");
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(posted.at(-1).body.id, venus.id);
+	assert.equal(posted.at(-1).body.ended, "done");
+	assert.ok(
+		posted.some((p) => p.body.id === "babab_dabaf" && p.body.ended === "done"),
+		"the album's last record still reports its own done",
+	);
+});
+
+test("the panel's ✕ drops a waiting entry, and dropping the one on hears the next", async () => {
+	attached$.set(null);
+	stop();
+	begin(album);
+	play_next(venus);
+	play_next(rain);
+
+	// a waiting entry: the queue is untouched where it stands
+	assert.equal(drop_after(rain.id), true);
+	assert.deepEqual(at().after.map((one) => one.title), ["Venus"]);
+	assert.equal(at().index, 0);
+
+	// step into the tail, then drop the record that is on: it is a stop, and the
+	// queue moves to what stands behind it
+	step(1);
+	step(1);
+	step(1);
+	assert.equal(track_of(at()).title, "Venus");
+	assert.equal(state().id, venus.id);
+	play_next(rain);
+	assert.equal(drop_after(venus.id), true);
+	assert.equal(track_of(at()).title, "Rain On Me", "the next entry is on");
+	assert.equal(state().id, rain.id);
+
+	// …and dropping the last one ends the album, as its own end would
+	assert.equal(drop_after(rain.id), true);
+	assert.equal(at(), null, "no queue left to draw");
+	assert.equal(state().playing, false);
+	// an id the queue does not hold is no write at all
+	assert.equal(drop_after("nothing"), false);
 	await new Promise((r) => setTimeout(r, 0));
 });

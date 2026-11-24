@@ -70,7 +70,7 @@
 	import { last$, queue$, track_of } from "@stores/queue";
 	import { fetchJson } from "@utils/network";
 	import { load_shelf } from "./shelf.js";
-	import { ask_of, now_s, picks_of } from "./suggest.js";
+	import { ask_of, cold_of, now_s, picks_of } from "./suggest.js";
 	import { album_of as shelf_album_of, artist_of, artists_of } from "./browse.js";
 	import {
 		at_rest,
@@ -96,6 +96,13 @@
 	let place = at_rest();
 	let albums = [];
 	let picks = [];
+	/** **Has this member played anything at all?** The box's own word with the
+	 *  picks (`suggest.js::cold_of`), worn by the Play tab's lede — a rail over an
+	 *  empty log is the one place the screen must not sound like a memory. */
+	let cold = false;
+	/** …and the ranker's own refusal, said in the tab instead of an empty rail
+	 *  that would read as "nothing to suggest". */
+	let ask_said = "";
 	let rows = [];
 	let loading = true;
 	let complete = true;
@@ -130,7 +137,7 @@
 	 *  and the name the back chip wears (the level it goes back to). */
 	$: up_word = up_word_of(level, band, opened);
 	$: title = title_of(place.tab, level, opened, band);
-	$: blurb = blurb_of(place.tab, level, opened, band);
+	$: blurb = blurb_of(place.tab, level, opened, band, cold);
 
 	/** One level up: an album back to its artist's albums, an artist back to
 	 *  the root. */
@@ -179,6 +186,7 @@
 	async function refresh() {
 		if (!albums.length) {
 			picks = [];
+			ask_said = "";
 			return;
 		}
 		try {
@@ -190,8 +198,14 @@
 				quiet: true,
 			}).then((r) => r.json());
 			picks = picks_of(answer);
+			cold = cold_of(answer);
+			ask_said = "";
 		} catch {
+			// **A refusal is not an empty library.** Saying nothing here drew a
+			// rail-less Play tab that read as "there is nothing to suggest",
+			// which is a claim about the member's library the box never made.
 			picks = [];
+			ask_said = "The box didn't answer with a pick.";
 		}
 	}
 
@@ -276,10 +290,27 @@
 				{:else if loading}
 					<p class="said">Reading the library…</p>
 				{:else if place.tab === "play"}
-					{#if picks.length}
+					{#if !complete}
+						<!-- The rail is ranked over what this page could read; a partial
+						     library is a fact about the picks, so it is said here. -->
+						<p class="said">
+							This isn't the whole library{said ? `: ${said}` : "."}
+						</p>
+					{/if}
+					{#if ask_said}
+						<p class="said bad">
+							{ask_said}
+							<button class="try" on:click={refresh}>Try again</button>
+						</p>
+					{/if}
+					{#if !albums.length}
+						<p class="said">
+							Nothing to play yet — the library has no albums in it.
+						</p>
+					{:else if picks.length}
 						<Play {picks} />
-					{:else}
-						<p class="said">Nothing to suggest yet — the shelf has no albums to offer.</p>
+					{:else if !ask_said}
+						<p class="said">No pick right now.</p>
 					{/if}
 				{:else if place.tab === "artists"}
 					{#if !albums.length}
@@ -305,7 +336,12 @@
 						<p class="said bad">{$lists.said}</p>
 					{/if}
 					{#if !$lists.lists.length}
-						<p class="said">No playlists yet — make one from an album.</p>
+						<!-- An empty tab owes the next step, not a shrug: a list is
+						     made from an album, and the albums are one press away. -->
+						<p class="said">
+							No playlists yet — a list is made from an album.
+							<button class="try" on:click={() => on_tab("artists")}>Browse artists</button>
+						</p>
 					{:else}
 						<Lists store={lists} {rows} />
 					{/if}

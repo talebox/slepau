@@ -28,7 +28,7 @@
 	 * `photo` of the door (`@stores/screen_door`): the attach press here and the
 	 * corner's pills give back the same claim.
 	 */
-	import { sound, stop as sound_stop, toggle } from "@stores/sound";
+	import { sound, seek, stop as sound_stop, toggle } from "@stores/sound";
 	import { as_named, facts_of } from "@stores/facts";
 	import {
 		cast as cast_at,
@@ -39,7 +39,9 @@
 	} from "@stores/screens";
 	import {
 		attached$,
+		begin_at,
 		finished,
+		item_of,
 		next,
 		place_of,
 		previous,
@@ -48,10 +50,11 @@
 		stop,
 		track_of,
 	} from "@stores/queue";
-	import { time_readout } from "@utils/media";
+	import { duration_pretty, time_readout } from "@utils/media";
 	import { attach_row, clock_of, state_said } from "../talebox/cue.js";
 	import { exclusive_of } from "../talebox/stage.js";
-	import { BACK, FORWARD, PAUSE, PLAY, SCREEN, STOP } from "@comps/marks.js";
+	import { BACK, CROSS, FORWARD, PAUSE, PLAY, SCREEN, STOP } from "@comps/marks.js";
+	import Player from "@comps/Player.svelte";
 	import Cover from "./Cover.svelte";
 
 	/** the bar's own height, in px — the corner door (`ScreenDoor`) sits above it */
@@ -64,6 +67,13 @@
 	 *  shelf slot: a press that failed is the bar's news, and the tab behind it
 	 *  is not what broke. */
 	let refused = "";
+
+	/** **The bar, opened** — the player's own panel (`docs/rilti.md` §5), and
+	 *  the answer to "what is playing / what is next" without leaving the tab.
+	 *  A strip can say the track and its clock; it cannot say the album's other
+	 *  eight records, and that is the question a person has while a record plays.
+	 *  */
+	let open = false;
 
 	$: current = $queue$ ? track_of($queue$) : undefined;
 
@@ -347,7 +357,52 @@
 		stop();
 		sound_stop();
 	}
+
+	/** **The panel is the hand's own queue, or it is nothing.** A screen's bar
+	 *  opens nothing — its list is the screen's (§7.2), and a mirror of it here
+	 *  would be the second player this build refuses — and a record played on its
+	 *  own has no queue to lay out. */
+	$: own = on_queue && !remote && !film;
+	$: if (!own) open = false;
+	/** The queue's own item, in the family player's shape (`@stores/queue::
+	 *  item_of` is the one place a track becomes a URL). */
+	$: queue_item = own && current ? item_of($queue$, current) : null;
+	const shut = () => (open = false);
+
+	/** **Scrubbing the strip's edge.** The top hairline already *is* the track's
+	 *  position, so that is where a hand grabs it — the family pill's own idea
+	 *  (`@comps/Waveform`'s wave is a seek surface), at the size a bar has room
+	 *  for. Only while the element is this hand's (`own`): a screen's clock is the
+	 *  screen's to move (§7.2), and a record played on its own has no queue to be
+	 *  a position in. */
+	let gripping = null;
+	function seek_to(e) {
+		const length = Number($sound.duration) || 0;
+		if (!(length > 0)) return;
+		const box = e.currentTarget.getBoundingClientRect();
+		if (!(box.width > 0)) return;
+		const at = Math.min(1, Math.max(0, (e.clientX - box.left) / box.width));
+		seek(at * length);
+	}
+	function scrub_down(e) {
+		if (!own) return;
+		if (e.pointerType === "mouse" && e.button !== 0) return;
+		gripping = e.pointerId;
+		e.currentTarget.setPointerCapture?.(e.pointerId);
+		seek_to(e);
+	}
+	function scrub_move(e) {
+		if (gripping !== e.pointerId) return;
+		seek_to(e);
+	}
+	function scrub_up(e) {
+		if (gripping !== e.pointerId) return;
+		gripping = null;
+		e.currentTarget.releasePointerCapture?.(e.pointerId);
+	}
 </script>
+
+<svelte:window on:keydown={(e) => e.key === "Escape" && shut()} />
 
 {#if on_bar}
 	<!-- The bar's own numbers, as hooks: the pixels lane (`web/e2e/pixels/rilti.mjs`)
@@ -373,22 +428,123 @@
 		data-duration={Math.round(shown_at.duration)}
 		data-place={place}
 	>
+		<!-- **The player, opened** — the strip is what a bar can say; this is the
+		     record. The family player (`@comps/Player`, the same one every other screen
+		     plays a sound with) is the wave, its seeker and the clock; the cover, the
+		     album, the ⏮/⏭ the strip does not have room for, and the album's own
+		     records are rilti's, because a queue is the one thing this screen knows
+		     that a single sound does not. Every other screen keeps play/pause and a
+		     wave; the extra transports are here and nowhere else. -->
+		{#if open && own && queue_item}
+			<div class="shade" on:click={shut} role="presentation" />
+			<section class="sheet" aria-label="What's playing">
+				<div class="sheet-in">
+					<div class="sheet-head">
+						<span class="sheet-art"><Cover src={cover} lazy={false} /></span>
+						<span class="sheet-what">
+							<strong>{on_bar.title}</strong>
+							<span class="sheet-line">{album_line}</span>
+							<span class="sheet-facts">{place ? `${place} · ` : ""}{clock}</span>
+						</span>
+						<button class="shut" on:click={shut} aria-label="Close the player"
+							><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+								><path d={CROSS} /></svg
+							></button
+						>
+					</div>
+					<!-- The family player: one sound, its own face, its own seeker. -->
+					<div class="sheet-player">
+						<Player
+							src={queue_item.src}
+							id={queue_item.id}
+							kind={queue_item.kind}
+							title={queue_item.title}
+							artist={$queue$?.artist ?? ""}
+							album={$queue$?.title ?? ""}
+							pose="strip"
+							scale={1.6}
+						/>
+					</div>
+					<!-- …and the transports the queue has and a single sound does not. -->
+					<div class="sheet-acts">
+						<button
+							on:click={() => go(-1)}
+							disabled={no_prev}
+							aria-label="Previous track"
+							title="Previous track"
+						>
+							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+								><path d={BACK} /></svg
+							>
+						</button>
+						<button
+							on:click={() => go(1)}
+							disabled={no_next}
+							aria-label="Next track"
+							title="Next track"
+						>
+							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+								><path d={FORWARD} /></svg
+							>
+						</button>
+						<button on:click={stop_bar} aria-label="Stop the album" title="Stop the album">
+							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+								><path d={STOP} /></svg
+							>
+						</button>
+					</div>
+					<!-- **What is next**: the album's own records, the one playing marked,
+					     the ones behind it quiet. A tap is the queue moved there — the same
+					     album, so the bar keeps saying `3 of 9`. -->
+					<ol class="queue" aria-label="The album's records">
+						{#each $queue$?.tracks ?? [] as track, i (track.id)}
+							<li class:on={i === $queue$.index} class:past={i < $queue$.index}>
+								<button
+									on:click={() => begin_at($queue$, i)}
+									title={`Play from “${track.title}”`}
+								>
+									<span class="no">{i + 1}</span>
+									<span class="title">{track.title}</span>
+									<span class="time">{duration_pretty(track.duration) ?? ""}</span>
+								</button>
+							</li>
+						{/each}
+					</ol>
+				</div>
+			</section>
+		{/if}
 		<!-- The strip's own top edge is **this track's** clock: a hairline that fills
 		     from the left as the song plays, so where you are in the song is the
 		     bar's edge. It used to be the album's place — nine songs' worth of
 		     progress instead of one song's, which told a reader nothing they could
 		     act on (the owner's report). -->
-		<span class="progress" aria-hidden="true"><i style:width={`${played}%`} /></span>
+		<span
+			class="progress"
+			class:grip={own}
+			aria-hidden="true"
+			on:pointerdown={scrub_down}
+			on:pointermove={scrub_move}
+			on:pointerup={scrub_up}
+			on:pointercancel={scrub_up}
+			><i style:width={`${played}%`} /></span
+		>
 		<div class="strip">
 			<Cover src={cover} kind={cover_kind} lazy={false} />
-			<span class="what">
+			<svelte:element
+				this={own ? "button" : "span"}
+				class="what"
+				class:peek={own}
+				role={own ? "button" : undefined}
+				on:click={own ? () => (open = !open) : undefined}
+				aria-label={own ? (open ? "Close the player" : "Open the player") : undefined}
+			>
 				<strong>{on_bar.title}</strong>
 				<span
 					>{album_line}{#if pending}<span class="sending"
 							> · {pending.title ? `sending ${pending.title}…` : "sending…"}</span
 						>{/if}{#if refused}<span class="refused"> · {refused}</span>{/if}</span
 				>
-			</span>
+			</svelte:element>
 			<!-- **Two numbers, and they are not the same number.** The clock is where
 			     the element is in the song (`0:07 / 0:44`); the place is which song of
 			     the album (`2 of 9`), quieter and its own line, because a hand looking
@@ -476,6 +632,18 @@
 		height: 2px;
 		background: color-mix(in srgb, var(--border) 80%, transparent);
 	}
+	/* A hairline is where the position is, not a target — so the *hit* area is
+	   grown around it without moving the line (`::before`, invisible), and the
+	   cursor says the edge is grabbable. */
+	.progress.grip {
+		cursor: pointer;
+		touch-action: none;
+	}
+	.progress.grip::before {
+		content: "";
+		position: absolute;
+		inset: -7px 0 -5px;
+	}
 	.progress i {
 		display: block;
 		height: 100%;
@@ -521,8 +689,45 @@
 	}
 	.now .what {
 		grid-area: what;
+		position: relative;
 		display: grid;
 		min-width: 0;
+	}
+	/* **The title area is the door to the player.** A press there opens the panel
+	   above the strip and closes it again — a hand that has just found the
+	   record's name finds the rest of the album — and it is a button only while
+	   there is a queue to lay out (`own`), because a record played on its own has
+	   nothing to open. The chevron is drawn in `currentColor` (`@comps/marks.js`
+	   has no up-chevron; the corner is the mark). */
+	.now button.what {
+		padding: 0 0.95em 0 0;
+		border: 0;
+		background: none;
+		color: inherit;
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+	.now button.what:focus-visible {
+		outline: 2px solid var(--focus);
+		outline-offset: 2px;
+		border-radius: 4px;
+	}
+	.now .what.peek::after {
+		content: "";
+		position: absolute;
+		right: 0.2em;
+		top: 50%;
+		width: 0.42em;
+		height: 0.42em;
+		margin-top: -0.12em;
+		border-top: 1.5px solid var(--text-muted);
+		border-right: 1.5px solid var(--text-muted);
+		transform: rotate(-45deg);
+		pointer-events: none;
+	}
+	.now button.what:hover::after {
+		border-color: var(--text-bright);
 	}
 	.now .what strong {
 		overflow: hidden;
@@ -627,5 +832,205 @@
 	.acts .main svg {
 		width: 1.55em;
 		height: 1.55em;
+	}
+
+	/* ── the player, opened: the strip is a bar, this is the record ──────── */
+
+	/* A shade over the page while the panel is up — a press outside is the way
+	   back to what was behind it, which is the one thing every sheet on this
+	   machine does. */
+	.shade {
+		position: fixed;
+		inset: 0;
+		z-index: 2;
+		background: oklch(0 0 0 / 0.4);
+	}
+	/* The panel sits *above* the strip it belongs to (`bottom: 100%`), so the bar
+	   keeps saying what is on while the record opens over the page. It scrolls
+	   inside itself and never past the island's edge. */
+	.sheet {
+		position: absolute;
+		inset: auto 0 100% 0;
+		z-index: 3;
+		display: flex;
+		flex-direction: column;
+		max-height: min(74vh, 42em);
+		overflow: hidden;
+		background: var(--background);
+		box-shadow:
+			0 -1px 0 0 var(--border),
+			0 -26px 40px -30px oklch(0 0 0 / 0.6);
+	}
+	/* `min-height: 0` is what lets the album's list be the part that scrolls
+	   while the record above it stays put. */
+	.sheet-in {
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		gap: 0.6em;
+		min-height: 0;
+		max-width: 68em;
+		margin: 0 auto;
+		padding: 0.9em 1.15em 0;
+		width: 100%;
+		box-sizing: border-box;
+	}
+	.sheet-head {
+		display: grid;
+		grid-template-columns: 3.6em minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 0.8em;
+	}
+	.sheet-art {
+		display: block;
+		min-width: 0;
+	}
+	.sheet .sheet-art :global(.cover) {
+		border-radius: 8px;
+	}
+	.sheet-what {
+		display: grid;
+		gap: 0.08em;
+		min-width: 0;
+	}
+	.sheet-what strong {
+		overflow: hidden;
+		color: var(--text-bright);
+		font-size: 1.02em;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.sheet-line,
+	.sheet-facts {
+		overflow: hidden;
+		color: var(--text-muted);
+		font-size: 0.82em;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.sheet-facts {
+		color: color-mix(in srgb, var(--text-muted) 80%, transparent);
+		font-variant-numeric: tabular-nums;
+	}
+	.shut {
+		display: grid;
+		place-items: center;
+		width: 2.2em;
+		height: 2.2em;
+		padding: 0;
+		border: 0;
+		border-radius: 999px;
+		background: none;
+		color: var(--text-muted);
+		cursor: pointer;
+	}
+	.shut svg {
+		width: 0.95em;
+		height: 0.95em;
+	}
+	.shut:hover {
+		color: var(--text-bright);
+		background: color-mix(in srgb, var(--text-muted) 12%, transparent);
+	}
+	/* The family player (`@comps/Player`'s pill) is the wave and its seeker;
+	   the panel only gives it the room a strip has not. */
+	.sheet-player {
+		display: flex;
+		min-width: 0;
+	}
+	.sheet-player :global(.player) {
+		width: 100%;
+	}
+	/* …and the transports a queue has that one sound does not: ⏮ ⏭ ⏹, in the
+	   same weight as the strip's, so a hand that learned the bar reads this. */
+	.sheet-acts {
+		display: flex;
+		align-items: center;
+		gap: 0.3em;
+	}
+	.sheet-acts button {
+		display: grid;
+		place-items: center;
+		width: 2.4em;
+		height: 2.4em;
+		padding: 0;
+		border: 0;
+		border-radius: 999px;
+		background: none;
+		color: var(--text-muted);
+		cursor: pointer;
+	}
+	.sheet-acts button svg {
+		width: 1.25em;
+		height: 1.25em;
+	}
+	.sheet-acts button:hover:not(:disabled) {
+		color: var(--text-bright);
+		background: color-mix(in srgb, var(--text-muted) 12%, transparent);
+	}
+	.sheet-acts button:disabled {
+		opacity: 0.28;
+		cursor: default;
+	}
+	/* **What is next**: number, name, length — the album's own order down the
+	   panel, the record on marked and the ones behind it quiet. */
+	.queue {
+		flex: 1;
+		min-height: 0;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		margin: 0;
+		padding: 0 0 calc(0.6em + env(safe-area-inset-bottom, 0px));
+		list-style: none;
+	}
+	.queue li {
+		border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+	}
+	.queue li:first-child {
+		border-top: 0;
+	}
+	.queue button {
+		display: grid;
+		grid-template-columns: 1.9em minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 0.7em;
+		width: 100%;
+		padding: 0.45em 0.3em;
+		border: 0;
+		border-radius: 8px;
+		background: none;
+		color: inherit;
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+	.queue button:hover {
+		background: color-mix(in srgb, var(--text-muted) 9%, transparent);
+	}
+	.queue .no {
+		color: var(--text-muted);
+		font-size: 0.8em;
+		font-variant-numeric: tabular-nums;
+		text-align: right;
+	}
+	.queue .title {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.queue .time {
+		color: var(--text-muted);
+		font-size: 0.8em;
+		font-variant-numeric: tabular-nums;
+	}
+	.queue li.on .title {
+		color: var(--text-bright);
+		font-weight: 600;
+	}
+	.queue li.on .no {
+		color: var(--serration);
+	}
+	.queue li.past .title {
+		color: var(--text-muted);
 	}
 </style>

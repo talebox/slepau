@@ -60,6 +60,13 @@ test("the heading and the lede say where you are", () => {
 	assert.equal(title_of("artists", "tracks", ALBUM, BAND), "Night Ferry");
 	// the lede never reads like a manual: one line, the level's own words
 	assert.equal(blurb_of("play", "artists", null, null), "Next, from what you've been listening to.");
+	// …and Play's line is the only one with two states: a member whose log is
+	// empty is told where the offers came from instead of where they did not.
+	assert.equal(
+		blurb_of("play", "artists", null, null, true),
+		"Nothing played yet — so these come from the shape of your library.",
+	);
+	assert.equal(blurb_of("play", "artists", null, null, false), blurb_of("play", "artists", null, null));
 	assert.equal(
 		blurb_of("artists", "tracks", ALBUM, BAND),
 		"Mira Vane · 3 tracks",

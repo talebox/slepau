@@ -11,7 +11,7 @@
 	 * state of its own.
 	 */
 	import { begin, queue$ } from "@stores/queue";
-	import { CROSS, DOWN, UP } from "@comps/marks.js";
+	import { CROSS, DOWN, PLAY, UP } from "@comps/marks.js";
 	import { album_of, resolved } from "./playlists.js";
 	import { count_said, LISTS_NOTE } from "./drill.js";
 
@@ -30,6 +30,9 @@
 					on:click={() => begin(album_of(list, rows))}
 					title={`Play “${list.name}”`}
 				>
+					<span class="go" aria-hidden="true">
+						<svg viewBox="0 0 16 16" fill="currentColor"><path d={PLAY} /></svg>
+					</span>
 					<span class="name">{list.name}</span>
 					<span class="by">
 						{list.author || "Unknown"} · {count_said(list.tracks.length)}
@@ -134,7 +137,12 @@
 	}
 	.head .open {
 		display: grid;
-		gap: 0.1em;
+		grid-template-columns: 1.8em minmax(0, 1fr);
+		grid-template-areas:
+			"go name"
+			"go by";
+		align-items: center;
+		gap: 0.05em 0.55em;
 		flex: 1;
 		min-width: 0;
 		padding: 0;
@@ -145,10 +153,32 @@
 		text-align: left;
 		cursor: pointer;
 	}
+	/* The list is a queue like an album is, so it wears the same mark in the same
+	   place a sleeve puts it: the press is the whole head, and this is what says
+	   so. */
+	.head .go {
+		grid-area: go;
+		display: grid;
+		place-items: center;
+		width: 1.8em;
+		height: 1.8em;
+		border-radius: 999px;
+		background: color-mix(in srgb, var(--text-muted) 12%, transparent);
+		color: var(--text-bright);
+		transition: background 0.12s ease;
+	}
+	.head .go svg {
+		width: 0.8em;
+		height: 0.8em;
+	}
+	.head .open:hover .go {
+		background: color-mix(in srgb, var(--text-muted) 22%, transparent);
+	}
 	.head .open:active {
 		transform: none;
 	}
 	.name {
+		grid-area: name;
 		overflow: hidden;
 		color: var(--text-bright);
 		font-weight: 600;
@@ -159,6 +189,7 @@
 		font-size: 1.02em;
 	}
 	.by {
+		grid-area: by;
 		overflow: hidden;
 		color: var(--text-muted);
 		font-size: 0.86em;

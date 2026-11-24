@@ -90,10 +90,17 @@ pub struct Pick {
 	pub why: String,
 }
 
-/// The door's answer: the picks, best first.
+/// The door's answer: the picks, best first, and whether the member has
+/// played anything at all.
+///
+/// **`cold` is the one thing the rail cannot read off the picks.** With no
+/// plays the ranker can only answer from the collection's own shape
+/// (`crate::rank::Weights::core`), and the screen says so in one line above
+/// the rail instead of pretending the offers are a memory of the member's.
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Answer {
 	pub picks: Vec<Pick>,
+	pub cold: bool,
 }
 
 /// The album as the ranker sees it: an id, the two tags, the track ids its
@@ -156,5 +163,8 @@ pub fn suggest(
 			})
 		})
 		.collect();
-	Answer { picks }
+	Answer {
+		picks,
+		cold: history.plays.is_empty(),
+	}
 }

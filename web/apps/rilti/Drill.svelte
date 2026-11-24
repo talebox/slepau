@@ -21,7 +21,7 @@
 	 */
 	import { begin, queue$ } from "@stores/queue";
 	import { PLAY, PLUS } from "@comps/marks.js";
-	import { albums_said } from "./browse.js";
+	import { albums_said, length_said } from "./browse.js";
 	import Cover from "./Cover.svelte";
 	import { count_said, ALBUM_NOTE, SHELF_NOTE } from "./drill.js";
 	import Tracks from "./Tracks.svelte";
@@ -80,6 +80,9 @@
 					<span class="count">
 						{count_said(album.tracks.length)}
 					</span>
+					{#if length_said(album)}
+						<span class="length">{length_said(album)}</span>
+					{/if}
 					<button
 						class="keep"
 						on:click={() => on_keep(album)}
@@ -270,17 +273,38 @@
 	.foot {
 		display: flex;
 		align-items: center;
-		justify-content: space-between;
-		gap: 0.5em;
-		margin-top: 0.25em;
+		gap: 0.4em;
+		margin-top: 0.3em;
+	}
+	/* The album's own running time, beside its record count and said in a
+	   sibling so the count itself stays the one thing it is (the lane reads
+	   `.count` as the tracks' number, never as a sentence about the album). */
+	.length {
+		color: color-mix(in srgb, var(--text-muted) 78%, transparent);
+		font-size: 0.78em;
+		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
+	}
+	.length::before {
+		content: "·";
+		margin-right: 0.35em;
+		opacity: 0.6;
+	}
+	/* the ＋ sits at the row's far end on a hand — a thumb's own corner — and
+	   beside the facts at the desk, where the card grew and a line of two ends
+	   is a glance that has to travel. */
+	.foot .keep {
+		margin-left: auto;
 	}
 	/* A card that grew at the desk keeps its facts together under the name — a
 	   count at one edge and its button at the other were two things a glance
 	   had to travel between. */
 	@media (min-width: 42rem) {
 		.foot {
-			justify-content: flex-start;
-			gap: 0.7em;
+			gap: 0.8em;
+		}
+		.foot .keep {
+			margin-left: 0.15em;
 		}
 	}
 	/* The ＋ playlist pill, the same object the page's *Try again* is

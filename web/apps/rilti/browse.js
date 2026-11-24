@@ -101,3 +101,30 @@ export const tracks_of = (album) =>
 
 /** `2 albums`, `1 album` — the one plural the artists level says. */
 export const albums_said = (n) => `${n} album${n === 1 ? "" : "s"}`;
+
+/**
+ * **How long an album runs**, summed from the lengths kurji measured — `0`
+ * when the shelf carried none, which is an honest unknown and never a `0:00`.
+ * A track whose probe has no length adds nothing rather than lying about it.
+ */
+export const length_of = (album) =>
+	(album?.tracks ?? []).reduce(
+		(n, track) => n + (Number(track?.duration) > 0 ? Number(track.duration) : 0),
+		0,
+	);
+
+/**
+ * **An album's own running time, said the way a sleeve says it** — `34 min`,
+ * `1 h 12` — and `""` for an album nothing measured: the card prints no clock
+ * at all rather than `0 min`.
+ *
+ * Minutes, never seconds: a track's clock is `@utils/media::duration_pretty`'s
+ * (`4:21`), and an album's length is a count of records, not a place in one.
+ */
+export const length_said = (album) => {
+	const secs = length_of(album);
+	if (!(secs > 0)) return "";
+	const mins = Math.round(secs / 60);
+	if (mins < 60) return `${mins} min`;
+	return `${Math.floor(mins / 60)} h ${String(mins % 60).padStart(2, "0")}`;
+};

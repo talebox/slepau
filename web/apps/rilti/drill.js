@@ -9,7 +9,7 @@
  * no box is told, and two phones cannot disagree about it because nobody is
  * asked. `browse.js` says what the shelf *is*; this says where a hand walks it.
  */
-import { albums_said, artist_name } from "./browse.js";
+import { albums_said, artist_name, length_said } from "./browse.js";
 
 /** `3 tracks`, `1 track` — the screen's one plural, wherever a track count is
  *  said (an album's card, its opened list's lede, a playlist's head). */
@@ -61,14 +61,24 @@ export const title_of = (tab, level, opened, band) =>
  * the lists, the tracks) — because the sentence above the albums used to read
  * like a manual: *grouped by the tags kurji read…*. A drilled level says only
  * what it is standing in: whose albums, which album's tracks and how many.
+ *
+ * **Play's line is the one that depends on the member.** With nothing played
+ * the ranker can only answer from the collection's own shape
+ * (`slepau/rilti/src/rank.rs::Weights::core`), and a rail of offers that said
+ * *next, from what you've been listening to* over an empty log would be the lie
+ * the cold-start state exists to refuse.
  */
-export const blurb_of = (tab, level, opened, band) =>
+export const blurb_of = (tab, level, opened, band, cold = false) =>
 	tab === "play"
-		? "Next, from what you've been listening to."
+		? cold
+			? "Nothing played yet — so these come from the shape of your library."
+			: "Next, from what you've been listening to."
 		: tab === "playlists"
 			? "The family's lists, newest first."
 			: level === "tracks"
-				? `${artist_name(opened.artist)} · ${count_said(opened.tracks.length)}`
+				? [artist_name(opened.artist), count_said(opened.tracks.length), length_said(opened)]
+						.filter(Boolean)
+						.join(" · ")
 				: level === "albums"
 					? `${albums_said(band.albums.length)} — a tap opens one, ▶ plays it through.`
 					: "The library by artist — a tap lists their albums.";

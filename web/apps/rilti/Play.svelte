@@ -1,35 +1,71 @@
 <script>
 	/**
-	 * **The Play tab** — the box's arithmetic over the member's own history, as
-	 * a rail: one row per offer, its sleeve, and the ranker's one line under it
-	 * (`docs/rilti.md` §3). A tap is the album into the queue and playing
-	 * (`@stores/queue::begin`, the shell's queue, so it outlives the island).
+	 * **The Play tab** — what's next, as a recommendation a person can believe
+	 * (`docs/rilti.md` §3, §5). It is the box's arithmetic over the member's own
+	 * history, and its shape is deliberately not a list: **one lead** with room
+	 * for its reason, and the few behind it as rows.
+	 *
+	 * **The lead is the tab's point.** A rail of equal rows made every offer
+	 * look equally offered, and the ranker's one line — the whole reason this
+	 * screen is not a shelf — was the smallest type on it. So the first pick
+	 * gets a card: its sleeve, its name, its artist, its own facts (records and
+	 * running time), and the sentence §3's arithmetic earned it, in the reading
+	 * size. One tap anywhere on the card is the album into the queue and
+	 * playing (`@stores/queue::begin`, the shell's queue, so it outlives the
+	 * island). The rows behind it are the same object at rail size, because a
+	 * person scanning for a second choice reads names, and a second hero would
+	 * only argue with the first.
 	 *
 	 * The first pick is not stored — the same history in the same hour folds to
 	 * the same pick, which is why a reload shows it again. This component draws
 	 * what it is handed and asks the queue nothing but which row is on.
 	 */
 	import { begin, queue$ } from "@stores/queue";
+	import { PLAY } from "@comps/marks.js";
+	import { count_said } from "./drill.js";
+	import { length_said } from "./browse.js";
 	import Cover from "./Cover.svelte";
 
 	export let picks = [];
+
+	/** `9 tracks · 34 min` — an album's two facts, or just the one the shelf
+	 *  could measure. */
+	const facts_of = (album) => {
+		const length = length_said(album);
+		return [count_said(album.tracks?.length ?? 0), length].filter(Boolean).join(" · ");
+	};
 </script>
 
-<ul class="shelf rail">
-	{#each picks as pick (pick.key)}
-		<li class:on={$queue$?.key === pick.key}>
-			<button class="open" on:click={() => begin(pick)} title={`Play “${pick.title}”`}>
-				<Cover src={pick.cover} lit={$queue$?.key === pick.key} />
+<ol class="shelf rail">
+	{#each picks as pick, i (pick.key)}
+		<li class:lead={i === 0} class:on={$queue$?.key === pick.key}>
+			<button
+				class="open"
+				on:click={() => begin(pick)}
+				aria-label={`Play “${pick.title}”`}
+				title={`Play “${pick.title}”`}
+			>
+				<span class="art">
+					<Cover src={pick.cover} lit={$queue$?.key === pick.key} lazy={i > 1} />
+					{#if i === 0}
+						<span class="go" aria-hidden="true">
+							<svg viewBox="0 0 16 16" fill="currentColor"><path d={PLAY} /></svg>
+						</span>
+					{/if}
+				</span>
 				<span class="name">{pick.title}</span>
 				<span class="by">{pick.artist || "Unknown artist"}</span>
 				<span class="why">{pick.why}</span>
+				{#if i === 0}
+					<span class="count">{facts_of(pick)}</span>
+				{/if}
 			</button>
 		</li>
 	{/each}
-</ul>
+</ol>
 
 <style>
-	/* ── the Play rail: one row per offer, its reason under it ───────────── */
+	/* ── the Play rail: one lead card, then rows of the same object ───────── */
 
 	/* The lane reads `.rilti .shelf` on this list too, so the class stays; the
 	   card grid's own rules are the drill's, and a scoped `.shelf` never reaches
@@ -37,113 +73,183 @@
 	.shelf.rail {
 		display: flex;
 		flex-direction: column;
-		gap: 0.55em;
+		gap: 0.5em;
+		max-width: 52em;
 		margin: 0;
 		padding: 0;
 		list-style: none;
 	}
 	.rail li {
-		display: flex;
-		flex-direction: column;
-		gap: 0.2em;
 		min-width: 0;
 	}
 	.rail .open {
 		display: grid;
-		grid-template-columns: 3.6em minmax(0, 1fr);
-		grid-template-rows: auto auto auto;
-		grid-auto-flow: row;
-		gap: 0.15em 0.8em;
-		align-items: center;
 		width: 100%;
-		max-width: 46em;
-		padding: 0.55em 0.7em;
 		border: 0;
-		border-radius: 10px;
-		background: var(--background-alt);
-		box-shadow: inset 0 0 0 1px var(--border);
 		color: inherit;
 		font: inherit;
 		text-align: left;
 		cursor: pointer;
 		transition:
 			box-shadow 0.16s ease,
-			transform 0.16s ease;
+			background 0.16s ease;
 	}
-	.rail .open:hover {
-		transform: translateY(-1px);
+
+	/* ── the lead: a card, and the reason is the point of it ─────────────── */
+
+	.rail .lead .open {
+		grid-template-columns: 6.2em minmax(0, 1fr);
+		grid-template-areas:
+			"art name"
+			"art by"
+			"art why"
+			"art count";
+		gap: 0.1em 1em;
+		align-content: center;
+		padding: 0.85em;
+		border-radius: 14px;
+		background: var(--background-alt);
+		box-shadow: inset 0 0 0 1px var(--border);
+	}
+	.rail .lead .open:hover {
 		box-shadow:
 			inset 0 0 0 1px var(--border),
-			0 10px 20px -16px oklch(0 0 0 / 0.5);
+			0 14px 26px -20px oklch(0 0 0 / 0.55);
 	}
-	.rail .open:active {
-		transform: translateY(0);
+	.rail .lead .open:active {
+		background: color-mix(in srgb, var(--text-muted) 6%, var(--background-alt));
 	}
-	/* The row is the button, so the keyboard's place is the row: the outline a
-	   card puts on its sleeve would be a ring around the thumbnail here. */
-	.rail .open:focus-visible {
+	.rail .lead .open:focus-visible {
 		outline: 2px solid var(--focus);
 		outline-offset: 2px;
 	}
-	.rail li.on .open {
-		box-shadow: inset 0 0 0 1px var(--serration);
+	.rail .art {
+		grid-area: art;
+		position: relative;
+		display: block;
+		min-width: 0;
 	}
-	/* the rail's sleeve is smaller and squarer than a card's */
-	.rail :global(.cover) {
-		grid-row: 1 / span 3;
-		border-radius: 6px;
-		box-shadow: inset 0 0 0 1px var(--border);
+	/* the quick press, drawn on the sleeve: the whole card is the button, and
+	   this is the mark that says so without a second way in */
+	.rail .go {
+		position: absolute;
+		right: 0.4em;
+		bottom: 0.4em;
+		display: grid;
+		place-items: center;
+		width: 2.1em;
+		height: 2.1em;
+		border-radius: 999px;
+		background: color-mix(in srgb, var(--background-body) 88%, transparent);
+		box-shadow:
+			inset 0 0 0 1px color-mix(in srgb, var(--text-muted) 22%, transparent),
+			0 1px 4px oklch(0 0 0 / 0.3);
+		color: var(--text-bright);
 	}
-	.rail :global(.cover:hover),
-	.rail .open:hover :global(.cover),
-	.rail .open:active :global(.cover) {
-		transform: none;
-		box-shadow: inset 0 0 0 1px var(--border);
-	}
-	.rail li.on :global(.cover) {
-		box-shadow: inset 0 0 0 1px var(--serration);
-	}
-	.rail :global(.blank svg) {
-		width: 1.4em;
-		height: 1.4em;
-	}
-	.rail :global(.mark) {
-		left: 0.25em;
-		bottom: 0.25em;
-		width: 1.3em;
-		height: 1.3em;
+	.rail .go svg {
+		width: 0.9em;
+		height: 0.9em;
 	}
 	.rail .name {
-		grid-column: 2;
-	}
-	.rail .by {
-		grid-column: 2;
-		font-size: 0.8em;
-	}
-	.rail .why {
-		grid-column: 2;
-		font-style: italic;
-	}
-
-	/* The row's two lines — the same facts a card's name and artist are, at the
-	   rail's size (the card's own rules are `Drill.svelte`'s). */
-	.name {
+		grid-area: name;
 		overflow: hidden;
 		color: var(--text-bright);
-		font-weight: 600;
+		font-size: 1.15em;
+		font-weight: 700;
+		letter-spacing: -0.005em;
+		line-height: 1.2;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.by {
+	.rail .by {
+		grid-area: by;
 		overflow: hidden;
 		color: var(--text-muted);
 		font-size: 0.86em;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.why {
-		color: var(--text-muted);
-		font-size: 0.86em;
+	/* **The sentence the arithmetic earned** — in the reading size and the
+	   reading ink, because it is the tab's answer to *why this*, not a caption
+	   under an album's name. */
+	.rail .why {
+		grid-area: why;
+		margin-top: 0.15em;
+		color: var(--text-main);
+		font-size: 0.92em;
+		font-style: italic;
 		line-height: 1.35;
+	}
+	.rail .count {
+		grid-area: count;
+		margin-top: 0.2em;
+		color: color-mix(in srgb, var(--text-muted) 82%, transparent);
+		font-size: 0.8em;
+		font-variant-numeric: tabular-nums;
+	}
+	/* The desk has the room for a bigger sleeve; the hand does not. */
+	@media (min-width: 42rem) {
+		.rail .lead .open {
+			grid-template-columns: 8em minmax(0, 1fr);
+			gap: 0.12em 1.15em;
+			padding: 1em;
+		}
+	}
+
+	/* ── …and the rows behind it: the same object at rail size ───────────── */
+
+	.rail li:not(.lead) .open {
+		grid-template-columns: 3.1em minmax(0, 1fr);
+		grid-template-areas:
+			"art name"
+			"art by"
+			"art why";
+		gap: 0.08em 0.75em;
+		align-content: center;
+		padding: 0.45em 0.55em;
+		border-radius: 10px;
+		background: transparent;
+	}
+	.rail li:not(.lead) .open:hover {
+		background: color-mix(in srgb, var(--text-muted) 8%, transparent);
+	}
+	.rail li:not(.lead) .open:active {
+		background: color-mix(in srgb, var(--text-muted) 14%, transparent);
+	}
+	.rail li:not(.lead) .open:focus-visible {
+		outline: 2px solid var(--focus);
+		outline-offset: 1px;
+	}
+	.rail li:not(.lead) .name {
+		font-size: 0.98em;
+		font-weight: 600;
+	}
+	.rail li:not(.lead) .why {
+		font-size: 0.86em;
+	}
+
+	/* The sleeve is `Cover.svelte`'s, so a card's lift and the on-air ring reach
+	   into that component's box — `:global`, and every rule keeps a local
+	   compound so its weight beats the sleeve's own base rule. */
+	.rail :global(.cover) {
+		border-radius: 8px;
+	}
+	.rail .lead .open:hover :global(.cover) {
+		transform: translateY(-2px);
+		box-shadow:
+			inset 0 0 0 1px var(--border),
+			0 16px 26px -16px oklch(0 0 0 / 0.55);
+	}
+	.rail li.on :global(.cover) {
+		box-shadow:
+			inset 0 0 0 1px var(--serration),
+			0 0 0 2px color-mix(in srgb, var(--serration) 40%, transparent);
+	}
+	.rail li.on .open {
+		background: color-mix(in srgb, var(--serration) 6%, var(--background-alt));
+	}
+	.rail :global(.blank svg) {
+		width: 1.5em;
+		height: 1.5em;
 	}
 </style>

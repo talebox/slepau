@@ -371,9 +371,14 @@ async fn a_playlist_lands_and_the_playlists_door_folds_it_back() {
 	.await;
 	assert_eq!(status, StatusCode::OK, "{text}");
 	assert!(
-		text.contains("she's on your Commute list"),
+		text.contains("it's on your Commute list"),
 		"a family list is a reason the ranker can say: {text}"
 	);
+	// **And the door says whether it had anything to go on.** This member has
+	// played nothing, so the rail's offers come from the collection's shape and
+	// the screen says so above them (`suggest::Answer::cold`).
+	let body: serde_json::Value = serde_json::from_str(&text).expect(&text);
+	assert_eq!(body["cold"], serde_json::json!(true), "{text}");
 
 	// A change about nothing, at no second, or with no name, is refused.
 	for body in [

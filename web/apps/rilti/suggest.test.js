@@ -9,7 +9,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { ask_of, now_s, PICKS, picks_of } from "./suggest.js";
+import { ask_of, cold_of, now_s, PICKS, picks_of } from "./suggest.js";
 
 const shelf = [
 	{
@@ -33,6 +33,11 @@ test("the ask carries the shelf, the device's clock and the seed", () => {
 	assert.deepEqual(ask_of(shelf, 1_700_001_000, { playing: "babab_dabad" }).seed, {
 		playing: "babab_dabad",
 	});
+	// …and the one that just left it. Both are track ids, never album keys.
+	assert.deepEqual(
+		ask_of(shelf, 1_700_001_000, { playing: "babab_dabad", ended: "babab_dadaf" }).seed,
+		{ playing: "babab_dabad", ended: "babab_dadaf" },
+	);
 });
 
 test("the same shelf in the same hour asks the same question twice", () => {
@@ -46,6 +51,15 @@ test("the same shelf in the same hour asks the same question twice", () => {
 
 test("the device's clock is unix seconds, injectable", () => {
 	assert.equal(now_s(() => 1_700_001_123_456), 1_700_001_123);
+});
+
+test("the rail is a set, not a scroll: five offers", () => {
+	// A rail of one or two could not show what the ranker is for — the set's
+	// own rule puts a stranger between two of one artist's records, and that
+	// needs a third row to be visible at all.
+	assert.equal(PICKS, 5);
+	assert.equal(ask_of(shelf, 0).limit, PICKS);
+	assert.equal(ask_of(shelf, 0, {}, 2).limit, 2, "a caller may ask for fewer");
 });
 
 test("a pick is the shelf's album plus its reason line", () => {
@@ -62,4 +76,13 @@ test("a torn answer is no picks, never a crash", () => {
 	assert.deepEqual(picks_of({}), []);
 	assert.deepEqual(picks_of(undefined), []);
 	assert.deepEqual(picks_of({ picks: "nope" }), []);
+});
+
+test("cold is the box's word, and a torn answer never claims it", () => {
+	// The one thing the picks cannot say: with no plays the ranker answers
+	// from the library's shape, and the lede has to admit it.
+	assert.equal(cold_of({ cold: true, picks: [] }), true);
+	assert.equal(cold_of({ cold: false, picks: [] }), false);
+	assert.equal(cold_of({ picks: [] }), false, "an old box says nothing, not cold");
+	assert.equal(cold_of(undefined), false);
 });

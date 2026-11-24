@@ -22,6 +22,8 @@ import {
 	artist_name,
 	artist_of,
 	artists_of,
+	length_of,
+	length_said,
 	tracks_of,
 } from "./browse.js";
 
@@ -133,4 +135,18 @@ test("the artists level says its count in the one plural it has", () => {
 	assert.equal(albums_said(0), "0 albums");
 	assert.equal(albums_said(1), "1 album");
 	assert.equal(albums_said(2), "2 albums");
+});
+
+test("an album says how long it runs, in the words a sleeve uses", () => {
+	// 121.4 + 88 s = 3 min 29 s
+	assert.equal(length_of(night), 209.4);
+	assert.equal(length_said(night), "3 min");
+	// a track kurji never measured adds nothing rather than zero
+	assert.equal(length_said(paper), "", "nothing measured, no clock at all");
+	assert.equal(length_said({ tracks: [] }), "");
+	assert.equal(length_said({}), "");
+
+	// …and an album past the hour says both halves of it.
+	const long = { tracks: [{ duration: 3_600 }, { duration: 800 }] };
+	assert.equal(length_said(long), "1 h 13");
 });

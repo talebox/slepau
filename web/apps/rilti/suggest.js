@@ -16,8 +16,11 @@
  * are the day and hour the person is in.
  */
 
-/** How many picks the Play screen shows. */
-export const PICKS = 3;
+/** How many picks the Play screen shows: the one the rail opens on, and the
+ *  few behind it. Five is a set — the ranker's own diversity rule
+ *  (`slepau/rilti/src/rank.rs::spread`) needs three or four offers before it
+ *  can show that it is a DJ's rail and not one artist's shelf. */
+export const PICKS = 5;
 
 /** The device's clock in unix seconds — the ask's `now`. */
 export const now_s = (clock = Date.now) => Math.floor(clock() / 1000);
@@ -37,3 +40,12 @@ export const ask_of = (albums, now, seed = {}, limit = PICKS) => ({
 /** The answer's picks, or none for a torn one — the rail never crashes a screen. */
 export const picks_of = (answer) =>
 	Array.isArray(answer?.picks) ? answer.picks : [];
+
+/**
+ * **Has this member played anything at all?** The box says so
+ * (`suggest::Answer::cold`), because the rail's own offers cannot: with no
+ * plays the ranker answers from the collection's shape, and the sentence above
+ * the rail is the only place the screen can admit that instead of dressing a
+ * guess up as a memory. A torn answer is warm enough — never claim cold.
+ */
+export const cold_of = (answer) => answer?.cold === true;

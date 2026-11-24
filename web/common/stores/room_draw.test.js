@@ -112,13 +112,16 @@ test("a press is drawn, the answer outranks the roster, and a newer row outranks
 	// ── the newer row: the roster catches up, and the stale answer loses ─────
 	// **the screen moves on by itself**: its own `skip` is a newer act, and it
 	// chose a place, so the box re-lists the roster — the row that reaches this
-	// page now is newer than the answer, and the answer must not be drawn back
+	// page now is newer than the answer, and the answer must not be drawn back.
+	// The wait is on *what the room holds* (the index), not on an author: the
+	// device's beat re-lists the roster too (its clock is a fact a picker draws),
+	// so a row with the device's `by` arrives before the skip lands.
 	r.screen.skip()
-	for (let frame = 0; frame < 8 && drawn_of(r).by !== SCREEN; frame++) r.box.step()
+	for (let frame = 0; frame < 16 && drawn_of(r)?.bed.index !== 2; frame++) r.box.step()
 	const latest = drawn_of(r)
-	assert.equal(latest.by, SCREEN, "the roster caught up and carries the device's own act")
+	assert.equal(latest.bed.index, 2, "the roster caught up and carries the device's own act")
+	assert.equal(latest.by, SCREEN, "…and it is the device's row, not the presser's projection")
 	assert.ok(latest.bed.at > answer.bed.at, "…and it outranks the answer it was pressed past")
-	assert.equal(latest.bed.index, 2, "…and what it names is what the room holds")
 
 	// **let the room finish drawing before it closes**: the screen's own act is
 	// still a fetch and a start away, and a promise left in the air would echo

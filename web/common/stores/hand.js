@@ -67,11 +67,11 @@ import { maybe_request_update, send, subscribeTo } from "./wire.js"
 
 /** **The box's list of the screens that are up** — every `stage/{device}` row
  *  it sent (`Chunk::Stages`), with the screen's `device` folded in beside it.
- *  Freshness is judged above (`fresh_rows`), because the roster's ping is not a
- *  heartbeat: the box re-lists on a press that chose something, on a fact a
- *  picker draws moving, and once a beat per playing screen
- *  (`db/cue.rs::StageWrite::listed`) — a screen that merely went quiet pings
- *  nothing, so its row can only age out here.
+ *  Freshness is judged above (`fresh_rows`), because the wire pings this resource
+ *  when **the row a picker draws** moved (`db/cue.rs::StageWrite::listed` — the
+ *  row without the box's stamps, so a name, an `idle`, a `show`, a screen
+ *  appearing, a beat's clock and a seek all re-list it, and a write that only
+ *  re-stamped a group does not), and never on every write.
  *
  *  **Opened by the first reader, not by the import** (`./wire.js`): a module
  *  gets its box from whoever backs the wire, and the app does that in the store
@@ -82,10 +82,10 @@ let rows$ = null
 const roster = () => (rows$ ??= subscribeTo(CHUNK.stages, { init_with: [] }))
 
 /** **How often the picker re-judges its list on this page's clock**, ms. The box
- *  re-lists `stage` for a press that chose something, a fact a picker draws
- *  moving, and one beat per playing screen (`db/cue.rs::StageWrite::listed`) —
- *  a screen that merely went quiet sends nothing: the row ages out here,
- *  against `cue.js::up`'s `STAGE_FRESH_MS`, on a tick rather than a frame. */
+ *  pings `stage` when the row a picker **draws** moved (`db/cue.rs::StageWrite`)
+ *  — a beat's clock included, which is what keeps a live screen inside the
+ *  window — so a screen that merely went quiet sends nothing: the row ages out
+ *  here, against `cue.js::up`'s `STAGE_FRESH_MS`, on a tick rather than a frame. */
 const FRESH_TICK_MS = 5_000
 
 /** **The last act this page wrote at each screen** — `{at, by, verb, groups,

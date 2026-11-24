@@ -2,14 +2,17 @@
  * **The box's roster rule, in the fake** (`docs/vidni.md` §7.1) — when a write
  * re-lists the screens that are up.
  *
- * `slepau/chunk/src/db/cue.rs::Cues::apply` re-lists on
- * `applied && (chose || before != self.listed(now))`: a press that chose
- * something, **or any write that changed the picker's answer** — a screen
- * appearing, a name, a `playing`, an `idle`, a beat. The fake modelled only the
- * narrow half (`chose || a new beat bucket`), so a screen's **first** word —
- * `{bed: {}}`, no choice and no sample — never pinged `stage`, and a cell could
- * not see a screen come up the way a picker does. The box is the truth; the
- * fake is test support, and this cell is the gap closed.
+ * `slepau/chunk/src/db/cue.rs::Cues::apply` re-lists on `before != listed(now)`,
+ * where `listed` is **the row a picker draws with the box's stamps left out**
+ * (`db/cue.rs::drawn`): the device and the row's `name`, `idle`, `bed` (words and
+ * clock), `show` and `error` — no `at`, no `by`, no group's `at`, and never the
+ * served `age_ms` (which is recomputed on every answer, so a fold that carried it
+ * would re-list on a timer). The fake modelled only a narrow half (`chose || a
+ * new beat bucket`), so a screen's **first** word — `{bed: {}}`, no choice and no
+ * sample — never pinged `stage`, and a cell could not see a screen come up the
+ * way a picker does. The box is the truth; the fake is test support, and this
+ * cell is the gap closed. (`room_listing.test.js` is the rest of the rule: a
+ * seek's write re-lists once, a beat's does, a re-stamp's does not.)
  *
  * One room, one file: a page's stores outlive a room (`./room.js`), and a second
  * room in one process would be read by the first room's screen.

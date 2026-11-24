@@ -680,8 +680,10 @@ fn dispatch(
 		// row — and the writer hears it** (`common/src/socket.rs`: a bare ping is
 		// never skipped), so a hand's page re-reads its own act at once instead of
 		// waiting for the screen's next beat. The picker's list (`stage`) is pinged
-		// when its answer changed: a press that chose something (or the device's own
-		// beat bucket, `db::cue::STAGE_BEAT_MS`).
+		// when the row a picker **draws** moved (`db::cue::StageWrite::listed`): a
+		// press that chose something, a name, a `show`, a screen appearing — and the
+		// row's clock, so a beat's sample and a hand's seek re-list it too. A write
+		// that only re-stamped a group pings the row and no roster.
 		Chunk::Stage => {
 			let device = hit.param("device").unwrap_or_default();
 			let Some(raw) = m.value else {
@@ -1547,9 +1549,9 @@ mod tests {
 		stage_sample(at, at, position, playing)
 	}
 
-	/// A beat with an explicit **device sample clock** — the roster's beat bucket is
-	/// `sampled_at / STAGE_BEAT_MS` (`db::cue::ListedRow`), so a cell about the
-	/// bucket owns the anchor rather than the wall clock.
+	/// A beat with an explicit **device sample clock** — a cell that wants the row's
+	/// `sampled_at` to move independently of the act's own clock (`db::cue::ListedRow`
+	/// draws it, so an anchor is a fact a picker reads).
 	fn stage_sample(at: u64, sampled_at: u64, position: f64, playing: bool) -> String {
 		json!({
 			"at": at,
@@ -4988,13 +4990,14 @@ mod tests {
 			pings.iter().any(|r| r == "stage/nunup_batum"),
 			"the row moved"
 		);
-		assert!(
-			pings.iter().any(|r| r == "stage"),
-			"a new bed is a press that chose something — every picker's copy of the row must refresh"
+		assert_eq!(
+			pings.iter().filter(|r| *r == "stage").count(),
+			1,
+			"one listing write, one roster ping: {pings:?}"
 		);
 
-		// **the first device sample is the beat's own liveness**: the roster's beat
-		// bucket moves from "no sample" to the device's own clock (`ListedRow`), and a
+		// **the first device sample is the beat's own liveness and the picker's
+		// clock**: the row's second and anchor move, so the roster re-lists — and a
 		// picker that never heard it would age the row out of its own list
 		let mut tick = msg("stage/nunup_batum");
 		tick.value = Some(stage_sample(now + 2_000, 15_000, 2.0, true));
@@ -5014,32 +5017,14 @@ mod tests {
 			pings.iter().any(|r| r == "stage/nunup_batum"),
 			"the row still pings"
 		);
-		assert!(
-			pings.iter().any(|r| r == "stage"),
-			"the first sample is the beat's own re-list"
+		assert_eq!(
+			pings.iter().filter(|r| *r == "stage").count(),
+			1,
+			"the first sample is the beat's own re-list, and it is one ping: {pings:?}"
 		);
 
-		// **a sample inside the same beat is a row, not a list**: the same screen,
-		// playing the same thing, at a new second of the same device beat — the box
-		// stamps a new `at`, but the roster's bucket is the device's own sample and
-		// has not moved
-		let mut within = msg("stage/nunup_batum");
-		within.value = Some(stage_sample(now + 3_000, 20_000, 3.0, true));
-		dispatch(within, &ctx, &db, &user("john"), test_ip()).unwrap();
-		let mut pings = Vec::new();
-		while let Ok(ping) = rx.try_recv() {
-			pings.push(ping.message.resource);
-		}
-		assert!(
-			pings.iter().any(|r| r == "stage/nunup_batum"),
-			"the row moved"
-		);
-		assert!(
-			!pings.iter().any(|r| r == "stage"),
-			"a sample inside the beat is not a change the picker draws: {pings:?}"
-		);
-
-		// …and the *next* device beat re-lists: the bucket is one advanced
+		// **a beat re-lists because it moved the clock** — the same screen, playing
+		// the same thing, further into the same item
 		let mut beat = msg("stage/nunup_batum");
 		beat.value = Some(stage_sample(now + 15_000, 30_000, 3.5, true));
 		dispatch(beat, &ctx, &db, &user("john"), test_ip()).unwrap();
@@ -5047,9 +5032,10 @@ mod tests {
 		while let Ok(ping) = rx.try_recv() {
 			pings.push(ping.message.resource);
 		}
-		assert!(
-			pings.iter().any(|r| r == "stage"),
-			"one beat, one re-list: the picker keeps hearing the screen is up"
+		assert_eq!(
+			pings.iter().filter(|r| *r == "stage").count(),
+			1,
+			"one beat, one re-list: the picker keeps hearing the screen is up: {pings:?}"
 		);
 
 		// **a fact the picker draws moves both**: a name (§7.4), and a play→pause

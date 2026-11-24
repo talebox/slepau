@@ -42,9 +42,9 @@ class ChunkDB extends SocketDB {
 		 * land.
 		 *
 		 * **And a screen's two rows are quiet too** (`docs/vidni.md` §7.1): a
-		 * screen echoes its `stage` every two seconds while it plays, and a
-		 * heartbeat that rang the machine's gear would be a room ticked at for
-		 * standing still. A `cue` is a hand's act on a room, not news for a
+		 * screen echoes its `stage` every beat (`STAGE_BEAT_MS`, 15 s) while it
+		 * plays, and a heartbeat that rang the machine's gear would be a room ticked
+		 * at for standing still. A `cue` is a hand's act on a room, not news for a
 		 * pocket — the hand that wrote it did it, and the hand that lost the
 		 * screen reads it where it asked (`Cast.svelte`), not on its gear.
 		 */
@@ -168,21 +168,16 @@ class ChunkDB extends SocketDB {
 			} else {
 				// Any other bare ping is the box saying one held view moved, so
 				// re-ask exactly that one.
+				//
+				// **One ping, one ask** (`docs/vidni.md` §7.1): a `stage/{device}`
+				// ping is news about *that row* — the page drawing it re-reads it
+				// here — and the roster (`stage`) is news of its own. The box pings
+				// the roster whenever the row a picker draws moved, the row's clock
+				// included, so a seek reaches every picker as a roster ping; a second
+				// re-ask on the row ping was a shortcut from the days when the box's
+				// roster rule was a budget, and it made one write cost two full
+				// rosters. There is no second spelling of "the roster changed".
 				this.maybe_request_update(m.resource)
-				// **A screen's row is news about the roster too** (`docs/vidni.md`
-				// §7.1): the picker's *answer* is built from these rows, and a hand
-				// drawing a screen it is not attached to holds the roster, never the
-				// row. The box re-lists the roster for a **choice** — a name, an
-				// `idle`, a `playing`, a bed's identity (`db/cue.rs::StageWrite::listed`)
-				// — and for the beat's own bucket, so a write that only moved the
-				// sample put nothing right on the hand: it kept the second it last
-				// heard and counted on from it, while a play/pause (a choice) fixed
-				// the card at once. A seek is exactly that write (the owner,
-				// 2026-11-28: *“when the screen seeks without touching the pause/play
-				// state the hand doesn't update to the new time and keeps the
-				// deterministic clock”*). `stage` is held only where a room is drawn,
-				// so a page with no cards asks for nothing.
-				if (String(m.resource).startsWith("stage/")) this.maybe_request_update(CHUNK.stages)
 			}
 		}
 

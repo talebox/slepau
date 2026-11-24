@@ -283,10 +283,13 @@ export function cast_of(kind, { reel = false } = {}) {
 export function drawn({ bed = null, show = null } = {}) {
 	const has_bed = !!bed?.item
 	const has_present = !!show?.item
-	const video = has_present && show.mode === "video"
+	// **one predicate for the room's one exclusive channel** (`exclusive_of`): a
+	// drawn layer carries the record's kind, so a new exclusive kind is a table's
+	// edit and not a second literal here
+	const video = has_present && exclusive_of(show.kind)
 	return {
 		cover: has_bed && !video,
-		note: has_bed && has_present && show.mode !== "video",
+		note: has_bed && has_present && !exclusive_of(show.kind),
 		present: has_present,
 		transport: video ? "video" : has_bed ? (has_present ? "hairline" : "full") : "none",
 	}

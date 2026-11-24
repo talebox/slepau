@@ -19,6 +19,13 @@
  * second clock reconciling with the first, and §7.2 has one.
  */
 
+/** **A session's identity** — `kind:key`, the one spelling a bar compares a
+ *  hand's queue with a screen's list by (`docs/vidni.md` §7.2, §7.7 B). Three
+ *  places used to build the string themselves (`session_of`'s `id`, the hand's
+ *  `remote$`, rilti's bar); a drift there made the bar believe the hand was not
+ *  on the album it was on. */
+export const session_key = (kind, key) => `${String(kind ?? "")}:${String(key ?? "")}`
+
 /** The most items a resolved list carries — the box's own old bound
  *  (`db/cue.rs::SESSION_ITEMS_MAX`), kept as a ceiling on what one resolution
  *  draws: a list longer than this is clipped, never carried whole. */
@@ -68,7 +75,7 @@ export function session_of(queue) {
 	const key = String(queue?.key ?? "")
 	const title = String(queue?.title ?? "")
 	return {
-		id: key ? `${kind}:${key}` : `${kind}:${title}`,
+		id: key ? session_key(kind, key) : session_key(kind, title),
 		kind,
 		key,
 		title,

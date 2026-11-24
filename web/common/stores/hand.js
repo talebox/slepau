@@ -32,6 +32,7 @@ import { get, readable, writable } from "svelte/store"
 import { CHUNK } from "./resources/chunk.ts"
 import { device$ } from "./pose.js"
 import {
+	CLOCK_TICK_MS,
 	GROUPS,
 	act_of,
 	cast_door_of,
@@ -47,7 +48,7 @@ import {
 	row_of,
 	witness_of,
 } from "../../apps/talebox/cue.js"
-import { bar_at, item_of, place_of, queue_of, session_of } from "../../apps/talebox/session.js"
+import { bar_at, item_of, place_of, queue_of, session_key, session_of } from "../../apps/talebox/session.js"
 import { exclusive_of } from "../../apps/talebox/stage.js"
 import { attach$, bar$, remote$ } from "./bar.js"
 import { attached$, route_music, take } from "./queue.js"
@@ -60,7 +61,7 @@ import {
 	sound,
 	toggle as sound_toggle,
 } from "./sound.js"
-import { items_of } from "./lists.js"
+import { forget_list, items_of, watch_lists } from "./lists.js"
 import { me, present_step_here, present_toggle_here } from "./screen.js"
 import { maybe_request_update, send, subscribeTo } from "./wire.js"
 
@@ -259,11 +260,6 @@ export { remote$ }
 /** Each live `claim`'s repaint by device, so an act shows its `pending` on the
  *  next frame rather than after the write's round trip. */
 const publishers = {}
-/** **How often a claimed bar repaints between rows**, ms — the page's own
- *  clock, never a wire cadence. One second is the strip's resolution (its words
- *  are `m:ss`), and the arithmetic (`session.js::bar_at`) is a multiplication,
- *  so a frame-per-second repaint costs nothing it did not already cost. */
-const CLOCK_TICK_MS = 1_000
 
 /** My own last write per screen, the **box's** stamp of it — what "another hand
  *  took it" is later *than*. */
@@ -274,9 +270,11 @@ const mine_seen = {}
 /** Screens another hand has taken from this one, sticky. */
 const taken = {}
 /** **Who last spoke at each screen that was not the screen** (§7.4) — the
- *  author of the last hand-written act and its `at`, kept here because the row's
- *  `by` is the *device's* on every clock beat: a hold must outlive the echo that
- *  follows it. Page memory, never a wire field. */
+ *  author of the last hand-written act and **the page-clock instant its row was
+ *  read** (`cue.js::seen_at`), kept here because the row's `by` is the
+ *  *device's* on every clock beat: a hold must outlive the echo that follows
+ *  it. Page memory, never a wire field — and never a box stamp, which is not on
+ *  this page's clock. */
 const spoke = {}
 
 /**
@@ -461,6 +459,12 @@ export function cast(device, verb, opts = {}) {
 	// and the row it read is the claim's own (the store keeps the last one it
 	// published, never a session of its own)
 	const pressed = press(device, verb, want)
+	// **a cast to a list asks it again** (`docs/vidni.md` §7.2): the owner's copy
+	// may have been edited since this page resolved it, and a press naming the
+	// list is the page's own word that it wants the list's current shape. The
+	// queue's own `load` comes through here too, so a list started after an edit
+	// is the edited one.
+	if (want.session?.key) forget_list({ kind: want.session.kind, source: want.session.key })
 	if (verb === "load" || (verb === "play" && want.record)) {
 		if (device) attach(device)
 	} else if (verb === "stop") {
@@ -706,6 +710,9 @@ attached$.subscribe((on) => {
  *  repaint — and hand back the one way to stop it. */
 function open_claim(device) {
 	let state = null
+	/** The bed's `kind:source` this reading last saw — the claim's list mirror is
+	 *  per device, so a change of shape drops it (see the row handler below). */
+	let bed_seen = ""
 	/** **Whose hand this reading is** — read once, when the reading opens, and
 	 *  never again. A browser's device id is constant, so this is the same word
 	 *  every row; a page that plays two of them (a test's room) has to pin it, or
@@ -809,10 +816,10 @@ function open_claim(device) {
 		remote$.set({
 			device,
 			name: drawn.name || device,
-			// **the list, in the one spelling a bar compares** (`rilti/Bar.svelte`'s
-			// `local_session`): `kind:key`, so a hand's own queue and the screen's list
-			// are the same word when they are the same album
-			session: list ? `${list.kind}:${list.key}` : "",
+			// **the list, in the one spelling a bar compares** (`session_key`): `kind:key`,
+			// so a hand's own queue and the screen's list are the same word when they
+			// are the same album
+			session: list ? session_key(list.kind, list.key) : "",
 			index: bed.index,
 			title: String(item?.title ?? ""),
 			artist: String(item?.artist ?? ""),
@@ -876,6 +883,15 @@ function open_claim(device) {
 		// this reading exists for would be folded away and the bar would draw
 		// `landing` — *waiting for the screen…* — on a screen it is reading fine.
 		state = { ...row, device }
+		// **a bed that changes its list, or leaves one, is a new question** (§7.2):
+		// the claim's mirror above `items_of` is per device, so one entry must not
+		// serve two beds — a list → record → the *same list* is a list the owner
+		// may have moved while the screen was on something else
+		const bed_key = `${row.bed.kind}:${row.bed.source}`
+		if (bed_key !== bed_seen) {
+			bed_seen = bed_key
+			delete held_lists[device]
+		}
 		const held = holder_of(row, device)
 		if (held.from) spoke[device] = { from: held.from, at: held.at }
 		if (mine_id && row.by === mine_id) {
@@ -948,6 +964,10 @@ function open_claim(device) {
 		if (publishers[device] === publish) delete publishers[device]
 		delete rows_of[device]
 		delete heard_of[device]
+		// **the bed's resolved list goes with the claim** (`docs/vidni.md` §7.2): a
+		// mirror that outlived its reading served a later attach an answer the
+		// owner may since have changed
+		delete held_lists[device]
 		// **the claim's own memory goes with it**: an act nobody answered is this
 		// reading's, and a screen this hand let go of owes it no sentence
 		delete acts[device]
@@ -956,23 +976,45 @@ function open_claim(device) {
 	}
 }
 
+/** **How long a list its owner could not resolve is trusted as unresolved**,
+ *  ms — not a page tick (one request a second at a list that cannot answer) and
+ *  not forever (a bed dead until reload). `@stores/screens::held_list`. */
+const LIST_RETRY_MS = 5_000
+
 /** The bed's resolved list for a claim, asking once and republishing when it
- *  lands: a strip's words arriving a beat late beats a store that waits. */
+ *  lands: a strip's words arriving a beat late beats a store that waits.
+ *
+ * **A failure is retried, and nothing is cached forever** (`docs/vidni.md`
+ *  §7.2): the mirror above `items_of` is what lets a publish draw a list's words
+ *  synchronously, and it is dropped by [`watch_lists`] when the owner's copy
+ *  moves (`./lists.js::forget_list`) and by `open_claim` when the bed changes
+ *  shape. An answer nobody could give (a `null`: offline, or a list its owner
+ *  has not got) is asked again after [`LIST_RETRY_MS`]. */
 const held_lists = {}
 function held_list(device, bed) {
 	const key = `${bed.kind}:${bed.source}`
-	const cache = held_lists[device]
-	if (cache?.key === key) return cache.list
-	if (cache?.key !== key) {
-		held_lists[device] = { key, list: null }
-		items_of(bed).then((list) => {
-			if (held_lists[device]?.key !== key) return
-			held_lists[device].list = list
-			publishers[device]?.()
-		})
-	}
+	const now = Date.now()
+	let entry = held_lists[device]
+	if (entry?.key === key && (!entry.failed || now - entry.failed < LIST_RETRY_MS)) return entry.list
+	if (entry?.key !== key) held_lists[device] = entry = { key, list: null, failed: 0 }
+	items_of(bed).then((list) => {
+		if (held_lists[device] !== entry) return
+		entry.list = list
+		entry.failed = list ? 0 : Date.now()
+		publishers[device]?.()
+	})
 	return null
 }
+
+// **one event, every mirror** (`./lists.js::watch_lists`): a forgotten list drops
+// the claim's copy for that list, and the publish that follows asks again
+watch_lists((key) => {
+	for (const [device, entry] of Object.entries(held_lists))
+		if (entry.key === key) {
+			delete held_lists[device]
+			publishers[device]?.()
+		}
+})
 
 /**
  * **The film's transport, pressed from a hand** (§7.3: a film's transport is

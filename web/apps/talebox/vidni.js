@@ -27,6 +27,8 @@
  * element; the bed is the shell's one sound (§3), and a note is text.
  */
 
+import { exclusive_of } from "./stage.js"
+
 /** The one clock the fade runs on (`docs/vidni.md` §3, §5.6). */
 export const FADE = 2000
 
@@ -59,12 +61,17 @@ export function next_layers(layers, state = {}) {
 	const present = state?.show?.item ? state.show : null
 	// what this state wants drawn, in paint order
 	const wanted = []
-	if (bed && present?.mode !== "video")
+	// **the exclusive question is `stage.js::exclusive_of`** (§7.3): a film takes
+	// the cover away with it, and a new exclusive kind is that table's edit — not
+	// a second `"video"` here. The layer carries its `kind` so the drawing
+	// (`VidniStage.svelte`) asks the same predicate.
+	if (bed && !exclusive_of(present?.kind))
 		wanted.push({ channel: "bed", mode: "sound", item: bed.item, key: `bed:${bed.item.key}` })
 	if (present)
 		wanted.push({
 			channel: "present",
 			mode: present.mode,
+			kind: String(present.kind ?? ""),
 			item: present.item,
 			key: `present:${present.item.key}`,
 		})
@@ -86,7 +93,7 @@ export function next_layers(layers, state = {}) {
 		const same = live.find((l) => l.channel === want.channel && l.key === want.key)
 		if (same) {
 			kept.add(same)
-			return { ...same, item: want.item, mode: want.mode, leaving: false }
+			return { ...same, item: want.item, mode: want.mode, kind: want.kind, leaving: false }
 		}
 		added.push(want.key)
 		return { ...want, leaving: false, arrived: false }

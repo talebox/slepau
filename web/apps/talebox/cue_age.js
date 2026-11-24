@@ -45,13 +45,25 @@ export const AUTHORITY_MS = 30 * 60_000
  *  (`db/cue.rs::ListedRow`). */
 export const STAGE_BEAT_MS = 15_000
 
-/** **One late beat is not silence**, ms — the page's own tick
- *  (`@stores/screens::CLOCK_TICK_MS`), and the grace a screen's row is owed past
- *  its beat before a strip may say it stopped answering ([`age_said_of`]): the
- *  row is written at the beat and read a frame later, and the strip reads it on
- *  its own second. Without it every healthy screen flapped the sentence before
- *  each echo. */
-export const STAGE_LATE_MS = 1_000
+/** **The page's own tick**, ms — one second: the resolution of a strip's
+ *  `m:ss`, and the interval `@stores/screens` repaints a claimed bar on
+ *  (`hand.js::claim`). It is the page's clock and never a wire cadence: the
+ *  wire carries samples for liveness (`STAGE_BEAT_MS`), and this page carries
+ *  the seconds between them.
+ *
+ *  **One name, because it is one clock**: [`STAGE_LATE_MS`] is this tick's
+ *  grace, and the claimed bar's repaint is the same interval — two literals
+ *  would let a grown tick make every healthy screen flap *the screen isn't
+ *  answering* before an echo, or make a strip move at a different rate from the
+ *  clock it draws. */
+export const CLOCK_TICK_MS = 1_000
+
+/** **One late beat is not silence**, ms — [`CLOCK_TICK_MS`]'s grace, the time a
+ *  screen's row is owed past its beat before a strip may say it stopped
+ *  answering ([`age_said_of`]): the row is written at the beat and read a frame
+ *  later, and the strip reads it on its own second. Without it every healthy
+ *  screen flapped the sentence before each echo. */
+export const STAGE_LATE_MS = CLOCK_TICK_MS
 
 /** **How old an act may be and still be drawn**, ms (`docs/vidni.md` §7.6) —
  *  the box's own number, spelled once here (`db/cue.rs::CUE_STALE_MS`). Two
@@ -96,11 +108,30 @@ export const stale = (row, now = Date.now()) => {
 }
 
 /**
+ * **When this page's clock read the row's stamp**, ms — an instant on *this
+ * page's* clock, and the one way a hold's age may be written down (`§7.4`).
+ *
+ * **It is not a subtraction of two machines' clocks**: the age comes from the
+ * box's own `age_ms`, carried forward on this page's tick ([`age_of`]), and
+ * only then is the page's clock allowed to say *when* that stamp was: the
+ * instant this page read the box's `at`. A row stamped ten minutes before this
+ * page's clock thinks it is (a fast box, a slow page) is as old as the box says
+ * — never ten minutes plus a skew — and a row stamped in the reader's future is
+ * not a hold that has lasted negative time.
+ *
+ * This is what a hold's memory keeps (`@stores/screens::spoke`, `holders$`,
+ * `attach$.held_at`), so authority's expiry and the box's stamp never meet.
+ */
+export const seen_at = (row, now = Date.now()) => Number(now) - age_of(row, now)
+
+/**
  * **Is `mine` still a hold at `now`?** (§7.4) — the one rule authority's expiry
  * is made of: a hand that wrote a row less than [`AUTHORITY_MS`] ago still holds
  * the screen; one that has said nothing since does not, and any hand may take
- * the screen without a fight. `mine` is `{at}` (or a whole row), or
- * `null`/absent when this hand never wrote one.
+ * the screen without a fight. `mine` is `{at}` **on this page's clock** — the
+ * instant a hand's row was read ([`seen_at`]), or page memory a press stamped
+ * with `Date.now()` — or `null`/absent when this hand never wrote one. A box
+ * stamp is never passed here: it is not on this page's clock.
  */
 export const contested = (mine, now = Date.now()) =>
 	!!mine && Number(mine.at) > 0 && Number(now) - Number(mine.at) < AUTHORITY_MS

@@ -49,9 +49,12 @@ import {
 	owed,
 	pose_word_of,
 	row_of,
+	same_body,
+	show_body,
 	shown_of,
 	stale,
 	STAGE_BEAT_MS,
+	wire_body,
 } from "../../apps/talebox/cue.js"
 import { item_of, next_of, prev_of } from "../../apps/talebox/session.js"
 import {
@@ -445,8 +448,9 @@ function heard_pose(raw) {
 /** **Nothing cast, nothing up** — the room is on its idle (§7.5). */
 const empty = (state) => !state?.bed?.record && !listed(state?.bed) && !state?.show
 
-/** The identity of a bed: the list it walks, or the one record it holds. */
-const bed_key = (bed) => (listed(bed) ? `${bed.kind}:${bed.source}#${bed.index}` : bed?.record ? `record:${bed.record}` : "")
+/** **The identity of a bed, in the wire's one body spelling** (`wire_body`): a
+ *  list and its item, or a lone record. Empty for a bed holding nothing. */
+const bed_key = (bed) => (listed(bed) || bed?.record ? JSON.stringify(wire_body(bed)) : "")
 
 /**
  * **The record the row's bed names** (`docs/vidni.md` §7.1) — the *body* a clock
@@ -467,24 +471,9 @@ function body_of(bed) {
 	return String(item_of(now.list, bed.index)?.id ?? "")
 }
 
-/** **The body a clock is about, as the box knows it** (`docs/vidni.md` §7.1) —
- *  the wire's guard beside a device's sample. It is the row's own fields (`kind`,
- *  `source`, `index` for a list; `record` for a lone body), **never** the record
- *  id `body_of` resolves: the item's id comes from the owner's list and the box
- *  has never heard of it. A show's film reads the same way, with its reel's
- *  `kind`/`source`.
- */
-function wire_body(one) {
-	return {
-		kind: String(one?.kind ?? ""),
-		source: String(one?.source ?? ""),
-		index: Number(one?.index) || 0,
-		record: String(one?.record ?? ""),
-	}
-}
-
-/** The identity of a show: a cast record, or a list and the item it is on. */
-const show_key = (show) => (!show ? "" : show.list ? `list:${show.list.kind}:${show.list.source}#${show.index}` : `record:${show.record}`)
+/** The identity of a show, in the same body spelling — a cast record, or a reel
+ *  and the item it is on. */
+const show_key = (show) => (!show ? "" : JSON.stringify(show_body(show)))
 
 /** **The last `playing` this page wrote**, so the beat can tell a clock tick from
  *  a change of the element's own state (`echo`). `null` = never written. */
@@ -561,7 +550,7 @@ function echo(beat = false, after_start = false) {
 	// A show clock there would be a show with neither a record nor a list, and
 	// the box refuses the whole act (`db/cue.rs::Show::validate`): the screen's
 	// own liveness and bed sample would go with it.
-	const film = show?.mode === "video" && !!row.show
+	const film = exclusive_of(show?.kind) && !!row.show
 	// the bed's own clock: the element's, **frozen while a film owns the room**
 	// (§7.3) — a film pauses the music and the music keeps its own position
 	const clock = get(sound)
@@ -699,12 +688,21 @@ function sync_element() {
  *  `skip` (one item left for the next, `docs/rilti.md` §3) against a cast that
  *  replaced the body whole. `bed_now` is the list this page resolved, and it is
  *  still the one the element is playing when `draw_bed` is asked for the next
- *  body. */
+ *  body.
+ *
+ *  **The comparison is the wire's own body, index included** (`wire_body`): the
+ *  drawn body is `bed_now`'s list at the item this page is on, and the row must
+ *  name exactly the next item of it. Comparing only `kind`+`source` (the old
+ *  spelling) made a hand's re-cast of the same album at another index read as
+ *  `skip` — a fact about walking a list it did not walk.
+ */
 const moved_on = (bed) =>
 	listed(bed) &&
 	!!bed_now?.list &&
-	String(bed.kind) === String(bed_now.list.kind) &&
-	String(bed.source) === String(bed_now.list.key)
+	same_body(
+		{ kind: bed_now.list.kind, source: bed_now.list.key, index: Number(bed_now.index) + 1 },
+		bed,
+	)
 
 /**
  * **The listen is left** (`docs/rilti.md` §1) — the one fact a departure owes.
@@ -870,7 +868,7 @@ async function bed_start(truth, record, said_kind, { clears = false } = {}) {
 	}
 	// **a new bed clears a note or an image — never a film** (§7.3): a film owns
 	// the screen until it ends
-	if (clears && stage.show && stage.show.mode !== "video") end_show("bed")
+	if (clears && stage.show && !exclusive_of(stage.show.kind)) end_show("bed")
 	idle_drawn = ""
 	const before = String(get(sound).id ?? "")
 	await sound_play({
@@ -940,7 +938,7 @@ async function draw_show(show, gen) {
 	}
 	// **the same body**: a film's clock is the row's (`show.position`), and a
 	// hand's pause or seek lands on the element — never this page's echo
-	if (show.kind === "video" && row?.by !== me()) await film_clock(show)
+	if (exclusive_of(show.kind) && row?.by !== me()) await film_clock(show)
 	sync_element()
 	return true
 }
@@ -971,7 +969,7 @@ async function start_show(show, gen) {
 		// reel hold is armed on this page's clock, never on the box's merge stamp
 		at: Number(show.sampled_at) || 0,
 	})
-	if (truth.kind === "video")
+	if (exclusive_of(truth.kind))
 		// **a reload keeps the film's second; a cast starts at zero** (§7.1): the
 		// row's clock is the truth only for the row this page was born into
 		await film_clock(booting ? show : { ...show, position: 0, playing: true })
@@ -1008,7 +1006,7 @@ async function set_show(next) {
 	stage = { ...stage, show: next }
 	publish_stage()
 	// a film's own clock, and the element's
-	if (next?.mode === "video") {
+	if (exclusive_of(next?.kind)) {
 		const el = picture_element()
 		el.poster = next.item.cover || ""
 		el.src = media_url(`/kurji/kurji/${next.item.id}`)
@@ -1034,7 +1032,7 @@ async function set_show(next) {
 			// transport offers Play (§4's promise is about bytes, not gestures)
 		}
 	} else {
-		if (was?.mode === "video") empty_picture()
+		if (exclusive_of(was?.kind)) empty_picture()
 		present$.set({ playing: false, position: 0, duration: 0 })
 	}
 	// **a note on the wall is kept live** (§7.12); any other show has no note to
@@ -1087,7 +1085,7 @@ function end_show(why = "", gen = generation) {
 	reel_timer = 0
 	stop_note()
 	show_list = null
-	if (was.mode === "video") empty_picture()
+	if (exclusive_of(was.kind)) empty_picture()
 	// **the bed comes back where the film paused it** — the intent never moved,
 	// and `exclusive_of` no longer holds the element down
 	sync_element()
@@ -1228,7 +1226,7 @@ function picture_element() {
 	})
 	el.addEventListener("pause", () => {
 		present$.set({ ...get(present$), playing: false, position: el.currentTime })
-		if (stage.show?.mode === "video") echo()
+		if (exclusive_of(stage.show?.kind)) echo()
 	})
 	el.addEventListener("ended", () => {
 		present$.set({ ...get(present$), playing: false, position: el.duration || 0 })
@@ -1240,20 +1238,20 @@ function picture_element() {
 		// the film paused it. A still or a note has no clock, so this path never
 		// sees one: it stays up until a hand replaces or dismisses it.
 		show_drawn = ""
-		if (stage.show?.mode !== "video") return
+		if (!exclusive_of(stage.show?.kind)) return
 		advance_reel()
 	})
 	el.addEventListener("timeupdate", () => {
 		tick()
 		// **the film's clock is the row's** (§7.1): a second of it is written, so a
 		// hand reads where the film is and a reloaded screen carries on there
-		if (stage.show?.mode === "video") echo()
+		if (exclusive_of(stage.show?.kind)) echo()
 	})
 	// **the film's bytes will not play** (§7.6): the element's own refusal is the
 	// row's `media`, and the room fades to its idle after the beat. Only while a
 	// film is what is up: an emptied element's `load()` must not read as a refusal
 	el.addEventListener("error", () => {
-		if (stage.show?.mode !== "video") return
+		if (!exclusive_of(stage.show?.kind)) return
 		if (stage_error === "media") return
 		failed_element(el.error)
 	})
@@ -1576,7 +1574,7 @@ async function truth_of(record, kind) {
 		// else keeps the facts door's key: a sound's cover is blurred behind the
 		// room and its 500 rung is deliberate.
 		const poster =
-			truth === "video"
+			exclusive_of(truth)
 				? VIDEO_STAGE_Q
 				: IMAGE_KINDS.includes(truth)
 					? PICTURE_STAGE_Q

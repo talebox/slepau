@@ -18,11 +18,11 @@
  * writer is `@stores/screens`.
  */
 import { PICTURE_STAGE_Q, POSTER_Q, duration_pretty, poster_at } from "../../common/utils/media.js"
-import { BED_KINDS, chunk_owned, exclusive_of, present_row, word_of } from "./stage.js"
+import { BED_KINDS, channel_of as kind_channel, chunk_owned, exclusive_of, present_row, word_of } from "./stage.js"
 import { KINDS as SESSION_KINDS } from "./session.js"
 import { GROUPS, num, bed_of, show_of, patched } from "./cue_acts.js"
-import { AUTHORITY_MS, contested, fresh_rows } from "./cue_age.js"
-import { POSE_WORDS, ERRORS, error_said_of, home_said_of, present_said_of, ROOM_POSES } from "./cue_said.js"
+import { AUTHORITY_MS, contested, fresh_rows, seen_at } from "./cue_age.js"
+import { POSE_WORDS, ERRORS, error_said_of, home_said_of, present_said_of, ROOM_POSES, state_said } from "./cue_said.js"
 
 /**
  * A chunk note's family word. A note is the one record that is not kurji's, so
@@ -121,7 +121,6 @@ export function row_of(value, heard_at = Date.now()) {
 		idle: home_of(row.idle),
 		bed: bed_of(row.bed),
 		show: show_of(row.show),
-		pose: POSE_WORDS.includes(String(row.pose ?? "")) ? String(row.pose) : "",
 		error: ERRORS.includes(String(row.error ?? "")) ? String(row.error) : "",
 	}
 }
@@ -134,6 +133,44 @@ export function row_of(value, heard_at = Date.now()) {
 export const clock_at = (group) => num(group?.at)
 
 /**
+ * **A body, in its one spelling** (`docs/vidni.md` §7.1) — the identity a clock
+ * sample names: a list is its `kind`, its `source` and its `index`; a lone body
+ * is its `record`. **The half a shape does not use is empty**, so an index a
+ * merged row left beside a record (or a record left beside a list) cannot make
+ * one body read as two.
+ *
+ * **This is the shape the box compares** (`slepau/chunk/src/db/cue.rs::Body`):
+ * the device sends it beside `position`/`duration`/`sampled_at`, and the box
+ * leaves the clock aside when it names another body than the one that stands
+ * (`docs/vidni.md` §7.1's end-of-track guard). The fake box uses this function
+ * rather than a copy of it (`@stores/room`), and `cue.test.js` reads
+ * `Body`'s field names out of the Rust so the two spellings cannot drift.
+ *
+ * **The wire value, never the item's record id**: the item comes from the list's
+ * owner and the box has never heard of it (`body_of` is the resolved id, a
+ * different fact).
+ */
+export function wire_body(one) {
+	const source = String(one?.source ?? "")
+	if (!source) return { kind: "", source: "", index: 0, record: String(one?.record ?? "") }
+	return { kind: String(one?.kind ?? ""), source, index: num(one?.index), record: "" }
+}
+
+/** **A show's body** — its reel and the item it is on, or the one film — in
+ *  [`wire_body`]'s shape (`db/cue.rs::Show::body`). */
+export const show_body = (show) =>
+	wire_body(
+		show?.list
+			? { kind: show.list.kind, source: show.list.source, index: show.index }
+			: { record: show?.record },
+	)
+
+/** **Is this the body that stands?** Both sides spelled one way ([`wire_body`]) —
+ *  the client's half of `Body::same`, and the one comparison `moved_on` and the
+ *  room's fake both use. */
+export const same_body = (one, other) => JSON.stringify(wire_body(one)) === JSON.stringify(wire_body(other))
+
+/**
  * **Who holds a screen, and whether the hold is live** (§7.4) — the author of
  * the row's last act, when that author is not the screen itself. A row written
  * by the device is the room echoing its own state and holds nothing; a row a
@@ -143,12 +180,23 @@ export const clock_at = (group) => num(group?.at)
  *
  * `device` is the screen the row belongs to (`stage/{device}`), so "the screen
  * itself" is knowable without a second field on the wire.
+ *
+ * **`at` is on the reader's own clock** (§7.4's one-clock rule): the row's
+ * `age_ms` carried forward ([`age_of`]) says *how old* the hold is, and
+ * [`seen_at`] turns that age into the one page-clock instant a caller may keep
+ * (and subtract one page clock from, later). `live` is [`contested`] asked with
+ * it, so a box an hour ahead or a page a minute behind cannot expire a hold
+ * that never aged. A box stamp is not a clock this file returns.
  */
 export function holder_of(row, device = "", now = Date.now()) {
-	const state = row_of(row)
+	// **the age the page already carries** (`row_of`'s `heard_at`): a row that was
+	// read a minute ago is a minute older than its served `age_ms` says, and
+	// re-stamping it here would silently walk the hold's clock forward
+	const state = row_of(row, row?.heard_at ?? now)
 	if (!state) return null
 	const from = state.by && state.by !== String(device) ? state.by : ""
-	return { from, at: state.at, live: !!from && contested(state, now), until: state.at + AUTHORITY_MS }
+	const at = seen_at(state, now)
+	return { from, at, live: !!from && contested({ at }, now), until: at + AUTHORITY_MS }
 }
 
 /**
@@ -630,12 +678,15 @@ export function shown_of(request, truth = {}) {
 			},
 		}
 	}
-	if (kind === "audio" || kind === "video") {
+	// **a bed kind is the cover; an exclusive kind takes the room** (§7.3) — the
+	// kind's channel and `exclusive_of` are the two tables, never a second
+	// `"video"` here: a new exclusive kind draws full-bleed the day it is added
+	if (kind_channel(kind) === "bed" || exclusive_of(kind)) {
 		return {
-			// a sound's layer is its cover and its transport; a video's is its
+			// a sound's layer is its cover and its transport; a film's is its
 			// own element, full-bleed, wearing the record's poster until frame
 			// one
-			mode: kind === "audio" ? "sound" : "video",
+			mode: kind_channel(kind) === "bed" ? "sound" : "video",
 			item: {
 				key: record,
 				id: record,
@@ -736,10 +787,12 @@ export function strip_of_bar(bar) {
 		name: bar.name || String(bar.device || ""),
 		clock: clock_of(bar.position, bar.duration),
 		playing: !!bar.playing,
-		// **what a screen is doing** — three words, or the kind it is when there is
-		// nothing to press: a still over a stopped room is *a picture*, never
-		// *paused*, which is the clock of a body nobody has (§7.3)
-		said: still || (bar.playing ? "playing" : "paused"),
+		// **what a screen is doing** — the card's own three words ([`state_said`])
+		// when there is a clock, or the kind it is when there is nothing to press: a
+		// still over a stopped room is *a picture*, never *paused*, which is the
+		// clock of a body nobody has (§7.3). **A blank screen is *nothing playing***
+		// on the bar and on the card alike; the bar used to say *paused* for it.
+		said: still || state_said(!!bar.playing, Number(bar.position) || 0),
 		title: String(bar.title ?? ""),
 		place: String(bar.place ?? ""),
 		home: bar.home ?? "gear",

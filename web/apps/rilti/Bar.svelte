@@ -75,6 +75,7 @@
 	} from "@stores/queue";
 	import { bar$ as bar } from "@stores/bar";
 	import { duration_pretty, time_readout } from "@utils/media";
+	import { session_key } from "../talebox/session.js";
 	import {
 		attach_row,
 		claim_said,
@@ -281,7 +282,7 @@
 	 *  exception, and it is not an exception of *what* is named: while the
 	 *  screen's session **is** the hand's queue, the queue's one picture for nine
 	 *  tracks is the same picture. */
-	$: same_session = !!$queue$ && !!strip?.session && strip.session === `${$queue$.kind}:${$queue$.key}`;
+	$: same_session = !!$queue$ && !!strip?.session && strip.session === session_key($queue$.kind, $queue$.key);
 	$: cover = strip
 		? strip.id
 			? same_session

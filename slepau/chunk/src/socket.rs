@@ -148,10 +148,10 @@ common::resources! {
 		/// directory there is (a row that is fresh is what makes a screen say so).
 		Stages = "stage" (Read),
 		/// **A screen's row: the room's state** — `{at, by, age_ms?, name?, idle,
-		/// bed, show, pose?, error?}` (`docs/vidni.md` §7.1). Read without a value;
+		/// bed, show, error?}` (`docs/vidni.md` §7.1). Read without a value;
 		/// written with one, and a write is an **act**: `{at, by, …only the groups
 		/// it changes}` — `bed`, `show`, `idle`, `name` (plus the device's own
-		/// `pose` and `error`), each patched in and **stamped with the box's own
+		/// `error`), each patched in and **stamped with the box's own
 		/// clock** on arrival: the row's and a group's `at` are the box's order, a
 		/// sample's `sampled_at` the device's own. A device's clock also names the
 		/// body it was read from (`bed.body`, `show.body`, a guard and never a
@@ -161,9 +161,10 @@ common::resources! {
 		/// `age_ms` included.
 		Stage = "stage/{device}" (ReadWrite),
 		/// **A hand asking a device to become a hand** — `{word, at, by}`
-		/// (`docs/vidni.md` §7.10), the one intent left on the wire. Later wins by
-		/// `(at, by)`; the device answers by writing its own pose word onto its
-		/// `stage/{device}` row, and this row is never the room's state.
+		/// (`docs/vidni.md` §7.10), the one intent left on the wire and **the one
+		/// home of the pose**: the device reads this row, and it has no field on
+		/// `stage/{device}` to answer with. Later wins by `(at, by)`; this row is
+		/// never the room's state.
 		Pose = "pose/{device}" (ReadWrite),
 		/// Every note this user can see, newest first.
 		ViewNotes = "views/notes" (Read),
@@ -719,9 +720,8 @@ fn dispatch(
 
 		// **A hand asking a device to become a hand** (`docs/vidni.md` §7.10): the
 		// one intent left on the wire, `pose/{device}` = `{word, at, by}`, later wins
-		// by `(at, by)`. The device answers by writing its own pose word onto its
-		// row, so this ping is never the roster's: an ask is not a screen saying
-		// what it is.
+		// by `(at, by)`. There is no `pose` field on the stage row, so an ask can
+		// never be the roster's: it pings its own row and nothing else.
 		Chunk::Pose => {
 			let device = hit.param("device").unwrap_or_default();
 			let Some(raw) = m.value else {
@@ -4899,8 +4899,9 @@ mod tests {
 
 	/// **There are no verbs on the wire** (`docs/vidni.md` §7.1, replacing the old
 	/// closed verb list): a row that is not an act — no clock, no author, no group,
-	/// a `verb` where a group should be, or a word outside one of the closed sets —
-	/// is refused in a sentence rather than stored.
+	/// a `verb` where a group should be, a `pose` where none is a group at all (its
+	/// home is `pose/{device}`), or a word outside one of the closed sets — is
+	/// refused in a sentence rather than stored.
 	#[test]
 	fn a_screen_refuses_a_row_that_is_no_act() {
 		let (db, ctx, _rx) = test_setup();
@@ -4911,7 +4912,8 @@ mod tests {
 			r#"{"at":1,"show":null}"#,
 			r#"{"at":1,"by":"a","verb":"play"}"#,
 			r#"{"at":1,"by":"a","verb":"skip"}"#,
-			r#"{"at":1,"by":"a","pose":"square"}"#,
+			// a stage row has no `pose` group: the ask has a row of its own
+			r#"{"at":1,"by":"a","pose":"hand"}"#,
 			r#"{"at":1,"by":"a","error":"TypeError: x is undefined"}"#,
 			r#"{"at":1,"by":"a","idle":"mantelpiece"}"#,
 			r#"{"at":1,"by":"a","bed":{"position":-1}}"#,
@@ -5394,10 +5396,11 @@ mod tests {
 		assert_eq!(value_json(&reply)["bed"]["position"].as_f64(), Some(9.0));
 	}
 
-	/// **§7.10's way out is the one intent left on the wire** (`docs/vidni.md`
-	/// §7.10): a hand asks on `pose/{device}` = `{word, at, by}`, the device answers
-	/// by writing its own word onto its own row, and the two rows never fold into
-	/// each other — one row, one ask, the room exactly as it stood.
+	/// **§7.10's way out is the one intent left on the wire, and its one home**
+	/// (`docs/vidni.md` §7.10): a hand asks on `pose/{device}` = `{word, at, by}`,
+	/// the ask pings its own row and never the picker's list, and there is **no
+	/// `pose` field on the stage row** to answer on — the second, writable copy the
+	/// re-audit found (`docs/vidni.reaudit.md` §1) is gone.
 	#[test]
 	fn a_pose_row_is_the_one_intent_left_and_leaves_the_room_alone() {
 		let (db, ctx, mut rx) = test_setup();
@@ -5433,7 +5436,10 @@ mod tests {
 				(12.5, true),
 				"the row is where it stood"
 			);
-			assert_eq!(stage.pose, None, "the device has not answered yet");
+			assert!(
+				stage.to_json().get("pose").is_none(),
+				"a pose is no field of the row"
+			);
 			assert_eq!(read.get_chunks("john").len(), 1, "a pose is no note either");
 		}
 		// an ask pings its own row, never the picker's list
@@ -5463,15 +5469,27 @@ mod tests {
 			"a refused row stores nothing"
 		);
 
-		// the device answers on its own row, which is where the room reads it
+		// **there is no second home for the pose**: a device cannot answer on its own
+		// row, because `stage/{device}` has no `pose` group — an act that names only
+		// one names no group at all, and is refused with the row as it stood
+		let stood = db::read(&db).stage("nunup_batum").unwrap().clone();
 		let mut answer = msg("stage/nunup_batum");
 		answer.value =
 			Some(json!({"at": now + 3, "by": "nunup_batum", "pose": "hand"}).to_string());
-		dispatch(answer, &ctx, &db, &user("john"), test_ip()).unwrap();
-		assert_eq!(
-			db::read(&db).stage("nunup_batum").unwrap().pose.as_deref(),
-			Some("hand")
+		assert!(
+			dispatch(answer, &ctx, &db, &user("john"), test_ip()).is_err(),
+			"a pose is no stage group"
 		);
+		{
+			let read = db::read(&db);
+			let stage = read.stage("nunup_batum").unwrap();
+			assert!(
+				stage.to_json().get("pose").is_none(),
+				"the served row has no pose key to fill: {:?}",
+				stage.to_json()
+			);
+			assert_eq!(stage, &stood, "and the refused act stamped nothing");
+		}
 	}
 
 	/// **The picker is the fresh rows, and a stale row drops out while the hand's

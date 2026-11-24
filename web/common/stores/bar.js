@@ -66,10 +66,12 @@ export const remote$ = writable(null)
  * cannot import `@stores/screens` (chunk's socket). The facts a bar needs *about
  * the reading* — the screen's name, whether it went quiet, whether another hand
  * is driving it — are published here by `@stores/screens` as they happen, and
- * this file folds them with the echo. `taken_at`/`held_at` are clocks, not
- * booleans: a takeover and a hold both expire with `AUTHORITY_MS` (§7.4) and the
- * bar says the sentence while the authority is live, with no timer of its own
- * (`cue.js::contested`).
+ * this file folds them with the echo. `taken_at`/`held_at` are **page-clock
+ * instants**, not booleans and never a box stamp: `taken_at` is this page's
+ * `Date.now()` at the takeover, and `held_at` is `cue.js::seen_at`'s reading of
+ * the hand's row — a takeover and a hold both expire with `AUTHORITY_MS` (§7.4)
+ * and the bar says the sentence while the authority is live, with no timer of
+ * its own (`cue.js::contested`).
  *
  * **This store is not the truth for *which screen*** (§7.2). `attached$`
  * (`@stores/queue`) is, because the hand's own music and the hand's own
@@ -196,7 +198,8 @@ export const bar$ = derived([remote$, sound, attach$, attached$], ([$remote, $so
 	// **the two sentences that outlive the attachment** (§7.4) — deliberately not
 	// guarded by `mine`: a takeover is what made this hand let go, and the bar owes
 	// the sentence about the screen it has just left (`@stores/screens` clears the
-	// hold on the next attach; both expire with authority, `cue.js::contested`)
+	// hold on the next attach; both expire with authority on **this page's**
+	// clock, `cue.js::contested`)
 	const taken = !!$attach?.taken_at && contested({ at: $attach.taken_at })
 	const held_by = $attach?.held_by && contested({ at: $attach.held_at }) ? String($attach.held_by) : ""
 	const pose = room_pose(attached, { echo: !quiet && !!$remote, quiet })

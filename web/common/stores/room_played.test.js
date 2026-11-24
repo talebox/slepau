@@ -226,6 +226,48 @@ test("the screen half being torn down settles the listen it was performing", asy
 	assert.deepEqual(said_of(facts[0]), { id: "kama_tulip", heard_ms: 12000, ended: "stop" })
 })
 
+test("a re-cast of the same album at another item is a `stop`, not a `skip`", async (t) => {
+	// **the ranker's `skip` is one item left** (`docs/rilti.md` §3): a cast that
+	// replaces the body whole — even with another item of the *same* album — is a
+	// `stop`. `moved_on` compared only `kind`+`source`, so a hand's jump to item 3
+	// was reported as a walk to item 1; the index is part of the body's identity
+	// (`cue.js::wire_body`).
+	const id = `ruben/p${++rooms}`
+	const items = [...ITEMS, { id: "tenth_dawn", title: "Tenth", artist: "Ana", duration: 100 }]
+	const session = { ...SESSION, key: `playlist:${id}`, items, index: 0 }
+	const r = room({
+		facts: { ...FACTS, tenth_dawn: { kind: "audio", name: "Tenth" } },
+		playlists: [{ id, name: "Kitchen list", tracks: items.map((one) => one.id) }],
+	})
+	const facts = []
+	route_played((fact) => void facts.push(fact))
+	t.after(async () => {
+		await r.close()
+		route_played(null)
+	})
+	const el = r.element()
+	await r.flush()
+	r.play_list(session)
+	await r.flush()
+	el.duration = 190
+	el.fire("loadedmetadata")
+	el.currentTime = 30
+	el.fire("timeupdate")
+	await r.flush()
+	await r.as_hand(() => r.hand.attach(SCREEN))
+	await r.flush()
+
+	// the hand re-casts the same album at its **third** item — the next item a
+	// skip would name is the second, so the old rule cannot explain this away
+	await r.hand_press(() => r.hand.cast(SCREEN, "load", { session: { ...session, index: 2 } }))
+	await r.flush()
+
+	assert.equal(facts.length, 1, "one listen ended, one fact")
+	assert.deepEqual(said_of(facts[0]), { id: "kama_tulip", heard_ms: 30000, ended: "stop" })
+	assert.equal(bed_of(r).index, 2, "the row is on the item the cast named")
+	assert.equal(get(sound).id, "tenth_dawn")
+})
+
 test("a refused fact is swallowed, and the facts after it still go", async (t) => {
 	// the box says no to the first fact and yes to the rest — a busy spine, a
 	// proxy down, a session that expired: a play the box will not take must never

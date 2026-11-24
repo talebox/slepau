@@ -179,8 +179,8 @@ this section says what crosses the wire.
 
 | resource | written by | shape | law |
 |---|---|---|---|
-| `stage/{device}` | **anyone in the family**: a hand's **act**, or the device's own beat — **the box stamps `at`** when it accepts; the device is the one writer of the sample anchors (`bed.sampled_at`, `show.sampled_at`) | `{at, by, age_ms?, name?, idle, bed, show, pose?, error?}` | **per group** — `bed`, `show`, `idle`, `name`, and the device's own `pose`/`error` — each **patched** (a field it does not name stands, `null` clears one), each stamped with the **box's** clock when it lands, in arrival order (§7.2) |
-| `pose/{device}` | **a hand** | `{word, at, by}` | LWW by `(at, by)`; the device answers by writing its own `pose` word onto its row (§7.10) |
+| `stage/{device}` | **anyone in the family**: a hand's **act**, or the device's own beat — **the box stamps `at`** when it accepts; the device is the one writer of the sample anchors (`bed.sampled_at`, `show.sampled_at`) and of its own `error` | `{at, by, age_ms?, name?, idle, bed, show, error?}` | **per group** — `bed`, `show`, `idle`, `name`, and the device's own `error` — each **patched** (a field it does not name stands, `null` clears one), each stamped with the **box's** clock when it lands, in arrival order (§7.2) |
+| `pose/{device}` | **a hand** | `{word, at, by}` | LWW by `(at, by)`; **the one home of the pose** — the device reads it and becomes the word (its own `pose$`), and the stage row has no field for it (§7.10) |
 
 Both ride chunk's resource table — the one service every hand and every screen
 already holds a socket to (`Chunk::Stages = stage`, `Chunk::Stage =
@@ -194,7 +194,7 @@ re-casts).
   (what the screen shows at rest — the gear, a list, or a record, §7.5), `bed`
   (what is playing through it), `show` (what is up over the bed: a record or a
   reel, or `null`), `name` (a hand's word for the screen, §7.4), and the device's
-  own `pose` and `error`. **The bed's `position`, `duration` and `playing` are
+  own `error`. **The bed's `position`, `duration` and `playing` are
   the element's real clock**, and the device is their one writer: the beat every
   **15 s** (`STAGE_BEAT_MS`) says where the element was at **`sampled_at`** — the
   device's own clock, the only second a bar extrapolates from. The group's `at`
@@ -220,10 +220,10 @@ re-casts).
   box's `age_ms` plus the time a page has held the row, never a difference of
   clocks) **and nothing else**: there is no other device directory here. **A
   `pose` row is a hand's ask**, never a screen saying it is up.
-- **The one intent left**: `pose/{device}` = `{word, at, by}`, a hand asking a
-  device to become a hand (§7.10). The device answers by writing its own word
-  onto its row, which is where the rest of the room reads it — the hand never
-  writes a pose.
+- **The one intent left, and the pose's one home**: `pose/{device}` =
+  `{word, at, by}`, a hand asking a device to become a hand (§7.10). The device
+  reads that row and becomes the word (its own `pose$`); the hand never writes a
+  pose, and the stage row carries none — there is no second, writable copy.
 - **`error` is the device's own word** (§7.6): a closed set (`media`, `unknown`,
   or `""` for nothing), written by the device on the row a hand is already
   drawing. A device that cannot draw what it is told does not apply it and says
@@ -1349,8 +1349,8 @@ to the hands"*.
 
 | row | written by | shape | law |
 |---|---|---|---|
-| `stage/{device}` | **a hand's act, or the device's own beat** — **the box stamps `at`** on accept; the device is the one writer of the sample anchors (`bed.sampled_at`, `show.sampled_at`) and of its own `pose`/`error` | `{at, by, age_ms?, name?, idle, bed, show, pose?, error?}` | **per group**: `bed`, `show`, `idle`, `name` — and the device's own `pose` and `error` — are each **patched** — a field the act does not name stands, `null` clears one — and each stamped with the **box's** clock when it lands, in arrival order (§7.2); the row's own `at` is the last accepted act's stamp |
-| `pose/{device}` | **a hand** | `{word, at, by}` | LWW by `(at, by)`; the device answers by writing its own `pose` word onto its row (§7.10) |
+| `stage/{device}` | **a hand's act, or the device's own beat** — **the box stamps `at`** on accept; the device is the one writer of the sample anchors (`bed.sampled_at`, `show.sampled_at`) and of its own `error` | `{at, by, age_ms?, name?, idle, bed, show, error?}` | **per group**: `bed`, `show`, `idle`, `name` — and the device's own `error` — are each **patched** — a field the act does not name stands, `null` clears one — and each stamped with the **box's** clock when it lands, in arrival order (§7.2); the row's own `at` is the last accepted act's stamp |
+| `pose/{device}` | **a hand** | `{word, at, by}` | LWW by `(at, by)`; **the one home of the pose** — the device reads it and becomes the word (its own `pose$`), and the stage row has no field for it (§7.10) |
 
 Both stay on chunk's memory-only table (`db/cue.rs`): never in the graph, the
 journal or a backup, never replicated as facts. **Neither is a record**: the two
@@ -1384,7 +1384,6 @@ The row, in full — this is the whole of what a client may read:
     sampled_at?,                             // the device's own anchor for it
     at, until?          // the BOX's stamp of this group, and a stepped list's hold
   },
-  pose?: "auto" | "screen" | "hand",   // the word the device holds (§7.10)
   error?: "" | "media" | …             // a refusal's name (§7.6, a closed set)
 }
 ```
@@ -1418,14 +1417,20 @@ The row, in full — this is the whole of what a client may read:
   aside**: not an `Err` — a stale sample is not the writer's fault — and the row
   that stands is the answer. **`body` is a guard, never a value**: no row stores
   one, and a writer that does not send it has its clock applied as before.
+  **One spelling, both ends**: the page's `wire_body` is `{kind, source, index,
+  record}` with the half a shape does not use said empty, the box's
+  `Body`/`Body::plain` are those four fields, and `cue.test.js` reads the Rust
+  struct's own field names so the two cannot drift in silence.
 - **`show` is what is up over it** (§7.3): a note, a picture or a film, or a
   **reel** stepping through a list it names. `null` is nothing up, and it is
   said by the field being there — a reader never tells absence from silence.
 - **`idle` is where a screen goes when nobody is casting** (§7.5): the gear, a
   list it plays through (a photo frame's reel) or one record (a fridge's list).
-- **`pose` and `error` are the device's own two words**: the pose it took
-  (§7.10) and the name of what it last refused (§7.6). A hand asks for a pose on
-  `pose/{device}`; it never writes either of these onto a screen's row.
+- **`error` is the device's own word** (§7.6): the name of what it last
+  refused, on the row a hand already draws. **The pose is not on this row**
+  (§7.10): `pose/{device}` is its one home — a hand asks there and the device
+  turns its own `pose$`, so there is no stage field to fill and none a reader
+  could find stale.
 - **A listen the device performs is a `rilti` fact, never a row**
   (`docs/rilti.md` §1, 2026-11-29): the bed's element is what sings a list cast
   to a screen, so the device half reports the play itself
@@ -1515,6 +1520,13 @@ the box compares:
    the same millisecond with different words are two acts: both land, in arrival
    order.
 
+**The page's fake box keeps the same three laws** (`common/stores/room.js`, and
+`room_merge.test.js`): an `until` change is a **choice** (it re-lists the
+roster), a **refused act stamps nothing and does not advance the box's clock**,
+and a **redelivery does not re-stamp**. The box's own cell
+(`db/cue.rs::the_three_merge_laws_a_page_must_keep`) names the same three
+statements, so the second implementation cannot drift alone.
+
 A group's own `at` (`bed.at`, `show.at`) is **the box's stamp of the act that
 last named it**, and the device's own clock rides beside the seconds it measured
 as `sampled_at` (`bed.sampled_at`, `show.sampled_at`). The two are not
@@ -1556,7 +1568,12 @@ cannot say what track 3 of an album is, and that is the point — one copy of a
 list, at the end that owns it, so no bar is ever drawn from a copy the box kept.
 The session shape that used to ride the wire (`{id, kind, key, title, items,
 index}`) is gone with the verbs, and with it the box's item bound: there is
-nothing left to bound.
+nothing left to bound. **A page that resolves one keeps a copy, so it keeps the
+events that move it** (`web/common/stores/lists.js`): a playlist change the page
+itself wrote (`apps/rilti/lists.js::save`), a cast that names the list again,
+and a bed whose list kind changes each speak one `forget_list`, and a read that
+was **refused is never cached** — a failure says nothing about the list, and a
+page-long `null` was a bed dead until reload (`room_lists.test.js`).
 
 **Which screen a hand is on is the hand's own, and it has one truth.** What the
 box holds is a *reading* (`stage/{device}`); what a hand is *on* is page state,
@@ -1612,7 +1629,11 @@ Rules the owner settled:
   until a hand replaces or dismisses it, and a record cleared under a still or a
   film leaves that thing standing.
 - **A video owns the screen** until it ends or a hand stops it; a bed item never
-  interrupts one.
+  interrupts one. **One predicate says what an exclusive channel is**
+  (`stage.js::exclusive_of`): the echo's film clock, the bed's pause, the cover's
+  absence and the drawing's drawer all ask it, never a `"video"` literal — a new
+  exclusive kind is one table's edit and the bed already knows to stop
+  (`screens.test.js` pins that the store spells no kind itself).
 - **A lifetime is a mode, never a kind** (the owner, 2026-11-26: *"images show
   for a certain # of secs then disappear; chunks stay indefinitely… But what if I
   want to pin an image or show a slideshow of images?"*). One rule, three modes
@@ -1728,15 +1749,21 @@ Rules the owner settled:
 - **Authority expires**: **30 minutes** (`AUTHORITY_MS`, both ends) after the
   **hand's** last act, and any hand may then take the screen **without a fight**
   — a device's beat does not renew it, which is why the number is the reader's
-  and not the row's: the hand's page remembers the last hand row it saw, and a
-  hand's timer dies with its page. What
+  and not the row's: the hand's page remembers the last hand row it saw **as an
+  age** (the box's `age_ms` carried onto its own clock by `cue.js::age_of` and
+  `seen_at`), and a hand's timer dies with its page. What
   expiry changes is not who wins — a later arrival always wins — but **what is
   said**: a hand whose own last word is older than thirty minutes is not told it
   lost the screen, and `held by` is nobody's, so a screen a family left alone
   overnight is simply free in the morning.
-  - *Proof without waiting half an hour*: `cue.test.js` moves the clock, not the
-    code — held at `at + AUTHORITY_MS − 1`, nobody's at `at + AUTHORITY_MS`, and
-    the beat after a hand's row is nobody's (`cue.js::holder_of`).
+  - *Proof without waiting half an hour*: `cue.test.js` moves the **age**, not
+    the code — a row stamped at epoch millisecond 1 with `age_ms: 0` is a live
+    hold on a page whose clock is fifty-five years ahead of the box's, and a row
+    stamped on the reader's own second but served `AUTHORITY_MS` old is nobody's
+    (`cue.js::holder_of`, `seen_at`). **No reader subtracts a box stamp from
+    `Date.now()`**: the hold's memory is a page-clock instant derived from the
+    box's age, so a skewed page neither loses a live hold nor keeps a dead one
+    (`common/stores/room_hold.test.js`).
 - **Stale screens are dropped for now** (the owner): the picker still lists only
   what is up. A longer directory with "3 min ago" ghosts is a later nicety.
 
@@ -2351,8 +2378,11 @@ way back short of clearing the app's data.
    sheet is a second deliberate press.
 2. **From a hand** — **Switch to hand** on that screen's row in the picker. It is
    one cue intent (`pose`, a closed verb, addressed to that device); the device
-   writes its own word when it hears it, so the pose never stops being the
-   device's own truth. This is how a television you cannot reach is changed.
+   becomes the word when it hears it (its own `pose$`, a device fact), so the
+   pose never stops being the device's own truth. `pose/{device}` is **the one
+   home** of it: the stage row carries no `pose` field, so there is no second,
+   writable copy for a hand to fill. This is how a television you cannot reach is
+   changed.
 3. **Forget** — revocation (7.9): pressed on the screen's row in the family
    page's roster, it drops the device back to pairing, which is how it stops
    being a screen at all.
@@ -2759,10 +2789,11 @@ page bound goes to the screen the hand was on without ever appearing here
 screen yet and the one question left is which one.
 
 **The card reads the bar, and keeps no third copy.** Every screen fact it draws —
-attached, which screen, its place in the item, its clock, playing or paused, what
-is over the bed, the name a hand gave it, the home it lands on, and why nothing
-played — is `@stores/bar`'s (`strip_of_bar`, the same derivation the sound slot
-draws). What only the card knows stays on `@stores/screens`' claim: the row it
+attached, which screen, its place in the item, its clock, `playing` / `paused` /
+`nothing playing` (one table, `cue_said.js::state_said` — the blank screen says
+the same word on the bar and on the card), what is over the bed, the name a hand
+gave it, the home it lands on, and why nothing played — is `@stores/bar`'s
+(`strip_of_bar`, the same derivation the sound slot draws). What only the card knows stays on `@stores/screens`' claim: the row it
 read (`$claimed$.stage`) and the act in flight (`pending`). The rest of the old
 card state — a cue row under a second name, a drift counter, a request on its
 way — left with §7.2's mirror, and the screen's own `stage` row answers the one

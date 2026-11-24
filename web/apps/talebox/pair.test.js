@@ -7,7 +7,9 @@
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 
+import { rust_const } from "../../common/utils/rust_source.js"
 import {
 	ALPHABET,
 	CODE_LEN,
@@ -25,6 +27,9 @@ import {
 	unhex,
 } from "./pair.js"
 
+const PAIR_RS = "../../../slepau/auth/src/pair.rs"
+const BOX = readFileSync(new URL(PAIR_RS, import.meta.url), "utf8")
+
 /** A `localStorage`-shaped store, since Node has none. */
 function store() {
 	const map = new Map()
@@ -38,14 +43,21 @@ function store() {
 }
 
 test("a code is the box's twenty letters — no vowels, no I, O, 0 or 1", () => {
-	// The same alphabet `slepau/auth/src/pair.rs::ALPHABET` draws from: if one
-	// side grows a letter the other cannot type, this cell is the seam.
-	assert.equal(ALPHABET, "BCDFGHJKLMNPQRSTVWXZ")
-	assert.equal(ALPHABET.length, 20)
+	// **The owner is read out of the Rust source, not re-spelled here.** A browser
+	// cannot call `slepau/auth`, so this page keeps a copy of the alphabet, the
+	// length and the TTL — but a cell that asserts the same literal on both sides
+	// can never tell a drift from a copy. Parsed instead, so a letter added to
+	// one side alone names both, and the copy is known to be a copy.
+	assert.equal(
+		ALPHABET,
+		rust_const(BOX, "ALPHABET", PAIR_RS),
+		`slepau/auth/src/pair.rs::ALPHABET and pair.js's copy disagree: ${ALPHABET}`,
+	)
+	assert.equal(CODE_LEN, rust_const(BOX, "CODE_LEN", PAIR_RS))
+	assert.equal(PAIR_TTL_MS, rust_const(BOX, "PAIR_TTL_MS", PAIR_RS), "the box's own sixty seconds")
+	assert.equal(ALPHABET.length, 20, "twenty letters is what a font keeps apart")
 	for (const v of "AEIOU") assert.ok(!ALPHABET.includes(v), `no vowel ${v}`)
 	for (const v of "IO01") assert.ok(!ALPHABET.includes(v), `no ${v}`)
-	assert.equal(CODE_LEN, 6)
-	assert.equal(PAIR_TTL_MS, 60_000, "the box's own sixty seconds")
 })
 
 test("a person may type lower case, spaces or a hyphen", () => {

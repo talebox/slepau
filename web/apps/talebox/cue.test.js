@@ -556,19 +556,22 @@ test("only a fresh row is a screen a hand may pick", () => {
 	assert.deepEqual(fresh_rows(null, now), [])
 })
 
-test("an *active* screen is one making a sound — the owner's split, off the row's own kinds", () => {
-	// **Active** — the screens a hand is owed more visibility for (`Home.svelte`'s
-	// attach row, the owner: *"only IF there's something actually playing on any of
-	// those devices"*). The bed playing, and the bed a sound's: music, a voice.
-	assert.equal(active_of(state({ bed: record_bed({ kind: "audio" }) })), true, "a record playing")
-	assert.equal(active_of(state({ bed: list_bed() })), true, "an album (a music list) playing")
-	assert.equal(
-		active_of(state({ bed: list_bed({ kind: "playlist" }) })),
-		true,
-		"a playlist is music too",
-	)
+/** A screen's row with one bed on it, and nothing else. */
+const bed_row = (bed) => ({ at, device: "kitchen", bed })
+
+test("a music bed that is playing is an ACTIVE screen", () => {
+	// the owner's split (2026-12: *"active are the ones actually playing some form
+	// of audio"*): a screen a hand is owed more visibility for than the rest.
+	assert.equal(active_of(bed_row({ kind: "audio", record: "tadok_lifap", playing: true })), true)
+	// a list on the bed is a music list — album and playlist are the row's own two
+	// words for one (`session.js::KINDS`, `bed_of`'s doc)
+	assert.equal(active_of(state({ bed: list_bed() })), true, "an album playing")
+	assert.equal(active_of(state({ bed: list_bed({ kind: "playlist" }) })), true, "a playlist playing")
+})
+
+test("a film that is playing is an ACTIVE screen — its sound is its own show group", () => {
 	// a film carries its own clock *and* its own sound, and the bed is paused under
-	// it (§7.3) — the case the card's old `shown` got wrong
+	// it (§7.3): the case the card's old `shown` read as `nothing playing`
 	assert.equal(
 		active_of(
 			state({
@@ -577,25 +580,17 @@ test("an *active* screen is one making a sound — the owner's split, off the ro
 			}),
 		),
 		true,
-		"a film playing",
 	)
-	// **Passive** — the screens the pill's quieter door keeps: paused, silent by
-	// kind, or a still.
-	assert.equal(
-		active_of(state({ bed: record_bed({ kind: "audio", playing: false }) })),
-		false,
-		"a paused bed makes no sound",
-	)
-	assert.equal(
-		active_of(state({ bed: record_bed({ kind: "" }) })),
-		false,
-		"a bed whose kind nobody can read is not evidence of a sound",
-	)
-	assert.equal(
-		active_of(state({ bed: record_bed({ kind: "raster" }) })),
-		false,
-		"a bed that is a picture is silent",
-	)
+})
+
+test("a paused bed is a PASSIVE screen, however loud the record is", () => {
+	assert.equal(active_of(bed_row({ kind: "audio", record: "tadok_lifap", playing: false })), false)
+	// and a bed whose kind nobody can read is not evidence of a sound either
+	assert.equal(active_of(bed_row({ kind: "", record: "tadok_lifap", playing: true })), false)
+})
+
+test("a note or a picture with no audio is a PASSIVE screen", () => {
+	// a still is drawn, not played — and a bed that is a picture is silent
 	assert.equal(
 		active_of(
 			state({
@@ -604,7 +599,7 @@ test("an *active* screen is one making a sound — the owner's split, off the ro
 			}),
 		),
 		false,
-		"a note is drawn, not played",
+		"a note",
 	)
 	assert.equal(
 		active_of(
@@ -614,15 +609,17 @@ test("an *active* screen is one making a sound — the owner's split, off the ro
 			}),
 		),
 		false,
-		"a picture is silent",
+		"a picture",
 	)
-	// …and a still over a bed that *is* playing is the bed's sound, so still active
+	assert.equal(active_of(bed_row({ kind: "raster", record: "nukok_fodol", playing: true })), false)
+	assert.equal(active_of(null), false, "no row is not a sound")
+})
+
+test("a still over a bed that is playing is an ACTIVE screen — one hears the bed", () => {
 	assert.equal(
 		active_of(state({ show: { record: "nukok_fodol", kind: "raster", playing: true } })),
 		true,
-		"a still over a playing bed is audible — it is the bed one hears",
 	)
-	assert.equal(active_of(null), false, "no row is not a sound")
 })
 
 test("a picker's row says a film is playing — one derivation, the attach row's own", () => {

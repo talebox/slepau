@@ -84,16 +84,21 @@ async function wait_for(page, expression, what, timeout = 30000) {
 	}
 }
 
-/** The pose's word and name before the bundle boots — the lane's habit
- *  (`vidni.mjs`'s `be`), and the reason `localStorage` is always written: one
- *  origin, so the last size's word would otherwise be inherited.
+/** **The lane's one boot**: a page as a device of its own — the pose word (a
+ *  screen, or explicitly a hand) and the name a cue is addressed to, before
+ *  the bundle boots. `vidni.mjs`, `echo.mjs` and `rilti.mjs` import it from
+ *  here — this walk is the copy that kept `pair:key`, so it is the survivor.
  *
- *  `paired: true` is the screen's: its device id is **its key's proquint**
+ *  **The word is always written** — `localStorage` is one origin's, so the
+ *  screen page's `screen` would otherwise be inherited by every later page
+ *  that is a hand.
+ *
+ *  `paired: true` is a paired screen's: its device id is **its key's proquint**
  *  (`Pair.svelte`, `pair.js::device_name`) — the name the roster knows and
  *  *Forget this screen* resolves — so once a key is kept the lane's word must
  *  not overwrite it on the reload that follows pairing. The word is only this
  *  walk's name for the first, unpaired load. */
-async function be(page, { device, screen = false, paired = false }) {
+export async function be(page, { device, screen = false, paired = false }) {
 	const name = paired
 		? `if (!localStorage.getItem("talebox:pair:key")) localStorage.setItem("talebox:device", ${JSON.stringify(device)});`
 		: `localStorage.setItem("talebox:device", ${JSON.stringify(device)});`
@@ -102,6 +107,24 @@ async function be(page, { device, screen = false, paired = false }) {
 			localStorage.setItem("talebox:pose", ${JSON.stringify(screen ? "screen" : "hand")});
 			${name}
 		} catch (e) {}`,
+	})
+}
+
+/** The same device, **without writing the origin's keys**: a page whose
+ *  `getItem` answers the pose word and the device name it is given, and keeps
+ *  nothing — so a hand page of the same origin stays a hand, and the page may
+ *  boot as one pose and reload as another. */
+export async function be_virtual(page, { device, screen = false }) {
+	const word = JSON.stringify(screen ? "screen" : "hand")
+	await page.cmd("Page.addScriptToEvaluateOnNewDocument", {
+		source: `(() => {
+			const from = Storage.prototype.getItem
+			Storage.prototype.getItem = function (key) {
+				if (key === "talebox:pose") return ${word}
+				if (key === "talebox:device") return ${JSON.stringify(device)}
+				return from.call(this, key)
+			}
+		})()`,
 	})
 }
 

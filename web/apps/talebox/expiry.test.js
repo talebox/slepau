@@ -161,7 +161,7 @@ test("the device writes only what it owns, so a beat cannot overwrite a hand's c
 	// is the line that would break it every fifteen seconds
 	const echo = SCREENS.slice(
 		SCREENS.indexOf("const acted = {"),
-		SCREENS.indexOf("if (key === last_echo.key"),
+		SCREENS.indexOf("if (!beat && key === last_echo.key"),
 	)
 	assert.ok(echo.length > 0, "the store still spells one echo's act")
 	// a device's own fields are the bed's clock, a film's clock, its error — and

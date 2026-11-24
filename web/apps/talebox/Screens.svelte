@@ -258,8 +258,16 @@
 	const pic_of = (row) => poster_of(word(row, "record"), word(row, "kind"));
 	/** **the row's clock** — and only where there is a transport: a still has no
 	 *  seconds, so its row draws none rather than a `0:00` that reads as a track */
-	const at_of = (row) => (transport_of(row) ? bar_at(null, channel_of(row), now) : 0);
-	const clock_of = (row) => duration_pretty(Math.floor(at_of(row))) ?? "0:00";
+	/* **the row's own clock is the page's tick** (§7.1) — and the tick has to be
+	 *  *said* in the expression that draws it: a helper that reads `now` from the
+	 *  closure is invisible to the compiler's dependency analysis, so the row stood
+	 *  still while an attached bar (republished by the claim every second) moved
+	 *  (the owner, 2026-11-28: *"the clock for detached screens isn't updating
+	 *  opportunistically like an attached one"*). So `now` is a parameter here and
+	 *  the markup passes it, which is what makes the row a sample rather than a
+	 *  once-rendered number. */
+	const at_of = (row, now) => (transport_of(row) ? bar_at(null, channel_of(row), now) : 0);
+	const clock_of = (row, now) => duration_pretty(Math.floor(at_of(row, now))) ?? "0:00";
 	const peaks_of_row = (row) => face[word(row, "record")]?.peaks ?? null;
 	const secs_of_row = (row) =>
 		face[word(row, "record")]?.secs || Number(said[row.device]?.duration) || 0;
@@ -446,7 +454,7 @@
 					     edge — *how far in*, then *which screen* -->
 					<span class="say">
 						{#if transport_of(row)}
-							<span class="clock">{clock_of(row)}</span>
+							<span class="clock">{clock_of(row, now)}</span>
 						{/if}
 						<span class="where" title={name_of(row)}>
 							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
@@ -484,7 +492,7 @@
 							pose="strip"
 							peaks={peaks_of_row(row)}
 							secs={secs_of_row(row)}
-							position={at_of(row)}
+							position={at_of(row, now)}
 							playing={live_of(row)}
 						/>
 					</span>

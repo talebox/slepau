@@ -170,7 +170,16 @@ test("the row is the door, and the only control on it is the glyph", () => {
 test("a row is a sample, two lines, and a thumb's height", () => {
 	// the clock is `bar_at`'s arithmetic on the page's own tick, never a stream
 	assert.match(ROOM, /import \{ bar_at \} from "\.\/session\.js"/);
-	assert.match(ROOM, /const at_of = \(row\) => \(transport_of\(row\) \? bar_at\(null, channel_of\(row\), now\) : 0\)/);
+	// **and the tick has to be *said*** (the owner, 2026-11-28: *"the clock for
+	// detached screens isn't updating opportunistically like an attached one"*):
+	// Svelte's dependency analysis cannot see a `now` read inside a helper, so the
+	// row's clock and its wave take the tick as an argument — otherwise the row is
+	// drawn once and never moves while an attached bar (republished by the claim
+	// every second) does.
+	assert.match(ROOM, /const at_of = \(row, now\) => \(transport_of\(row\) \? bar_at\(null, channel_of\(row\), now\) : 0\)/);
+	assert.match(ROOM, /const clock_of = \(row, now\) =>/);
+	assert.match(ROOM, /<span class="clock">\{clock_of\(row, now\)\}<\/span>/);
+	assert.match(ROOM, /position=\{at_of\(row, now\)\}/);
 	assert.match(ROOM, /setInterval\(\(\) => \(now = Date\.now\(\)\), 1000\)/);
 	assert.match(css, /\.top \{[^}]*min-height: 44px/, "a row is a thumb's target");
 	assert.match(css, /\.what strong \{[^}]*text-overflow: ellipsis/, "a name never wraps the row");
@@ -356,6 +365,29 @@ test("the corner draws the whole room; home draws only what is on — and what i
 	// both mounts are the same component, so the two pages cannot drift
 	assert.match(SHELL, /import Screens from "\.\/Screens\.svelte"/);
 	assert.match(HOME, /import Screens from "\.\/Screens\.svelte"/);
+});
+
+test("a seek that names a second is a sample at once, not a wait for the beat", () => {
+	// the owner, 2026-11-28: *"seeking … doesn't update that seek time … as if it's
+	// stuck … the old state"*. A hand's seek is an intent (a second and no anchor),
+	// and the row's anchor comes back only from the element's own jump detection —
+	// which has a 1.5 s stride, so a small seek (a slow scrub, a tap near the
+	// playhead) never echoed, and the bar stood still on the last sample until the
+	// beat. The device echoes the intent it just applied, and that is what makes
+	// the clock resume: `draw_bed`'s intent branch ends in `echo()`.
+	const STORE = read("../../common/stores/screens.js");
+	const branch = STORE.slice(
+		STORE.indexOf("if (!mine && !bed.sampled_at) {"),
+		STORE.indexOf("sync_element()", STORE.indexOf("if (!mine && !bed.sampled_at) {")),
+	);
+	assert.match(branch, /sound_seek\(bed\.position\)/, "the element follows a hand's second");
+	assert.match(branch, /\n\t\techo\(\)/, "…and the row is re-anchored to it at once");
+	// the element's own jump detection is still the other road (a big seek, a
+	// gesture on the television itself) — one stride, `sound`'s own
+	assert.match(STORE, /Math\.abs\(Number\(clock\.position\) - Number\(bed\.position\)\) > 1\.5/);
+	// a film is covered by its element's own `timeupdate` echo (`picture_element`),
+	// so the bed is the only channel that needed this
+	assert.match(STORE, /el\.addEventListener\("timeupdate", \(\) => \{[\s\S]{0,240}?echo\(\)/);
 });
 
 test("a surface that compiles is not a surface that runs", () => {
@@ -546,6 +578,20 @@ test("a screen that hears nothing is one press from the palm's own music", () =>
 	// have paused on purpose
 	const detach = STORE.slice(STORE.indexOf("export function detach()"), STORE.indexOf("export function let_go_here()"));
 	assert.doesNotMatch(detach, /sound_resume\(/, "letting go is not a play");
+});
+
+test("a screen's beat is never the write the throttle swallows", () => {
+	// **One beat** (§7.1): a playing screen and an idle one echo alike. The
+	// throttle exists so two roads to the same words inside one beat write once;
+	// it must never take the beat itself, or a screen whose key stops moving — a
+	// paused one, a still, a note — writes every *other* beat (~30 s), because
+	// `last_echo.at` is stamped a few ms after the interval fires. The hand then
+	// says *“the screen isn't answering”* about a screen that never stopped (the
+	// owner, 2026-11-28).
+	const STORE = read("../../common/stores/screens.js");
+	assert.match(STORE, /function echo\(beat = false\)/);
+	assert.match(STORE, /if \(!beat && key === last_echo\.key && at - last_echo\.at < STAGE_BEAT_MS\) return/);
+	assert.match(STORE, /setInterval\(\(\) => echo\(true\), STAGE_BEAT_MS\)/);
 });
 
 test("a hand is never offered itself, held by or not", () => {

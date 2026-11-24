@@ -284,7 +284,12 @@ playing screen nobody re-said would drop out of the hand's list mid-song (the
 owner's vanishing door, 2026-11-27). A position tick inside a beat is a new row
 and the same list; one a beat on is the row said again. A `pose/{device}` write pings that row and never the roster. Both are
 `ChunkDB::quiet_resources` — a room's rows never turn the machine's gear — and
-the reader re-reads the row the ping names. A change is written at once, so the
+the reader re-reads the row the ping names. **A row's ping re-reads the roster a
+hand draws it from as well** (`apps/chunk/store.js`): the picker's answer is
+built from these rows, so a hand holds a sample of a row it may not read — and a
+write that only moved the sample (a seek, a scrub) re-lists the roster for no
+one, so the card kept its last second and counted on from it while a play/pause
+fixed it at once (the owner, 2026-11-28). A change is written at once, so the
 beat is only the row's **liveness**. **A redelivered act changes nothing**
 (§7.2): the same `at` and the same words are the same row, so a resubscribed
 read, a reconnecting socket and the app's focused-window edge (`wake() →

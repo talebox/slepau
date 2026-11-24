@@ -116,6 +116,20 @@ test("no store decides a ping by a value's truthiness", () => {
 	}
 })
 
+test("a screen's row is news about the roster the hand draws", () => {
+	const chunk = overrides().find((s) => s.file === "apps/chunk/store.js")
+	// **The picker's answer is built from these rows** (`docs/vidni.md` §7.1): a
+	// hand drawing a screen it is not attached to holds the roster, and the box
+	// re-lists that only for a *choice* — so without this line a screen's seek
+	// was a ping about a row nobody on that page reads, and the card kept the
+	// second it last heard and counted on from it (the owner, 2026-11-28).
+	assert.match(
+		chunk.body,
+		/startsWith\("stage\/"\)[\s\S]*maybe_request_update\(CHUNK\.stages\)/,
+		"a `stage/{device}` ping re-asks the roster too",
+	)
+})
+
 test("chunk's store reads the answer as an answer, in the place the loop was", () => {
 	const chunk = overrides().find((s) => s.file === "apps/chunk/store.js")
 	assert.match(chunk.body, /if \(is_ping\(m\)\) \{/, "chunk decides with the one predicate")

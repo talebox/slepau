@@ -1214,7 +1214,7 @@ export function watch() {
 	// screen provably up (`STAGE_FRESH_MS`). **The tick is a clock, never the
 	// sync** (§6): every change writes its own act at once, so a throttled tick
 	// costs a hand a stale *sample*, never a stale item.
-	const beat = setInterval(() => echo(), STAGE_BEAT_MS)
+	const beat = setInterval(() => echo(true), STAGE_BEAT_MS)
 	// **Coming back says where the screen really is** (`docs/vidni.md` §6): a
 	// hidden page's tick is throttled and its element may have been paused by
 	// the OS, so the row a hand last read can be minutes old. Writing the clock
@@ -1386,7 +1386,7 @@ let wrote_film_playing = null
  * page: it is a hand's word, and a device that restated it would be the
  * restatement hack §7.1 removes.
  */
-function echo() {
+function echo(beat = false) {
 	if (starting) return
 	const device = me()
 	if (!device || get(pose$) !== "screen") return
@@ -1449,7 +1449,15 @@ function echo() {
 		film_playing ?? "",
 		stage_error,
 	].join("|")
-	if (key === last_echo.key && at - last_echo.at < STAGE_BEAT_MS) return
+	// **The throttle swallows a second road to the same words, never the beat**
+	// (`beat` above): a screen whose key does not move — a paused one, a still, a
+	// note — used to write only every *other* beat, because `last_echo.at` is
+	// stamped a few ms after the interval fires and the next beat then lands just
+	// inside the window. Thirty seconds between words is a screen a hand calls
+	// dead (`cue.js::age_said_of`): *“the screen isn't answering?”* while it sat
+	// there playing (the owner, 2026-11-28). The beat is the screen saying it is
+	// there, so it is never the write this skips.
+	if (!beat && key === last_echo.key && at - last_echo.at < STAGE_BEAT_MS) return
 	last_echo = { key, at }
 	db.send({ resource: CHUNK.stage(device), value: JSON.stringify(acted) })
 }
@@ -1529,6 +1537,16 @@ async function draw_bed(bed, gen) {
 	if (!mine && !bed.sampled_at) {
 		const clock = get(sound)
 		if (Math.abs(Number(clock.position) - Number(bed.position)) > 1.5) sound_seek(bed.position)
+		// **applying a seek is itself a sample** (§7.1): the row names a second and
+		// no anchor, and the element is now *at* that second — but the row's anchor
+		// is only restored by the element's own jump detection (`sound`'s 1.5 s
+		// stride), so a **small** seek (a slow scrub, a tap near the playhead, a step
+		// back inside the stride) never echoed at all, and the hand's clock then
+		// stood still on the last sample until the beat — up to 15 s (the owner,
+		// 2026-11-28: *"seeking … doesn't update that seek time … as if it's stuck
+		// … the old state"*). One echo here re-anchors the row to where the element
+		// really is, so the clock resumes on the hand's own tick.
+		echo()
 	}
 	sync_element()
 }

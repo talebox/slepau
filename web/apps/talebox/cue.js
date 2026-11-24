@@ -105,6 +105,14 @@ export const AUTHORITY_MS = 30 * 60_000
  *  (`db/cue.rs::ListedRow`). */
 export const STAGE_BEAT_MS = 15_000
 
+/** **One late beat is not silence**, ms — the page's own tick
+ *  (`@stores/screens::CLOCK_TICK_MS`), and the grace a screen's row is owed past
+ *  its beat before a strip may say it stopped answering ([`age_said_of`]): the
+ *  row is written at the beat and read a frame later, and the strip reads it on
+ *  its own second. Without it every healthy screen flapped the sentence before
+ *  each echo. */
+export const STAGE_LATE_MS = 1_000
+
 /** **How old an act may be and still be drawn**, ms (`docs/vidni.md` §7.6) —
  *  the box's own number, spelled once here (`db/cue.rs::CUE_STALE_MS`). Two
  *  minutes: a screen that wakes goes to its **idle** rather than starting a
@@ -1108,8 +1116,14 @@ export function pending_of(last, row, now = Date.now()) {
  *  sentence a strip owes a hand pressing at a screen that has not beaten
  *  ([`STAGE_BEAT_MS`]). A press still goes out at a silent screen (a sleeping
  *  television wakes on one); what it must not do is leave the bar looking
- *  answered. `""` while the row is inside the beat, or when there is no row at
- *  all (a claim that never heard anything is `landing`, not a dead screen).
+ *  answered. `""` while the row is inside the beat — **plus the page's own
+ *  tick**, because the beat is a promise and not a metronome: the row lands a
+ *  frame or two after the box accepted it and the strip reads it on its own
+ *  second, so judged at exactly one beat every healthy screen flapped this
+ *  sentence for a moment before each echo (the owner, 2026-11-28: *"the screen
+ *  isn't answering? when the screen is clearly updating its state on the
+ *  server"*) — or when there is no row at all (a claim that never heard
+ *  anything is `landing`, not a dead screen).
  *
  *  The words are the owner's: *"the screen isn't answering — last word 12 s
  *  ago"*.
@@ -1118,7 +1132,7 @@ export function age_said_of(row, now = Date.now()) {
 	const at = Number(row?.at) || 0
 	if (!at) return ""
 	const age = age_of(row, now)
-	if (!Number.isFinite(age) || age <= STAGE_BEAT_MS) return ""
+	if (!Number.isFinite(age) || age <= STAGE_BEAT_MS + STAGE_LATE_MS) return ""
 	return `the screen isn't answering — last word ${Math.floor(age / 1000)} s ago`
 }
 

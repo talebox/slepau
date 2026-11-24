@@ -168,6 +168,20 @@ class ChunkDB extends SocketDB {
 				// Any other bare ping is the box saying one held view moved, so
 				// re-ask exactly that one.
 				this.maybe_request_update(m.resource)
+				// **A screen's row is news about the roster too** (`docs/vidni.md`
+				// §7.1): the picker's *answer* is built from these rows, and a hand
+				// drawing a screen it is not attached to holds the roster, never the
+				// row. The box re-lists the roster for a **choice** — a name, an
+				// `idle`, a `playing`, a bed's identity (`db/cue.rs::StageWrite::listed`)
+				// — and for the beat's own bucket, so a write that only moved the
+				// sample put nothing right on the hand: it kept the second it last
+				// heard and counted on from it, while a play/pause (a choice) fixed
+				// the card at once. A seek is exactly that write (the owner,
+				// 2026-11-28: *“when the screen seeks without touching the pause/play
+				// state the hand doesn't update to the new time and keeps the
+				// deterministic clock”*). `stage` is held only where a room is drawn,
+				// so a page with no cards asks for nothing.
+				if (String(m.resource).startsWith("stage/")) this.maybe_request_update(CHUNK.stages)
 			}
 		}
 

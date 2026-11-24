@@ -18,6 +18,7 @@ import {
 	NOTE,
 	STAGE_FRESH_MS,
 	STAGE_BEAT_MS,
+	STAGE_LATE_MS,
 	QUIET_SAID,
 	LOST_SAID,
 	act_of,
@@ -1283,7 +1284,15 @@ test("a door exists only if it can act", () => {
 test("a screen that stopped answering says how old its last word is", () => {
 	const row = state({ when: at, heard: at })
 	assert.equal(age_said_of(row, at + STAGE_BEAT_MS), "", "inside the beat it is answering")
-	assert.equal(age_said_of(row, at + STAGE_BEAT_MS + 1), "the screen isn't answering — last word 15 s ago")
+	// **a beat is a promise, not a metronome**: the row lands a frame after the box
+	// accepted it and the strip reads it on its own second, so the sentence waits
+	// one tick past the beat — judged at exactly one beat, every healthy screen
+	// flapped it for a moment before each echo (the owner, 2026-11-28)
+	assert.equal(age_said_of(row, at + STAGE_BEAT_MS + 1), "", "a beat one tick late is not silence")
+	assert.equal(
+		age_said_of(row, at + STAGE_BEAT_MS + STAGE_LATE_MS + 1),
+		"the screen isn't answering — last word 16 s ago",
+	)
 	assert.equal(age_said_of(row, at + 12_000), "")
 	// a screen that is gone has no word to age, and a row the box served a moment
 	// ago is not silent — whatever its own stamp says

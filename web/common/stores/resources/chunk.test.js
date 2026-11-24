@@ -51,7 +51,11 @@ test("a rooted view leaves the segment off rather than sending `undefined`", () 
 	// `cue/{device}`. `screens` is gone: one row for both writers was the bug.
 	assert.equal(CHUNK.stages, "stage")
 	assert.equal(CHUNK.stage(ID), `stage/${ID}`)
-	assert.equal(CHUNK.cue(ID), `cue/${ID}`)
+	// **the pose is the one intent left** (`docs/vidni.md` §7.10), and it has a
+	// row of its own: a hand asks a *device* to become a hand, which is not the
+	// room's state and cannot ride the room's row
+	assert.equal(CHUNK.pose(ID), `pose/${ID}`)
+	assert.equal(CHUNK.cue, undefined, "the cue row died with the verbs")
 	assert.equal(CHUNK.screens, undefined, "the one-row cue's list is gone")
 	assert.equal(CHUNK.screen, undefined, "…and so is its row")
 })

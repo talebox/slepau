@@ -40,7 +40,7 @@ test("there is no cue row and no refusal: nothing is answered, so nothing can an
 	assert.match(SCREENS, /const owes = owed\(prev, next\)/)
 	// the pose and the error are the only two "answers" a device has, and both
 	// ride acts of their own rather than replying into a hand's row
-	assert.match(SCREENS, /pose_sub = db\.subscribeTo\(POSE\(device\)/)
+	assert.match(SCREENS, /pose_sub = db\.subscribeTo\(CHUNK\.pose\(device\)/)
 	assert.match(SCREENS, /error: stage_error,/)
 	// **a `refused` row is not even a row this build can read**: the parser takes
 	// state, and a cue's verb is not one of its fields

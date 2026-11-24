@@ -54,7 +54,6 @@ export const POSE_WORDS = ["auto", "screen", "hand"]
  *  Spelled here because it is the one resource the browser writes that the
  *  generated table (`@stores/resources/chunk.ts`) does not carry yet: the box's
  *  half owns the table, and this is the name it will publish. */
-export const POSE = (device) => `pose/${device}`
 
 /**
  * **The groups a write may name** — the closed vocabulary of an act, and the

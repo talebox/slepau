@@ -16,7 +16,6 @@ import {
 	ERRORS,
 	GROUPS,
 	NOTE,
-	POSE,
 	POSE_WORDS,
 	STAGE_BEAT_MS,
 	STAGE_FRESH_MS,
@@ -235,7 +234,6 @@ test("a press becomes an act: each verb's own groups and fields", () => {
 	})
 	// §7.10's way out is a pose row, and nothing else is in it
 	assert.deepEqual(act("pose", { pose: "hand" }), { at, by: "phone", pose: "hand" })
-	assert.equal(POSE("kitchen"), "pose/kitchen")
 })
 
 test("a press that asks for nothing writes no row at all", () => {	const row = row_of(state())

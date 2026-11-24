@@ -21,7 +21,7 @@
  * `show.position`/`duration`/`playing` are the elements' own readings, written
  * by the page that has them, and a film's clock therefore survives a reload and
  * can be paused from a hand. `pose` is the device's too, in a row of its own
- * ([`cue.js::POSE`]).
+ * ([`CHUNK.pose`]).
  *
  * **The wire carries samples for liveness; the page carries the clock** (§7.1):
  * a row says where the element was at its own `at`, and a bar between rows is
@@ -57,7 +57,6 @@ import { fetchE, fetchJson } from "../utils/network.ts"
 import { media_url } from "../utils/origin.js"
 import {
 	NOTE,
-	POSE,
 	STAGE_BEAT_MS,
 	act_of,
 	bed_of,
@@ -310,7 +309,7 @@ function press(device, verb, opts = {}) {
 		acts[device] = { at: act.at, verb: String(verb ?? ""), groups, title: String(opts.title ?? "") }
 		publishers[device]?.()
 	}
-	const resource = "pose" in act ? POSE(device) : CHUNK.stage(device)
+	const resource = "pose" in act ? CHUNK.pose(device) : CHUNK.stage(device)
 	return new Promise((resolve, reject) =>
 		db.send(
 			{ resource, value: JSON.stringify(act) },
@@ -742,9 +741,9 @@ export function watch() {
 	if (!device) return () => {}
 	const sub = db.subscribeTo(CHUNK.stage(device), { init_with: undefined })
 	const stop = sub.subscribe((raw) => heard(raw))
-	// **the pose is its own row** (`cue.js::POSE`, §7.10): a hand asks, and the
+	// **the pose is its own row** (`CHUNK.pose`, §7.10): a hand asks, and the
 	// device writes its own word when it hears it
-	const pose_sub = db.subscribeTo(POSE(device), { init_with: undefined })
+	const pose_sub = db.subscribeTo(CHUNK.pose(device), { init_with: undefined })
 	const stop_pose = pose_sub.subscribe((raw) => heard_pose(raw))
 	let was_playing = null
 	const stop_sound = sound.subscribe((s) => {

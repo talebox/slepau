@@ -2615,11 +2615,12 @@ screen yet and the one question left is which one.
 attached, which screen, its place in the item, its clock, playing or paused, what
 is over the bed, the name a hand gave it, the home it lands on, and why nothing
 played — is `@stores/bar`'s (`strip_of_bar`, the same derivation the sound slot
-draws). What only the card knows stays on `@stores/screens`' claim: the cue row
-it wrote (`$claimed$.row`), the drift counter, the request in flight, and the
-screen's own `stage` row for the one question the bar does not ask — is there a
-presentation a `dismiss` may take down. Nothing is copied into the card and
-nothing is remembered twice.
+draws). What only the card knows stays on `@stores/screens`' claim: the row it
+read (`$claimed$.stage`) and the act in flight (`pending`). The rest of the old
+card state — a cue row under a second name, a drift counter, a request on its
+way — left with §7.2's mirror, and the screen's own `stage` row answers the one
+question the bar does not ask — is there a presentation a `dismiss` may take down.
+Nothing is copied into the card and nothing is remembered twice.
 
 **No press that cannot do anything right now.** This is the row that bit:
 

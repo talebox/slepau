@@ -737,7 +737,7 @@ elements) and *off the hand's strip* (the echo's `present`):
   below lands over item `1 of 2` rather than wherever B left off.
 - **`dismiss-empty`** — **the dead `Dismiss`** (the owner, 2026-11-25: *dismiss
   button doesn't work*). On a live screen with **nothing presented**, a
-  `dismiss` is obeyed by `screens.js::end_presentation` answering `false` at its
+  `dismiss` is obeyed by `screens.js::end_show` answering `false` at its
   first line: no echo moves, no sentence is written — the press did nothing at
   all. So the cell is the panel's honesty (§7.13) rather than a behaviour
   change: **there is no `[data-cast-dismiss]` while the stage is empty**
@@ -956,7 +956,7 @@ row**, read from the hand's socket, beside a picture of the room:
   name — `a_pin_does_not_end_and_the_echo_says_so` — with the echo's `present`
   carrying an `until`.
 - (c) **a cast's end that lands on nothing** — delete the `draw_home()` at the
-  end of `end_presentation`: `home-after-cast` fails by name — **"the screen to
+  end of `end_show`: `home-after-cast` fails by name — **"the screen to
   come back to its pin"** — with the room empty after the dismiss (`layers:
   []`).
 - (d) **a release that is heard and does nothing** — give `act`'s `release` its
@@ -1367,10 +1367,11 @@ The row, in full — this is the whole of what a client may read:
   (`session.js::bar_at`), so a throttled timer costs a hand a stale *sample*,
   never a stale second.
 - **A write is a patch at the groups it names** (§7.2): `bed` and `show` carry
-  only the fields an act changes, and each group keeps its own `{at, by}` — the
-  clock it is judged by and the author who wrote it. The row's own `at`/`by` are
-  the last act's, and are **not** authority: a device's beat is an act too, so
-  `held by` is read off the group a hand last wrote (§7.4).
+  only the fields an act changes, and the box keeps each group's own `{at, by}`
+  — the clock it is judged by and the author who wrote it; the row carries the
+  group's `at` and one `by`. The row's own `at`/`by` are the last act's, and are
+  **not** authority: a device's beat is an act too, so `held by` is the reader's
+  memory of the last row a hand wrote (§7.4).
 - **`show` is what is up over it** (§7.3): a note, a picture or a film, or a
   **reel** stepping through a list it names. `null` is nothing up, and it is
   said by the field being there — a reader never tells absence from silence.
@@ -1442,12 +1443,14 @@ leave a bar extrapolating from the old second. `show`'s absence and `show: null`
 are two different words: untouched, and taken down.
 
 **The box records who wrote each group; it does not police who may.** The
-per-group `{at, by}` is what authority is read from (§7.4) and what a picker's
-`held by` names, because the row's own `by` is the last act's and after one beat
-that is the device itself. **Who may write what is a client rule**: a device's
-beat names the bed it is playing and nothing else — an echo that restated `show`
-or `idle` would overwrite a hand's act with the device's older idea of it, and
-the merge would let it, honestly, because a later `at` wins.
+per-group `{at, by}` is the box's merge rule, but it publishes only the row's one
+`by` — the last act's — and after one beat that is the device itself. A hand's
+`held by` is therefore the reader's own memory (`@stores/screens::claim`'s
+`spoke`), which is the last row a hand wrote. **Who may write what is a client
+rule**: a device's beat names the bed it is playing and nothing else — an echo
+that restated `show` or `idle` would overwrite a hand's act with the device's
+older idea of it, and the merge would let it, honestly, because a later `at`
+wins.
 
 **A list is a reference, never a copy.** A `bed` names its album's or playlist's
 own key (`{kind, source}`) and a `show` or an `idle` names a reel's
@@ -1494,7 +1497,7 @@ Rules the owner settled:
     advanced by its element.
   - **pin** — a cast that survives a dismiss and the hand walking away (§7.5).
 
-  The reasons `screens.js::end_presentation` answers in, one per mode: a **cast**
+  The reasons `screens.js::end_show` answers in, one per mode: a **cast**
   ends on `dismissed` (a hand), `bed` (a new bed) or `home` (a release/stop), and
   never on a clock; a **reel** ends each item on `held` (its own clock, then the
   next item) and its last item is where it stops, while a video's `ended` is its
@@ -1578,29 +1581,29 @@ Rules the owner settled:
   fresh beat, and a hand that renames the screen a second later still wins.
   - *Why not a name a screen writes for itself*: §7.11's fourth answer stands —
     a screen is touch and go, and naming is a hand's.
-- **Authority is the writer of the group a hand last wrote** (§7.2), told apart
-  by `by`: the box keeps each group's own `{at, by}`, and the newest act whose
-  author is not the device itself is the hand's word (`Cues::hand`). A second
-  hand sees **`held by <who>`** on the screen's row and on the strip (built: the
-  picker reads one row per screen while it is open, and the strip reads the row
-  it already holds), and takes over with one press — any press that writes a
-  later `at`; the loser is told "another hand took the screen" (built). **Who may
-  write what is a client rule and not the box's**: the box merges what it is told
-  and remembers who told it, so a device that echoed a group it does not own
-  would overwrite a hand with its own older idea.
+- **Authority is the last act a hand wrote** (§7.2), told apart by `by`: the box
+  merges each group by its own `{at, by}` but publishes only the row's one `by`,
+  so the hand's own page keeps the last row a hand wrote
+  (`@stores/screens::claim`'s `spoke`) and that is what `held by` names. A
+  second hand sees **`held by <who>`** on the screen's row and on the strip
+  (built: the picker reads one row per screen while it is open, and the strip
+  reads the row it already holds), and takes over with one press — any press
+  that writes a later `at`; the loser is told "another hand took the screen"
+  (built). **Who may write what is a client rule and not the box's**: the box
+  merges what it is told and remembers who told it, so a device that echoed a
+  group it does not own would overwrite a hand with its own older idea.
 - **Authority expires**: **30 minutes** (`AUTHORITY_MS`, both ends) after the
   **hand's** last act, and any hand may then take the screen **without a fight**
-  — a device's beat does not renew it, which is why the number is judged per
-  group and not on the row. The number is judged where the row is: the box holds
-  the `{at, by}` it already stores (and `Cues::held_at` answers it), where a
-  hand's own timer dies with its page. What
+  — a device's beat does not renew it, which is why the number is the reader's
+  and not the row's: the hand's page remembers the last hand row it saw, and a
+  hand's timer dies with its page. What
   expiry changes is not who wins — a later `at` always wins — but **what is
   said**: a hand whose own last word is older than thirty minutes is not told it
   lost the screen, and `held by` is nobody's, so a screen a family left alone
   overnight is simply free in the morning.
   - *Proof without waiting half an hour*: `cue.test.js` moves the clock, not the
     code — held at `at + AUTHORITY_MS − 1`, nobody's at `at + AUTHORITY_MS`, and
-    `db/cue.rs`'s cell asserts the same edge on the box's side.
+    the beat after a hand's row is nobody's (`cue.js::holder_of`).
 - **Stale screens are dropped for now** (the owner): the picker still lists only
   what is up. A longer directory with "3 min ago" ghosts is a later nicety.
 
@@ -1693,7 +1696,7 @@ words:
 > **Built, 2026-11-25, in the state model's words (§7.1).** The numbers and the
 > rules are below; the proofs are §6's `stale-cue` and `error`, and the box's own
 > cells are `db/cue.rs`'s `a_row_older_than_two_minutes_is_no_state_to_adopt`,
-> `a_stale_row_drops_out_and_is_held_while_it_is_authority` and
+> `a_stale_row_drops_out_but_is_still_there` and
 > `the_echoes_error_is_a_closed_word_and_a_clear_is_a_clear`.
 
 **The two promises, in one table.** A screen must not draw something nobody asked
@@ -1713,11 +1716,11 @@ crash, and not sit mute.
   hour.
 
   **Why the screen judges, and not the box at delivery.** The screen is the only
-  end at the only moment the room is drawn. The box **does not drop or hide a
-  stale row**: the row it holds is also a hand's **authority** (§7.4), and a hand
-  that paused a screen five minutes ago still holds it, so a picker reads `held
-  by` off exactly this row. Dropping it there would make a second hand take the
-  screen without being told.
+  end at the only moment the room is drawn. The box **does not drop a row the
+  moment it goes stale**: it keeps it for a while past the window, so a reader
+  may still re-read it — the screen is what decides not to draw it. Authority is
+  the hand's own page (§7.4), so there is no hold on this row to preserve;
+  dropping it early would only make a woken screen's re-read cheaper.
 
   **Telling a redelivered act from a fresh one is not this rule's job any more.**
   There is nothing to execute twice: an act is state (§7.2), so a resubscribe, a

@@ -256,3 +256,16 @@ test("the strip's ⏮/⏭ are the room's skips, not a ten-second step", () => {
 	assert.match(strip, /songs\s*\n?\s*\? "Previous song"/, "…and so does back");
 	assert.match(strip, /"Back to the start"/, "a single record says what is left of it");
 });
+
+/**
+ * **The doc names the store's own function** (`docs/vidni.md` §7.3, §7.5). Three
+ * places said `screens.js::end_presentation` while the function has been
+ * `end_show` — a doc that names a function nothing has sends a reader looking
+ * for a repair that is already there under another name.
+ */
+test("the doc names end_show, the function screens.js actually has", () => {
+	const doc = readFileSync(new URL("../../../docs/vidni.md", import.meta.url), "utf8")
+	assert.match(SCREENS, /function end_show\(/, "the store's function is end_show")
+	assert.match(doc, /screens\.js::end_show/)
+	assert.doesNotMatch(doc, /end_presentation/, "a function the store does not have")
+})

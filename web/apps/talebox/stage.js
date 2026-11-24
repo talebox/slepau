@@ -311,13 +311,13 @@ export function cast_of(kind, { reel = false } = {}) {
  * which transport the room wears — `"video"` (the video's own), `"hairline"`
  * (the bed's, under a note or an image), `"full"` (the cover's) or `"none"`.
  */
-export function drawn({ bed = null, present = null } = {}) {
+export function drawn({ bed = null, show = null } = {}) {
 	const has_bed = !!bed?.item
-	const has_present = !!present?.item
-	const video = has_present && present.mode === "video"
+	const has_present = !!show?.item
+	const video = has_present && show.mode === "video"
 	return {
 		cover: has_bed && !video,
-		note: has_bed && has_present && present.mode !== "video",
+		note: has_bed && has_present && show.mode !== "video",
 		present: has_present,
 		transport: video ? "video" : has_bed ? (has_present ? "hairline" : "full") : "none",
 	}

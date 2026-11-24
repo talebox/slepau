@@ -176,11 +176,19 @@ test("a press becomes an act: each verb's own groups and fields", () => {
 		show: null,
 	})
 	// **a reel is not a bed** (§7.3): a load of one is a slideshow, and it clears
-	// the bed it replaced
+	// the thing it replaced on **both** sides — the bed, and the show's record,
+	// because a show is a record *or* a list and a merge that named only the list
+	// would leave the record behind (and the box refuses that show)
 	assert.deepEqual(act("load", { session: { ...session, kind: "reel", key: "album:babab_danote" } }), {
 		at,
 		by: "phone",
-		show: { list: { kind: "reel", source: "album:babab_danote" }, index: 1, until: null },
+		show: {
+			list: { kind: "reel", source: "album:babab_danote" },
+			index: 1,
+			record: null,
+			kind: null,
+			until: null,
+		},
 		bed: { kind: null, source: null, record: null, index: 0, position: 0, duration: 0, playing: false },
 	})
 	// **a single record takes the bed's body** — and the list's two fields go by
@@ -217,11 +225,12 @@ test("a press becomes an act: each verb's own groups and fields", () => {
 	const quiet = { kind: null, source: null, record: null, index: 0, position: 0, duration: 0, playing: false }
 	assert.deepEqual(act("stop"), { at, by: "phone", bed: quiet, show: null })
 	assert.deepEqual(act("release"), { at, by: "phone", bed: quiet, show: null })
-	// a show is a record over the bed, and a dismiss is its absence
+	// a show is a record over the bed, and a dismiss is its absence — **`list: null`**
+	// because a record arriving over a reel steps the list off by name (§7.3)
 	assert.deepEqual(act("present", { present: "babab_danot", kind: NOTE }), {
 		at,
 		by: "phone",
-		show: { record: "babab_danot", kind: NOTE, until: null },
+		show: { record: "babab_danot", kind: NOTE, list: null, until: null },
 	})
 	assert.deepEqual(act("dismiss"), { at, by: "phone", show: null })
 	// a hand names a screen, and a pin is its idle *and* the screen taken with it
@@ -236,6 +245,36 @@ test("a press becomes an act: each verb's own groups and fields", () => {
 	// §7.10's way out is a pose row, and nothing else is in it
 	assert.deepEqual(act("pose", { pose: "hand" }), { at, by: "phone", pose: "hand" })
 	assert.equal(POSE("kitchen"), "pose/kitchen")
+})
+
+test("a show changes sides: a record over a reel, and a reel over a record", () => {
+	// **a show is a record OR a list** (`db/cue.rs::Show::validate`), and the box
+	// *merges* a `show` patch into the group it holds (`ShowPatch::onto`): a
+	// translator that named only the side it was setting would leave the other
+	// side behind and the box would refuse the merged show — a hand's Present over
+	// a reel, or a reel loaded over a note, would simply never land.
+	const reel_row = row_of(
+		state({ show: { list: { kind: "reel", source: "album:babab_danote" }, index: 0, at, until: at + 8_000 } }),
+	)
+	const over_reel = act_of("present", { at, by: "phone", row: reel_row, present: "babab_danot", kind: NOTE })
+	assert.equal(over_reel.show.list, null, "the list is cleared by name")
+	// the box's own merge, folded the way `ShowPatch::onto` folds it
+	const merged = show_of({ ...reel_row.show, ...over_reel.show })
+	assert.equal(merged.record, "babab_danot")
+	assert.equal(merged.list, null, "the merged show is one record, never both")
+
+	// …and the other way: a reel over a presented note
+	const note_row = row_of(state({ show: { record: "babab_danot", kind: NOTE, at } }))
+	const over_note = act_of("load", {
+		at,
+		by: "phone",
+		row: note_row,
+		session: { kind: "reel", key: "album:babab_danote", items: [{ id: "p1" }], index: 0 },
+	})
+	assert.equal(over_note.show.record, null, "the record is cleared by name")
+	const other = show_of({ ...note_row.show, ...over_note.show })
+	assert.equal(other.record, "")
+	assert.deepEqual(other.list, { kind: "reel", source: "album:babab_danote" })
 })
 
 test("a press that asks for nothing writes no row at all", () => {	const row = row_of(state())

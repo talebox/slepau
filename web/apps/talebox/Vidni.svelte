@@ -466,7 +466,7 @@
 			secs={dial_secs}
 			present_position={$present$.position}
 			present_duration={$present$.duration}
-			present_title={$showing$.present?.item?.title ?? ""}
+			present_title={$showing$.show?.item?.title ?? ""}
 			on:seek={(e) => seek(e.detail)}
 			on:toggle={() => (transport === "video" ? present_toggle() : toggle())}
 			on:back={() => (transport === "video" ? present_step(-10) : rewind())}

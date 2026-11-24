@@ -309,8 +309,16 @@ export function act_of(verb, { at = Date.now(), by = "", row = null, record = ""
 				return {
 					...act,
 					// `until: null` because a reel's hold is the device's own clock
-					// (`hold_of`), and the one it replaced is no part of this one
-					show: { list: { kind: "reel", source: String(session.key) }, index, until: null },
+					// (`hold_of`), and the one it replaced is no part of this one;
+					// **`record`/`kind: null`** because a show is a list *or* a record,
+					// and the one this reel replaced is cleared by name (§7.3)
+					show: {
+						list: { kind: "reel", source: String(session.key) },
+						index,
+						record: null,
+						kind: null,
+						until: null,
+					},
 					bed: { ...NO_BED },
 				}
 			return {
@@ -382,8 +390,11 @@ export function act_of(verb, { at = Date.now(), by = "", row = null, record = ""
 			if (!what) return null
 			// **what is up, and only that**: the record, the kind a hand believed, and
 			// no hold — a show's clock (`position`/`playing`) is the device's to write,
-			// and the item before this one's `until` is not this one's
-			return { ...act, show: { record: what, kind: String(kind ?? ""), until: null } }
+			// and the item before this one's `until` is not this one's. **`list: null`**
+			// steps back from a reel: a show is a record *or* a list, so the side this
+			// act does not name is cleared by name — the box merges patches, and would
+			// otherwise refuse a merged show that is both
+			return { ...act, show: { record: what, kind: String(kind ?? ""), list: null, until: null } }
 		}
 		case "dismiss":
 			return { ...act, show: null }

@@ -10,12 +10,15 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
 import { CHANNELS, FADE, LAYERED, next_layers, top_of } from "./vidni.js"
+import { drawn } from "./stage.js"
 
 const bed = (id, extra = {}) => ({
 	item: { key: id, id, title: id, cover: `/kurji/kurji/${id}?type=image/webp&max=500_2`, ...extra },
 })
 const present = (mode, id, extra = {}) => ({ mode, item: { key: `${mode}:${id}`, id, ...extra } })
-const state = (b = null, p = null) => ({ bed: b, present: p })
+const state = (b = null, p = null) => ({ bed: b, show: p })
+
+const SCREENS = readFileSync(new URL("../../common/stores/screens.js", import.meta.url), "utf8")
 
 const keys = (layers) => layers.map((l) => `${l.key}:${l.leaving ? "leaving" : "top"}`)
 
@@ -32,6 +35,87 @@ test("idle holds no layer; a bed, and each presentation mode, hold one", () => {
 		assert.equal(one.added.length, 1, mode)
 		assert.deepEqual(one.layers.map((l) => l.channel), [mode === "sound" ? "bed" : "present"], mode)
 	}
+})
+
+test("a hand's show is the room's presentation, under the store's own name", () => {
+	// **the store and the room speak one name** (`docs/vidni.md` §7.1, §7.3):
+	// `@stores/screens::publish_stage` spreads its own `{bed, show}` onto
+	// `showing$`, so `next_layers` and `drawn` must read `show` — a reader left on
+	// the migration's old word `present` draws the bed and never the note, picture
+	// or film a hand cast (the `still` lane, 2026-11-24: the row held the picture,
+	// `showing$` held the picture, and the screen kept drawing the bed).
+	const screen = state(bed("a"), present("image", "i"))
+	const layers = next_layers([], screen)
+	assert.deepEqual(keys(layers.layers), ["bed:a:top", "present:image:i:top"])
+	assert.deepEqual(layers.added, ["bed:a", "present:image:i"])
+	assert.equal(top_of(layers.layers), "present:image:i")
+	// …and the room knows something is over the bed: the hairline, the cover
+	// dimmed under it
+	assert.equal(drawn(screen).present, true)
+	assert.equal(drawn(screen).note, true)
+	assert.equal(drawn(screen).transport, "hairline")
+})
+
+test("a cast's own end lands on the home, not on a blank gear", () => {
+	// §7.5's landing, and the migration's dropped tail: when the show comes down
+	// from the row (a `dismiss`, a `stop`) and the screen is pinned, the pin is
+	// drawn again — a fridge's list or a frame's picture — even with a bed
+	// playing under it (`heard`'s idle branch only fires on a row with nothing at
+	// all). Without this the room keeps playing the bed and the pin is gone.
+	const from = SCREENS.indexOf("function end_show(")
+	const end_show = SCREENS.slice(from, SCREENS.indexOf("\n}\n", from))
+	assert.match(
+		end_show,
+		/if \(why !== "bed" && why !== "home" && home_of\(idle\) !== "gear"\) return draw_idle\(gen\)/,
+		"a show that came down from the row lands on the screen's idle",
+	)
+})
+
+test("one mark for a row's drawings, and no key a cancelled drawing keeps", () => {
+	// **`heard` draws both channels in the same tick** (§7.1): `draw_show` and
+	// `draw_bed` both really await (a list's items, a record's facts), so a mark
+	// each would have the second abort the first while the first's key stayed set
+	// — a picture cast over a playing bed was started, cancelled, remembered as
+	// drawn, and could never be pressed again (only a different record recovered
+	// the screen). The mark is the row's and both draws answer to it.
+	assert.match(SCREENS, /const gen = \+\+generation\n\tif \(next\.error/, "one mark, taken for the row")
+	assert.match(SCREENS, /if \(owes\.show\) draw_show\(next\.show, gen\)/)
+	assert.match(SCREENS, /if \(owes\.bed\) draw_bed\(next\.bed, gen\)/)
+	// …no drawing takes a mark of its own, so a sibling cannot cancel it
+	for (const fn of ["start_show", "start_bed", "draw_show", "draw_bed", "draw_idle"]) {
+		const at = SCREENS.indexOf(`async function ${fn}(`)
+		assert.ok(at > 0, `${fn} is still a drawing`)
+		const body = SCREENS.slice(at, SCREENS.indexOf("\n}\n", at))
+		assert.doesNotMatch(body, /\+\+generation/, `${fn} answers to the row's mark`)
+	}
+	// …and a channel's key is claimed before its await, so a redelivered row cannot
+	// start a second drawing, and **given back and re-driven** when another row
+	// cancels it: the newer row is the truth, so if it still names this body the
+	// drawing is still owed — and no later `owed` will ask again (the group's
+	// clock has moved). Without the retry the picture a playing bed's echo
+	// cancelled stayed undrawn for ever.
+	for (const [fn, awaited, drawn, keyfn, field] of [
+		["draw_show", "await start_show(show, gen)", "show_drawn", "show_key", "show"],
+		["draw_bed", "await start_bed(bed, gen)", "bed_drawn", "bed_key", "bed"],
+	]) {
+		const at = SCREENS.indexOf(`async function ${fn}(`)
+		const body = SCREENS.slice(at, SCREENS.indexOf("\n}\n", at))
+		assert.ok(body.indexOf(`${drawn} = key`) < body.indexOf(awaited), `${fn} claims its key before the await`)
+		assert.match(body, new RegExp(`if \\(${drawn} === key\\) ${drawn} = ""`), `${fn} gives its key back`)
+		assert.match(
+			body,
+			new RegExp(`if \\(row && ${keyfn}\\(row\\.${field}\\) === key\\) return ${fn}\\(row\\.${field}, generation\\)`),
+			`${fn} re-drives what the newer row still wants`,
+		)
+	}
+	// …and the idle's key is claimed and given back the same way, with the same
+	// retry (`again()` at every await that can be cancelled)
+	const idle_at = SCREENS.indexOf("async function draw_idle(")
+	const idle = SCREENS.slice(idle_at, SCREENS.indexOf("\n}\n", idle_at))
+	assert.ok(idle.indexOf("idle_drawn = key") < idle.indexOf("await items_of(pin)"))
+	assert.match(idle, /if \(idle_drawn === key\) idle_drawn = ""/)
+	assert.match(idle, /if \(home_key_of\(idle\) !== key\) return false\n\t\treturn draw_idle\(generation\)/)
+	assert.equal((idle.match(/if \(gen !== generation\) return again\(\)/g) ?? []).length, 5, "every cancelled await retries")
 })
 
 test("a new bed is a new layer; the same one is refreshed, not remounted", () => {

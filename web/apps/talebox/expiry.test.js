@@ -60,13 +60,13 @@ test("a stale row is judged before it is drawn, and the answer is the idle", () 
 	// is the only judge
 	assert.match(SCREENS, /if \(!prev && stale\(next\) && !empty\(next\)\) \{/)
 	const guard = SCREENS.indexOf("if (!prev && stale(next) && !empty(next))")
-	const drawn = SCREENS.indexOf("draw_show(next.show)")
+	const drawn = SCREENS.indexOf("draw_show(next.show, gen)")
 	assert.ok(guard > 0 && drawn > guard, "the staleness rule is judged before the drawing")
 	// **nothing is written to answer it**: a stale row is silence, and the room
 	// lands on its own idle (§7.5)
 	const branch = SCREENS.slice(guard, SCREENS.indexOf("\n\t}", guard))
 	assert.doesNotMatch(branch, /\b(db\.send|press_here|echo)\(/, "a stale row is not answered on the wire")
-	assert.match(branch, /draw_idle\(true\)/)
+	assert.match(branch, /draw_idle\(gen\)/)
 	// …and it is said at `debug`, where a person with a console open can read it
 	assert.match(branch, /debug\(/)
 })
@@ -87,9 +87,9 @@ test("the error is the device's own word, from the closed set, and the room fade
 	// one is the declaration (`let stage_error = ""`), and the other two are the
 	// drawings that are a new body: a bed, and a show
 	assert.equal((SCREENS.match(/stage_error = ""/g) ?? []).length, 3)
-	assert.match(SCREENS, /async function start_bed\(bed\) \{[\s\S]{0,400}?\n\tstage_error = ""/)
-	assert.match(SCREENS, /async function start_show\(show\) \{\n\tconst mine = \+\+generation\n\tstage_error = ""/)
-	assert.doesNotMatch(SCREENS, /function draw_idle\(\)[\s\S]{0,400}stage_error = ""/, "the idle does not clear it")
+	assert.match(SCREENS, /async function start_bed\(bed, gen\) \{[\s\S]{0,400}?\n\tstage_error = ""/)
+	assert.match(SCREENS, /async function start_show\(show, gen\) \{\n\tstage_error = ""/)
+	assert.doesNotMatch(SCREENS, /function draw_idle\([^)]*\)[\s\S]{0,400}stage_error = ""/, "the idle does not clear it")
 })
 
 test("the strip draws why, beside what is over the bed", () => {

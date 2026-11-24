@@ -157,16 +157,22 @@
  *             down. The red proof is the queue-only `cover`: put it back and
  *             this checkpoint fails by name ("the sleeve has no src")
  *   cast      **a record played on a screen**, not on this device (run it alone:
- *             `--only cast`). A hand opens a record in kurji, starts it on the
- *             shell's one element, and casts it to a real screen page from the
- *             shell's corner disc and its card; then crosses to rilti without a
- *             reload. The screen's echo names the record (`record`/`kind`), and
- *             the bar must wear that record's own sleeve, name it from the
- *             facts door (never the record's id, never the screen's name for a
- *             title), and claim no place — with the clock the echo's, and the
- *             red proof named "the sleeve has no src". The two cast presses are
- *             the control a sibling is moving tonight (corner disc → per-page
- *             Present buttons); when it lands, re-point those two lines only.
+ *             `--only cast`). The hand loads the album its record is from (Artists ›
+ *             the artist's card › the album's ▶ — the page's own tags, which the
+ *             bar names a screen's record with), crosses to kurji, opens that
+ *             record in the viewer, starts it on the shell's one element, and
+ *             casts it from **the record's own Cast press** through the picker
+ *             card to a real screen page; then crosses to rilti without a
+ *             reload. The screen's echo names the record (`bed.record`), and
+ *             the bar must wear that record's own sleeve, name it by its **tag**
+ *             (`@stores/bar::on_bar_of` + `named_in`, the hand's queue looked up
+ *             by id — never the box's stored file name), carry the record's
+ *             **album · artist** as its faint line, and claim no place — with the
+ *             clock the echo's, and the red proof named "the sleeve has no src".
+ *             The shell player's **ring** pose is asserted here too (the record
+ *             playing in the viewer's dial: `data-played` advances between the
+ *             clock's ticks). The corner door's pill is *not* this unit's road:
+ *             it attaches, and nothing else (see `drive_cast`'s header).
  *   panel     **the bar's open panel** (run it alone: `--only panel`) — the
  *             player the bar grows into (`Bar.svelte`'s `{#if open && own &&
  *             queue_item}` body), the redesign's biggest new surface and the
@@ -176,10 +182,14 @@
  *             on), that its wave is a face drawn from the record's own peaks
  *             (not the hairline `peaks = null` falls back to), that a real
  *             press 60% across the wave moves the head, the clock and the
- *             played clip to 60% of the track, that an empty tail says *Then
- *             it ends — the album runs out.*, and that `Home` + `ArrowRight`
- *             step the head by their own five seconds (clamped to the track's
- *             end). Shoots the panel at rest and mid-seek in both schemes —
+ *             **played ink** (`data-played`, the fraction the drawing is
+ *             painted at) to 60% of the track, that an empty tail says *Then
+ *             it ends — the album runs out.*, that `Home` + `ArrowRight` step
+ *             the head by their own five seconds (clamped to the track's
+ *             end), and — the rebuild's own claim — that **the ink advances
+ *             between the clock's ticks** (two `data-played` reads 300 ms apart
+ *             differ while `data-position` does not) and **stands still while
+ *             paused**. Shoots the panel at rest and mid-seek in both schemes —
  *             the dark pass is `Emulation.setEmulatedMedia`'s
  *             `prefers-color-scheme: dark`, restored to the harness's
  *             reduced-motion set before the unit ends.
@@ -2238,26 +2248,42 @@ async function drive_library(flow, page, size, shoot, ctx = {}) {
  * music.”* The `stream` checkpoint proves a record the element holds **on this
  * device**; this one proves the other half — a single record **played on a
  * screen** from a hand. The screen's echo names the record it is holding
- * (`stage_row::record`), so the hand's bar can wear that record exactly as it
+ * (`stage`'s `bed.record`), so the hand's bar can wear that record exactly as it
  * wears one streamed locally: its own id at the gallery's poster rung, its own
- * name from `@stores/facts` (never the record's id, never the screen's name
- * standing in for a title), and no place in an album it is not on.
+ * name, and no place in an album it is not on.
  *
- * The road is a real one: the record is opened in kurji's own viewer and
- * started in the shell's one element, then **cast from the shell's corner disc
- * and its card** (`apps/talebox/Cast.svelte`) to a real screen page — the pose
- * `vidni.mjs` drives (`talebox:pose = "screen"` and a device name, written
- * before the bundle boots). The screen's own transport then holds the bed at its
- * head (the corpus' tones are two seconds), so the record is still the screen's
- * while the hand crosses to rilti **without a reload** — the attachment survives
- * the island swap, and the bar reads the echo's paused clock.
+ * **The road, and what a person presses.** The hand first loads the album its
+ * record is from — Artists › the artist's card › the album's ▶ — because
+ * tonight's bar names a room's record from **the hand's own queue, by id**
+ * (`@stores/bar::on_bar_of` → `named_in`), and a cold page with no queue would
+ * fall back to the box's stored file name. It then crosses to kurji (no
+ * reload, so the queue stands), opens the record in the viewer and starts it
+ * on the shell's one element, and **the record presses for itself**: kurji's
+ * inspector carries the page's own `Cast` press (`[data-cast-page]`, §7.12's
+ * answer to the old floating disc), which opens the picker card
+ * (`apps/talebox/Cast.svelte`, `.cast.picker`) with this record nominated; the
+ * card's screen row is the cast and the attachment in one press (`pick` →
+ * `hold.take` + `send_named`). The screen's own transport then holds the bed at
+ * its head (the corpus' tones are two seconds), so the record is still the
+ * screen's while the hand crosses to rilti **without a reload** — the
+ * attachment survives the island swap, and the bar reads the echo's paused
+ * clock.
  *
- * **A control on the move.** Tonight a sibling is deleting the shell's corner
- * disc and moving the cast acts to each page's own Present button, keeping a
- * card in the sound slot. This unit presses the corner disc (`.cast .act`) and
- * then the picker's row (`.cast .screen-row .screen`), because that is the road
- * a hand has today; when the disc goes, the two presses below are the lines to
- * re-point, and nothing else in this file is the cast surface's.
+ * **The corner door is not this road, and that is a finding.** The redesign's
+ * *attach* door — `@comps/ScreenDoor`'s `.screen-mark` pills, and rilti's own
+ * bar `.attach` — claims a screen and pauses the palm (§7.2: *attaching joins,
+ * casting asks*); it neither opens the picker card nor sends a record, and its
+ * pill is drawn only on rilti's page, which holds no record's own press. So the
+ * presses driven here are the three a hand really has: the album's ▶, the
+ * record's `Cast`, and the picker's screen row.
+ *
+ * **What the words changed to** (`@stores/bar::on_bar_of` + `named_in`, two
+ * commits tonight): the screen's echo carries the record and its kind, never
+ * its tags, so the bar says the page's own **tag** for that id and the record's
+ * **album · artist** as its faint line — never the box's file name
+ * (`01. …flac`: the fallback for a record the page cannot name) and never the
+ * screen's name. The expectations below are derived from the seed's own tags
+ * (`ALBUMS`, the file's `title` tag), held against what the page says.
  *
  * **The red proof is the echo's `record`.** Without it `publish` has no id, the
  * bar's `cover` is `null`, and the sleeve assertion fails by its own name —
@@ -2329,7 +2355,7 @@ async function drive_cast(page, size, shoot, ctx = {}) {
 		await wait_for(screen, `!!document.querySelector(".vidni svg.gear")`, "the screen pose's gear", 45000)
 		await foreground(page)
 
-		// ── the record, opened in kurji and started on the shell's one element ──
+		// ── the hand, and the album whose record it will cast ──
 		// **A hand of its own, named before the bundle boots** (§1's spelling):
 		// the name a cue is addressed to and the pose word, so this page is never
 		// inherited as the screen of the size before it.
@@ -2340,7 +2366,50 @@ async function drive_cast(page, size, shoot, ctx = {}) {
 				localStorage.setItem("talebox:device", ${JSON.stringify(HAND)});
 			} catch (e) {}`,
 		})
-		await page.goto(`${base}${KURJI}`)
+		// **The bar's words are the hand's queue, looked up by id**
+		// (`@stores/bar::on_bar_of` → `named_in`): a screen's echo carries the
+		// record and its kind, never its tags, so the bar names it with the page's
+		// own title and the record's `album · artist` — from what this hand has
+		// *loaded*, never from the box's stored file name (`01. …flac`, the bug
+		// tonight's fold removed). A cold page with no queue would make the bar fall
+		// back to that name, which is exactly the stale expectation this unit used
+		// to pin. So the hand loads the album its record is from, the way a person
+		// does — Artists › the artist's card › the album's ▶ — and the crossing
+		// below keeps it (`history.pushState` swaps the island, not the page).
+		await page.goto(`${base}${APP}`)
+		await wait_for(page, `!!document.querySelector(".rilti .tabs .lens")`, "the listening's own screen")
+		await page.settle()
+		await page.click_expr(lens("Artists"))
+		await wait_for(
+			page,
+			`(document.querySelector(".rilti")?.dataset.level || "") === "artists"`,
+			"the Artists level"
+		)
+		await wait_for(page, `!!${card_of(ARTIST)}`, `the “${ARTIST}” card`)
+		await page.click_expr(`${card_of(ARTIST)}.querySelector(".open")`)
+		await wait_for(
+			page,
+			`(document.querySelector(".rilti")?.dataset.level || "") === "albums"`,
+			"the artist's albums"
+		)
+		await wait_for(page, `!!${card_of(night.title)}`, `the “${night.title}” card`)
+		await page.click_expr(`${card_of(night.title)}.querySelector(".play")`)
+		await wait_for(
+			page,
+			`document.querySelector(".now")?.dataset.playing === "true"`,
+			"the album to play on the hand",
+			15000
+		)
+		const queued = await page.eval(QUEUE)
+		add(
+			"cast: the hand holds the album its record is from",
+			queued.track === night.tracks[0].id && queued.tracks === night.tracks.length,
+			`the hand's queue is on ${queued.track} of ${queued.tracks} tracks ` +
+				`(the album's first is ${night.tracks[0].id}, it has ${night.tracks.length})`
+		)
+
+		// ── the record, opened in kurji and started on the shell's one element ──
+		await page.eval(cross_to(KURJI))
 		await wait_for(page, `!!document.querySelector(".main .flow")`, "kurji's library")
 		await page.settle()
 		const cell = `(() => [...document.querySelectorAll(".main .flow [title]")].find((c) => (c.getAttribute("title") || "").includes(${JSON.stringify(track.name)})) ?? null)()`
@@ -2363,18 +2432,134 @@ async function drive_cast(page, size, shoot, ctx = {}) {
 			20000
 		)
 
-		// ── the cast: the corner disc, then the picker's row ──
-		// The kurji viewer publishes the record as the hand's subject while it is
-		// on show (`@stores/subject`), so the disc's press nominates *this* record
-		// and opens the picker (`Cast.svelte::act_press`); the row's press is the
-		// real cast (`pick` → `send_current`/`send_named`) and the attachment.
-		const pressed = await page.eval(`(() => {
-			const b = document.querySelector(".cast .act")
-			if (!b) return document.querySelector(".cast")?.innerText ?? "(no cast on the page)"
-			b.click()
-			return true
+		// ── the ring: the same face on the viewer's dial, moving between ticks ──
+		// **The shell's player in kurji's viewer is the dial pose** (`Media.svelte`'s
+		// `face="ring"`, the only stage) — the same `Waveform` with its scrub region
+		// on the `g.grip` instead of the strip's `<svg>`, which is why one selector
+		// reads both poses. The brief's question — does the composited ink move
+		// *between* the clock's ticks — is the same on either face, and this page
+		// already has a record playing, so the ring's own proof costs no second
+		// setup. Its fact is `aria-valuenow` (`Math.round(position)`, `Waveform`'s
+		// `role="slider"` hook), and the lane's `prefers-reduced-motion: reduce` is
+		// on: the advance must survive it, as the strip's does in `drive_panel`.
+		const RING = `(() => {
+			const scrub = document.querySelector(".lightbox .stage-media .audio [data-scrub][data-played]")
+			const dial = scrub?.closest("svg")
+			return {
+				ring: !!dial && dial.classList.contains("dial"),
+				played: scrub?.dataset.played ?? null,
+				fact: dial ? Number(dial.getAttribute("aria-valuenow")) : null,
+			}
+		})()`
+		let ring_ink = null
+		for (let tries = 1; tries <= 3 && !ring_ink; tries++) {
+			// Rewind the dial to 12 o'clock with its own keyboard hand (the ring is a
+			// `role="slider"` and Home is its own five-second key too), so every try
+			// starts from a full tone rather than from wherever the last one ended.
+			const dial_at = await page.eval(`(() => {
+				const d = document.querySelector(".lightbox .stage-media .audio svg.dial")
+				if (!d) return false
+				d.focus()
+				return true
+			})()`)
+			if (!dial_at) break
+			await page.key("Home", { code: "Home", keyCode: 36 })
+			if ((await page.eval(`document.querySelector("[data-sound]")?.paused`)) !== false)
+				await page.click_expr(
+					`document.querySelector(".lightbox .stage-media .audio [data-play=player] button.go")`
+				)
+			await wait_for(
+				page,
+				`document.querySelector("[data-sound]")?.paused === false`,
+				"the viewer's dial to play the record",
+				10000
+			)
+			const at_start = await page.eval(RING)
+			// **The tick**: the dial's `aria-valuenow` is the rounded second, so it
+			// changes at the half-second; read the pair just after it changes and both
+			// readings sit inside one second (300 ms of headroom on a 2 s tone).
+			const until = Date.now() + 2500
+			let now = at_start
+			while (now.fact === at_start.fact && Date.now() < until) {
+				await sleep(25)
+				now = await page.eval(RING)
+			}
+			const first = await page.eval(RING)
+			await sleep(300)
+			const second = await page.eval(RING)
+			if (first.ring && second.fact === first.fact && Number(second.played) > Number(first.played))
+				ring_ink = { tries, first, second }
+		}
+		add(
+			"cast: the ring's ink advances between the clock's ticks",
+			!!ring_ink &&
+				ring_ink.first.ring &&
+				Number(ring_ink.second.played) > Number(ring_ink.first.played) &&
+				ring_ink.second.fact === ring_ink.first.fact,
+			`two reads 300 ms apart on the viewer's dial: data-played ` +
+				`${ring_ink?.first.played} → ${ring_ink?.second.played} (want the second greater), ` +
+				`aria-valuenow ${ring_ink?.first.fact} → ${ring_ink?.second.fact} (want unchanged; the ring ` +
+				`was ${ring_ink?.first.ring}); ${ring_ink?.tries ?? "no"} window(s) inside one tick`
+		)
+		if (ring_ink)
+			console.log(
+				`[pixels]   cast: ring data-played ${ring_ink.first.played} → ${ring_ink.second.played} ` +
+					`over 300 ms, aria-valuenow ${ring_ink.first.fact} both reads (${ring_ink.tries} window(s))`
+			)
+
+		// ── the cast: the record's own press, then the picker's row ──
+		// **The road the page really has today** (`docs/vidni.md` §7.12/§7.13).
+		// The old floating disc is gone: a page that *is* a record presses for
+		// itself, and kurji's inspector carries that press (`[data-cast-page]`,
+		// bound to the record it is showing). Its press opens the picker card
+		// (`Cast.svelte`) with the record **nominated** — §7.12's answer that only
+		// a person naming the thing they want is a cast — and the card's screen row
+		// is `pick`: the claim, the attach and the send in one press
+		// (`hold.take` → `send_named`).
+		//
+		// **What is *not* on the page, said as a finding** (see the header): rilti's
+		// corner door (`ScreenDoor`'s `.screen-mark` pills) and the bar's `.attach`
+		// are the *attach* door — one press joins a screen and pauses the palm, and
+		// neither opens this card nor sends a record — and the pill only exists on
+		// rilti's page while its bar is not on screen. So the record's own press is
+		// the door a hand at a record has, and it is the one driven here.
+		const bound = await page.eval(`(() => {
+			const b = document.querySelector("[data-cast-page]")
+			if (!b) return { found: false, said: (document.querySelector(".lightbox")?.innerText || "").slice(0, 300) }
+			return {
+				found: true,
+				disabled: !!b.disabled,
+				record: b.getAttribute("data-cast-record") || "",
+				kind: b.getAttribute("data-cast-kind") || "",
+				act: b.getAttribute("data-cast-act") || "",
+				title: b.getAttribute("title") || "",
+			}
 		})()`)
-		if (pressed !== true) throw new Error(`no corner cast act — the page says: ${pressed}`)
+		add(
+			"cast: the record's own press binds the record on show",
+			bound.found && bound.record === track.id && bound.kind === "audio" && bound.act === "play",
+			`the page's Cast press is ${bound.found ? JSON.stringify(bound) : `absent — the viewer says “${bound.said}”`}; ` +
+				`the record on show is ${track.id} (${track.title})`
+		)
+		if (!bound.found || bound.disabled)
+			throw new Error(
+				`the record's own Cast press is ${bound.found ? "disabled" : "absent"} — ` +
+					`${bound.found ? `the press is ${JSON.stringify(bound)}` : `the viewer says “${bound.said}”`}`
+			)
+		await page.eval(`document.querySelector("[data-cast-page]").click()`)
+		await wait_for(page, `!!document.querySelector("[data-cast-card]")`, "the picker card", 15000)
+		const nominated = await page.eval(
+			`(document.querySelector("[data-cast-nomination]")?.textContent || "").trim()`
+		)
+		// **The card names what the press bound** (`data-cast-nomination`): a
+		// nomination is the person's answer to *what*, and the picker then only
+		// asks *where*. The words are the record's stored name (`ask_cast` binds
+		// `media.name` — the box's word, and the card's own line, not a title).
+		add(
+			"cast: the picker names the record the page's press bound",
+			!!nominated && nominated.includes(track.name),
+			`the card's nomination reads “${nominated}”; the record's stored name is “${track.name}”`
+		)
 		const row = `[data-cast-screen=${JSON.stringify(SCREEN)}] .screen`
 		await wait_for(page, `!!document.querySelector(${JSON.stringify(row)})`, `the picker's row for ${SCREEN}`)
 		await page.eval(`document.querySelector(${JSON.stringify(row)}).click()`)
@@ -2382,29 +2567,73 @@ async function drive_cast(page, size, shoot, ctx = {}) {
 		// **The cue as the page wrote it** — the intent the screen obeys; a red run
 		// prints it, so a cast that never left the hand is told from one the screen
 		// would not draw.
+		// **What the hand's own card says about the cast** — a write is a ping and an
+		// ask (`docs/vidni.md` §7.1): the box pings the roster and the screen asks for
+		// its cue, so `cue/<device>` is never a pushed frame on either page. The
+		// card's strip is where a live act is said (`data-cast-pending`), and the
+		// screen's own echo is logged below once the bed lands.
 		console.log(
-			`[pixels]   cast: cue ${JSON.stringify(page.ws_view(`cue/${SCREEN}`))}, ` +
-				`hand says “${await page.eval(`(document.querySelector("[data-cast-status]")?.textContent || "").trim()`)}”`
+			`[pixels]   cast: hand says “${await page.eval(`(document.querySelector("[data-cast-status]")?.textContent || "").trim()`)}”, ` +
+				`the card's pending “${await page.eval(`(document.querySelector("[data-cast-strip]")?.getAttribute("data-cast-pending") || "")`)}”`
 		)
 		// **The screen draws while it is in front** (a background tab's frames are
 		// throttled); the hand comes back before the crossing and the shot.
 		await foreground(screen)
 		// **Held at its head.** The corpus' tracks are two-second tones, and this
 		// checkpoint is about the *bar*, not about hearing one out: the screen's own
-		// transport (a control a person at the screen has) pauses the bed once it
-		// has started, so the bed — and the record the echo names — stays for the
-		// crossings below. A cast paused at 0:00 is still a cast.
-		await wait_for(
-			screen,
-			`(() => { const el = document.querySelector("[data-sound]"); return !!el && !el.paused })()`,
-			"the screen to start the cast record",
-			20000
-		).catch(() => {})
-		await screen.eval(`(() => {
-			const b = document.querySelector(".vidni .transport .go")
-			if (b) b.click()
-			return !!b
-		})()`)
+		// transport (a control a person at the screen has) pauses the bed while it is
+		// still a record, so the bed — and the record the echo names — stays for the
+		// crossings below. A lone record that runs out is **cleared** by the screen
+		// (§7.3: *"anything with a clock that runs out is cleared"*), so the catch
+		// is polled tightly (25 ms) rather than waited for once, and a tone that ran
+		// out under a slow frame is re-cast from the card's own `Cast` press — the
+		// same press a person would repeat.
+		const hold_at_head = async () => {
+			const until = Date.now() + 20000
+			for (;;) {
+				const now = await screen.eval(`(() => {
+					const el = document.querySelector("[data-sound]")
+					const b = document.querySelector(".vidni .transport .go")
+					return {
+						up: !!el && !el.paused,
+						time: el ? +Number(el.currentTime).toFixed(2) : -1,
+						go: !!b,
+						label: b?.getAttribute("aria-label") ?? "",
+					}
+				})()`)
+				// both halves: the element is making a sound, and the screen's own
+				// transport is drawn and offering `Pause` (the row reached it)
+				if (now.up && now.go && now.label === "Pause") {
+					await screen.eval(`document.querySelector(".vidni .transport .go").click()`)
+					return now
+				}
+				if (Date.now() > until) return null
+				await sleep(25)
+			}
+		}
+		let held = null
+		for (let tries = 1; tries <= 3 && !held; tries++) {
+			held = await hold_at_head()
+			// **What the room did with it** — the echo, read where the hand read it.
+			const row = await echo_where((r) => r.bed?.record === track.id && r.bed?.playing === false, 4000)
+			if (row?.bed?.record === track.id && row.bed.playing === false) {
+				held = { ...held, row, tries }
+				break
+			}
+			// the tone ran out before the pause landed (the room cleared itself): the
+			// card's row 2 still offers `Cast` for what the hand holds — press it
+			// again, exactly as a person would, and catch the new tone.
+			const again = await page.eval(
+				`(() => { const b = document.querySelector("[data-cast-play]"); if (!b) return false; b.click(); return true })()`
+			)
+			held = null
+			console.log(
+				`[pixels]   cast: the screen's tone ran out before the hold (window ${tries}); ` +
+					`re-pressed the card's Cast ${again ? "yes" : "no"}`
+			)
+			if (!again) break
+			await sleep(250)
+		}
 
 		// **The cast really happened**: the screen draws the record, and the echo
 		// the hand reads names it — the one fact no hand can reconstruct.
@@ -2423,11 +2652,11 @@ async function drive_cast(page, size, shoot, ctx = {}) {
 				})`)
 				.catch((why) => ({ eval: String(why) }))
 			throw new Error(
-				`${e.message}; cue ${JSON.stringify(page.ws_view(`cue/${SCREEN}`))}; ` +
-					`echo ${JSON.stringify(page.ws_view(`stage/${SCREEN}`))}; screen ${JSON.stringify(seen)}`
+				`${e.message}; echo ${JSON.stringify(page.ws_view(`stage/${SCREEN}`))}; ` +
+					`screen ${JSON.stringify(seen)}`
 			)
 		}
-		const echo = await echo_where((row) => row.record === track.id && row.playing === false)
+		const echo = await echo_where((row) => row.bed?.record === track.id && row.bed?.playing === false)
 		const layers = await screen
 			.eval(`[...document.querySelectorAll(".vidni .layer")].map((l) => ({
 				channel: l.dataset.vidniChannel || "",
@@ -2443,13 +2672,64 @@ async function drive_cast(page, size, shoot, ctx = {}) {
 		)
 		add(
 			"cast: the screen's echo names the record it is holding",
+			// **§7.1's row is the groups** (`{bed, show, idle, name}`): the bed names
+			// a lone record with `record`, and a *list* with `kind`+`source` — so a
+			// bed with a record and no `source` is this free record, not a session.
 			!!echo &&
-				echo.record === track.id &&
-				echo.kind === "audio" &&
-				!echo.session &&
-				echo.playing === false &&
-				Number(echo.duration) > 0,
-			`the echo row is ${JSON.stringify(echo)}; the cast record is ${track.id} (${track.name})`
+				echo.bed?.record === track.id &&
+				!echo.bed?.source &&
+				!echo.show &&
+				echo.bed?.playing === false &&
+				Number(echo.bed?.duration) > 0,
+			`the echo's bed is ${JSON.stringify(echo?.bed ?? null)} (the cast record is ${track.id}, ` +
+				`${track.name}); the row's show is ${JSON.stringify(echo?.show ?? null)}, its idle ` +
+				`“${echo?.idle}”`
+		)
+
+		// **The card's strip is the same echo, drawn** (`data-cast-strip` /
+		// `data-cast-name` / `data-cast-index`): the pick re-opened the card for its
+		// one-time name question (a fresh screen has no name yet), and while the
+		// hand is attached that card is the room's own words — the screen's name,
+		// the bed paused under its transport, and **no session** (a free record,
+		// not a list). It is closed afterwards by its own ✕, a real press: the
+		// card is the choice, and the bar it leaves behind is the confirmation.
+		await wait_for(page, `!!document.querySelector("[data-cast-strip]")`, "the card's strip", 15000).catch(
+			() => {}
+		)
+		const card_strip = await page.eval(`(() => {
+			const s = document.querySelector("[data-cast-strip]")
+			if (!s) return null
+			const text = (sel) => (s.querySelector(sel)?.textContent || "").trim()
+			const card = document.querySelector("[data-cast-card]")
+			return {
+				name: text("[data-cast-name]"),
+				clock: text("[data-cast-clock]"),
+				what: text("[data-cast-what]"),
+				index: s.getAttribute("data-cast-index") ?? "",
+				session: s.getAttribute("data-cast-session") ?? "",
+				device: card?.getAttribute("data-cast-device") ?? "",
+				attached: card?.getAttribute("data-cast-attached") ?? "",
+			}
+		})()`)
+		// The card's word for a paused screen is `cue.js::state_said`'s: `paused`
+		// when a body is held past its start, *nothing playing* at `0:00` — a
+		// cast paused at its head is still a cast, so the expectation is the
+		// echo's own second, not a word this walk chooses.
+		const card_said =
+			Number(echo?.bed?.position) > 0 ? "paused" : "nothing playing"
+		add(
+			"cast: the card's strip names the screen and the free record on it",
+			!!card_strip &&
+				card_strip.attached === "true" &&
+				card_strip.device === SCREEN &&
+				card_strip.name === SCREEN &&
+				card_strip.session === "" &&
+				card_strip.what === card_said,
+			`the card's strip is ${card_strip ? JSON.stringify(card_strip) : "absent (the card is not up)"}; ` +
+				`the screen is ${SCREEN}, the echo's second is ${echo?.bed?.position}`
+		)
+		await page.eval(
+			`(() => { const b = document.querySelector("[data-cast-close]"); if (b) b.click(); return !!b })()`
 		)
 
 		// ── the crossing: rilti, no reload, the hand still attached ──
@@ -2503,46 +2783,57 @@ async function drive_cast(page, size, shoot, ctx = {}) {
 		const m = await shoot("cast", size)
 		no_overflow("cast", m)
 
-		// **The name is the facts door's**, never the record's id and never the
-		// screen's name standing in for a title (`SoundPill`'s rule).
+		// **The name is the hand's own queue, looked up by id** — tonight's fold
+		// (`@stores/bar::on_bar_of` + `named_in`): a screen's echo carries the record
+		// and its kind and never its tags, so the bar says the page's tag for that
+		// id (`ALBUMS`' “Slack Tide”, written into the file's `title` tag by
+		// `rilti_seed` and carried by the shelf's queue), and the box's stored name
+		// is the fallback **only** for a record this page cannot name. That
+		// fallback is the file name (`02. …flac`) — the very word the owner's
+		// screenshot had the bar say while the screen played another record.
 		const facts = await json_at(base, token, `/kurji/kurji/${track.id}/facts`).catch(() => null)
 		add(
-			"cast: the bar names the record from the facts door, not the screen",
-			!!facts?.name &&
-				bar?.title === facts.name &&
+			"cast: the bar names the record by its tag, not the box's file name",
+			bar?.title === track.title &&
+				bar?.title !== facts?.name &&
 				bar?.title !== track.id &&
 				bar?.title !== SCREEN,
-			`the bar's title is “${bar?.title}”, the facts door's name “${facts?.name}”, ` +
-				`the record ${track.id}, the screen ${SCREEN}`
+			`the bar's title is “${bar?.title}”; the hand's queue holds ${track.id} as ` +
+				`“${track.title}” (the file's own title tag), the facts door's stored name is ` +
+				`“${facts?.name}” (the file name), the screen ${SCREEN}`
 		)
-		// **No queue, no claim**: the place is empty, the numbers are `0`, and the
-		// line under the title still says *where* it plays (the screen), which is
-		// the one honest word the echo holds about place.
+		// **No queue, no claim**: the place is empty and the numbers are `0` — a
+		// screen on one record has no album's place — while the faint line is the
+		// record's own **album · artist** (`on_bar.local`, off the hand's queue by
+		// id): never the screen's name (the old expectation), and never a session's
+		// own name (`Burnout · The Pretty Reckless`, not `Favorites · rubend`).
 		add(
-			"cast: the bar claims no album's place, and its line says where it plays",
+			"cast: the bar claims no album's place, and its faint line is album · artist",
 			bar?.track === track.id &&
 				bar?.place_text === "" &&
 				bar?.place === "" &&
 				bar?.index === 0 &&
 				bar?.tracks === 0 &&
 				bar?.album === "" &&
-				bar?.line === SCREEN,
+				bar?.line === `${night.title} · ${ARTIST}`,
 			`the bar says “${bar?.title}” (data-track “${bar?.track}”), place “${bar?.place_text}” ` +
 				`(data-place “${bar?.place}”), queue hooks ${bar?.index} of ${bar?.tracks} of ` +
-				`“${bar?.album}”, and its second line “${bar?.line}” (the screen is ${SCREEN})`
+				`“${bar?.album}”, and its faint line “${bar?.line}” — the record's own ` +
+				`“${night.title} · ${ARTIST}” from the hand's queue (the screen is ${SCREEN})`
 		)
 		// **The clock is the echo's**, not the paused hand element's: the screen's
 		// row is the one the bar reads, and the paused cast keeps the record on it.
 		add(
 			"cast: the clock is the screen's echo, not the hand's paused element",
 			/^\d+:\d{2} \/ \d+:\d{2}$/.test(bar?.clock ?? "") &&
-				bar?.duration === Math.round(Number(echo?.duration)) &&
+				bar?.duration === Math.round(Number(echo?.bed?.duration)) &&
 				bar?.duration > 0 &&
-				Math.abs((bar?.position ?? -99) - Number(echo?.position)) <= 3 &&
-				bar?.playing === String(echo?.playing),
+				Math.abs((bar?.position ?? -99) - Number(echo?.bed?.position)) <= 3 &&
+				bar?.playing === String(echo?.bed?.playing),
 			`the bar's clock reads “${bar?.clock}” (hooks ${bar?.position}s of ${bar?.duration}s, ` +
-				`playing “${bar?.playing}”), the echo ${echo?.position}s of ${echo?.duration}s ` +
-				`(playing ${echo?.playing}), the hand's own element is paused ${bar?.element?.paused}`
+				`playing “${bar?.playing}”), the echo's bed ${echo?.bed?.position}s of ` +
+				`${echo?.bed?.duration}s (playing ${echo?.bed?.playing}), the hand's own element is ` +
+				`paused ${bar?.element?.paused}`
 		)
 
 		// **The red proof**: drop the echo's record and the bar has no id — so no
@@ -2567,17 +2858,33 @@ async function drive_cast(page, size, shoot, ctx = {}) {
 		keep("cast", {
 			screen: SCREEN,
 			record: { id: track.id, name: track.name, title: track.title },
+			press: bound,
+			nominated,
+			hold: held && {
+				tries: held.tries ?? 1,
+				paused_at: held.time,
+				echo: { position: held.row?.bed?.position, playing: held.row?.bed?.playing },
+			},
+			ring: ring_ink && {
+				tries: ring_ink.tries,
+				delta_ms: 300,
+				played: [ring_ink.first.played, ring_ink.second.played],
+				fact: [ring_ink.first.fact, ring_ink.second.fact],
+				pose: "ring",
+			},
+			card: card_strip,
 			echo: echo && {
-				record: echo.record,
-				session: echo.session ?? "",
-				index: echo.index,
-				position: echo.position,
-				duration: echo.duration,
-				playing: echo.playing,
-				at: echo.at,
+				row: echo,
+				record: echo.bed?.record ?? "",
+				session: echo.bed?.source ?? "",
+				index: echo.bed?.index,
+				position: echo.bed?.position,
+				duration: echo.bed?.duration,
+				playing: echo.bed?.playing,
+				at: echo.bed?.at,
 			},
 			sleeve,
-			name: { title: bar?.title, facts: facts?.name ?? null, screen: SCREEN },
+			name: { title: bar?.title, tag: track.title, facts: facts?.name ?? null, screen: SCREEN },
 			bar: {
 				clock: bar?.clock,
 				line: bar?.line,
@@ -2600,10 +2907,19 @@ async function drive_cast(page, size, shoot, ctx = {}) {
 }
 
 /** **The panel as drawn**, in one ask: the body's box and its two section
- *  lines, the wave's box / columns / played fraction / head, every queue row
- *  and the empty tail's sentence, the door when one stands, and the bar's own
- *  hooks (`data-position`/`data-duration`) beside the element's clock — the
- *  numbers a picture cannot carry. */
+ *  lines, the wave's box / columns / played ink / head, every queue row and the
+ *  empty tail's sentence, the door when one stands, and the bar's own hooks
+ *  (`data-position`/`data-duration`) beside the element's clock — the numbers a
+ *  picture cannot carry.
+ *
+ *  **Two of those numbers are the rebuild's** (`Waveform.svelte`, tonight): the
+ *  played fraction is published as `data-played` on the scrub region (the
+ *  strip's `<svg>`), six decimals of the fraction the ink is *drawn* at, and
+ *  the old clip `<rect>` whose width this walk used to divide is gone — the
+ *  played portion is a group under a composited `scaleX` in a static clip, so
+ *  there is no width to read. The head is one fixed `<line x1=0 x2=0>` moved by
+ *  `translateX(f·W)`, so its place is read off that transform, never off `x1`
+ *  (which is a constant `0` now). */
 const PANEL = `(() => {
 	const now = document.querySelector(".now")
 	const body = now?.querySelector(".body")
@@ -2618,13 +2934,31 @@ const PANEL = `(() => {
 	const floor = wave?.querySelector(".floor")
 	const svg = floor?.querySelector("svg")
 	const quiet = svg?.querySelector("path.quiet")
-	const loud = svg?.querySelector("path.loud")
 	const nums = (quiet?.getAttribute("d") || "").match(/-?[0-9.]+/g) || []
 	const ys = nums.filter((_, i) => i % 2 === 1).map(Number)
-	const clip_id = /url\\(#([^)]+)\\)/.exec(loud?.getAttribute("clip-path") || "")?.[1]
-	const rect = clip_id ? document.getElementById(clip_id)?.querySelector("rect") : null
+	// **the played fraction is a published hook now** (Waveform's data-played,
+	// on the scrub region the strip's svg *is*): the component draws the played
+	// ink as a group scaled by scaleX, so the old clip rect's width — the number
+	// this walk used to read — no longer exists to read.
+	const played = svg?.dataset.played != null ? Number(svg.dataset.played) : null
+	// …and the composited window itself: the played ink is a group clipped to the
+	// whole box and scaled from the left edge, so its scaleX is the same fraction
+	// in geometry (the other half of the same claim: the hook and the paint agree).
+	const ink = svg?.querySelector("g.played")
+	const ink_style = ink?.getAttribute("style") || ""
+	const ink_at = ink_style.indexOf("scaleX(")
+	const ink_fraction = ink_at >= 0 ? +Number.parseFloat(ink_style.slice(ink_at + 7)).toFixed(3) : null
 	const vb = (svg?.getAttribute("viewBox") || "").split(/\\s+/).map(Number)
 	const head = svg?.querySelector("line.head")
+	// **where the head is drawn**, off its composed transform: the line itself is
+	// fixed at x1=0 and moved by translateX(played · W) each frame, so the
+	// transform is the geometry a person sees and x1 is a constant.
+	const head_style = head?.getAttribute("style") || ""
+	const head_at = head_style.indexOf("translateX(")
+	const head_fraction =
+		head_at >= 0 && vb.length === 4 && vb[2] > 0
+			? +(Number.parseFloat(head_style.slice(head_at + 11)) / vb[2]).toFixed(3)
+			: null
 	const el = document.querySelector("[data-sound]")
 	const head_btn = now.querySelector("button.what")
 	const queue = body.querySelector("ol.queue")
@@ -2668,13 +3002,15 @@ const PANEL = `(() => {
 						distinct: new Set(ys.map((y) => y.toFixed(2))).size,
 					}
 				: null,
-			played:
-				rect && vb.length === 4 && vb[2] > 0
-					? +(Number(rect.getAttribute("width")) / vb[2]).toFixed(3)
-					: null,
+			played,
+			// the played window's own transform, as the fraction it draws
+			ink: ink_fraction,
 			head: head
 				? {
-						x1: +Number(head.getAttribute("x1")).toFixed(2),
+						// the one number a frame writes: translateX(f · W) in the
+						// drawing's own units, read back as the fraction it stands at
+						transform: head.getAttribute("style") || "",
+						fraction: head_fraction,
 						y1: +Number(head.getAttribute("y1")).toFixed(2),
 						y2: +Number(head.getAttribute("y2")).toFixed(2),
 					}
@@ -2734,12 +3070,21 @@ const PANEL = `(() => {
  *      its many columns stand off the floor the empty payload would draw;
  *   3. **the seek moves the head**: a real press 60% across the wave's own box
  *      puts `data-position` and the element's `currentTime` at 60% of the
- *      track and the played clip at 0.6 of the strip — at both sizes;
+ *      track, and the **played ink** (`data-played`, the fraction the drawing
+ *      is painted at) with the head's own transform at 0.6 of the strip — at
+ *      both sizes;
  *   4. **the empty tail says so**: nothing is ever queued behind the album, so
  *      *After this* draws *Then it ends — the album runs out.* and no rows;
  *   5. **the keyboard is a hand**: `Home` puts the head at 0:00 and
  *      `ArrowRight` steps it (5 s, clamped to this corpus' two-second track's
- *      end), moving the element too, not only the hook.
+ *      end), moving the element too, not only the hook;
+ *   6. **the drawing runs between the clock's ticks**: with the sound playing,
+ *      two reads of `data-played` 300 ms apart differ while the rounded second
+ *      (`data-position`) does not — the rebuild's whole reason (`@utils/ink`);
+ *      and with the sound paused the same pair is bit-identical. Both read under
+ *      the harness's `prefers-reduced-motion: reduce`, because the advance is
+ *      the sound's data, not an entrance, and must survive it. The **ring**
+ *      pose is asserted in `drive_cast` (the shell's player there is the dial).
  *
  * It shoots the panel at rest and mid-seek, and once more in dark
  * (`prefers-color-scheme: dark`, replacing the harness's reduced-motion set for
@@ -2911,12 +3256,17 @@ async function drive_panel(page, size, shoot, ctx = {}) {
 			"panel: a press at 60% moves the head to 60%",
 			Math.abs(seeked.bar.position - want) <= tol &&
 				Math.abs((seeked.wave.played ?? -1) - 0.6) <= 0.05 &&
+				Math.abs((seeked.wave.ink ?? -1) - 0.6) <= 0.05 &&
+				Math.abs((seeked.wave.head?.fraction ?? -1) - 0.6) <= 0.05 &&
 				Math.abs((seeked.element?.time ?? -99) - want) <= tol &&
 				seeked.element?.paused === true,
 			`the press landed at ${JSON.stringify({ x: +(box.x + box.w * 0.6).toFixed(1), y: +(box.y + box.h / 2).toFixed(1) })} ` +
 				`of the wave's box ${JSON.stringify(box)}; the bar's clock is ${seeked.bar.position}s of ` +
-				`${seeked.bar.duration}s (want ${want}s ± ${tol}), the played clip is ${seeked.wave.played} of ` +
-				`the strip (want 0.6), the element is at ${seeked.element?.time}s (paused ${seeked.element?.paused})`
+				`${seeked.bar.duration}s (want ${want}s ± ${tol}), the played ink is ` +
+				`${seeked.wave.played} of the strip (data-played, want 0.6) and the window's own ` +
+				`transform draws ${seeked.wave.ink}, the head stands at ` +
+				`${seeked.wave.head?.fraction} of it (its ${seeked.wave.head?.transform ?? "(none)"}), the ` +
+				`element is at ${seeked.element?.time}s (paused ${seeked.element?.paused})`
 		)
 		await rest()
 		// The bar's top hairline draws the same position a second time and it
@@ -3005,10 +3355,138 @@ async function drive_panel(page, size, shoot, ctx = {}) {
 				stepped.bar.position > home.bar.position &&
 				Math.abs(stepped.bar.position - step) <= 1 &&
 				Math.abs((stepped.element?.time ?? -99) - step) <= 1 &&
-				Math.abs((stepped.wave.played ?? -1) - 1) <= 0.05,
+				Math.abs((stepped.wave.played ?? -1) - 1) <= 0.05 &&
+				Math.abs((stepped.wave.ink ?? -1) - 1) <= 0.05 &&
+				Math.abs((stepped.wave.head?.fraction ?? -1) - 1) <= 0.05,
 			`Home put the bar at ${home.bar.position}s of ${home.bar.duration}s; ArrowRight left it at ` +
 				`${stepped.bar.position}s (want ${step}s: this corpus' two-second track clamps the 5 s step ` +
-				`to its end), the element at ${stepped.element?.time}s, the played clip ${stepped.wave.played}`
+				`to its end), the element at ${stepped.element?.time}s, the played ink ` +
+				`${stepped.wave.played} of the strip (want 1) and the head at ${stepped.wave.head?.fraction}`
+		)
+
+		// ── 6. the drawing clock: the ink runs between the clock's ticks ──
+		//
+		// **The whole reason the face was rebuilt** (`@utils/ink`). `position` is a
+		// sample — the shell's one element reports it a handful of times a second —
+		// and a face painted straight from it steps a second at a time, which is the
+		// owner's bug. Tonight's face advances the *drawing* from the sample's own
+		// instant, at the frame rate, and never writes the fact back. Only a reading
+		// taken twice can prove it, so this is the lane's own cell: two reads of
+		// `data-played` 300 ms apart must **differ while `data-position` — the rounded
+		// second the bar says — does not**. The window is placed honestly, not found
+		// by luck: the corpus' tones are 2 s and round through two seconds, so the
+		// pair starts just after a tick (a change of `data-position`) and the next
+		// rounding boundary is a whole second off — 300 ms of headroom on a 2 s
+		// track. A window that happens to straddle a tick is re-taken from 0:00, and
+		// the evidence says how many tries it took.
+		//
+		// **Under `prefers-reduced-motion: reduce`**, which the harness sets on every
+		// page for stable layout (`cdp.mjs`): the advance is the sound's *data*, not
+		// an entrance, and `Waveform` says so explicitly — the reduce switch takes
+		// the rise and the fades, never the played ink. So both cells below run in the
+		// lane's default media and are the proof that the ink moves there.
+		//
+		// (The **ring** pose is the same face on its dial — the shell's player in
+		// kurji's viewer. It is the `cast` unit's ground, because that unit already
+		// starts a record there; the ring's own smoothness is asserted in
+		// `drive_cast`, on the same `[data-scrub][data-played]` selector.)
+		const INK = `(() => {
+			const now = document.querySelector(".now")
+			const scrub = now?.querySelector(".body [data-scrub][data-played]")
+			return {
+				played: scrub?.dataset.played ?? null,
+				position: now ? Number(now.dataset.position) : null,
+				playing: now?.dataset.playing ?? null,
+			}
+		})()`
+		/** The bar's ▶ and ❚❚ — the real presses this cell starts and holds the
+		 *  sound with, never a store write. */
+		const press_transport = async (label) => {
+			if ((await page.eval(`document.querySelector(".now")?.dataset.playing`)) !== label)
+				await page.click_expr(act(label === "true" ? "Play" : "Pause"))
+			await wait_for(
+				page,
+				`document.querySelector(".now")?.dataset.playing === ${JSON.stringify(label)}`,
+				`the bar to ${label === "true" ? "play" : "pause"} the track`,
+				10000
+			)
+		}
+		/** **Read the ink across a tick**: rewind to 0:00, start the track, wait for
+		 *  the rounded second to change once (a tick of the fact), then read twice
+		 *  ~300 ms apart. Returns both readings and how many windows it took. */
+		const ink_across_a_tick = async () => {
+			for (let tries = 1; tries <= 3; tries++) {
+				await page.eval(
+					`(() => { document.querySelector(".now .body .wave svg")?.focus(); return true })()`
+				)
+				await page.key("Home", { code: "Home", keyCode: 36 })
+				await wait_for(
+					page,
+					`Number(document.querySelector(".now")?.dataset.position) === 0`,
+					"Home to put the head back at 0:00",
+					5000
+				)
+				await press_transport("true")
+				// **The tick**: `data-position` is `Math.round($sound.position)`, so it
+				// changes at the half-second — and the pair must sit inside the second
+				// it changes into.
+				const at_start = await page.eval(INK)
+				const until = Date.now() + 2500
+				let ticked = at_start
+				while (ticked.position === at_start.position && Date.now() < until) {
+					await sleep(25)
+					ticked = await page.eval(INK)
+				}
+				const first = await page.eval(INK)
+				await sleep(300)
+				const second = await page.eval(INK)
+				if (second.position === first.position && Number(second.played) > Number(first.played))
+					return { tries, first, second }
+			}
+			return null
+		}
+		const ink_playing = await ink_across_a_tick()
+		add(
+			"panel: the ink advances between the clock's ticks",
+			!!ink_playing &&
+				ink_playing.first.playing === "true" &&
+				ink_playing.second.playing === "true",
+			`two reads 300 ms apart while the bar is playing: data-played ` +
+				`${ink_playing?.first.played} → ${ink_playing?.second.played} (want the second ` +
+				`greater), data-position ${ink_playing?.first.position} → ${ink_playing?.second.position} ` +
+				`(want unchanged); ${ink_playing?.tries ?? "no"} window(s) inside one tick`
+		)
+		if (ink_playing)
+			console.log(
+				`[pixels]   panel: data-played ${ink_playing.first.played} → ${ink_playing.second.played} ` +
+					`over 300 ms, data-position ${ink_playing.first.position} both reads ` +
+					`(${ink_playing.tries} window(s) on a 2 s track)`
+			)
+
+		// **A paused face is a number, not a clock**: the same two reads must be
+		// bit-identical, or a paused bar would be an animation that never stops.
+		await press_transport("false")
+		// The pause writes its own sample (the element's second at the pause), and a
+		// last `timeupdate` may land with it: one settle so the pair reads the face
+		// at rest, not the pause in flight.
+		await page.settle(400)
+		const still1 = await page.eval(INK)
+		await sleep(300)
+		const still2 = await page.eval(INK)
+		add(
+			"panel: a paused wave draws still ink",
+			still1.playing === "false" &&
+				still1.played === still2.played &&
+				still1.position === still2.position &&
+				Number(still1.played) > 0 &&
+				Number(still1.played) < 1,
+			`two reads 300 ms apart while paused: data-played ${still1.played} → ${still2.played} ` +
+				`(want identical), data-position ${still1.position} → ${still2.position}; the ink is ` +
+				`mid-strip (${still1.played} of it)`
+		)
+		console.log(
+			`[pixels]   panel: paused data-played ${still1.played} = ${still2.played} over 300 ms ` +
+				`(data-position ${still1.position})`
 		)
 
 		keep("panel", {
@@ -3043,7 +3521,8 @@ async function drive_panel(page, size, shoot, ctx = {}) {
 				got: {
 					position: seeked.bar.position,
 					duration: seeked.bar.duration,
-					clip: seeked.wave.played,
+					played: seeked.wave.played,
+					ink: seeked.wave.ink,
 					head: seeked.wave.head,
 					element: seeked.element,
 				},
@@ -3052,8 +3531,27 @@ async function drive_panel(page, size, shoot, ctx = {}) {
 				home: home.bar.position,
 				stepped: stepped.bar.position,
 				step,
-				clip: stepped.wave.played,
+				played: stepped.wave.played,
+				ink: stepped.wave.ink,
 				element: stepped.element,
+			},
+			// **The smoothness cells** (`@utils/ink`'s drawing clock): the pair of
+			// `data-played` readings across an unchanged `data-position`, and the pair
+			// a paused face must repeat exactly. Read under the lane's own
+			// `prefers-reduced-motion: reduce`.
+			ink: {
+				playing: ink_playing && {
+					tries: ink_playing.tries,
+					delta_ms: 300,
+					played: [ink_playing.first.played, ink_playing.second.played],
+					position: [ink_playing.first.position, ink_playing.second.position],
+				},
+				paused: {
+					delta_ms: 300,
+					played: [still1.played, still2.played],
+					position: [still1.position, still2.position],
+				},
+				media: "prefers-reduced-motion: reduce",
 			},
 			dark: { colors, sections: dark_open.sections, ends: dark_open.wave?.ends, wave: dark_open.wave },
 			shots: {

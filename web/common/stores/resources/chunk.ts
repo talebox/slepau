@@ -25,12 +25,12 @@ export const CHUNK = {
 	history: (id: string | number) => `chunks/${id}/history`,
 	/** One step back: its text, or — with a value — a restore. */
 	history_step: (id: string | number, n: string | number) => `chunks/${id}/history/${n}`,
-	/** **The screens that are up** (`docs/vidni.md` §7.1): the fresh `stage/{device}` rows — the hand's picker, and the only device directory there is (`stage/{device}` is what makes a screen say so). */
+	/** **The screens that are up** (`docs/vidni.md` §7.1): the fresh `stage/{device}` rows — the hand's picker, and the only device directory there is (a row that is fresh is what makes a screen say so). */
 	stages: "stage",
-	/** **One screen's echo** — `{at, name?, home, record?, kind?, session?, index, position, duration, playing, present?, error?}`, written **only by the screen** (`docs/vidni.md` §7.1). `record`/`kind` are the bed's own body, for a screen on a single record. Read without a value, written with one; the newest `at` wins. */
+	/** **A screen's row: the room's state** — `{at, by, name?, idle, bed, show, pose?, error?}` (`docs/vidni.md` §7.1). Read without a value; written with one, and a write is an **act**: `{at, by, …only the groups it changes}` — `bed`, `show`, `idle`, `name` (plus the device's own `pose` and `error`), each applied **wholesale** and judged by its own `at`, so a stale act loses for the groups it names and touches nothing else. The write answers with the row that now stands. */
 	stage: (device: string | number) => `stage/${device}`,
-	/** **One hand's intent at a screen** — `{at, from, verb, session?, position?, name?, …}`, later wins by `(at, from)` (`docs/vidni.md` §7.1, §7.2). Read without a value, written with one; a write answers with the row that now stands, so a hand that lost the screen is told by the answer. */
-	cue: (device: string | number) => `cue/${device}`,
+	/** **A hand asking a device to become a hand** — `{word, at, by}` (`docs/vidni.md` §7.10), the one intent left on the wire. Later wins by `(at, by)`; the device answers by writing its own pose word onto its `stage/{device}` row, and this row is never the room's state. */
+	pose: (device: string | number) => `pose/${device}`,
 	/** Every note this user can see, newest first. */
 	view_notes: "views/notes",
 	/** The conflicts inbox: every copy the user can see. */

@@ -398,7 +398,9 @@ numbers in §10 Q1.
   700 and `--text-bright`), count (0.72em, `--text-muted` — the number of
   artists / lists the shelf and fold hold; *Play* has none).
 - **The active lens is a plate**: `--background-alt` ground, `inset 0 0 0 1px
-  var(--border)`, radius 8px, and the mark in `--serration`. No underline, and
+  var(--border)`, radius 8px, and the mark in `--serration`. (§11.6's **T2**: in
+  the 390 frame the plate's bottom edge runs *through* the count, because the
+  count is absolutely placed and the plate's padding does not reach it.) No underline, and
   the nav draws **no full-width rule** — the header block keeps the one hairline
   under the lede instead (`nav.tabs { border-bottom: 0 }`).
 - Targets: the whole lens is 44px tall and at least 5.5em wide.
@@ -669,7 +671,9 @@ under both, and the kind switch under that. The drawing:
   `p` = `artist · N tracks · length`. Unchanged hooks (§9).
 - **The portrait**: the album's sleeve at `9.5em` (161px) on the phone, centred
   in the column, `12em` (228px) at the desk, inside a new `.album` block: below
-  the facts at 390, beside them at 1600. It wears the `li.on` ring and the `HEARD`
+  the facts at 390, beside them at 1600. (§11.6's **T3** shrinks the phone's
+  sleeve to `6.2em` and stands it *beside* the h1: the frames' first record sits
+  at y 493.5 of 844, and 193 of those pixels are this band.) It wears the `li.on` ring and the `HEARD`
   mark when it is the queue.
 - **The verbs**: `▶ Play` (a filled pill: `--background-alt` + 1px `--border`,
   or the `--serration` ink at 1.02em/600; 44px tall, 8.5em wide) and
@@ -714,7 +718,9 @@ under both, and the kind switch under that. The drawing:
 ```
 
 - **`＋ New list`** sits in the header's right, a 44px `＋` with
-  `aria-label="New list"`. Pressing it grows the name field in place (a
+  `aria-label="New list"`. (§11.6's **T5**: in the 1600 frame that disc stands
+  1200 px from the h1 it belongs to; it becomes a labelled pill on the h1's
+  line, and the tab's rows go two-up at the desk.) Pressing it grows the name field in place (a
   `--background-alt` row, 44px, focus in it, `Enter` creates, `Escape`/a press
   away cancels). It is **not a modal**: naming one thing is one line.
 - **A list row**: the sleeve (2.9em; the first track's picture, or the `DISC`
@@ -894,6 +900,11 @@ at the right:
   else; until it does, §3.6's empty state names the other way in.
 
 ### 3.9 The bar, and its panel (both sizes; the house's, kept)
+
+> **§11.1–§11.5 supersedes this section.** The head and the contract it keeps
+> are this section's; the face, the list, the numbers and the desk's layout are
+> §11's, and §11.0 counts what the first photographs of this panel say is wrong
+> with the drawings below.
 
 **Collapsed** — unchanged in structure and in height (the lane reads it):
 
@@ -1207,6 +1218,12 @@ both sizes), **C11** (the lists become places, and the lane is patched), **C12**
 
 **C13, C19, C20, C21, C22** are the long tail, in that order.
 
+**§11.6 is the second pass, and it comes first now.** Eight changes — seven of
+them S — ranked by how much better a screen *looks* per unit of cost, because
+the redesign is built (`C1–C19` landed) and the owner's verdict on the pictures
+is the one open defect. None of §11.6's eight is in the table above; three of
+them correct drawings in it.
+
 ---
 
 ## 8. What I deliberately did not design
@@ -1515,7 +1532,8 @@ drawn when a hand does something the walk never does.
    than in the desk masthead's band beside the h1. One DOM order serves both
    drawings, and the band's hooks (`header h1/p/back`) are the page's: a field
    inside the header would put a second control in the block the lane's `notch`
-   checkpoint measures.
+   checkpoint measures. (§11.6's **T6** keeps the field where it is and moves
+   the *kinds* into the h1's line instead, which is the band the root can spare.)
 2. **An album opened from the root's *Albums* list goes back to its artist**,
    not to the flat list — the drill's only level above an album is its artist's
    albums (§3.3), and a second way back would be a second place. The back chip
@@ -1602,6 +1620,497 @@ all three strings. **Silence: keep the three words.**
 
 ---
 
-*The end. The next hand is the implementer's: build C1–C8 first, in that order,
-and the screens are already better than the ones this document was written
-against.*
+## 11. The tuning, as designed (2026-12-02)
+
+> **Status: design, for the owner's veto.** Three slices and two audits went by
+> before anybody photographed the redesign. Tonight the pixel lane did —
+> `round1` for the screens, `panel-246` for the bar's open panel, the first
+> pictures of either — and the owner read them: *"those ritli screens need a lot
+> of tuning to look good."* This section is that tuning, and the thing he asked
+> for by name:
+>
+> > *"we removed the expanded player from ritli...? I would've liked to have gone
+> > all in on it and implement a whole playlist player system, no expanded player
+> > is ok but at the very least allow seeking and use the same pretty view that
+> > the peaks /seeking allows for songs everywhere else but implemented with more
+> > space and controls here."*
+>
+> It reads against the two runs' own numbers
+> (`.tmp/pixels/round1/rilti-albums/measurements.json` and
+> `.tmp/pixels/panel-246/measurements.json`), the panel's own code
+> (`Bar.svelte`'s `{#if open && own && queue_item}` body), the face's component
+> (`@comps/Waveform` — **another hand is inside it tonight**, making the played
+> ink advance smoothly and giving both poses in/out transitions; this design
+> takes "smooth" as given and the wave's box as free to grow), and the lane's
+> hooks (`web/e2e/pixels/rilti.mjs`).
+>
+> **The two poses are the two this document already uses**: the 390 hand (351 px
+> of column, 17 px root) and the 1600 desk (1248 px of column, 19 px root).
+> Every size below is in `em` off those roots, or in px where px is the truth (a
+> target's box, a contrast ratio, the lane's measured number).
+>
+> **What this section supersedes, exactly**: §3.9 entire (the panel), §3.4's
+> centred sleeve on a hand, §3.0's plate, §3.2's kind row, §3.5's `＋`, and §7's
+> ranking as *the next thing to build* — §11.6 comes first, because it is
+> cheaper and it is what the owner is looking at. Nothing else in this document
+> moves; §10's four answers stand.
+
+### 11.0 What the pictures say — the numbers behind "a lot of tuning"
+
+**The panel** (`panel-246`: `panel-*`, `panel-seek-*`, `panel-dark-*`, both
+sizes). Every number is the lane's, out of `measurements.json`:
+
+| the fact | the number | where |
+|---|---|---|
+| the panel's height is a percentage, not a need | `max-height: min(78%, 44em)` → **658.3 px of 844** | `panel-390x844.png` |
+| the list is cut, and cut twice | the queue's content is **421 px** in a **395 px** box, and *After this* abuts the cut | ditto |
+| nothing says the cut is a cut | no scrollbar, no fade: row 9's box is 40.8 px tall at a 46.8 px pitch and the box ends through it | ditto |
+| the face has the width and not the height | the wave's box is 390×63.7; the drawing is **276.1×54.4** — 6.4 % of the screen's height | ditto |
+| the one number a seeker needs is the quietest ink on the surface | `.end` = **0.76em (12.92 px)** in `--text-muted` = **4.24:1** on `--background` | ditto |
+| a record's row has no visible press | the row is a button whose only mark is the *on* row's meter | ditto |
+| at the desk the rows are a ribbon | **825.9 px** wide: the title's cell is 710 px and the time sits **650 px** from the title | `panel-1600x1000.png` |
+| a third of the panel is dead | *After this* is **422 px** wide and 430 px tall, holding one sentence | ditto |
+| the head's transport is an island | the words end at x≈340, the acts begin at **1209** — 900 px of nothing between | ditto |
+| **the seek works, and must keep working** | a press at 60 % put the element at 1.2 s of 2 s, the clip at 0.6 and the head at x 82.5; `Home` → 0, `ArrowRight` → 2 s (5 s, clamped) — at **both** sizes | `panel-seek-*`, `seek`/`keys` in `measurements.json` |
+
+**Every other screen** (`round1`), the six the owner is looking at, each
+measured rather than described:
+
+- **the album card's foot collides with itself** (`albums-390x844.png`): the
+  foot is 167.8 px wide and holds `count · length · ＋ list`; `.count`'s box is
+  **36.7 px for 53 px of text**, so the card says `9 tracks` as `9 tr…`.
+- **the places row's plate is mis-registered** (`artists-390x844.png`): the
+  plate is 55.4 px in a 61.4 px band and its bottom edge runs **through the
+  count it is supposed to hold**.
+- **the Artists root spends three bands of chrome before content**
+  (`artists-390x844.png`): places 61.4 + search 44 + kinds 44 = **149 px**, and
+  the first card sits at y 335.
+- **the album page spends six bands on a phone** (`tracks-390x844.png`): back
+  43.9, h1 35.5, lede 22.6, a centred 161 px sleeve, places 61.4, verbs 44 —
+  the first record is at **y 493.5**, 58 % of the screen.
+- **the desk's pages live in the column's left half** (`artists-1600x1000.png`,
+  `albums-1600x1000.png`, `tracks-1600x1000.png`, `playlist-1600x1000.png`):
+  two 299.3 px cards end at x 790; the album page's rows are 874 px wide with a
+  600 px gap between title and time; the Playlists tab's `＋` floats **1200 px**
+  from its h1.
+- **the dark scheme is a swap, not a design** (`panel-dark-*`): the same layout
+  with the other tokens — it survives the tuning, and §11.4 holds it to the same
+  numbers as light.
+
+The two rules this pass adds, and they are the only new rules:
+
+1. **A number a person seeks by is never the quietest ink.** Muted ink is for
+   captions (a section line, a name you already know). Both clocks, on every
+   surface that has one, are `--text-main` or brighter.
+2. **The panel's ceiling is the machine's corner, not a percentage.** A panel
+   may not cover the gear whose notch the shell reserves
+   (`--gear-notch-h`, 99.5 px at 390); below that line it is as tall as its
+   content, and its list scrolls.
+
+### 11.1 The face — the strip on the hand, the dial at the desk
+
+The panel has exactly one face, and it is the family's own drawing
+(`@comps/Waveform`) in one of its two poses. The question is which pose each
+size wears, and it has a number on each side:
+
+| | **strip at 390** | **dial at 390** | **strip at 1600** | **dial at 1600** |
+|---|---|---|---|---|
+| the box | 250×**104** | **319×319** (the column's width) | 1164×**132** | **319×319** |
+| the panel it eats | 104 px (14 %) of 731 | 319 px (**44 %**) | 132 of ~460 | 319 of ~460 |
+| the records it costs (9 tracks, 46 px pitch) | **0** | **4 of 9** | 0 | 0 |
+| the seek's target | 250×104 = **26,000 px²** of rectangle | a band ~42 px deep (the hit stroke 85 px) round a 1,000 px rim, **and it is a circle** | 1164×132 = 153,648 px² | a band 42 px deep (hit 85) round a 1,000 px rim |
+| the lane (`panel-246`) | **0 edits** | the three named edits, at every size | 0 | the same three, at the desk |
+
+**The decision: the strip on the hand, the dial at the desk.** One component,
+its own two poses, chosen once at mount by `matchMedia("(min-width: 40rem)")`
+— the house's road (`Menu.svelte` reads the pointer the same way) — so a resize
+across the boundary does not re-pose a panel under a finger, and the 390 panel's
+seek keeps the exact proof the lane already holds.
+
+**Why the hand wears the strip, in three numbers.** A panel opened on a phone is
+a *queue with a face*: the album is nine records or forty, and the queue is why
+the panel exists (the owner's *playlist player system*). A 319 px dial is 44 %
+of the panel's 731 px and leaves **four of the album's nine rows**; the strip at
+104 px takes none, and the nine fit whole (the arithmetic is §11.3). And the
+seek: a thumb on a 250×104 rectangle can land anywhere in it and the gesture is
+the one the whole world uses (across); a dial asks a thumb to find a 42 px band
+and drag *round a circle*, and its own pointer maths is `turn_at` (an arc, not
+an axis). The strip is the better tool; the dial is the better picture, and a
+phone's panel is a tool.
+
+```
+ 390 ──────────────────────────────────────────── 844; the panel 731
+┌──────────────────────────────────────────────────────────┐
+│ ░ serration ░  (the gear's corner is never covered)    │  the head = the collapsed bar, 120.6
+│ ┌────┐ Windward                                ▾       │
+│ │    │ Night Ferry · Mira Vane          1 of 9         │
+│ └────┘ ⏮    ▶    ⏭    ■                                │
+│ 0:01                                      2:38         │  .end ×2: 0.95em (16.15px) · 11.1:1
+│  ╱╲╱╲╱╲╱  the strip 250×104  ╱╲╱╲╱╲╱╲╱╲╱╲╱╲╱╲          │  (was 276×54)
+│                                                        │
+│  What's on                                             │  .section 0.82em muted
+│ ▍1  Windward                        2:38      ＋        │  44px rows, 46 pitch, ＋ = Play next
+│  2  Slack Tide                     3:14      ＋         │
+│  3  Bell Buoy                      3:02      ＋         │
+│  …                                                     │  the scroller: thin bar + a fade
+│                                                        │
+│  After this                                            │  pinned; 3 rows, then it scrolls
+│   Venus · ARTPOP                         ✕             │
+│   Then it ends — the album runs out.                   │  verbatim — the lane asserts it
+└──────────────────────────────────────────────────────────┘
+```
+
+**Why the desk wears the dial, in three numbers.** The desk's panel has 1292 px
+(its own 68em measure) and spent 422 of them on a dead third; a **319×319** dial
+in that column is what the same 422 px buys when it is asked to be a *face* —
+101,761 px² of the pretty view, its band 42 px deep with an 85 px hit stroke, its
+hollow 208 px across (the clocks live there). The queue, freed of the third,
+becomes two columns of 435 (§11.3) instead of one ribbon of 826. And the desk's panel is
+short (the arithmetic: **76.3 + 319 + tail ≈ 460 px** of 1000, against 640
+today), so the page behind keeps 540 px instead of 360.
+
+```
+ 1600 ────────────────────────────────────────────────────────────────── 1292 of column
+┌────────────────────────────────────────────────────────────────────────┐
+│ ┌────┐ Windward                                      ⏮  ▶  ⏭  ■  ▾     │
+│ │    │ Night Ferry · Mira Vane · 1 of 9                                │
+│ └────┘                                                                 │
+│ ┌──────────────────┐   What's on                                       │
+│ │                  │   ┌──────────────────────┬──────────────────────┐ │
+│ │    the dial      │   │ 1 Windward     2:38 ＋│ 6 Two Lanterns      ＋│ │
+│ │     319×319      │   │ 2 Slack Tide   3:14 ＋│ 7 Harbour Light     ＋│ │
+│ │                  │   │ 3 Bell Buoy    3:02 ＋│ 8 Grey Fathom       ＋│ │
+│ │  ┌────────────┐  │   │ 4 Charthouse   3:08 ＋│ 9 Landfall          ＋│ │
+│ │  │    0:01    │  │   │ 5 Salt Marsh   3:22 ＋│                      │ │
+│ │  │    2:38    │  │   └──────────────────────┴──────────────────────┘ │
+│ │  └────────────┘  │                                                   │
+│ │                  │                                                   │
+│ └──────────────────┘                                                   │
+│                                                                        │
+│ After this                                                             │
+│  Venus / ARTPOP             ✕                                          │
+│  Then it ends — the album runs out.                                    │
+└────────────────────────────────────────────────────────────────────────┘
+```
+
+- **The dial carries no transport.** The head already does (§3.9's own rule:
+  *the transport is in the strip, so the wave is only the shape and the
+  seconds*). The hollow holds the **two clocks**, stacked: the position at 1.15em
+  (21.85 px) 600 weight in `--text-bright` (**17.7:1** light, 16.0:1 dark), the
+  duration at 0.95em (18.05) in `--text-main` (**11.1:1** / 11.4:1). Two play
+  buttons on one surface would be the owner's *two transports* wearing a circle.
+- **The two clocks keep their class.** Both poses' clocks are the two `.end`
+  spans inside `.wave` — at 390 in the strip's own grid ends, at 1600 passed
+  into the dial's `centre` slot — so `wave.ends` reads two numbers at both sizes
+  and the lane's read does not move.
+- **The clock columns.** At 390 the strip's grid goes
+  `2.6em | minmax(0, 1fr) | 2.6em` with a `0.35em` gap and the wave's own padding
+  unchanged (1.15em): the drawing is **250 px** wide (was 276) and **104 px**
+  tall (`6.1em`; was 54.4) — 26 px narrower for +25 % on the numbers and **+73 % of
+  drawing area** (15,014 → 26,000 px²). That is the trade, stated: the numbers
+  win the 26 px.
+- The strip's `.head` cursor, the clip and the `.quiet`/`.loud` paths are the
+  component's; the panel asks for none of them to change.
+
+**What the panel needs from `Waveform`, written down because a second hand is in
+it tonight** (five things, and this design assumes each survives):
+
+1. the `.face` stretches to its box (`width/height: 100%`) in both poses — the
+   panel's px are the panel's, and 104 px of box must draw 104 px of amplitude
+   (`preserveAspectRatio="none"`, the stroke exempt);
+2. both poses draw the same buckets, and the *ring* fits the largest square in
+   its box (`min(100%, 21rem)` is the shell's; the panel's column already is
+   square);
+3. `role="slider"`, `aria-label="seek"`, `aria-valuenow`/`aria-valuemax`, the
+   `seek` and `scrub` events; the strip's pointer handlers on the whole box and
+   the ring's on the band's margin (`data-scrub`);
+4. `Home`, `End`, `ArrowLeft/Right`, `ArrowUp/Down`, 5 s and 30 s with shift —
+   the keyboard is a hand (`panel-seek` is where the lane proves it);
+5. the class hooks `.quiet`, `.loud`, `line.head` and the clip/wedge, because
+   the lane reads all four.
+
+**The one thing the panel does not do**: it does not override the drawing's ink.
+The line's colour is its level (the owner, 2026-11-01) in both schemes; the
+panel's own ink is only the cursor (`.head`, `currentColor`, 11:1 light /
+11.4:1 dark). The unplayed half at 0.45 opacity is a shape, not a fact, in both
+schemes — and if the component's next slice wants a per-scheme quiet, that is
+its decision, not the panel's.
+
+### 11.2 The head, and the controls
+
+**The head is the collapsed bar, and it does not change.** One transport, one
+name, one clock: the panel grows out of it and the head keeps its five acts. At
+390 it is the two-row strip (120.6 px) exactly as `round1/play-390x844.png`
+draws it. At 1600 it is one row (76.3 px), and the tuning is an *alignment*, not
+a new element: the head's two clusters each sit over the body column they belong
+to — **the words over the queue** (x 235, the queue's first column starts at
+167) and **the place + the acts over the dial** (the acts end at 1400, the
+body's own right edge is 1433). The 900 px between them is the surface's width, and a
+1248 px head whose transport is at its page's right edge is a bar, not a
+floating control; what was wrong was that the *body* under it had no second
+column to make the head's right end mean something. §11.3 supplies it.
+
+**The controls beyond ⏮ ▶/❚❚ ⏭ ■.** The owner wanted a playlist player system
+and accepts not having one; this is the smallest set that makes the panel feel
+whole, ranked, and every row that needs a store the app does not have says so:
+
+| # | the press | where | needs | rank | cost |
+|---|---|---|---|---|---|
+| 1 | **`＋` Play next on a record's row** | the queue's rows | `@stores/queue::queue_after` — **exists** (C12 landed) | **slice** | M |
+| 2 | `✕` on an *After this* row | the tail | exists (with the re-audit's row 3 fix: drop by **row**, not by id) | slice, kept | — |
+| 3 | the queue's own scroller (thin bar + fade) | the list | — | **slice** | S |
+| 4 | the tail's scroller, 3 rows visible | the tail | — | **slice** | S |
+| 5 | *Shuffle* | the head | **no store**: `@stores/queue` holds one order; a shuffled order is a second array, a seed that survives attach/detach, and a new answer to *what is next* | later | L |
+| 6 | *Repeat* | the head | **no store**, and it rewrites the `through` pin (*the album runs out*) — an owner's decision, not a designer's | later | M |
+| 7 | *Volume* | the head | **no store** (`@stores/sound` owns an `<audio>` element and no volume field; it would need a field, a persistence and a slider), and a phone has hardware keys | later | M |
+| 8 | *Save this queue as a list* | the tail | `lists.create` exists; a naming surface and what to do with an album's queue does not | later | M |
+| — | skip ±10 s | the head | — | **refused**: the seeker *is* the gesture, and two more buttons are a second way to do one thing | — |
+
+Only **#1** is a slice, and it is the one the owner's sentence is asking for:
+*"at the very least allow seeking and use the same pretty view … with more
+space and controls here."* The panel is the only place the tail can be seen, so
+the tail must be writable from the panel — otherwise *After this* is a section
+written by a menu two places away.
+
+**The `＋` on a record's row**, exactly: a 2.6rem (44.2 px) square at the row's
+right end, the `PLUS` mark (already drawn), `--text-muted` at rest and
+`--text-bright` on hover/focus, `aria-label` and `title` = `Play next`. It calls
+the same `queue_after` the track menu's *Play next* calls, so the act has one
+name and two homes — the menu (anywhere) and the panel (where you are
+listening). It is a **sibling** of the row's play button, never inside it (one
+focusable control per press, the album page's own rule). The record appears in
+*After this* under the queue with its ✕, which is the undo of the same act one
+section down. Two caveats, both the store's and both named already: *Play next*
+appends to the tail's **end** (not after the track that is on), and the re-audit's
+row 3 (drop by row) must land with this press, or the ✕ can restart the wrong
+record.
+
+### 11.3 The list — how the queue is laid out, and how the tail stays seen
+
+**The panel's height is arithmetic, not a percentage.** At 390:
+
+```
+  the head (the bar, unchanged)                120.6
+  the wave's own padding                         9.4
+  the strip (the face)                        104.0
+  What's on (a section line)                    26.9
+  9 rows × 46 px pitch                       412.0
+  After this (line + the empty sentence)       58.0
+  ─────────────────────────────────────────────────
+  the panel                                   730.9   ≤ 732.5 = 844 − 99.5 − 12
+```
+
+The ceiling is `calc(100% - var(--gear-notch-h, 44px) - var(--notch-clear-gap,
+12px))` — the gear's corner plus the house's own breath. That is **86.6 %** of
+the island at 390, against today's arbitrary 78 %, and it is *why* the nine
+records fit: the rows start at y 374 and the 9th row ends at **784**, so the
+tail's own band (58 px) ends the panel at 844 exactly. A tenth record starts the
+scroller. (If a person's phone is shorter than 844 the
+cap does its job and the queue scrolls — the scroller and the fade are §11.3's
+next paragraph.)
+
+**A row.** 44 px tall (2.6rem — the floor, because the row is a press), a 2 px
+gap (pitch 46), `padding: 0 0.45em`, radius 8: `1.7em | minmax(0, 1fr) | auto |
+2.6rem` = number, title, time, `＋`. The row that is on wears the plate
+(`--serration` at 7 % light / 12 % dark) and the `HEARD` meter where its number
+was; the rows behind it are `--text-muted` titles; the title is `--text-main`
+(11.1:1) — the queue is read, not glanced at.
+
+**The row says it plays.** At rest the number is the queue's order; on
+hover/focus the number becomes a `PLAY` mark — the same swap the album page makes
+when a row is the one on (`Tracks.svelte`'s `.no` holds the mark), so a mouse
+learns on the first row that the row is a press; on touch the `:active` plate is
+the whole row. The `＋` at the row's right is the only other press, and
+it is drawn always on the hand (there is no hover) and on hover/focus at the
+desk (the list page's arrows' own rule).
+
+**The scroller, and the cut.** The queue is the panel's only scroller at 390
+(the head, the face, the section lines and the tail do not move):
+`overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+scrollbar-color: var(--scrollbar-thumb) transparent`, and a cut that says so —
+`mask-image: linear-gradient(to bottom, #000 calc(100% - 1.2em), transparent)`.
+A 40-record album is then 1840 px of rows in a 412 px box: eight visible, a
+thumb that says where you are, and an edge that fades instead of guillotining.
+Today's failure was neither the length nor the scroll — it was that **nothing on
+the surface admitted the list continued**.
+
+**At the desk the queue is two columns**, not one ribbon: `columns: 2;
+column-gap: 2em` on the same `ol.queue` (column-major — 1–5 down the left, 6–9
+down the right — which is the Playlists tab's own idiom and reads in queue
+order), each **435 px**, rows 44 px at a 46 px pitch. Nine records are five rows
+(230 px) instead of nine (414). DOM order is untouched, so every hook
+(`ol.queue > li`, `.no`, `.title`, `.time`, `li.on`) and the lane's row click
+read the same list they read today.
+
+**The tail.** Pinned to the panel's bottom (the second row of the panel's grid),
+never scrolled away with the queue: the queue is *what is on*, the tail is *what
+is after*, and the second question is only useful at 0:02 of the last record.
+It keeps its 3-row cap (`max-height: 3 rows + the section line` ≈ 159 px) and
+scrolls inside itself past three, so a five-record tail cannot eat the queue.
+Its rows are 44 px; at 390 one line (`title · album` + a 2.6rem ✕), at the desk
+two (`title` over `album`, the ✕ at the right) because the column is 319 wide.
+The empty sentence stays **verbatim** — `Then it ends — the album runs out.` —
+because it is the `through` fact the lane's `panel` unit asserts.
+
+### 11.4 The numbers, and dark
+
+**Where the clocks live, and how loud.** One rule (11.0's first): a number you
+seek by is `--text-main` or brighter, in both schemes. The measured contrasts
+are the tokens' own, computed off `water.css` (light ground `oklch(0.955…)`,
+dark `oklch(0.23…)`):
+
+| the clock | where | the size | the ink | light | dark |
+|---|---|---|---|---|---|
+| the position, 390 | the strip's left end | **0.95em = 16.15 px**, 600 | `--text-main` | **11.1:1** | 11.4:1 |
+| the duration, 390 | the strip's right end | 0.95em = 16.15 px, 400 | `--text-main` | 11.1:1 | 11.4:1 |
+| the position, 1600 | the dial's hollow | **1.15em = 21.85 px**, 600 | `--text-bright` | **17.7:1** | 16.0:1 |
+| the duration, 1600 | the dial's hollow, under it | 0.95em = 18.05 px, 400 | `--text-main` | 11.1:1 | 11.4:1 |
+| *(the bar's clock, collapsed)* | `.at .clock` | 1.14em of 0.86em = 16.7 px | `--text-bright` | 17.7:1 | 16.0:1 |
+| *(a row's length, a fact)* | the queue's `.time` | 0.82em = 13.9 px | `--text-muted` | 4.24:1 | 5.88:1 |
+| *(a section line, a caption)* | `h2.section` | 0.82em / 600 | `--text-muted` | 4.24:1 | 5.88:1 |
+
+So the panel's clock goes **12.92 px → 16.15 px (+25 %)** and **4.24:1 →
+11.1:1 (+2.6×)** at the hand, and 21.85 px at the desk. The row's own length
+stays muted on purpose: it is the length of a record you have not reached, and
+the number you are *in* is the clock. Nothing else on the surface gets smaller
+than 4.24:1, and the owner's complaint (*the quietest ink is the one number a
+seeker needs*) cannot recur without breaking a rule instead of a taste.
+
+**Dark.** The panel's ground is `--background` (0.955 / 0.23); the scheme is the
+house's `prefers-color-scheme` block, so the tuning is a table of *relations*,
+not second hexes:
+
+| the thing | light | dark | why |
+|---|---|---|---|
+| the ground | `--background` | `--background` | the bar's own; the panel adds no ground |
+| the clocks | `--text-main` | `--text-main` | 11.1 / 11.4 — the rule |
+| the sections, the empty sentence | `--text-muted` | `--text-muted` | 4.24 / 5.88 — a caption may be quiet |
+| the on-row's plate | `--serration` **7 %** | `--serration` **12 %** | the serration is `oklch(0.72…)` in dark, i.e. louder; 7 % of it over 0.23 is invisible, so the plate takes a scheme of its own (one `@media` block) |
+| the row's `＋` and `✕` at rest | `--text-muted` | `--text-muted` | 4.24 / 5.88 — a shape, not a word; `--text-bright` on hover/focus (17.7 / 16.0) |
+| the scroller's thumb | `--scrollbar-thumb` (0.75) | `--scrollbar-thumb` (0.35) | the house's token, both schemes |
+| the focus ring | `--focus` | `--focus` | the house's token; the wave's `outline` is the component's |
+| the drawing | the level gradient | the level gradient | unchanged; the cursor `.head` is `currentColor` = 11:1 / 11.4:1 |
+
+The dark frames already prove the layout holds (`panel-dark-390x844.png`,
+`panel-dark-1600x1000.png` — the same panel, the same boxes, `overflowX: 0`);
+what they show is the *contrast* wrong, which is the table above. The one dark
+place worth naming: the *wave's* unplayed half at 0.45 over 0.23 reads at
+≈1.8:1 — that is a shape's business, not a fact's, and the head's cursor is the
+mark that carries the position. The panel does not raise it unilaterally.
+
+### 11.5 The lane's cost — the panel
+
+`panel-246` is a young unit and it holds five things. **At 390 this design
+changes none of them**: the `.end` spans stay (bigger, same class, same place in
+`.wave`), `.floor > svg` stays the strip, `path.quiet`/`path.loud`/`line.head`
+stay, the clip rect stays (so `played` still reads 0.6), the press at 60 % of
+the svg's box still lands on the strip's own handler, and `Home`/`ArrowRight`
+still move it. `.wave .floor`'s box changes from 276×54.4 to 250×104 — evidence
+only, no assertion.
+
+**At 1600 the pose is the ring, and that costs the walk three named edits.**
+They are the only lane change this section asks for:
+
+| the read | today | after |
+|---|---|---|
+| `played` (`PANEL`) | the `.loud` clip's `<rect>` width ÷ the viewBox's width | `+svg.getAttribute("aria-valuenow") / +svg.getAttribute("aria-valuemax")` — the slider's own two numbers, **both poses**, and a better fact than a clip's width |
+| the seek's press | `box.x + box.w * 0.6`, mid-height | at the ring: `x = cx + sin(0.6·2π)·r`, `y = cy − cos(0.6·2π)·r`, `r = 0.786 · box.w/2` (the band's middle) — 4 lines, and `want`/`tol` unchanged |
+| *the wave is a face, not a hairline* | `H − y.min > H·0.05` on the strip's 40-unit box | on the ring the same numbers span ±98 (vacuous), so: ≥100 points **and** the hollow holds the two `.end` clocks (`wave.ends.length === 2`) — a real fact of a dial, and it fails if the clocks ever leave |
+
+That is **~14 lines in `web/e2e/pixels/rilti.mjs`**, all inside `PANEL` and
+`drive_panel`, and none of them touches a selector: the walk still reads
+`.now .body`, `button.what`, `h2.section`, `ol.queue > li`, `p.nothing`,
+`ul.tail > li` and `.foot .toward` on the same objects with the same names. If
+the owner would rather not touch the walk this round, **the fallback is a strip
+at the desk too** (1164×132, zero edits) — and the cost is the pretty view he
+asked for by name, at the one size where there is room for it.
+
+### 11.6 The tuning of every other screen — ranked by looks per unit of cost
+
+Size is the implementer's (S ≤ half a day, M ≤ two days). **Hooks** is what the
+lane reads on that screen and must keep reading with the same name on the same
+object (`web/e2e/pixels/rilti.mjs` is the authority; a row that moves one says
+so and names the replacement). Rank is *how much better the screen looks per
+unit of cost*, not how interesting it is.
+
+| # | the screen · the frame | what is wrong, in one sentence | the fix, in numbers | the hooks it must not move | cost |
+|---|---|---|---|---|---|
+| **T1** | the album card · `albums-390x844.png` | the foot's three facts fight for 167.8 px, so the count a card is *named* for is clipped to `9 tr…` | `.keep` becomes a **44×44** `＋` at the foot's right (`aria-label` `Make a list from “Night Ferry”`, `--background-alt` + 1px `--border`, the `PLUS` mark); the foot's line is `count · length` (53 + 6 + 55 = 114 ≤ 115.8); `.count` gets the room it needs and keeps its `text-overflow: ellipsis` for a 120 px card | `.shelf li .foot`, `.count` (its **text** is asserted exactly `N tracks`), `.keep` (a bool **and** a real centre click — it must stay a 44 px button with that class), `.play` + its `Play “X”` label, the `.cover`/`img`/`.blank` order | **S** |
+| **T2** | the places row · `artists-390x844.png` | the plate is 55.4 px in a 61.4 px band and its bottom edge runs through the count, so the selected place looks mis-registered | `.lens` `padding-bottom` 0.95em → **1.15em**, `.count` `bottom` 0.3em → **0.35em**: all three lenses become **3.42em (58 px)** tall and the count sits **inside** the plate; the band is 58 and keeps no hairline | `.rilti .tabs`, `.tabs .lens` (three texts, order), `.lens.active`; the count stays a **sibling** with `pointer-events: none` (the lens's `textContent` must stay the place's word) | **S** |
+| **T3** | the album page (and a list's page) · `tracks-390x844.png` | six bands — back, h1, lede, a **centred 161 px** sleeve, places, verbs — put the first record at **y 493.5 of 844** | the sleeve is **6.2em (105.4)** and stands *beside* the h1/facts in a two-column header (`105px` then `1fr`, 0.9em gap), wearing the `li.on` ring and the HEARD mark itself; the verbs stay a full-width 44 px row under the places; the first record lands at **y ≈ 300 (−193 px, four rows)** | `header h1` (the title), `header p` (the facts), `header .back` (the chip) — the sleeve and the verbs are **outside** `header`'s h1/p/back and outside `ol.songs`; `.songs > li .song/.no/.title/.time`, `li.dataset.id` | **M** |
+| **T4** | the album page · `tracks-1600x1000.png` | the rows are **874 px** wide, so the title's cell is 710 px for a 90 px word and the time stands 600 px from it | `@media (min-width: 40rem)`: `ol.songs { columns: 2; column-gap: 2em }`, `.songs > li { break-inside: avoid }` → **2 × 427**, the title's cell **300**, the page's height halved (540 → 270) | `ol[data-album]`, `.songs > li` (order **and** `li.dataset.id` — `columns` lays out column-major but DOM order is untouched), `.song` (the clicked button), `.no` (text, no svg), `.title`, `.time` | **S** |
+| **T5** | the Playlists tab · `playlist-1600x1000.png`, `playlist-390x844.png` | `＋ New list` is a 55 px disc **1200 px** from its h1, and the tab's rows are one 610 px column in a 1248 px column | the press becomes a labelled pill **`＋ New list` (9.5em × 44 = 180×44)** on the h1's line at the header's right (390: its left edge at 171, 31 px from the h1's right; 1600: the page's corner, flush with the rows' right edge); at ≥40rem the rows are `columns: 2` of **610** each (1.1em gap) | the tab's `h1` *Playlists*; `.rilti .lists > li` and `.head .name`, `.head .open` (the play press), `.head .more`, `.head .sleeve` (the page's door); `lens("Playlists")` — pressed **from a drilled page**, so the places row stays on every level | **S** |
+| **T6** | the Artists root · `artists-390x844.png` | three bands of chrome (places 61.4 + search 44 + kinds 44 = **149 px**) plus a lede that says the kinds' own three numbers, before the first card at y 335 | the **kinds join the h1's line** (`header` becomes two cells: the h1, then `.kinds`, 0.9em apart, the kinds 0.82em/600 with their counts); the root's lede goes (its numbers *are* the kinds' words and they are pressable); the search keeps its own 44 px row. The first card lands at **y ≈ 250 (−85)** | `header h1` = *Artists*, `header .back` absent at the root, `.tabs .lens` texts/order, `.shelf li` (`.name`, `.by`, **no** `.play`, **no** `.foot`), `.kinds .kind` (never pressed by the walk). **`header p` is deleted at the root only** — the `notch` checkpoint asserts a `p` where `.back` stands (a drilled page) and the root has none | **S** |
+| **T7** | the desk's shelves · `artists-1600x1000.png`, `albums-1600x1000.png` | the shelf is a fixed 4-up grid, so two albums sit in the left 474 px of 1248 and the rest is margin | `grid-template-columns: repeat(auto-fit, minmax(15.5em, 24em)); justify-content: start` → 2 cards stretch to **456** each (936 of 1248) with **456** sleeves; with 10+ albums the same rule settles at 4-up of 312 | `CARD_CLIP` (`.name`/`.by`/`.count` stay inside the card's box and the card inside `.shelf`), `.shelf li .cover`, `.play`, `.keep`, `.open` (the card's door) | **S** |
+| **T8** | the album page · `tracks-1600x1000.png` | the verbs sit *under* the 221 px sleeve, so the header's right half (760–1141) is empty and the records start at **y 515.5** | the verbs (`▶ Play`, `＋ Add to a list`, 44 px) join the facts' line at the header's right end (`justify-content: flex-end`), so the header ends with the sleeve at **307** and the records start at **y ≈ 345 (−170)** | `header h1/p/back`, `.album`'s sleeve, the verbs (new elements, §3.4's), `ol.songs` | **S** |
+
+**What the eight add up to**: seven S and one M, no new surface, no box change,
+no store, and **no lane edit at all** — every selector above is the same name on
+the same object, and the two deletions (T6's root lede, T1's pill label) are
+replaced by a press that says more (the kinds' counts, the `＋`'s label).
+Together they take the phone's album page from 58 % of its height before the
+first record to 35 %, the desk's album page from a 600 px gap between title and
+time to 180, the desk's shelf from one third of the column to three quarters,
+and the two most-broken things on the most-visible card and the most-visible
+strip off the screen.
+
+**What they do *not* fix, said now so it is not a surprise**: the desk's left
+half is still emptier than a big library would make it (T7 helps, but two albums
+are two albums); the artists root is still one card on a 390 screen; the
+`＋ list` and `＋ New list` presses still *create* rather than ask (the picker
+and the naming field are the flow's, not this pass's); and the desk's panel rows
+are 435 px wide, not 300 — a row's title cell of 275 px is the measure, and
+narrowing it further would buy nothing.
+
+### 11.7 What this pass deliberately does not do
+
+- **A second transport, anywhere.** The dial's hollow holds the clocks, not a
+  play button; the head keeps the five acts at both sizes; a row's `＋` is the
+  only new press, and it is not a transport.
+- **Shuffle, repeat, volume** — §11.2's table, each with the store it would
+  need. A control that cannot act is broken, not quiet (§8's own rule).
+- **Save the queue as a list** — the most interesting of the later four and the
+  only one that is a *product* rather than a switch; it needs a name, a
+  tombstone story and a decision about an album's queue, so it is a slice, not a
+  tuning.
+- **An *expanded player* of its own.** The panel at 390 now reaches 86.6 % of
+  the island and looks like one; a *separate* full-screen player would be a
+  second surface with the same facts, which is the owner's *two players*.
+- **A desktop second column on the library pages** (a facts rail beside the
+  shelf). T7 uses the width the shelf can use; a rail of facts is a new surface
+  and it is not what is wrong tonight.
+- **Moving the places row off a drilled page**, which would buy 61 px on every
+  page and break the walk (`lens("Playlists")` is pressed from the album page —
+  §9's `playlist` unit). If it is ever wanted it costs a lane patch, and it is
+  named here so nobody does it silently.
+- **Re-drawing the wave's ink or its stroke.** The component is another hand's
+  tonight; §11.1 lists what the panel needs it to keep and asks for nothing new.
+
+### 11.8 The three calls I need the owner's word on
+
+**Q5 — Does the hand wear the dial too?** The desk gets the pretty view because
+the desk has a 422 px dead third to pay for it. On a 390 screen the same dial is
+**319×319 = 44 % of the panel** and costs **four of the album's nine rows**,
+and a thumb seeking on a circle is a worse tool than a thumb on a 250×104
+rectangle. *If you want it:* the hand's panel becomes a now-playing screen with
+a queue peeking, the nine records become four, and the walk's 390 seek proof
+(the clip at 0.6) goes with it. **Silence: strip on the hand, dial at the desk.**
+
+**Q6 — May the panel reach the gear's corner?** This design's ceiling is
+`100% − --gear-notch-h − 12px` = **86.6 % at 390** (731 px of 844), which is
+what makes the nine records fit. The alternative is a smaller panel with the
+queue always scrolling — honest, and it puts a 9-record album behind a thumb
+for no reason. **Silence: the gear's corner.**
+
+**Q7 — The desk's dial costs the walk three named edits (§11.5).** They are
+mechanical, they are inside the `panel` unit, and they replace a clip's width
+with the slider's own `aria-valuenow`/`max` — a better fact than the one it
+replaces. The fallback is a **1164×132 strip at the desk**, zero edits, and no
+dial where there is room for one. **Silence: the dial, patched as §11.5 says.**
+
+---
+
+*The end. The next hand is the implementer's: §11.6 is seven S-sized changes and
+one M with no lane edit and no box, and it is what the owner is looking at;
+§11.1–§11.5 (the panel) is the second day. Build them in that order and the
+pictures that made him say "a lot of tuning" are already the old ones.*

@@ -12,6 +12,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { get } from "svelte/store";
 
 const album = {
@@ -145,6 +146,20 @@ test("the place is the album's, and separate from the track's clock", () => {
 	assert.equal(place_of(queue), "1 of 3");
 	assert.equal(place_of(next(queue)), "2 of 3");
 	assert.equal(place_of(queue_of({ ...album, tracks: [] })), "", "no tracks, no place");
+
+	// **One place, one rule** (`session.js::place_of`'s). This function used to
+	// count the place itself *unclamped*, so a queue handed a place the album
+	// has not got said `100 of 3`; the clamp is the session's, and a bar wants
+	// the last track rather than a number off the album.
+	assert.equal(place_of({ ...queue, index: 99 }), "3 of 3", "the last track, not off the album");
+	assert.equal(place_of({ ...queue, index: -4 }), "1 of 3", "the first track, never `0 of 3`");
+	assert.equal(place_of({ ...queue, tracks: [], index: 0 }), "", "no tracks, still no place");
+	assert.equal(place_of({ ...queue, index: null }), "", "a queue nowhere is not `1 of 3`");
+
+	// …and the source keeps it that way: a second spelling of the rule here is
+	// exactly what this cell is written against.
+	const source = readFileSync(new URL("./queue.js", import.meta.url), "utf8");
+	assert.doesNotMatch(source, /index \+ 1/, "queue.js counts a place of its own again — `session.js::place_of` is the rule");
 });
 
 test("what a sound state means for the queue: advance, done, or not ours", () => {

@@ -44,6 +44,7 @@ import { get, writable } from "svelte/store";
 import { fetchJson } from "../utils/network.ts";
 import { pause, play as sound_play, seek, sound } from "./sound.js";
 import { plays } from "../../apps/rilti/report.js";
+import { place_of as session_place_of } from "../../apps/talebox/session.js";
 
 /**
  * A shelf track → the shell's `play(item)` shape (`@stores/sound`).
@@ -120,11 +121,16 @@ export const track_of = (queue) => queue?.tracks?.[queue.index];
 
 /** `2 of 9` — the album or playlist's place, said beside the clock and never
  *  instead of it (the two numbers were one, and that was the owner's report).
- *  `""` for a queue with no tracks, which has no place to be. */
+ *  `""` for a queue with no tracks, which has no place to be.
+ *
+ *  **The rule is `session.js::place_of`'s**, never a second spelling of it: a
+ *  queue is a list and a session is a list, and this one counted the place
+ *  itself (and unclamped) until a bar could read two places for one album. A
+ *  queue only names its items `tracks`, which is the whole of the difference;
+ *  `index: null` is a queue with nothing to be in, answered before the rule is
+ *  asked. */
 export const place_of = (queue) =>
-	queue?.index == null || !queue.tracks.length
-		? ""
-		: `${queue.index + 1} of ${queue.tracks.length}`;
+	queue?.index == null ? "" : session_place_of({ items: queue?.tracks, index: queue.index });
 
 /**
  * Did the sound **play out**, or merely pause?

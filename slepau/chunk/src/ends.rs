@@ -558,8 +558,21 @@ pub async fn chunks_put(
 		},
 	};
 	let db_chunk = DBChunk::from((Some(id), value.as_str(), user_claims.user.as_str()));
-	let users = db_chunk.access_users();
-	let users_to_notify = db::write(&db).set_chunk(db_chunk, &user_claims.user)?;
+	// **The record this write stored, read under the write guard that stored
+	// it** — never a second guard after it. A `DELETE` from another tab could
+	// land in the gap, and the fresh read then panicked on a save that was
+	// already on disk: a failure reported for a write that succeeded. The
+	// graph rides along for the same reason the socket's echo takes
+	// `Landed::graph` — the view is the state *this* write produced, built
+	// with no lock held.
+	let (users_to_notify, stored, graph) = {
+		let mut db = db::write(&db);
+		let users_to_notify = db.set_chunk(db_chunk, &user_claims.user)?;
+		let stored = db
+			.get_chunk(id, &user_claims.user)
+			.ok_or(DbError::NotFound)?;
+		(users_to_notify, stored, db.snapshot())
+	};
 	crate::serve::conf().notify_saved();
 
 	// Notifies users for which access has changed
@@ -585,12 +598,12 @@ pub async fn chunks_put(
 	// Because the user that created it will ask for them anyway almost immediately
 	// since we will have told them that they have to update their view up there ^
 	if body.id.is_some() {
-		let snap = db::read(&db).snapshot();
-		let chunk = ChunkView::from((
-			&*snap,
-			&snap.get_chunk(id, &user_claims.user).unwrap(),
-			user_claims.user.as_str(),
-		));
+		// The *stored* record's audience: its owner is the note's, not the
+		// caller's. Built from the caller's `value` (as this door used to),
+		// a collaborator's save dropped the real owner from the ping and her
+		// devices kept the old text.
+		let users = stored.access_users();
+		let chunk = ChunkView::from((&*graph, &stored, user_claims.user.as_str()));
 
 		tx_r
 			.send(authored(
@@ -1542,6 +1555,72 @@ mod tests {
 			},
 			other => panic!("a person's write is news for the rest: {other:?}"),
 		}
+	}
+
+	/// **A collaborator's save names the note's owner** — because the ping is
+	/// built from the *stored* record, whose owner is the note's. Built from
+	/// the caller's value (as this door used to), the owner was the
+	/// collaborator, `access_users` lost the real owner, and the `chunks/{id}`
+	/// ping never reached her devices: her editor kept the old text while the
+	/// box held the new one.
+	#[tokio::test]
+	async fn a_collaborators_save_wakes_the_owner() {
+		crate::test_env::own_home();
+		let shared = note("Shared").body("the first words\n").share("nina w");
+		let id = shared.id();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		db::write(&db)
+			.set_chunk(shared.chunk("john"), "john")
+			.unwrap();
+
+		let (tx_resource, mut rx) = tokio::sync::broadcast::channel::<ResourceMessage>(8);
+		let value = note("Shared")
+			.under(id)
+			.body("her new words\n")
+			.share("nina w");
+		chunks_put(
+			State(db.clone()),
+			Extension(user("nina")),
+			State(tx_resource),
+			test_ip(),
+			Json(ChunkIn {
+				id: Some(id),
+				value: value.value(),
+			}),
+		)
+		.await
+		.unwrap();
+
+		let mut ping = None;
+		while let Ok(p) = rx.try_recv() {
+			if p.message.resource == format!("chunks/{id}") {
+				ping = Some(p);
+			}
+		}
+		let ping = ping.expect("a save pushes the note's new view");
+		match common::push::news(&ping) {
+			Some(common::push::Audience::Users(users)) => assert!(
+				users.contains("john"),
+				"the owner's devices hear her note moved: {users:?}"
+			),
+			other => panic!("a save is news for its readers: {other:?}"),
+		}
+		let view: serde_json::Value = serde_json::from_str(
+			ping
+				.message
+				.value
+				.as_deref()
+				.expect("the view rides the ping"),
+		)
+		.expect("the view is json");
+		assert_eq!(view["owner"], "john", "the note's owner, not the writer");
+		assert!(
+			view["body"]
+				.as_str()
+				.unwrap_or_default()
+				.contains("her new words"),
+			"and the view is the value this write stored: {view}"
+		);
 	}
 
 	/// **The HTTP door is strict too** (`docs/notes.md`, "Identity"). A write

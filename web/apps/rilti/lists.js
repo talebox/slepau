@@ -109,8 +109,12 @@ export function make_lists({ refresh = () => {} } = {}) {
 	 *
 	 * `false` for a blank name: the surface keeps its field open instead of
 	 *  writing a list the box would answer with a refusal.
+	 *
+	 * **A create answers the list it made** (`docs/ui/rilti.md` §2.2 #17): the
+	 *  page opens the thing the press made, so the body it wrote is handed back —
+	 *  a boolean would leave the caller to find it again.
 	 */
-	function create(name, ids = []) {
+	async function create(name, ids = []) {
 		const at = now_s();
 		const body = new_list(name, {
 			owner: user_claims.user || "member",
@@ -118,8 +122,9 @@ export function make_lists({ refresh = () => {} } = {}) {
 			token: token_of(at),
 			tracks: pushed([], ids),
 		});
-		if (!body) return Promise.resolve(false);
-		return save(body);
+		if (!body) return false;
+		const saved = await save(body);
+		return saved ? body : false;
 	}
 
 	/**

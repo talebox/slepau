@@ -218,16 +218,18 @@ export const queue_after = (queue, entry) =>
 	!queue || !entry?.id ? queue : { ...queue, after: [...(queue.after ?? []), entry] };
 
 /**
- * **The tail with one entry gone** — the panel's ✕ (§4.5). An entry the queue
- * has already stepped past sits *behind* the cursor, so the place comes down
- * with it; otherwise the bar would point one place too far into a list that
- * shrank under it. An id the queue does not hold is the same queue, not a copy
- * of it.
+ * **The tail with the entry at `at` gone** — the panel's ✕ (§4.5). A tail is a
+ * list a person built, and *Play next* does not dedupe, so the same record can
+ * stand in it twice: **the row's own place identifies it, never its id**, or
+ * pressing the ✕ on the past copy would drop the copy that is playing. An
+ * entry the queue has already stepped past sits *behind* the cursor, so the
+ * place comes down with it; otherwise the bar would point one place too far
+ * into a list that shrank under it. A place the queue does not hold is the
+ * same queue, not a copy of it.
  */
-export const after_dropped = (queue, id) => {
+export const after_dropped = (queue, at) => {
 	const after = queue?.after ?? [];
-	const at = after.findIndex((one) => one?.id === id);
-	if (at < 0) return queue;
+	if (!Number.isInteger(at) || at < 0 || at >= after.length) return queue;
 	const cut = { ...queue, after: after.filter((_, i) => i !== at) };
 	const line = (queue.tracks?.length ?? 0) + at;
 	if (queue.index > line) cut.index = queue.index - 1;
@@ -457,18 +459,19 @@ export function play_next(entry) {
 }
 
 /**
- * **Drop it** — the panel's *After this* ✕ (`§4.5`): the entry leaves the
- * queue. Dropping the entry that is *on* is a skip with the hand's own word: it
- * is a `stop` fact, and the queue moves to the entry behind it — or the album's
- * end has come and the bar goes.
+ * **Drop it** — the panel's *After this* ✕ (`§4.5`): the entry at `at` leaves
+ * the queue. Dropping the entry that is *on* is a skip with the hand's own
+ * word: it is a `stop` fact, and the queue moves to the entry behind it — or
+ * the album's end has come and the bar goes. **The place is the row's own**:
+ * the same record queued twice is two rows, and pressing the ✕ on the past
+ * copy must leave the playing one alone.
  */
-export function drop_after(id) {
+export function drop_after(at) {
 	const queue = get(queue$);
 	if (!queue) return false;
-	const cut = after_dropped(queue, id);
+	const cut = after_dropped(queue, at);
 	if (cut === queue) return false;
-	const on = track_of(queue);
-	const was_on = queue.index >= (queue.tracks?.length ?? 0) && on?.id === id;
+	const was_on = queue.index === (queue.tracks?.length ?? 0) + at;
 	if (!was_on) {
 		queue$.set(cut);
 		return true;

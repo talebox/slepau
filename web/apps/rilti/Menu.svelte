@@ -130,10 +130,16 @@
 		if (was_focused?.isConnected) was_focused.focus?.();
 	});
 
-	/** **Nothing is on** — §3.7's own words for *Play next* with no queue: the
-	 *  row is disabled with this title, never hidden (a menu with a verb that
-	 *  vanishes reads as a menu that lost something). */
-	const NOTHING_ON = "Nothing is on. Play the album to start from here.";
+	/** **Nothing is on this phone** — §3.7's own words for *Play next* with no
+	 *  queue: the row is disabled with this title, never hidden (a menu with a
+	 *  verb that vanishes reads as a menu that lost something). */
+	const NOTHING_ON = "Nothing is on this phone. Play the album to start from here.";
+	/** …**and the music is on a screen, not nowhere** (§3.7, §4.3, audit row 15):
+	 *  while a screen is attached the hand's queue is not the bar (§7.2), so a
+	 *  tail queued here would be one nobody can see. *Nothing is on* was false
+	 *  over a screen that is playing this hand's queue — the reason is the
+	 *  reading, and the way out is the let-go. */
+	const ON_SCREEN = "The music is on the screen — let go to queue here.";
 	/** **Can *Play next* act?** — the hand's own queue is the bar: a tail rides
 	 *  behind a queue, and while a screen is attached the hand's bar is the
 	 *  screen's reading, so a tail queued here would be one nobody can see
@@ -157,7 +163,7 @@
 						word: "Play next",
 						path: PLAY,
 						disabled: !can_next,
-						title: can_next ? "Play next" : NOTHING_ON,
+						title: can_next ? "Play next" : $attached$ ? ON_SCREEN : NOTHING_ON,
 						run: () => play_next(subject.after),
 					},
 				]
@@ -175,12 +181,16 @@
 		row.run?.();
 	}
 
-	/** **Escape closes the top step only** (`docs/ui/chrome.md` §The ladder): the
-	 *  picker back to the rows, the rows out of the page — and a question that
-	 *  was the whole surface closes. */
+	/** **Escape closes the top step only** (`docs/ui/chrome.md` §The ladder): a
+	 *  picker that was the whole surface closes; a picker one step in goes back to
+	 *  the rows; and the rows go out of the page (§3.7). **The rows' own rung was
+	 *  missing** — `back()` set `step = "actions"` whatever step it was on, so an
+	 *  Escape over a row's `⋯` did nothing at all (audit row 8's ladder: one press,
+	 *  one level, and the level the press is on really closes). */
 	function back() {
 		if (at_picker) return on_close();
-		step = "actions";
+		if (step === "picker") return void (step = "actions");
+		on_close();
 	}
 	function esc(e) {
 		if (e.key !== "Escape") return;

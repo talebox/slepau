@@ -288,20 +288,41 @@ test("the tail's entry is the record it was queued from (C12)", () => {
 test("dropping a tail entry is the panel's ✕, and the place follows it (C12)", () => {
 	const tail = queue_after(queue_after(queue_of(album), venus), rain);
 	// a waiting entry goes; nothing else moves
-	const without = after_dropped(tail, rain.id);
+	const without = after_dropped(tail, 1);
 	assert.deepEqual(without.after.map((one) => one.title), ["Venus"]);
 	assert.equal(without.index, tail.index);
-	// an id the queue does not hold is the same queue, not a copy of it
-	assert.equal(after_dropped(tail, "nothing"), tail);
+	// a place the queue does not hold is the same queue, not a copy of it
+	assert.equal(after_dropped(tail, 9), tail);
+	assert.equal(after_dropped(tail, -1), tail);
+	assert.equal(after_dropped(tail, 0.5), tail, "a row is a whole place");
 	// an entry the queue has already stepped past sits behind the cursor: the
 	// place comes down with it, or the bar points one place too far into a list
 	// that shrank under it
 	const on_rain = next(next(next(next(tail))));
 	assert.equal(track_of(on_rain).title, "Rain On Me");
-	const cut = after_dropped(on_rain, venus.id);
+	const cut = after_dropped(on_rain, 0);
 	assert.equal(track_of(cut).title, "Rain On Me", "still the record that is on");
 	assert.equal(cut.index, on_rain.index - 1);
 	assert.equal(waiting_of(cut), 0);
+});
+
+test("the ✕ drops the row that was pressed, not the record's first copy (C12)", () => {
+	// **a record queued twice is two rows** (§4.5): *Play next* appends in the
+	// order pressed and never dedupes, so a row's identity is its **place**. An
+	// id-addressed drop finds the first copy whatever row the ✕ belongs to —
+	// pressing the past copy of a record that is also playing later in the tail
+	// then stops and restarts the record that is on.
+	const tail = queue_after(queue_after(queue_of(album), venus), venus);
+	assert.deepEqual(tail.after.map((one) => one.id), [venus.id, venus.id], "the same record twice");
+	// the past copy goes: the second copy is untouched, in the same place
+	const past = after_dropped(tail, 0);
+	assert.deepEqual(past.after.map((one) => one.title), ["Venus"], "one copy left");
+	assert.equal(past.index, tail.index, "the cursor did not move");
+	// …and the second copy goes: the first is what is left
+	const second = after_dropped(tail, 1);
+	assert.deepEqual(second.after.map((one) => one.title), ["Venus"]);
+	// …and an id no longer names a row: the place is the whole question
+	assert.equal(after_dropped(tail, 2), tail);
 });
 
 test("re-opening the same album keeps its tail; another album is a new queue (C12)", () => {
@@ -759,7 +780,7 @@ test("the panel's ✕ drops a waiting entry, and dropping the one on hears the n
 	play_next(rain);
 
 	// a waiting entry: the queue is untouched where it stands
-	assert.equal(drop_after(rain.id), true);
+	assert.equal(drop_after(1), true);
 	assert.deepEqual(at().after.map((one) => one.title), ["Venus"]);
 	assert.equal(at().index, 0);
 
@@ -771,15 +792,48 @@ test("the panel's ✕ drops a waiting entry, and dropping the one on hears the n
 	assert.equal(track_of(at()).title, "Venus");
 	assert.equal(state().id, venus.id);
 	play_next(rain);
-	assert.equal(drop_after(venus.id), true);
+	assert.equal(drop_after(0), true);
 	assert.equal(track_of(at()).title, "Rain On Me", "the next entry is on");
 	assert.equal(state().id, rain.id);
 
 	// …and dropping the last one ends the album, as its own end would
-	assert.equal(drop_after(rain.id), true);
+	assert.equal(drop_after(0), true);
 	assert.equal(at(), null, "no queue left to draw");
 	assert.equal(state().playing, false);
-	// an id the queue does not hold is no write at all
-	assert.equal(drop_after("nothing"), false);
+	// a place the queue does not hold is no write at all
+	assert.equal(drop_after(9), false);
 	await new Promise((r) => setTimeout(r, 0));
+});
+
+test("the ✕ on a past copy of a record that is also playing leaves it playing (C12)", async () => {
+	// **the row's place, not the record's id** (§4.5): the old id-addressed
+	// drop found the first copy, so the ✕ on the past row posted a `stop` and
+	// restarted the very record that was on.
+	posted.length = 0;
+	attached$.set(null);
+	stop();
+	begin(album);
+	play_next(venus);
+	play_next(venus);
+	// the album plays through onto the *second* Venus
+	played_out();
+	played_out();
+	played_out();
+	played_out();
+	assert.equal(at().index, 4, "standing on the second copy");
+	assert.equal(track_of(at()).title, "Venus");
+	const was = state().id;
+	// let the facts the album's own endings posted land before the count
+	await new Promise((r) => setTimeout(r, 0));
+	const facts = posted.length;
+
+	// the ✕ on the past copy (row 0): that row goes, and nothing else moves
+	assert.equal(drop_after(0), true);
+	assert.equal(at().index, 3, "the place comes down with the row behind it");
+	assert.equal(track_of(at()).title, "Venus", "the playing copy is still on");
+	assert.equal(state().id, was, "the element was handed nothing new");
+	assert.equal(state().playing, true, "…and never paused");
+	assert.deepEqual(at().after.map((one) => one.title), ["Venus"], "one copy left");
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(posted.length, facts, "no stop fact for a drop that did not touch the sound");
 });

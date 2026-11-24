@@ -8,6 +8,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
 	ALBUM_NOTE,
 	LIST_NOTE,
@@ -26,12 +27,15 @@ import {
 	level_of,
 	library_said,
 	lists_said,
+	open_album,
 	screen_level,
 	to_tab,
 	title_of,
 	up_of,
 	up_word_of,
 } from "./drill.js";
+
+const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 
 const BAND = {
 	name: "Mira Vane",
@@ -107,6 +111,46 @@ test("the heading and the lede say where you are", () => {
 	// **the artist level wears its facts** (`docs/ui/rilti.md` §3.3, §5.1; audit
 	// row 17): `8 albums · 44 tracks · 5 h 12 min`, not a sentence about taps.
 	assert.equal(blurb_of("artists", "albums", null, BAND), "2 albums · 3 tracks · 3 min");
+});
+
+test("every road into an album leaves the drill's artist set (audit row 1)", () => {
+	// **the back chip lies** if an album opened from the root's flat *Albums*
+	// list leaves `artist` null: the chip still wears the album's artist while
+	// `up_of` only clears `album_key`, so the press lands on the root.
+	// `open_album` is the one rule every road takes (`Index.svelte`'s
+	// `on_album`, `on_find`, `on_go_album`).
+	const flat = { tab: "artists", artist: null, album_key: null, kind: "albums" };
+	const opened = open_album(flat, ALBUM);
+	assert.equal(opened.album_key, "nf");
+	assert.equal(opened.artist, "Mira Vane", "the album's own tag is the drill's artist");
+	assert.deepEqual(
+		up_of(opened, "tracks"),
+		{ ...flat, artist: "Mira Vane", album_key: null },
+		"the chip's word (the artist) is the level up's own level",
+	);
+	// …the same from the search road (an album card under the root's matches)
+	assert.equal(open_album({ ...flat, tab: "artists" }, ALBUM).artist, "Mira Vane");
+	// …and a tagless album lands in the honest blank bucket, not back on the root
+	assert.equal(
+		open_album(flat, { ...ALBUM, artist: undefined }).artist,
+		"",
+		"a missing artist tag is the blank bucket, never `null`",
+	);
+});
+
+test("the Playlists lede is the family's own fact, not a sorting rule (row 12)", () => {
+	// §3.5's line: *The family's lists — 3 lists, 27 tracks, 1 h 48 min.*; the
+	// counts are the tab's fold and are driven in `playlists.test.js`
+	// (`family_said`), and the lede says the line it is handed — the module may
+	// not import the lists' rules, because they import this one's `count_said`.
+	const family = "The family's lists — 3 lists, 27 tracks, 1 h 48 min.";
+	assert.equal(blurb_of("playlists", "artists", null, null, false, { family }), family);
+	assert.equal(
+		blurb_of("playlists", "artists", null, null),
+		"The family's lists.",
+		"no fold, no invented counts",
+	);
+	assert.doesNotMatch(read("./drill.js"), /newest first/);
 });
 
 test("an artist's facts are its albums, its tracks and its running time", () => {

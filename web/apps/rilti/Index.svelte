@@ -65,8 +65,8 @@
 	 * room's only player, at both sizes.
 	 *
 	 * Deliberately absent (`docs/rilti.md` §"The slices"): a history screen,
-	 * download, search, tag editing, a liked button, a second player, music with
-	 * no album tag, and playlists on more than one screen.
+	 * download, tag editing, a liked button, a second player, music with no album
+	 * tag, and playlists on more than one screen.
 	 */
 	import { onDestroy, tick } from "svelte";
 	import Gate from "@comps/Gate.svelte";
@@ -83,17 +83,17 @@
 	import { ask_of, cold_of, now_s, picks_of, quiet_of, tz_offset_of } from "./suggest.js";
 	import { lately_of } from "./lately.js";
 	import { album_of as shelf_album_of, artist_of, artists_of, artists_said } from "./browse.js";
-	import { cover_of, facts_of, change_of } from "./playlists.js";
+	import { cover_of, facts_of, change_of, family_said } from "./playlists.js";
 	import {
 		at_rest,
 		blurb_of,
-		into_album,
 		into_artist,
 		into_kind,
 		KINDS,
 		kind_of,
 		level_of,
 		lists_said,
+		open_album,
 		screen_level,
 		title_of,
 		to_tab,
@@ -169,6 +169,14 @@
 	let door = null;
 	/** **The family's lists** (`lists.js`): the fold, and the acts that change it. */
 	const lists = make_lists({ refresh: () => refresh() });
+	/** …and the refusals' own presses, bound where they are drawn so a keyboard
+	 *  never lands on `<body>` after the surface that was holding it goes (audit
+	 *  row 14). */
+	let lists_try = null;
+	let undo_button = null;
+	/** **The list page's own name press** — the h1, editable in place (§3.6) and
+	 *  the place the focus goes back to after a rename or a create. */
+	let name_press = null;
 	/**
 	 * **The row's `⋯`, and the surface it opens** (`Menu.svelte`, `docs/ui/
 	 * rilti.md` §3.7–§3.8): what the press is about, the `⋯` that was pressed
@@ -249,7 +257,15 @@
 	$: title = open_list ? open_list.name : title_of(place.tab, level, opened, band, kind);
 	$: blurb = open_list
 		? facts_of(open_list, rows)
-		: blurb_of(place.tab, level, opened, band, cold, { artists, albums });
+		: blurb_of(place.tab, level, opened, band, cold, {
+			artists,
+			albums,
+			/* **the Playlists tab's lede is the family's own fact** (§3.5): three
+			   counts and a length, from the fold this page already holds — never a
+			   sorting rule (`playlists.js::family_said`, the same `run_of` the
+			   rows say) */
+			family: family_said($lists.lists, rows),
+		});
 	/** **Lately** (`docs/ui/rilti.md` §3.1, §7 C9): the last albums played,
 	 *  resolved against the shelf this page already holds and said in the
 	 *  ranker's own whens (`lately.js`) — no new door, no stored view. */
@@ -310,7 +326,12 @@
 	const on_album = (album) => {
 		query = "";
 		reveal = null;
-		place = into_album(place, album);
+		/* **the artist the chip will wear** (§2.2 #8): an album opened from the
+		   root's flat *Albums* list (or a search's album cards) used to leave
+		   `place.artist` null, so the chip named one place and the press landed on
+		   another. The album knows whose it is; the drill's way up is its artist
+		   (`drill.js::open_album`, the same rule every road in takes). */
+		place = open_album(place, album);
 	};
 	/** **A record found in the library** (`docs/ui/rilti.md` §3.2b, §7 C13): its
 	 *  album's page, that row marked and scrolled into view — an inert reveal,
@@ -318,7 +339,7 @@
 	const on_find = (album, track) => {
 		query = "";
 		reveal = track.id;
-		place = into_album({ ...place, tab: "artists", artist: album.artist }, album);
+		place = open_album({ ...place, tab: "artists" }, album);
 	};
 	/** **A rail row's *Go to the album*** (`docs/ui/rilti.md` §3.7): the album
 	 *  page lives in the artists' drill, so the press moves the tab with it —
@@ -326,7 +347,7 @@
 	const on_go_album = (album) => {
 		query = "";
 		reveal = null;
-		place = into_album({ ...place, tab: "artists", artist: album.artist }, album);
+		place = open_album({ ...place, tab: "artists" }, album);
 	};
 
 	/** The page's one surface for a row's `⋯` (`Menu.svelte`). */
@@ -349,12 +370,27 @@
 		if (!made) return;
 		list_name = "";
 		naming = false;
+		/* **land on the thing you just made** (§2.2 #17, §3.6): the create used to
+		   leave the tab where it was, so the only answer to *make this* was a row
+		   appearing. The press opens the new list's own page; the focus follows it
+		   instead of falling to `<body>` with the field (audit row 14). */
+		show_list(made);
+		await tick();
+		name_press?.focus();
 	}
 	function naming_esc(e) {
 		if (e.key !== "Escape") return;
 		e.stopPropagation();
 		naming = false;
 		list_name = "";
+	}
+	/** **Escape empties the root's search** (§2.2 #7's three ways back): a
+	 *  keyboard's only road out of the matches used to be tabbing to the ✕. The
+	 *  press is the field's own and goes no further — no surface under it closes. */
+	function find_esc(e) {
+		if (e.key !== "Escape" || !query) return;
+		e.stopPropagation();
+		query = "";
 	}
 	/** **A press away cancels an empty field** (§3.5): a hand that started
 	 *  naming and left should not leave a form open behind it. A name already
@@ -381,6 +417,10 @@
 		if (!saved) return;
 		list_renaming = false;
 		list_edit = "";
+		/* **the name the hand just saved is where it is** (§3.6, audit row 14):
+		   the field is destroyed on submit, so the h1 takes the focus back. */
+		await tick();
+		name_press?.focus();
 	}
 	function list_rename_esc(e) {
 		if (e.key !== "Escape") return;
@@ -398,11 +438,22 @@
 	async function remove_list(list) {
 		list_confirm = null;
 		const gone = await lists.forget(list);
-		if (!gone) return;
+		if (!gone) {
+			/* **a refused delete lands on its own retry** (§5.3, audit row 14): the
+			   dialog took the focus away with it, and the refusal's *Try again* is
+			   the one press it leaves behind. */
+			await tick();
+			lists_try?.focus();
+			return;
+		}
 		if (list_open === list.id) close_list();
 		clearTimeout(undo_timer);
 		list_undo = list;
 		undo_timer = setTimeout(() => (list_undo = null), 8000);
+		/* **…and a saved one lands on *Undo*** (audit row 14): the delete's dialog
+		   restored a press that no longer stands in the document. */
+		await tick();
+		undo_button?.focus();
 	}
 	async function put_list_back() {
 		const list = list_undo;
@@ -634,6 +685,20 @@
 										/>
 										<span class="hint">Enter to save it</span>
 									</form>
+								{:else if open_list}
+									<!-- **The h1 is a rename press** (§3.6, §4.4): press the name and it
+									     becomes the same field the page's `⋯` opens. A button inside the
+									     heading keeps the heading's place in the outline and the lane's
+									     `header h1` reading the same words. -->
+									<h1>
+										<button
+											class="h1-press"
+											bind:this={name_press}
+											on:click={() => open_list_rename(open_list)}
+											title={`Rename “${open_list.name}”`}
+										>{title}</button
+										>
+									</h1>
 								{:else}
 									<h1>{title}</h1>
 								{/if}
@@ -729,6 +794,7 @@
 							bind:value={query}
 							placeholder="Find an album, an artist, a track"
 							aria-label="Find an album, an artist, a track"
+							on:keydown={find_esc}
 							enterkeyhint="search"
 							autocomplete="off"
 						/>
@@ -865,7 +931,9 @@
 						     again. -->
 						<p class="said bad">
 							{#if $lists.write}The box didn't take that — {$lists.said}.{:else}{$lists.said}.{/if}
-							<button class="try" on:click={() => lists.retry()}>Try again</button>
+							<button class="try" on:click={() => lists.retry()} bind:this={lists_try}>
+								Try again
+							</button>
 						</p>
 					{/if}
 					{#if open_list}
@@ -888,15 +956,19 @@
 							     newer `at` — the fold's own revive, no special road. -->
 							<p class="said undo">
 								Deleted “{list_undo.name}”.
-								<button class="try" on:click={put_list_back}>Undo</button>
+								<button class="try" on:click={put_list_back} bind:this={undo_button}>Undo</button>
 							</p>
 						{/if}
-						{#if !$lists.lists.length}
-							<!-- **No lists yet** (`docs/ui/rilti.md` §5.2, §7 C15): the state owes
-							     the next step, not a shrug — and the step is here as well as in
-							     the header, because a sentence that names a door is a door. The
-							     words name the press a hand finds (`Add to a list`) rather than
-							     quoting a menu's mark (audit row 18). -->
+						{#if !$lists.lists.length && (!$lists.said || $lists.write)}
+							<!-- **No lists yet — only when the fold answered** (`docs/ui/rilti.md`
+							     §5.3): a refused read is drawn above, and drawing the empty family
+							     under it would say the family has no lists when the box never said
+							     anything. A refused *write* keeps the block: the family really is
+							     empty, and this is where its one press is. The state owes the next
+							     step, not a shrug — and the step is here as well as in the header,
+							     because a sentence that names a door is a door. The words name the
+							     press a hand finds (`Add to a list`) rather than quoting a menu's
+							     mark (audit row 18). -->
 							<p class="said">No lists yet.</p>
 							<p class="said">
 								Open an album and press Add to a list — or name one here and it's yours.
@@ -1045,6 +1117,28 @@
 		font-size: 1.9em;
 		line-height: 1.1;
 		letter-spacing: -0.01em;
+	}
+	/* **The h1 that is a press** (§3.6, §4.4): a list's name is editable in
+	   place, so the heading's words are a button that opens the rename field —
+	   reset to the heading's own type so it reads as a name and not as a
+	   control, and the focus ring is the house's. */
+	.h1-press {
+		padding: 0;
+		border: 0;
+		background: none;
+		color: inherit;
+		font: inherit;
+		letter-spacing: inherit;
+		line-height: inherit;
+		text-align: left;
+		cursor: text;
+	}
+	.h1-press:hover {
+		color: var(--text-bright);
+	}
+	.h1-press:focus-visible {
+		outline: 2px solid var(--focus);
+		outline-offset: 3px;
 	}
 	header p {
 		margin: 0;

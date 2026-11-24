@@ -37,7 +37,15 @@
 
 {#if rows.length}
 	<section class="lately">
-		<h2 class="section">Lately</h2>
+		<div class="head">
+			<h2 class="section">Lately</h2>
+			<!-- **One album says so** (`docs/ui/rilti.md` §3.1, §5.2, audit row 11):
+			     the line beside the section's own, and only at one — the empty log is
+			     the page's silence, and more than one is the strip itself. -->
+			{#if rows.length === 1}
+				<p class="aside">One so far.</p>
+			{/if}
+		</div>
 		<!-- the strip scrolls at 390 (§3.1: four sleeves visible, overflow
 		     scrolls) and becomes the desk's four-up grid (§3.1's two columns) -->
 		<ol class="strip">
@@ -72,13 +80,27 @@
 	/* ── the section line and the strip ──────────────────────────────────── */
 
 	/* §3's *section line*: 0.82em / 600 in the quiet ink — a reading aid over a
-	   group of facts, once per section. */
+	   group of facts, once per section; **and the count's line beside it**
+	   (§3.1: *One so far.*), so a one-album strip is a sentence and not a
+	   lonely sleeve. */
+	.head {
+		display: flex;
+		align-items: baseline;
+		gap: 0.7em;
+		margin-bottom: 0.55em;
+	}
 	.section {
-		margin: 0 0 0.55em;
+		margin: 0;
 		color: var(--text-muted);
 		font-size: 0.82em;
 		font-weight: 600;
 		letter-spacing: 0.01em;
+	}
+	.aside {
+		margin: 0;
+		color: var(--text-muted);
+		font-size: 0.82em;
+		line-height: 1.3;
 	}
 	.strip {
 		display: flex;

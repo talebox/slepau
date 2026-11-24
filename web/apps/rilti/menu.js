@@ -12,7 +12,6 @@
  * Dependency-free on purpose, like `playlists.js` and `drill.js`: `node --test`
  * holds the copy, and the component owns the anchor, the pose and the write.
  */
-import { artist_name } from "./browse.js";
 import { count_said } from "./drill.js";
 
 /**
@@ -49,13 +48,15 @@ export const queued = (track, album = {}) => ({
 	album: album?.title ?? track?.album ?? "",
 });
 
-/** **An album's menu**: the whole record, its artist and count under the
- *  subject, and every track's id in the album's own order — *Add 9 tracks from
- *  “Night Ferry” to…* is one press on the picker, not nine. */
+/** **An album's menu**: the whole record and the count under the subject —
+ *  `“Night Ferry” · 9 tracks` (§3.7's album variant) — and every track's id in
+ *  the album's own order: *Add 9 tracks from “Night Ferry” to…* is one press on
+ *  the picker, not nine. **The artist is the rail's own line**, not repeated in
+ *  the subject (audit row 16b). */
 export const album_subject = (album) => ({
 	kind: "album",
 	title: album.title,
-	detail: [artist_name(album.artist), count_said(album.tracks?.length ?? 0)].join(" · "),
+	detail: count_said(album.tracks?.length ?? 0),
 	ids: (album.tracks ?? []).map((track) => track.id),
 });
 

@@ -197,8 +197,9 @@
 		</div>
 		<div class="square" data-pair-qr>{@html qr}</div>
 		<p class="hint" data-pair-hint>
-			Talebox on your phone → <b>Screens</b> → <b>Pair a screen</b>, then type these six
-			characters (or scan the square).
+			Talebox on your phone → the <b>Auth</b> gear → <b>Federation</b> →
+			<b>Pair a screen</b>, then type these six characters (or scan the square).
+			That gear is the keeper's — ask them if it isn't you.
 		</p>
 	{:else}
 		<p class="say">Asking the box for a code…</p>

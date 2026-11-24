@@ -376,6 +376,11 @@ async function pick_screen(hand, device) {
 	const row = `[data-cast-screen=${JSON.stringify(device)}] .screen`
 	await wait_for(hand, `!!document.querySelector(${JSON.stringify(row)})`, `the picker's row for ${device}`)
 	await hand.eval(`document.querySelector(${JSON.stringify(row)}).click()`)
+	// **the pick is the choice, and it closes the card** (§7.13, the surface audit):
+	// the bar it leaves behind is the confirmation. A walk that goes on to read the
+	// screen's own words presses the sound slot again — the door a person uses, not
+	// a card kept standing over the page they cast from.
+	await open_cast(hand)
 }
 
 /** The sound store, reached the way slice 2 reached it (a marker, then the
@@ -1790,11 +1795,15 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 				return {
 					said: (p?.textContent ?? "").replace(/\\s+/g, " ").trim(),
 					title: p?.querySelector("[data-cast-nomination-title]")?.textContent.trim() ?? "",
-					kind: p?.querySelector("[data-cast-nomination-kind]")?.textContent.trim() ?? "",
 				}
 			})()`)
 			if (shot) await crop(hand, "[data-cast-card]", `${shot}-picker`, size, ctx)
 			await pick_device(hand, SCREEN)
+			// **the pick is the choice, and it closes the card** (§7.13): the bar it
+			// leaves behind is the confirmation. A person who wants the screen's own
+			// words presses the sound slot again, so that is what this walk does —
+			// the same door, not a card kept standing over the page they cast from.
+			await open_cast(hand)
 		}
 		// **The card is the screen's once the press lands** (§7.12): the record is
 		// spent, the strip is the echo's. A card that never got there says so here,
@@ -5471,7 +5480,9 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	add(
 		"the_picker_names_the_record_and_what_it_will_do",
 		picture_on.nom.title === "vidni-picture.png" &&
-			picture_on.nom.kind === "a picture" &&
+			// **one act, one word** (the surface audit): the sentence is `Cast` and
+			// `cast_of().said`, with no kind in brackets
+			/^Cast /.test(picture_on.nom.said) &&
 			/shows over the music until you take it down/.test(picture_on.nom.said),
 		`the picker says "${picture_on.nom.said}"`,
 	)
@@ -5511,7 +5522,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	})
 	console.log(
 		`[pixels]   vidni picture-on ${size.name}: the page pressed ${picture_on.surface.title} ` +
-			`(${picture_on.nom.kind}); the screen draws ${picture_on_stage.mode} ` +
+			`("${picture_on.nom.said}"); the screen draws ${picture_on_stage.mode} ` +
 			`over a ${picture_on_stage.bed?.paused ? "PAUSED" : "playing"} bed, strip "${picture_on_strip?.over_said}"`,
 	)
 
@@ -5668,7 +5679,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	})
 	console.log(
 		`[pixels]   vidni note-on ${size.name}: the page pressed "${note_on.surface.title}" ` +
-			`(${note_on.nom.kind}); the screen draws ${note_on_stage.mode} "${note_on_stage.note?.title}" ` +
+			`("${note_on.nom.said}"); the screen draws ${note_on_stage.mode} "${note_on_stage.note?.title}" ` +
 			`over a ${note_on_stage.bed?.paused ? "PAUSED" : "playing"} bed`,
 	)
 
@@ -6169,6 +6180,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	)
 		.then(() => "")
 		.catch((e) => e.message)
+	// **A person presses the sound slot for the screen's own words** (the surface
+	// audit): a pick closes the card, and the echo is read through its door — not a
+	// card left standing over the page they cast from.
+	if (!landed) await open_cast(surface_hand)
 	const corner_echo = landed
 		? null
 		: await (async () => {
@@ -6907,7 +6922,9 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	)
 	add(
 		"the_row_offers_a_pin_and_says_where_the_screen_lives",
-		pin_row_before.row && pin_row_before.act === "Pin" && /Pin this screen to vidni-picture\.png/.test(pin_row_before.title),
+		pin_row_before.row &&
+			pin_row_before.act === "Pin to vidni-picture.png" &&
+			/Pin this screen to vidni-picture\.png/.test(pin_row_before.title),
 		`the row for ${SCREEN} offers "${pin_row_before.act}" (${pin_row_before.title}) beside its ` +
 			`"${pin_row_before.home}"`,
 	)

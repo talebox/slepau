@@ -152,7 +152,7 @@ test("the card lives in the machine's corner, and the sound slot is its door", (
 	assert.match(PILL, /export let skip = false/)
 	assert.match(SHELL, /screen=\{\$bar\.remote \? \$bar\.name \|\| \$bar\.device : ""\}/)
 	assert.match(SHELL, /place=\{\$bar\.remote \? \$bar\.place : ""\}/)
-	assert.match(SHELL, /skip=\{\$bar\.remote && !!\$bar\.place\}/)
+	assert.match(SHELL, /skip=\{\$bar\.remote && !\$bar\.film && !!\$bar\.place\}/)
 	// **no cast mark bolted onto it**: the pill grows no second control of its own
 	assert.doesNotMatch(PILL, /data-cast/, "the slot names no cast witness")
 })
@@ -162,7 +162,10 @@ test("the card reads the bar's facts, not a third copy of the echo", () => {
 	// element — and the card's own strip is a fold of it (`cue.js::strip_of_bar`)
 	assert.match(CAST, /import \{ bar\$ as bar \} from "@stores\/bar"/)
 	assert.match(CAST, /\$: strip = strip_of_bar\(\$bar\)/)
-	assert.match(CAST, /import \{ dismissable_of, home_said_of, strip_of_bar \} from "\.\/cue\.js"/)
+	assert.match(
+		CAST,
+		/import \{ QUIET_SAID, dismissable_of, home_said_of, strip_of_bar \} from "\.\/cue\.js"/
+	)
 	assert.match(CUE, /export function strip_of_bar\(bar\)/)
 	assert.match(CUE, /if \(!bar\?\.remote\) return null/)
 	// the bar carries the two facts the card's own lines need, off the row
@@ -171,6 +174,10 @@ test("the card reads the bar's facts, not a third copy of the echo", () => {
 	assert.match(BAR, /error: \$remote\.error \?\? ""/)
 	assert.match(SCREENS, /home: state\.idle,/)
 	assert.match(SCREENS, /error: state\.error,/)
+	// **the holder is another hand, never the reader** (§7.4): the row's `by` is
+	// the hand's own device once it has pressed, and the card used to say "Held by
+	// <me> — a press takes it over."
+	assert.match(SCREENS, /const held_by = seen && contested\(seen\) && seen\.from !== me\(\)/)
 	// **no second clock on the card** (§7.2 has no mirror): the drift counter and
 	// the corrections count are gone, and the act in flight is the claim's, derived
 	// from the row's own clocks (`cue.js::pending_of`)
@@ -198,6 +205,46 @@ test("pairing left the card for the family page, roster and all", () => {
 	assert.match(FED, /data-fed-forget/)
 	assert.match(FED, /\{row\.name\}/)
 	assert.match(FED, /PassedSince epoch_seconds=\{row\.at \/ 1000\}/)
+})
+
+test("the card's top channel is its transport's, and one act has one word", () => {
+	// **a film's transport and clock are the film's** (the surface audit,
+	// 2026-11-27): the bar says which channel the transport belongs to, and the
+	// card's row 1 presses the film's own — toggle and ±10 s — never the bed's
+	// pause/skip/stop, which `screens.js::sync_element` holds paused under a film
+	assert.match(BAR, /const film = presents && exclusive_of\(present_kind\)/)
+	assert.match(BAR, /playing: !!clock\.playing/)
+	assert.match(SCREENS, /position: film \? bar_at\(null, show, Date\.now\(\)\) : 0/)
+	assert.match(CAST, /\{#if \$bar\.film\}/)
+	assert.match(CAST, /on:click=\{film_toggle\}/)
+	assert.match(CAST, /present_toggle\(device\)/)
+	assert.match(CAST, /present_step\(seconds, device\)/)
+	// the sound slot's own play/pause and seek follow the same truth
+	assert.match(SHELL, /\$bar\.film\s*\?\s*Promise\.resolve\(present_toggle\(\$bar\.device\)\)/)
+	assert.match(SHELL, /Promise\.resolve\(present_step\(Number\(detail\) - \$bar\.position, \$bar\.device\)\)/)
+	// **a pick closes the card** (§7.13): the bar it leaves behind is the
+	// confirmation; only a screen's name and a pin's own `home:` line re-open it
+	assert.match(CAST, /if \(naming \|\| stay\) open_card\(\);/)
+	assert.doesNotMatch(CAST, /releasing = claim\(next\);\s*open_card\(\);/)
+	// **one act, one word** (`Cast` everywhere the pages already say it), and the
+	// sentence after it is `cast_of().said`, with no kind in brackets
+	assert.doesNotMatch(CAST, />Present</)
+	assert.doesNotMatch(CAST, />Play this</)
+	assert.doesNotMatch(CAST, /data-cast-nomination-kind/)
+	assert.match(CAST, /Cast <span class="title" data-cast-nomination-title/)
+	// **a disabled press that cannot act is not drawn** (§7.13)
+	assert.doesNotMatch(CAST, /disabled=\{busy \|\| !\$claimed\$\?\.session\}/)
+	assert.match(CAST, /\{#if \$claimed\$\?\.session\}[\s\S]{0,300}?<button data-cast-take/)
+	// **two honest words for a pin** (§7.5): `Pin` could mean pin or un-pin,
+	// and the family page's `Pins` is a different idea entirely — it says what it
+	// is, an extra copy
+	assert.match(CAST, /Pin to \{pin_words\}/)
+	assert.match(FED, /<summary><b>Extra copies<\/b><\/summary>/)
+	assert.doesNotMatch(FED, /<summary><b>Pins<\/b>/)
+	// **the card has a real height budget** (the audit's 390×844): the stack ends
+	// at the bottom edge, and the picker can shrink into it and scroll
+	assert.match(SHELL, /bottom: calc\(env\(safe-area-inset-bottom, 0px\) \+ 0\.75em\)/)
+	assert.match(CAST, /min-height: 0;/)
 })
 
 test("the machine and the home grow no cast chrome", () => {

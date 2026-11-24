@@ -119,8 +119,8 @@
 	camping with the photo album in it.
 </p>
 <p>
-	<b>Pins are extra copies, and never count toward safety.</b> A copy
-	that can drive away is not the copy keeping you safe.
+	<b>Extra copies never count toward safety.</b> A copy that can drive
+	away is not the copy keeping you safe.
 </p>
 <p class="hint">
 	<b>Closure</b> means "and everything this reaches" — the notes plus

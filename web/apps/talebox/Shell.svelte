@@ -44,7 +44,7 @@
 	import Identity from "@comps/Identity.svelte";
 	import SoundPill from "@comps/SoundPill.svelte";
 	import { bar$ as bar } from "@stores/bar";
-	import { cast as cast_at } from "@stores/screens";
+	import { cast as cast_at, present_step, present_toggle } from "@stores/screens";
 	import Vidni from "./Vidni.svelte";
 	import Pair from "./Pair.svelte";
 	import Cast from "./Cast.svelte";
@@ -104,21 +104,33 @@
 	 * *chrome* — the machine's corner, the serration, the launcher.
 	 */
 	$: held = !!$bar.remote || !!$bar.src;
-	/** **A transport press goes where the bar's truth is** (§7.2): the screen's
-	 *  echo takes `play`/`pause` and `seek` as cues while attached; only a
-	 *  detached hand's pill moves its own element. */
+	/** **A transport press goes where the bar's truth is** (§7.2, §7.3): the
+	 *  screen's echo takes `play`/`pause` and `seek` as cues while attached, and
+	 *  only a detached hand's pill moves its own element. **The top channel wins**
+	 *  (the surface audit, 2026-11-27): while a **film** owns the screen its own
+	 *  clock is the bar's, so the pill's play/pause and seek are the film's acts —
+	 *  the bed's `play`/`pause` cannot act under a film, which was the phone and
+	 *  the TV disagreeing. A still keeps the bed's transport: the music is still
+	 *  playing under it. */
 	const bar_toggle = () =>
-		$bar.remote
-			? cast_at($bar.device, $bar.playing ? "pause" : "play").catch(() => {})
-			: sound_toggle();
+		$bar.film
+			? Promise.resolve(present_toggle($bar.device)).catch(() => {})
+			: $bar.remote
+				? cast_at($bar.device, $bar.playing ? "pause" : "play").catch(() => {})
+				: sound_toggle();
 	const bar_seek = (detail) =>
-		$bar.remote
-			? cast_at($bar.device, "seek", { position: detail }).catch(() => {})
-			: sound_seek(detail, true);
+		$bar.film
+			? Promise.resolve(present_step(Number(detail) - $bar.position, $bar.device)).catch(() => {})
+			: $bar.remote
+				? cast_at($bar.device, "seek", { position: detail }).catch(() => {})
+				: sound_seek(detail, true);
 	/** **Skip** is the session's next item (§7.3), and a session exists only while
-	 *  the hand is attached to one — a detached palm has no next. */
+	 *  the hand is attached to one — a detached palm has no next, and a film has
+	 *  no next item at all (its own ±10 s are the card's row 1). */
 	const bar_skip = () =>
-		$bar.remote ? cast_at($bar.device, "skip").catch(() => {}) : Promise.resolve();
+		$bar.remote && !$bar.film
+			? cast_at($bar.device, "skip").catch(() => {})
+			: Promise.resolve();
 	$: finished =
 		!$bar.remote &&
 		held &&
@@ -599,7 +611,7 @@
 						refused={$bar.refused}
 						screen={$bar.remote ? $bar.name || $bar.device : ""}
 						place={$bar.remote ? $bar.place : ""}
-						skip={$bar.remote && !!$bar.place}
+						skip={$bar.remote && !$bar.film && !!$bar.place}
 						open="Cast on a screen"
 						on:toggle={bar_toggle}
 						on:seek={(e) => bar_seek(e.detail)}
@@ -715,6 +727,12 @@
 	.corner-stack {
 		position: fixed;
 		top: calc(env(safe-area-inset-top, 0px) + 0.75em);
+		/* **the stack ends at the bottom edge** (the surface audit, 2026-11-27):
+		   a fixed top with no bottom let a tall identity card push the cast
+		   card's `More…` row below the fold, where a fixed box cannot be
+		   scrolled to. With a real budget each card shrinks into it and its own
+		   overflow (the picker's, the identity's) is what scrolls. */
+		bottom: calc(env(safe-area-inset-bottom, 0px) + 0.75em);
 		right: calc(env(safe-area-inset-right, 0px) + 0.75em);
 		z-index: 11;
 		/* the card's own width, and the pill's: one column, so the sound hangs

@@ -29,6 +29,13 @@
 	/** `prefers-reduced-motion: reduce` — the note's crawl becomes a cut. */
 	export let still = false;
 
+	/** **An empty note draws no note**: a note with no title and no body still
+	 *  counts as a presentation, and drawing its frame would be the scrim, the
+	 *  hairline and the corner clock around nothing. Its absence is drawn the
+	 *  way `unknown` is drawn — the id and one sentence (`shown_of`'s `said`). */
+	const words = (item) =>
+		!!String(item?.title ?? "").trim() || !!String(item?.body ?? "").trim();
+
 	/** A video's layer is the presentation channel's box: its own one element is
 	 *  adopted into it (`@stores/screens::adopt_picture`), so a crossing never
 	 *  mints a second. */
@@ -69,7 +76,7 @@
 					<!-- the presentation channel's one <video>, adopted here; its
 					     own `poster` is the record's rung until frame one lands (§3) -->
 					<div class="picture" use:picture></div>
-				{:else if layer.mode === "note"}
+				{:else if layer.mode === "note" && words(layer.item)}
 					<!-- **The note, rendered** (`docs/vidni.md` §7.12): the house
 					     renderer's own output through `Note.svelte` — the preview's
 					     policy, a room's reading size, and a crawl when the body is
@@ -80,6 +87,13 @@
 					     something replaces it or a hand dismisses it (§7.3's modes; only a
 					     reel advances on its own clock) -->
 					<img class="image" src={layer.item.cover} alt={layer.item.title || ""} />
+				{:else if layer.mode === "note"}
+					<!-- **an empty note**: its absence, drawn the way `unknown` draws one —
+					     the id and one sentence, never a frame around nothing (§4) -->
+					<div class="unknown" data-vidni-empty-note>
+						<code>{layer.item.id}</code>
+						<p>{layer.item.said || "Nothing is written on this note."}</p>
+					</div>
 				{:else}
 					<!-- `unknown`: the id and one sentence, and no element (§4) -->
 					<div class="unknown">

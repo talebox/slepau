@@ -12,8 +12,10 @@
  *   letters on the page, so a code a person reads is a code the box can match;
  * - **the TTL** is the box's 60 s, and a held pair past it is not a pair: the
  *   screen draws a **new** code rather than a stale one (`still_valid`);
- * - **the QR** carries the code and the box's origin — `${origin}/app?pair=CODE`
- *   — so a phone's camera opens the app it would have to type the code into;
+ * - **the QR** carries the code and the box's origin —
+ *   `${origin}/app/auth/fed?pair=CODE` — so a phone's camera opens the page
+ *   that reads the code (the family page, the only reader of `?pair=`), never
+ *   the launcher;
  * - **the signed bytes** are spelled once (`pair_payload`), byte for byte the
  *   same as `auth::pair::payload`, because two spellings of a payload are two
  *   signatures that never verify;
@@ -58,11 +60,13 @@ export function still_valid(held, now = Date.now()) {
 	return Number(held.expires) > Number(now)
 }
 
-/** **The one string the QR carries**: the code, and the box's own origin.
- *  A camera opens the app the hand would otherwise have to find. */
+/** **The one string the QR carries**: the code, the box's own origin, and the
+ *  page whose field reads a code. A scan used to land on the app's front door
+ *  (`/app`), which reads no `?pair=` at all — a dead end that looked like the
+ *  launcher; the family page is the one reader (`code_from_search`). */
 export function pair_url(code, origin = globalThis.location?.origin ?? "") {
 	const clean = clean_code(code)
-	return `${String(origin).replace(/\/$/, "")}/app?pair=${clean}`
+	return `${String(origin).replace(/\/$/, "")}/app/auth/fed?pair=${clean}`
 }
 
 /** The code a scanned QR asks the hand to pair (`?pair=ABCDEF`), or `""`. */

@@ -54,13 +54,15 @@
 		me,
 		nominate,
 		nomination$,
+		present_step,
+		present_toggle,
 		refresh_screens,
 		screens$,
 		take_with_me,
 		watch_holders,
 	} from "@stores/screens";
-	import { cast_of, word_of } from "./stage.js";
-	import { dismissable_of, home_said_of, strip_of_bar } from "./cue.js";
+	import { cast_of } from "./stage.js";
+	import { QUIET_SAID, dismissable_of, home_said_of, strip_of_bar } from "./cue.js";
 	import { session_of } from "./session.js";
 	import { ask$, card$, close_card, open_card, toggle_card } from "./cast.js";
 
@@ -98,7 +100,7 @@
 		: null;
 	// …the record the shell's one element is holding, whose press sends it.
 	$: held_deed = cast_of($sound.kind || "audio");
-	$: held_line = `${held_deed.act === "play" ? "Play this" : "Present"}: it ${held_deed.said}.`;
+	$: held_line = `Cast: it ${held_deed.said}.`;
 	// **Row 2's one record, and its verb** (§7.13, §7.2): the queue's session
 	// when the element is carrying the queue's own item, otherwise the record the
 	// element holds, in the verb `stage.js::cast_of` says its kind is.
@@ -106,7 +108,7 @@
 	$: queue_item = session ? session.items[session.index] : null;
 	$: in_queue = held && !!queue_item && String($sound.id) === String(queue_item.id);
 	$: cast_act = in_queue || (!held && session) ? "play" : held ? held_deed.act : null;
-	$: cast_line = held && !in_queue ? held_line : "Play this: it plays the hand's queue on the screen.";
+	$: cast_line = held && !in_queue ? held_line : "Cast: it plays the hand's queue on the screen.";
 	// **what a pin would pin this screen to** (§7.5): the record a page nominated,
 	// else the reel the hand's queue is holding (a photo frame's slideshow), else
 	// the record the shell's one element holds — and *the gear* when nothing is
@@ -135,20 +137,22 @@
 	// not answer: is there a presentation a `dismiss` may take down.
 	$: strip = strip_of_bar($bar);
 	$: dismissable = dismissable_of($claimed$?.stage);
-	// **who holds each screen the picker lists** (§7.4) — one cue row per screen,
-	// read only while the list is open, so a second hand sees `held by <who>` and
-	// takes over with one press.
+	// **who holds each screen the picker lists** (§7.4) — each screen's own stage
+	// row, read only while the list is open, so a second hand sees `held by <who>`
+	// and takes over with one press.
 	$: watch_holders($card$ && !device ? $screens$.map((row) => row.device) : []);
 	/** **One line of state** (§7.13) — the screen's answer, never a restatement of
 	 *  the strip: a takeover or a holder. §7.2 has no refusal any more: a device
 	 *  that cannot draw what it is told says why in the row's `error`, and the
 	 *  strip draws that (`strip.error_said`). */
 	$: status = $claimed$
-		? $claimed$.taken
-			? "Another hand took the screen."
-			: $claimed$.held_by
-				? `Held by ${$claimed$.held_by} — a press takes it over.`
-				: ""
+		? $claimed$.quiet
+			? QUIET_SAID
+			: $claimed$.taken
+				? "Another hand took the screen."
+				: $claimed$.held_by
+					? `Held by ${$claimed$.held_by} — a press takes it over.`
+					: ""
 		: "";
 	/** …and the one case the strip cannot say it: a screen picked a moment ago
 	 *  whose first echo has not landed yet. */
@@ -236,15 +240,21 @@
 	 *  has named it yet (§7.4). **A nomination changes what the cast is, not
 	 *  where it goes** (§7.12): the same press that would play the hand's queue
 	 *  presents the record the page bound, and the nomination is spent. */
-	function pick(next, { play = true, ask_name = true } = {}) {
+	function pick(next, { play = true, ask_name = true, stay = false } = {}) {
 		const row = $screens$.find((r) => r.device === next);
 		const want = nom;
 		close();
 		device = next;
 		releasing = claim(next);
-		open_card();
 		name_in = row?.name || next;
 		naming = ask_name && (!row?.name || row.name === next);
+		// **The card is the confirmation, not the choice** (§7.13): a pick closes
+		// the picker, and the cast itself — the bar that now says the screen's
+		// name — is what a person sees. Only a question a pick cannot answer by
+		// itself re-opens it: a screen that has no name yet (§7.4), and the pin's
+		// own press, whose confirmation is the card's `home:` line (a pin is not a
+		// cast, §7.5).
+		if (naming || stay) open_card();
 		// **A cast starts attached** (§7.2): the hand's bar is the screen's from
 		// here, and its own element goes quiet.
 		attach(next);
@@ -262,7 +272,8 @@
 	 */
 	async function pin_screen(next) {
 		const home = pin_home;
-		pick(next, { play: false, ask_name: false });
+		// the card stays: its `home:` line is where the press lands (§7.5)
+		pick(next, { play: false, ask_name: false, stay: true });
 		await send("pin", { home });
 		drop_nomination();
 	}
@@ -307,6 +318,34 @@
 	 *  screen is playing, play (resume) when it says it is paused. */
 	function toggle_remote() {
 		return send(strip?.playing ? "pause" : "play");
+	}
+
+	/** **A film's transport is the film's** (§7.3): while one owns the screen the
+	 *  card's row 1 presses the film's own clock as an act at the screen
+	 *  (`@stores/screens::present_toggle`/`present_step`), never the bed — the
+	 *  bed is paused under a film and its presses cannot act. */
+	async function film_toggle() {
+		busy = true;
+		try {
+			await present_toggle(device);
+			said = "";
+		} catch (e) {
+			said = e?.message ?? "The box wouldn't take that.";
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function film_step(seconds) {
+		busy = true;
+		try {
+			await present_step(seconds, device);
+			said = "";
+		} catch (e) {
+			said = e?.message ?? "The box wouldn't take that.";
+		} finally {
+			busy = false;
+		}
 	}
 
 	/** **Detach and Attach** (§7.2) — one press each: the bar is the hand's own
@@ -456,15 +495,41 @@
 					</div>
 				{/if}
 				{#if said}<p class="said">{said}</p>{/if}
-				<!-- **Row 1 — the bed's transport**, and nothing else (§7.13): the same
-				     three presses a screen's own hairline wears (§7.3). -->
-				<div class="acts">
-					<button data-cast-toggle on:click={toggle_remote} disabled={busy}>
-						{strip?.playing ? "Pause" : "Play"}
-					</button>
-					<button data-cast-skip on:click={() => send("skip")} disabled={busy}>Skip</button>
-					<button on:click={stop} disabled={busy}>Stop</button>
-				</div>
+				<!-- **Row 1 — the top channel's transport** (§7.13, §7.3): the same
+				     three presses a screen's own strip wears. A film's is the film's
+				     (±10 s, its own clock); a still has no transport of its own, so the
+				     row stays the bed's, which the music under it is still playing. -->
+				<!-- **a screen that went quiet has no transport to lend** (§7.13): the
+				     sentence above is the whole of what a hand is owed. -->
+				{#if !$claimed$?.quiet}
+					{#if $bar.film}
+						<div class="acts">
+							<button data-cast-toggle on:click={film_toggle} disabled={busy}>
+								{strip?.playing ? "Pause" : "Play"}
+							</button>
+							<button
+								data-cast-back
+								title="10 seconds back"
+								on:click={() => film_step(-10)}
+								disabled={busy}>Back</button
+							>
+							<button
+								data-cast-forward
+								title="10 seconds on"
+								on:click={() => film_step(10)}
+								disabled={busy}>Forward</button
+							>
+						</div>
+					{:else}
+						<div class="acts">
+							<button data-cast-toggle on:click={toggle_remote} disabled={busy}>
+								{strip?.playing ? "Pause" : "Play"}
+							</button>
+							<button data-cast-skip on:click={() => send("skip")} disabled={busy}>Skip</button>
+							<button on:click={stop} disabled={busy}>Stop</button>
+						</div>
+					{/if}
+				{/if}
 			{:else}
 				<!-- detached: the card is the same three rows without the bed's — the
 				     screen keeps playing, and the way back is one press (§7.2) -->
@@ -474,19 +539,21 @@
 				{#if said}<p class="said">{said}</p>{/if}
 			{/if}
 			<!-- **Row 2 — the one record the hand is holding**, and the one thing that
-			     takes down what is up (§7.13). `cast_of` decides the record's verb, so
-			     `Play this` and `Present` can no longer stand side by side; `Dismiss`
-			     joins it only when the echo says there is something to take down. A
-			     page's own record is not this row: the page pressed for it. -->
-			{#if cast_act || dismissable}
+			     takes down what is up (§7.13). **One act, one word**: the pages say
+			     `Cast` (`kurji/Inspector`, `chunk/pages/Edit`), and so does this;
+			     `cast_of` still decides the verb the press becomes, and its sentence
+			     is the button's title. `Dismiss` joins it only when the echo says
+			     there is something to take down. A page's own record is not this row:
+			     the page pressed for it. -->
+			{#if (cast_act || dismissable) && !$claimed$?.quiet}
 				<div class="acts">
 					{#if cast_act === "present"}
 						<button data-cast-present title={cast_line} on:click={present_here} disabled={busy}
-							>Present</button
+							>Cast</button
 						>
 					{:else if cast_act === "play"}
 						<button data-cast-play title={cast_line} on:click={send_current} disabled={busy}
-							>Play this</button
+							>Cast</button
 						>
 					{/if}
 					{#if dismissable}
@@ -506,9 +573,12 @@
 					<button data-cast-detach on:click={detach_toggle} disabled={busy}
 						>{attached ? "Detach" : "Attach"}</button
 					>
-					<button data-cast-take on:click={take_here} disabled={busy || !$claimed$?.session}>
-						Take it with me
-					</button>
+					<!-- **A press that cannot act does not exist** (§7.13): what it would
+					     take is the screen's session, so with no session there is no button
+					     at all — a disabled one says nothing. -->
+					{#if $claimed$?.session}
+						<button data-cast-take on:click={take_here} disabled={busy}>Take it with me</button>
+					{/if}
 					<!-- **Release to its home** (§7.5): the cast comes off and the screen
 					     lands on the pin a hand set, or on the gear -->
 					<button data-cast-release on:click={release_home} disabled={busy}>
@@ -523,12 +593,11 @@
 				     (§7.12): what it is, and the one sentence its kind promises —
 				     `cast_of`'s, the same words the page's own button wears. -->
 				<p class="line" data-cast-nomination>
-					Present <span class="title" data-cast-nomination-title>{nom.title || nom.record}</span
-					> (<span data-cast-nomination-kind>{nom.session ? "a slideshow" : word_of(nom.kind)}</span
-					>) on the screen… it {deed.said}.
+					Cast <span class="title" data-cast-nomination-title>{nom.title || nom.record}</span
+					>: it {deed.said}.
 				</p>
 			{:else}
-				<p class="line">Play on the screen…</p>
+				<p class="line">Cast on the screen…</p>
 			{/if}
 			{#if said}<p class="said">{said}</p>{/if}
 			{#each $screens$ as row (row.device)}
@@ -546,12 +615,15 @@
 						{/if}
 					</button>
 					<div class="row-acts">
+						<!-- **Two honest words** (§7.5): with nothing held the press un-pins
+						     the screen to its gear, and it says so — the old `Pin` could mean
+						     either. -->
 						<button
 							class="pin"
 							data-cast-pin
 							title={`Pin this screen to ${pin_words}`}
 							on:click={() => pin_screen(row.device)}
-							disabled={busy}>Pin</button
+							disabled={busy}>Pin to {pin_words}</button
 						>
 						<button
 							class="pose"
@@ -588,8 +660,12 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.4rem;
-		/* the panel's own black on black; the card never inherits a room's ink */
+		/* the panel's own black on black; the card never inherits a room's ink.
+		   `min-height: 0` is what lets it shrink inside `Shell.svelte`'s
+		   bottom-budgeted `.corner-stack` and scroll its own `More…` row into
+		   reach instead of standing below the fold. */
 		max-height: min(70vh, 40rem);
+		min-height: 0;
 		overflow-y: auto;
 	}
 

@@ -146,7 +146,7 @@
 				.reclaim_name(username, pass)
 				.then(() => refresh())
 				.then(() => {
-					notifications.add(`${username} handed over.`);
+					notifications.add(`${username} taken over.`);
 					show_reclaim = false;
 					selected = undefined;
 				})
@@ -553,7 +553,7 @@
 {/if}
 {#if show_reclaim}
 	<Confirm action={on_reclaim_confirm} inverted>
-		<h2 style="text-align: center;">Hand "{selected[0]}" over?</h2>
+		<h2 style="text-align: center;">Take over "{selected[0]}"?</h2>
 		<p style="max-width:24em">
 			Somebody who left held this name, and their things still carry it.
 			The new <code>{selected[0]}</code> inherits the old one's tale —

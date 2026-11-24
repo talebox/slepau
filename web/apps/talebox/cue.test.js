@@ -20,8 +20,10 @@ import {
 	POSE_WORDS,
 	STAGE_BEAT_MS,
 	STAGE_FRESH_MS,
+	QUIET_SAID,
 	act_of,
 	bed_of,
+	claim_up,
 	clock,
 	clock_of,
 	contested,
@@ -233,8 +235,9 @@ test("a press becomes an act: each verb's own groups and fields", () => {
 		bed: quiet,
 		show: null,
 	})
-	// §7.10's way out is a pose row, and nothing else is in it
-	assert.deepEqual(act("pose", { pose: "hand" }), { at, by: "phone", pose: "hand" })
+	// §7.10's way out is a pose row, and nothing else is in it — **the wire's own
+	// shape**: `Pose {word, at, by}`, never a pre-migration `pose` field
+	assert.deepEqual(act("pose", { pose: "hand" }), { at, by: "phone", word: "hand" })
 	assert.equal(POSE("kitchen"), "pose/kitchen")
 })
 
@@ -256,6 +259,37 @@ test("a press that asks for nothing writes no row at all", () => {	const row = r
 	// next item is the room's own ±10 s, not a row
 	assert.equal(act_of("skip", { at, by: "phone", row: row_of(state({ bed: record_bed() })) }), null)
 	assert.equal(act_of("skip", { at, by: "phone", row: null }), null, "a hand that has read no row")
+	// **a film's transport needs a film**: a still has no clock to press
+	const still = row_of(state({ show: { record: "r", kind: "raster", at } }))
+	assert.equal(act_of("present_toggle", { at, by: "phone", row: still }), null)
+	assert.equal(act_of("present_step", { at, by: "phone", row: still, position: 10 }), null)
+})
+
+test("a film's transport from a hand is a patch on the show's own clock", () => {
+	// **the hand has no element** (§7.3): its pause is the film's own clock, where
+	// the sample says the film is now — never the bed's, which is paused under it
+	const film = row_of(
+		state({ show: { record: "babab_dav", kind: "video", position: 12, playing: true, at: at - 2_000 } })
+	)
+	assert.deepEqual(act_of("present_toggle", { at, by: "phone", row: film }), {
+		at,
+		by: "phone",
+		show: { playing: false, position: 14 },
+	})
+	const paused = row_of(
+		state({ show: { record: "babab_dav", kind: "video", position: 14, playing: false, at } })
+	)
+	assert.deepEqual(act_of("present_toggle", { at, by: "phone", row: paused }), {
+		at,
+		by: "phone",
+		show: { playing: true, position: 14 },
+	})
+	// ±10 s is a position on the same group
+	assert.deepEqual(act_of("present_step", { at, by: "phone", row: film, position: -10 }), {
+		at,
+		by: "phone",
+		show: { position: 4, playing: true },
+	})
 })
 
 // ── the two clocks, and what is on its way ──────────────────────────────
@@ -309,6 +343,21 @@ test("pending is derived: my act's clock against the group it named", () => {
 	// no act, nothing in flight
 	assert.equal(pending_of(null, row), null)
 	assert.equal(pending_of({ at: 0, groups: ["bed"] }, row), null)
+	// **a row that is gone answers nothing** (the surface audit, 2026-11-27):
+	// without a row there is no group clock to wait on, so `sending…` cannot
+	// stand for ever over a television that is off
+	assert.equal(pending_of({ at: at + 9, groups: ["show"] }, null), null)
+})
+
+test("a claim stands only while its row is fresh; a gone screen says one sentence", () => {
+	// **the claim's own liveness question** (`@stores/screens::claim`): a row
+	// inside `STAGE_FRESH_MS` is a screen, a deleted row and a row past the window
+	// are not — the hand's bar goes back to its own palm instead of counting up a
+	// television that is off.
+	assert.equal(claim_up({ at }, at + STAGE_FRESH_MS), true)
+	assert.equal(claim_up({ at }, at + STAGE_FRESH_MS + 1), false)
+	assert.equal(claim_up(null, at), false)
+	assert.equal(QUIET_SAID, "The screen went quiet.")
 })
 
 test("the device draws only the groups that moved, by their own law", () => {
@@ -516,18 +565,31 @@ test("a play draws by the fetched kind, and a disagreeing hint draws nothing", (
 	assert.equal(unknown.item.said, "no such record")
 	// a kind the stage has no drawer for says so, in the stage's own words
 	assert.match(shown_of({ record: "r" }, { kind: "document" }).item.said, /not a document/)
+	// **an empty note says so** (the surface audit, 2026-11-27): with no title and
+	// no body it would be a black rectangle — the scrim, the hairline and the
+	// corner clock around nothing. The stage draws its id and one sentence instead.
+	const empty = shown_of({ record: "r" }, { kind: NOTE, title: " ", body: "" })
+	assert.equal(empty.mode, "note")
+	assert.equal(empty.item.said, "Nothing is written on this note.")
+	assert.equal(shown_of({ record: "r" }, { kind: NOTE, title: "T", body: "" }).item.said, "")
 })
 
-test("a pose row carries a pose word, and the device turns once when it hears it", async () => {
+test("a pose row carries the wire's word, and the device turns once when it hears it", async () => {
 	assert.deepEqual(POSE_WORDS, ["auto", "screen", "hand"])
-	assert.equal(pose_word_of(state({ pose: "screen" })), "screen")
-	assert.equal(pose_word_of(state({ pose: "tv" })), null)
-	assert.equal(pose_word_of(state({})), null)
+	// **the row is `pose/{device}`'s**, `Pose {word, at, by}` — a stage-shaped
+	// object with a `pose` field is the split that made every ask look like
+	// nothing on the wire (`docs/vidni.md` §7.10)
+	const pose_row = (word) => ({ word, at, by: "phone" })
+	assert.equal(pose_word_of(pose_row("screen")), "screen")
+	assert.equal(pose_word_of(pose_row("tv")), null)
+	assert.equal(pose_word_of({}), null)
+	assert.equal(pose_word_of(JSON.stringify(pose_row("hand"))), "hand")
+	assert.equal(pose_word_of(state({ pose: "hand" })), null, "a stage row's `pose` is not a pose ask")
 	// the rule has no browser in it: the turn is handed in, and counted
 	let turned = []
 	const turn = async (word) => turned.push(word)
-	assert.equal(await obey_pose(state({ pose: "hand" }), turn), "hand")
+	assert.equal(await obey_pose(pose_row("hand"), turn), "hand")
 	assert.deepEqual(turned, ["hand"])
-	assert.equal(await obey_pose(state({ pose: "tv" }), turn), "")
+	assert.equal(await obey_pose(pose_row("tv"), turn), "")
 	assert.deepEqual(turned, ["hand"], "a word this build cannot obey turns nothing")
 })

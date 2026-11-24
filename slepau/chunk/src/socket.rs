@@ -689,7 +689,9 @@ fn dispatch(
 			{
 				return Err(why);
 			}
-			let wrote = db::write(db).stage_act(device, act);
+			// A patch that merges into a group nobody could draw is refused here, with
+			// the row exactly as it stood.
+			let wrote = db::write(db).stage_act(device, act)?;
 			if wrote.applied {
 				ctx.notify(authored(
 					ResourceMessage::from(format!("stage/{device}").as_str()),
@@ -4938,13 +4940,15 @@ mod tests {
 			"the note is up"
 		);
 
-		// **the load**: a new bed and `show: null`, one act, one clock
+		// **the load**: a new bed and `show: null`, one act, one clock. The bed is a
+		// *patch*, so the lone record it holds is cleared in the same words that name
+		// the list — otherwise the merged bed would be both at once, and refused.
 		let mut load = msg("stage/nunup_batum");
 		load.value = Some(
 			json!({
 				"at": now + 1_000, "by": "hahad_bodok",
-				"bed": {"kind": "playlist", "source": "playlist:night", "index": 0,
-					"position": 0.0, "duration": 30.0, "playing": true},
+				"bed": {"record": null, "kind": "playlist", "source": "playlist:night",
+					"index": 0, "position": 0.0, "duration": 30.0, "playing": true},
 				"show": null,
 			})
 			.to_string(),

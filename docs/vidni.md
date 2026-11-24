@@ -179,7 +179,7 @@ this section says what crosses the wire.
 
 | resource | written by | shape | law |
 |---|---|---|---|
-| `stage/{device}` | **anyone in the family**: a hand's **act**, or the device's own beat — the device is the one writer of the bed's and the show's clocks | `{at, by, name?, idle, bed, show, pose?, error?}` | **per group** — `bed`, `show`, `idle`, `name`, and the device's own `pose`/`error` — each applied **wholesale** and each judged by its own `at` (§7.2) |
+| `stage/{device}` | **anyone in the family**: a hand's **act**, or the device's own beat — the device is the one writer of the bed's and the show's clocks | `{at, by, name?, idle, bed, show, pose?, error?}` | **per group** — `bed`, `show`, `idle`, `name`, and the device's own `pose`/`error` — each **patched** (a field it does not name stands, `null` clears one) and each judged by its own `{at, by}` (§7.2) |
 | `pose/{device}` | **a hand** | `{word, at, by}` | LWW by `(at, by)`; the device answers by writing its own `pose` word onto its row (§7.10) |
 
 Both ride chunk's resource table — the one service every hand and every screen
@@ -202,11 +202,12 @@ re-casts).
   one-second tick (`@stores/screens::claim`) with no frame sent, so a throttled
   timer costs a hand a stale *sample*, never a stale second.
 - **A write is an act, not a verb**: `{at, by, …only the groups it changes}`.
-  `skip` is a bed with the next index, `pause` a bed with `playing: false`,
+  `skip` is a bed naming its index, `pause` a bed naming `playing: false`,
   `present` a `show`, `dismiss` a `show: null`, `load` one act naming both groups
   — and a row naming no group is refused, because there is no verb list left to
-  fall back on. §7.2 is the merge rule (each group wholesale, each by its own
-  `at`, a stale act losing alone) and the reason the verbs could go.
+  fall back on. §7.2 is the merge rule (each group **patched**, each by its own
+  `{at, by}`, a stale act losing alone, `null` clearing a field) and the reason
+  the verbs could go.
 - **A list is a reference, never a copy.** The bed names its album's or
   playlist's **key** (`{kind, source}`) and a `show` or an `idle` names a reel's;
   the items and their display words stay with the service that owns them
@@ -225,7 +226,10 @@ re-casts).
   why.
 
 **Who may send**: any member of the family — a row is family state, and its `by`
-says who wrote the last act. **How a hand is refused**: it is not, by a word.
+says who wrote the last act. **Who may write *what* is the client's rule**: the
+box records each group's author and merges what it is told, so a device's beat
+names the bed it is playing and nothing else. **How a hand is refused**: it is
+not, by a word.
 The device is the one that refuses, and it refuses by *not applying* the act and
 putting the reason in `error` on its own row. There is no `refused` verb, no
 `request_of`, and no `obeyed` any more: a screen answering a hand was a word in
@@ -1320,7 +1324,7 @@ to the hands"*.
 
 | row | written by | shape | law |
 |---|---|---|---|
-| `stage/{device}` | **a hand's act, or the device's own beat** — the device is the one writer of the bed's and the show's clocks | `{at, by, name?, idle, bed, show, pose?, error?}` | **per group**: `bed`, `show`, `idle`, `name` — and the device's own `pose` and `error` — are each applied **wholesale**, each judged by its own `at`; a stale act loses for the group it names and touches nothing else (§7.2) |
+| `stage/{device}` | **a hand's act, or the device's own beat** — the device is the one writer of the bed's and the show's clocks | `{at, by, name?, idle, bed, show, pose?, error?}` | **per group**: `bed`, `show`, `idle`, `name` — and the device's own `pose` and `error` — are each **patched** — a field the act does not name stands, `null` clears one — and each judged by its own `{at, by}`; a stale act loses for the group it names and touches nothing else (§7.2) |
 | `pose/{device}` | **a hand** | `{word, at, by}` | LWW by `(at, by)`; the device answers by writing its own `pose` word onto its row (§7.10) |
 
 Both stay on chunk's memory-only table (`db/cue.rs`): never in the graph, the
@@ -1362,6 +1366,11 @@ The row, in full — this is the whole of what a client may read:
   `at`. A bar between beats is the page's own arithmetic
   (`session.js::bar_at`), so a throttled timer costs a hand a stale *sample*,
   never a stale second.
+- **A write is a patch at the groups it names** (§7.2): `bed` and `show` carry
+  only the fields an act changes, and each group keeps its own `{at, by}` — the
+  clock it is judged by and the author who wrote it. The row's own `at`/`by` are
+  the last act's, and are **not** authority: a device's beat is an act too, so
+  `held by` is read off the group a hand last wrote (§7.4).
 - **`show` is what is up over it** (§7.3): a note, a picture or a film, or a
   **reel** stepping through a list it names. `null` is nothing up, and it is
   said by the field being there — a reader never tells absence from silence.
@@ -1383,50 +1392,73 @@ The row, in full — this is the whole of what a client may read:
 where the groups are `bed`, `show`, `idle` and `name`. There is no verb list on
 the wire, and nothing is *executed* — so nothing can be executed twice.
 
+**`bed` and `show` are patches.** An act names only the fields it changes, and
+the stored group keeps every field it did not name: a `skip` that moves the index
+does not forget the album it is skipping inside of, and a film's clock can tick
+without the record under it being restated. **A field named as `null` is
+cleared** — which is also how a group changes shape, since a bed cannot be a
+list and a lone record at once:
+
 | press | the act |
 |---|---|
-| `skip` | `{bed: {…the bed, index: i+1, position: 0, playing: true, at}}` |
-| `pause` | `{bed: {…the bed, playing: false, position: p, at}}` |
-| `seek` | `{bed: {…the bed, position: s, at}}` |
-| `present` | `{show: {record, kind, at}}` |
+| `skip` | `{bed: {index: i+1, position: 0, playing: true}}` |
+| `pause` | `{bed: {playing: false, position: p}}` |
+| `seek` | `{bed: {position: s}}` |
+| `present` | `{show: {record, kind}}` |
 | `dismiss` | `{show: null}` |
-| `load` | `{bed: {kind, source, index: 0, position: 0, playing: true, at}, show: null}` |
-| `name` | `{name: "Kitchen"}` (`""` un-names it) |
+| `load` | `{bed: {kind, source, record: null, index: 0, position: 0, playing: true}, show: null}` |
+| `name` | `{name: "Kitchen"}` (`null` or `""` un-names it) |
 | `pin` | `{idle: {record, kind}}`, `{idle: {kind, source}}`, or `{idle: "gear"}` |
 
-**The merge rule, and it is the whole of the law.** The box applies each named
-group **wholesale**, replaces that group's stored copy, and remembers **that
-group's own `at`**:
+`record: null` is "a lone record becomes a list" and `source: null` its inverse;
+`list: null` steps a show back from a reel to one record; `idle` and `name` are
+whole values, so there is nothing to patch field by field — `{idle: "gear"}` is
+the un-pin and `{name: null}` the un-naming. **A patch that merges into a group
+nobody could draw is refused** (a show with neither a record nor a list, a bed
+that is a list and a lone record at once), and the box keeps the row it had; a
+patch that names every field is an ordinary patch, which is what a device's beat
+and a `load` are.
+
+**The merge rule, and it is the whole of the law.** For each group an act names,
+the box merges the patch into the group that stands and remembers **that group's
+`{at, by}`** — its own clock and the author who wrote it:
 
 1. An act whose `at` is **older than the group's stored `at` loses — for that
-   group only** — and touches nothing else. A stale `skip` cannot half-apply,
-   and a late sample of an old bed cannot move the note that is up.
+   group only** — and touches nothing else. A stale `skip` cannot half-apply, and
+   a late sample of an old bed cannot move the note that is up.
 2. An act may name **two groups at once**, and then it lands whole: a `load` is
-   `{bed, show: null}` in one act, so a reader never sees a new song under a
-   dead picture.
-3. A **redelivered act is idempotent** — same `at`, same words, the same row —
-   so a resubscribe, a focus re-read or a reconnect cannot move the room. That
-   is the whole of what replaced §7.2.1's "an intent is executed at most once":
+   `{bed, show: null}` in one act, so a reader never sees a new song under a dead
+   picture.
+3. A **redelivered act is idempotent** — same `at`, same words, the same row — so
+   a resubscribe, a focus re-read or a reconnect cannot move the room. That is
+   the whole of what replaced §7.2.1's "an intent is executed at most once":
    there is no execution to key, and an act that changes nothing is not even
    pinged. The edge is the clock, and an act at the *same* millisecond with
    different words is a second press: it lands.
 
-The groups are stored wholesale, which is why every act carries the whole group
-it changes: `pause` sends the bed its bar is drawing, not a diff. `show`'s
-absence and `show: null` are two different words — untouched, and taken down —
-and `name: ""` and `error: ""` are how the two string groups say "nothing".
+A group's own `at` (`bed.at`, `show.at`) is the act's unless the patch names one
+— a patch that moves a position without a sample of its own would otherwise
+leave a bar extrapolating from the old second. `show`'s absence and `show: null`
+are two different words: untouched, and taken down.
+
+**The box records who wrote each group; it does not police who may.** The
+per-group `{at, by}` is what authority is read from (§7.4) and what a picker's
+`held by` names, because the row's own `by` is the last act's and after one beat
+that is the device itself. **Who may write what is a client rule**: a device's
+beat names the bed it is playing and nothing else — an echo that restated `show`
+or `idle` would overwrite a hand's act with the device's older idea of it, and
+the merge would let it, honestly, because a later `at` wins.
 
 **A list is a reference, never a copy.** A `bed` names its album's or playlist's
 own key (`{kind, source}`) and a `show` or an `idle` names a reel's
 (`{kind: "reel", source}`); the list itself — its items, their titles, their
-artists, their order — stays with the service that owns it, and is resolved
-there (kurji's album key, rilti's playlist key). So the box holds no catalogue:
-it cannot say what track 3 of an album is, and that is the point — one copy of a
+artists, their order — stays with the service that owns it, and is resolved there
+(kurji's album key, rilti's playlist key). So the box holds no catalogue: it
+cannot say what track 3 of an album is, and that is the point — one copy of a
 list, at the end that owns it, so no bar is ever drawn from a copy the box kept.
 The session shape that used to ride the wire (`{id, kind, key, title, items,
 index}`) is gone with the verbs, and with it the box's item bound: there is
 nothing left to bound.
-
 
 ### 7.3 The stage has two channels
 
@@ -1546,16 +1578,22 @@ Rules the owner settled:
   fresh beat, and a hand that renames the screen a second later still wins.
   - *Why not a name a screen writes for itself*: §7.11's fourth answer stands —
     a screen is touch and go, and naming is a hand's.
-- **Authority is the writer of the last act**, told apart by `by`. A
-  second hand sees **`held by <who>`** on the screen's row and on the strip
-  (built: the picker reads one row per screen while it is open, and the strip
-  reads the row it already holds), and takes over with one press — any press
-  that writes a later `at`; the loser is told "another hand took the screen"
-  (built).
-- **Authority expires**: **30 minutes** (`AUTHORITY_MS`, both ends) with no
-  act and any hand may take it **without a fight**. The number is judged
-  where the row is: the box can hold the `at` it already stores (and
-  `Stage::held_at` answers it), where a hand's own timer dies with its page. What
+- **Authority is the writer of the group a hand last wrote** (§7.2), told apart
+  by `by`: the box keeps each group's own `{at, by}`, and the newest act whose
+  author is not the device itself is the hand's word (`Cues::hand`). A second
+  hand sees **`held by <who>`** on the screen's row and on the strip (built: the
+  picker reads one row per screen while it is open, and the strip reads the row
+  it already holds), and takes over with one press — any press that writes a
+  later `at`; the loser is told "another hand took the screen" (built). **Who may
+  write what is a client rule and not the box's**: the box merges what it is told
+  and remembers who told it, so a device that echoed a group it does not own
+  would overwrite a hand with its own older idea.
+- **Authority expires**: **30 minutes** (`AUTHORITY_MS`, both ends) after the
+  **hand's** last act, and any hand may then take the screen **without a fight**
+  — a device's beat does not renew it, which is why the number is judged per
+  group and not on the row. The number is judged where the row is: the box holds
+  the `{at, by}` it already stores (and `Cues::held_at` answers it), where a
+  hand's own timer dies with its page. What
   expiry changes is not who wins — a later `at` always wins — but **what is
   said**: a hand whose own last word is older than thirty minutes is not told it
   lost the screen, and `held by` is nobody's, so a screen a family left alone

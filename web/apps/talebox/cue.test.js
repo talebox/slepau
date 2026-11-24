@@ -44,8 +44,9 @@ import {
 	obey_pose,
 	owed,
 	pending_of,
-	pressed_row,
-	rows_with,
+	drawn_row,
+	drawn_rows,
+	outranks,
 	pose_word_of,
 	row_of,
 	show_of,
@@ -307,7 +308,7 @@ test("a press becomes an act: each verb's own groups and fields", () => {
 	// **a pause names the intent alone** (the one-clock pass, §7.1): the second a
 	// hand extrapolates on *its* clock is not the second the screen's own element
 	// is at, and writing it made a three-second-slow television jump by the skew.
-	// The hand's own bar freezes where it saw the song (`pressed_row` below), and
+	// The hand's own bar freezes where it saw the song (`drawn_row` below), and
 	// that drawing never reaches the wire.
 	const at_ten = row_of(state({ bed: list_bed({ position: 10, playing: true, sampled_at: at - 2_000 }) }))
 	assert.deepEqual(act_of("pause", { at, by: "phone", row: at_ten }), {
@@ -321,7 +322,7 @@ test("a press becomes an act: each verb's own groups and fields", () => {
 	const overrun = row_of(
 		state({ bed: list_bed({ position: 190, duration: 200, playing: true, sampled_at: at - 300_000 }) }),
 	)
-	const frozen = pressed_row(overrun, { at, by: "phone", groups: ["bed"], patch: { bed: { playing: false } } })
+	const frozen = drawn_row(overrun, null, { at, by: "phone", groups: ["bed"], patch: { bed: { playing: false } } })
 	assert.equal(frozen.bed.position, 200, "the hand's drawing freezes on the track's own length")
 	assert.equal(frozen.bed.sampled_at, 0, "…as an intent: an unanchored second does not tick")
 	assert.equal(overrun.bed.position, 190, "the row it drew from is untouched")
@@ -352,11 +353,13 @@ test("a press becomes an act: each verb's own groups and fields", () => {
 	assert.deepEqual(act("stop"), { at, by: "phone", bed: quiet, show: null })
 	assert.deepEqual(act("release"), { at, by: "phone", bed: quiet, show: null })
 	// a show is a record over the bed, and a dismiss is its absence — **`list: null`**
-	// because a record arriving over a reel steps the list off by name (§7.3)
+	// because a record arriving over a reel steps the list off by name (§7.3), and
+	// **the clock is zeroed** because a body is a new clock: a merge would keep the
+	// old film's seconds until the device's first sample
 	assert.deepEqual(act("present", { present: "babab_danot", kind: NOTE }), {
 		at,
 		by: "phone",
-		show: { record: "babab_danot", kind: NOTE, list: null, until: null },
+		show: { record: "babab_danot", kind: NOTE, list: null, until: null, position: 0, duration: 0, sampled_at: 0 },
 	})
 	assert.deepEqual(act("dismiss"), { at, by: "phone", show: null })
 	// a hand names a screen, and a pin is its idle *and* the screen taken with it
@@ -1225,7 +1228,7 @@ test("a press is drawn from the act it already holds, and only while the echo is
 	// **the row a press makes**: the bed's next item, playing, and the author moves
 	// with the act — the row's `at` does not, because it is the box's merge stamp
 	// and a drawing must not invent one
-	const drawn = pressed_row(row, last)
+	const drawn = drawn_row(row, null, last)
 	assert.equal(bed_of(drawn.bed).index, 1)
 	assert.equal(bed_of(drawn.bed).playing, true)
 	assert.equal(drawn.at, at, "the drawing leaves the box's stamp alone")
@@ -1235,41 +1238,41 @@ test("a press is drawn from the act it already holds, and only while the echo is
 	// rule is that stamp, not the row's clock
 	const landed = { ...last, stamps: { bed: at + 100 } }
 	const caught = state({ bed: list_bed({ at: at + 100 }), show: null, when: at + 100 })
-	assert.equal(pressed_row(caught, landed), caught)
+	assert.equal(drawn_row(caught, null, landed), caught)
 	// …and one that is *ahead* of the answer is never walked back, while a row
 	// stamped *before* the answer is still drawn
 	const ahead = state({ bed: list_bed({ at: at + 200 }), show: null, when: at + 200 })
-	assert.equal(pressed_row(ahead, landed), ahead)
-	assert.equal(bed_of(pressed_row(row, landed).bed).index, 1, "the roster is behind the answer, so the press shows")
+	assert.equal(drawn_row(ahead, null, landed), ahead)
+	assert.equal(bed_of(drawn_row(row, null, landed).bed).index, 1, "the roster is behind the answer, so the press shows")
 	// before the answer there is no stamp at all: the press is exactly what is drawn
-	assert.equal(bed_of(pressed_row(row, last).bed).index, 1)
+	assert.equal(bed_of(drawn_row(row, null, last).bed).index, 1)
 	// **a seek is a target, not a sample** (the one-clock pass): over a playing bed
 	// with its own anchor, the hand's second clears the drawing's anchor — otherwise
 	// the bar would extrapolate the old sample into that new second
 	const playing_row = state({ bed: list_bed({ position: 10, playing: true, sampled_at: at - 5_000 }), show: null, when: at })
-	const seeking = pressed_row(playing_row, { at, by: "phone", groups: ["bed"], patch: { bed: { position: 60 } } })
+	const seeking = drawn_row(playing_row, null, { at, by: "phone", groups: ["bed"], patch: { bed: { position: 60 } } })
 	assert.equal(seeking.bed.position, 60, "the target is drawn at once")
 	assert.equal(seeking.bed.sampled_at, 0, "…and it is an intent: no anchor to tick from")
 	// a **beat** names both, so its sample anchor rides with the seconds it measured
-	const beating = pressed_row(playing_row, { at, by: "tv", groups: ["bed"], patch: { bed: { position: 11, sampled_at: at } } })
+	const beating = drawn_row(playing_row, null, { at, by: "tv", groups: ["bed"], patch: { bed: { position: 11, sampled_at: at } } })
 	assert.equal(beating.bed.sampled_at, at, "a sample keeps the device's own clock")
 	// **a show's patch takes the show down by name, and leaves the bed standing**
 	const dismiss = { at: at + 300, by: "phone", groups: ["show"], patch: { show: null } }
-	assert.equal(pressed_row(state({ show: { record: "r", kind: NOTE, at }, when: at }), dismiss).show, null)
+	assert.equal(drawn_row(state({ show: { record: "r", kind: NOTE, at }, when: at }), null, dismiss).show, null)
 	// a group the act does not name is never touched, and a row that is not a row
 	// (or an act with no values) is handed back untouched
 	const still = state({ show: { record: "r", kind: NOTE, at }, when: at })
 	const show_patch = { at: at + 50, by: "phone", groups: ["show"], patch: { show: { record: "r2", kind: NOTE } } }
-	const over = pressed_row(still, show_patch)
+	const over = drawn_row(still, null, show_patch)
 	assert.equal(over.show.record, "r2")
 	assert.equal(over.show.kind, NOTE, "the patch's fields ride, the un-named ones keep")
-	assert.equal(pressed_row(row, { at: at + 1, groups: ["bed"] }), row, "no values, no drawing")
-	assert.equal(pressed_row(null, last), null)
+	assert.equal(drawn_row(row, null, { at: at + 1, groups: ["bed"] }), row, "no values, no drawing")
+	assert.equal(drawn_row(null, null, last), null)
 	// **two presses in one round trip step twice** — the projection is what the
 	// next press reads (the owner: pause→play inside one round trip is pause+play,
 	// never pause twice)
 	const twice = act_skip(at + 200, { patch: { bed: { index: 2, position: 0, playing: true } } })
-	assert.equal(bed_of(pressed_row(drawn, twice).bed).index, 2)
+	assert.equal(bed_of(drawn_row(drawn, null, twice).bed).index, 2)
 })
 
 test("the box's answer outranks the roster until the roster catches up", () => {
@@ -1280,20 +1283,53 @@ test("the box's answer outranks the roster until the roster catches up", () => {
 	// **the presser's own row**: the roster is a beat behind (the ping skips the
 	// presser), the answer is the box's own standing row
 	const answered = { tv: { device: "tv", at: at + 100, name: "TV", bed: list_bed({ at: at + 100 }) } }
-	const rows = rows_with(roster, answered)
+	const rows = drawn_rows(roster, answered)
 	assert.equal(rows.length, 2)
 	assert.equal(rows[0].at, at + 100, "the answer outranks an older roster row")
 	assert.equal(rows[1].at, at + 500, "…and never a newer one")
 	// equal is the roster's: the echo has caught up (`>=`)
-	assert.equal(rows_with([{ device: "tv", at: at + 100 }], answered)[0].at, at + 100)
+	assert.equal(drawn_rows([{ device: "tv", at: at + 100 }], answered)[0].at, at + 100)
 	// an answer for a screen the roster does not name yet is added (a press at a
 	// screen whose ping this page has not had)
-	const fresh = rows_with([], answered)
+	const fresh = drawn_rows([], answered)
 	assert.equal(fresh.length, 1)
 	assert.equal(fresh[0].device, "tv")
 	// nothing answered is the roster itself, and a row with no device is no screen
-	assert.equal(rows_with(roster, null).length, 2)
-	assert.equal(rows_with([{ at }], {}).length, 0)
+	assert.equal(drawn_rows(roster, null).length, 2)
+	assert.equal(drawn_rows([{ at }], {}).length, 0)
+})
+
+test("one row answers what this page has heard and what it has drawn", () => {
+	// **the fold the store reads** (§7.1, §7.2): one row, the box's answer to this
+	// page's own write, and the act still on the glass — one call, one clock. These
+	// are the three jobs the fold has: the projection, the answer's rank, and the
+	// answer's own redelivery (the same stamp again).
+	const roster = { device: "tv", at, bed: list_bed({ at }), show: null }
+	// before the box answers there is no answer: the act is the drawing
+	const last = act_skip(at + 100)
+	assert.equal(bed_of(drawn_row(roster, null, last).bed).index, 1)
+	// the answer lands, and it outranks the roster row the act was pressed over
+	const answer = { device: "tv", at: at + 100, bed: list_bed({ at: at + 100, index: 1 }), show: null }
+	assert.equal(bed_of(drawn_row(roster, answer, null).bed).index, 1)
+	// …and the act's own stamp makes the projection a no-op over it (`witness_of`
+	// reaches the stamp, `outranks` says so): the answer is the row, untouched
+	const landed = { ...last, stamps: { bed: at + 100 } }
+	assert.equal(drawn_row(roster, answer, landed), answer, "a landed act draws nothing over the answer")
+	// **a redelivered answer is the same stamp again**: equal is heard (`>=`), and
+	// it changes nothing — the row is not walked backwards, and the act does not
+	// draw twice (the box's replay of a write is answered with the standing row)
+	assert.equal(outranks(at + 100, at + 100), true, "the echo of the row it answered is its equal")
+	assert.equal(drawn_row(roster, answer, last).bed.index, 1, "…and the same answer is still the row")
+	assert.equal(bed_of(drawn_rows([roster], { tv: answer }, { tv: landed })[0].bed).index, 1)
+	// an answer older than the row it is drawn over loses to the row
+	assert.equal(outranks(at + 100, at + 200), false, "a stale answer never walks a newer row backwards")
+	assert.equal(drawn_row({ ...roster, at: at + 200 }, answer, null).at, at + 200)
+	// …and an answer with no roster row under it is the row (a press at a screen
+	// whose ping this page has not had): `drawn_row` and the roster agree
+	assert.equal(drawn_row(null, answer, null).at, at + 100)
+	assert.equal(bed_of(drawn_row(null, answer, last).bed).index, 1)
+	// a row that is not a row is handed back untouched, as it always was
+	assert.equal(drawn_row(null, null, last), null)
 })
 
 test("a door exists only if it can act", () => {
@@ -1353,7 +1389,7 @@ test("a finished list clears the bed: no pause at the end, no replay, no error",
 	// "sending…" for one round trip rather than claiming a merge it has not seen
 	const playing = state({ bed: list_bed({ at }), show: null, when: at })
 	const press = { at: act.at, by: "tv", groups: ["bed"], patch: { bed: act.bed } }
-	const cleared = pressed_row(playing, press)
+	const cleared = drawn_row(playing, null, press)
 	assert.equal(bed_of(cleared.bed).record, "")
 	assert.equal(listed(bed_of(cleared.bed)), false, "the screen holds nothing on the bed")
 	assert.ok(pending_of(press, cleared, act.at + 1), "the hand's own drawing does not answer its act")

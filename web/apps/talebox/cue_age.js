@@ -68,8 +68,8 @@ export const CUE_STALE_MS = 2 * 60_000
  * fresh as it is, because its clock was never in this arithmetic.
  *
  * A row this page made itself carries no box age and is as old as the moment it
- * was made — `row_of` stamps `heard_at`, and a projection keeps its source's
- * (`pressed_row`).
+ * was made — `row_of` stamps `heard_at`, and a drawing keeps its source's
+ * (`drawn_row`).
  */
 export const age_of = (row, now = Date.now()) => {
 	const age = Number(row?.age_ms)

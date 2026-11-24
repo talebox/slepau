@@ -111,7 +111,11 @@ test("the room draws one sound at a time: the screen's bar, or this hand's own",
 	// in the bar, and the let-go in the screen's own strip under it
 	const attached = room.slice(room.indexOf('{#if pose === "bar"}'), room.indexOf("{#each others"));
 	assert.match(attached, /\bprev=\{true\}/);
-	assert.match(attached, /\bskip=\{\$bar\.film \|\| !!\$bar\.place\}/);
+	assert.match(
+		attached,
+		/\bskip=\{\$bar\.film \|\| \$bar\.index \+ 1 < \$bar\.of\}/,
+		"a next is drawn only where there is one: a list is not a ring",
+	);
 	assert.match(attached, /class="strip"/);
 	assert.match(attached, /class="strip-go detach"[\s\S]{0,300}?hold\.leave\(\)/);
 	// the local row is the plain one: no screen, no place, and its strip says *this

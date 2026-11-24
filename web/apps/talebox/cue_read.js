@@ -12,9 +12,10 @@
  * half.
  *
  * **A row is read, never obeyed** (`docs/vidni.md` §2): nothing in this file
- * answers a row it was handed — `owed` says what changed, `pressed_row` draws
- * the hand's own act over it, and the device's one writer is
- * `@stores/screens`.
+ * answers a row it was handed — `owed` says what changed, `drawn_row` folds the
+ * two readings a page owns beside a row (the box's answer to its own write, and
+ * the act still on the glass) into the row a surface draws, and the device's one
+ * writer is `@stores/screens`.
  */
 import { PICTURE_STAGE_Q, POSTER_Q, duration_pretty, poster_at } from "../../common/utils/media.js"
 import { BED_KINDS, chunk_owned, exclusive_of, present_row, word_of } from "./stage.js"
@@ -129,7 +130,7 @@ export function row_of(value, heard_at = Date.now()) {
  *  `at` when the group is not on it. **The box's clock**, never a writer's: it
  *  is the order a write landed in (`docs/vidni.md` §7.2), and what a hand's own
  *  act is compared with to know it landed ([`pending_of`]) and what it projects
- *  over ([`pressed_row`]). `0` when the group was never written. */
+ *  over ([`drawn_row`]). `0` when the group was never written. */
 export const clock_at = (group) => num(group?.at)
 
 /**
@@ -429,7 +430,7 @@ export function attach_row(rows, attached = "") {
  * and the row's own `at` when it is not: a `show: null` act has no clock of its
  * own to answer with, and the row's own stamp is what says it landed. **The
  * box's clock, never a writer's** (`docs/vidni.md` §7.2): this is the one place
- * a group's witness is read, so `pending_of` and `pressed_row` cannot drift
+ * a group's witness is read, so `pending_of` and `drawn_row` cannot drift
  * about which clock they were comparing.
  */
 export const witness_of = (row, group) => {
@@ -439,79 +440,102 @@ export const witness_of = (row, group) => {
 }
 
 /**
- * **The row a press makes, drawn before the box answers** (`docs/vidni.md`
- * §7.1, §7.2) — the hand's own projection of its act, so a press is on the
- * glass at the speed of a press and not at the speed of a television.
- *
- * The owner: *"out of sync for a whole 15 seconds… unacceptable"*. The box is
- * fast, and since the self-ping pass the presser **does** hear its own row echo
- * (`common/src/socket.rs`: a bare ping is never skipped) — but a drawing that
- * waited for a re-read would still be a round trip behind the finger. So the act
- * the hand already holds (`@stores/screens::acts`) is applied locally and the
- * echo's own no-op rule is the box's: **my act has landed once the row's group
- * carries the box's stamp of it** (`last.stamps`, filled from the write's answer
- * — `witness_of`). Until then the projection is what the glass shows; the moment
- * the echo (or the answer) catches up it is a **no-op**, so a drawn row can
- * never be newer than the truth for longer than one round trip.
- *
- * `last` is the hand's in-flight act: `{at, by, groups, patch, stamps?, …}`,
- * where `patch` is the act's own group values and `stamps` the box's witness per
- * group, from the answer. Before the answer there is no stamp, and the press is
- * exactly what should be drawn. A row that is not a row, or an act with nothing
- * to say, is handed back untouched.
+ * **Is `at` at least as new as `than`?** — the one comparison this page makes
+ * between two of the **box's** stamps (`docs/vidni.md` §7.2), and the whole of
+ * what "fresher" means on a row: a write's answer outranks the row it was
+ * pressed over until that row's own stamp reaches it, and a hand's act is drawn
+ * until the row's group has reached the box's stamp of the act. Both sides are
+ * the box's clock, so it is one clock comparing with itself — never a page's.
+ * Nothing heard is outranked by nothing: an answer with no row under it wins the
+ * empty row it lands on.
  */
-export function pressed_row(row, last) {
-	const state = row_of(row)
-	const patch = last?.patch
-	if (!state || !patch || typeof patch !== "object") return row
-	const groups = Array.isArray(last.groups) ? last.groups : []
-	const stamps = last?.stamps && typeof last.stamps === "object" ? last.stamps : null
-	const at = Number(last?.at) || Date.now()
-	let out = row
+export const outranks = (at, than) => than == null || Number(at) >= Number(than)
+
+/**
+ * **The row this page draws** (`docs/vidni.md` §7.1, §7.2) — one row, **what
+ * this page has heard** back about it, and **what it has drawn** over it,
+ * answered as the row a surface should show. The three readings are one function
+ * because they are one question asked of one row (`@stores/screens` keeps the
+ * two page-owned facts: `answered` and `acts`).
+ *
+ * - `row` is the row as this page read it — a roster row, or the one row a claim
+ *   exists for. A row that is not a row is handed back untouched.
+ * - `heard` is the box's own answer to this page's last write (the reply a
+ *   `stage/{device}` write is served, `slepau/chunk/src/socket.rs`). It is the
+ *   freshest reading of that screen the page will get — the presser never hears
+ *   its own `stage` ping — so a millisecond-old answer is drawn instead of a
+ *   fifteen-second-old row, **until the row's own stamp reaches it**
+ *   (`outranks`), and a stale answer never walks a newer row backwards.
+ * - `drawn` is the hand's own act while it is in flight: `{at, by, groups,
+ *   patch, stamps?, …}`, where `patch` is the act's own group values and
+ *   `stamps` the box's witness per group, from the answer. Projecting it puts a
+ *   press on the glass at the speed of a press and not at the speed of a
+ *   television — the owner: *"out of sync for a whole 15 seconds…
+ *   unacceptable"*. **My act has landed once the row's group carries the box's
+ *   stamp of it** (`witness_of`); until then the projection is what the glass
+ *   shows, and the moment the echo (or the answer) catches up it is a
+ *   **no-op**, so a drawn row can never be newer than the truth for longer than
+ *   one round trip. A group the act does not name is never touched.
+ *
+ * **Nothing to draw answers the row itself** — the same object, not a copy: a
+ * caller that republishes a row it did not change must not make every reader
+ * redraw. And the drawing never invents a stamp — the row's `at` and each
+ * group's `at` stay the box's — so only `by` moves with the act, because whose
+ * word the glass is showing is the presser's until the row has heard it.
+ */
+export function drawn_row(row, heard = null, drawn = null) {
+	// **what this page has heard outranks the row it read** — until the row's own
+	// stamp reaches it; a row this page has never had is outranked by anything
+	// (the answer of a press at a screen the roster has not named yet)
+	const answer = heard != null && outranks(heard?.at, row?.at ?? 0) ? heard : row
+	const state = row_of(answer)
+	const patch = drawn?.patch
+	if (!state || !patch || typeof patch !== "object") return answer
+	const groups = Array.isArray(drawn.groups) ? drawn.groups : []
+	const stamps = drawn.stamps && typeof drawn.stamps === "object" ? drawn.stamps : null
+	const at = Number(drawn.at) || Date.now()
+	let out = answer
 	for (const group of groups) {
 		if (!GROUPS.includes(group) || !(group in patch)) continue
-		// the box's own stamp of the act decides when the drawing is a no-op
+		// the box's own stamp of the act decides when the drawing is a no-op — the
+		// same comparison the answer was folded with, one line up
 		const stamp = stamps && Number(stamps[group])
-		if (stamp && witness_of(row, group) >= stamp) continue
-		if (out === row) out = { ...row }
-		if (group === "bed") out.bed = patched(row?.bed, patch.bed, at)
-		else if (group === "show") out.show = patch.show == null ? null : patched(row?.show, patch.show, at)
+		if (stamp && outranks(witness_of(answer, group), stamp)) continue
+		if (out === answer) out = { ...answer }
+		if (group === "bed") out.bed = patched(answer?.bed, patch.bed, at)
+		else if (group === "show") out.show = patch.show == null ? null : patched(answer?.show, patch.show, at)
 		else out[group] = patch[group]
 		// **whose word the glass is showing** while the row has not heard the act:
 		// the presser's. The row's `at` is the box's stamp and is left alone — it is
 		// the age's clock, not a local drawing's to move.
-		out.by = String(last.by ?? out.by ?? "")
+		out.by = String(drawn.by ?? out.by ?? "")
 	}
 	return out
 }
 
 /**
- * **The roster with the box's own answers folded in** — a press's answer
- * outranks the roster until the roster has caught up with it.
- *
- * The box *answers* the write with the standing row (`slepau/chunk/src/socket.rs`),
- * and that answer is the freshest reading of the screen this page will get, so
- * `@stores/screens` keeps it per device (`answered`) and draws it over the
- * roster — a millisecond-old row instead of a fifteen-second-old one — until the
- * roster's own `at` reaches the answer's. Both `at`s are the **box's** stamps
- * (`docs/vidni.md` §7.2), so this is one clock comparing with itself. The answer
- * carries no `device`; the caller splices it in.
+ * **The roster this page draws** — [`drawn_row`] over every screen the box
+ * lists, plus the write-answers of screens a press reached before the roster
+ * named them (`@stores/screens::screens$`, the picker). The answer carries no
+ * `device`; the store splices it in, so an answer for a screen the box has not
+ * listed yet is still a screen the picker draws. A row with no `device` is no
+ * screen at all.
  */
-export function rows_with(roster, answered) {
+export function drawn_rows(roster, heard = null, drawn = null) {
 	const list = Array.isArray(roster) ? roster : []
-	const said = answered && typeof answered === "object" ? answered : {}
+	const said = heard && typeof heard === "object" ? heard : {}
+	const acts = drawn && typeof drawn === "object" ? drawn : {}
 	const out = []
 	const seen = new Set()
 	for (const row of list) {
 		const device = String(row?.device ?? "")
 		if (!device) continue
 		seen.add(device)
-		const answer = said[device]
-		out.push(answer && Number(answer.at) >= Number(row?.at ?? 0) ? answer : row)
+		out.push(drawn_row(row, said[device] ?? null, acts[device] ?? null))
 	}
 	for (const device of Object.keys(said)) {
-		if (seen.has(device)) continue
-		if (said[device]) out.push(said[device])
+		if (seen.has(device) || !said[device]) continue
+		out.push(drawn_row(null, said[device], acts[device] ?? null))
 	}
 	return out
 }

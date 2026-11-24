@@ -48,7 +48,7 @@
  * not its attach, is what puts a sound back in the room.
  */
 import { get } from "svelte/store"
-import { act_of } from "../../apps/talebox/cue.js"
+import { act_of, STAGE_FRESH_MS } from "../../apps/talebox/cue.js"
 import { bar$ } from "./bar.js"
 import * as hand from "./hand.js"
 import { device$, pose$ } from "./pose.js"
@@ -222,8 +222,6 @@ export function fake_box() {
 	/** **The box's clock** — its own, never a writer's (§7.2), stepped once per
 	 *  accepted act so two acts are two stamps, in the order they landed. */
 	let clock = Date.now()
-	/** The last beat bucket each row re-listed the roster for (`ListedRow`'s). */
-	const listed_at = new Map()
 
 	const row_of = (device) => {
 		if (!held.has(device))
@@ -246,6 +244,10 @@ export function fake_box() {
 					show: null,
 				},
 				writes: {},
+				// **the device's own clock of the bed group's last sample**, ms — the
+				// roster's beat bucket (`Held::beat`): only a patch that names a
+				// `sampled_at` moves it, so a hand's press cannot re-list the room
+				beat: 0,
 				said: [],
 			})
 		return held.get(device)
@@ -265,6 +267,22 @@ export function fake_box() {
 		[...held.entries()]
 			.filter(([, row]) => row.stage.at > 0)
 			.map(([device, row]) => ({ ...structuredClone(row.stage), device, age_ms: Math.max(0, clock - row.stage.at) }))
+
+	/** **The picker's answer, as the box compares it** (`Cues::listed`): every
+	 *  fresh row by the five facts a clock tick cannot change — the device, its
+	 *  name, whether it is playing, its `idle` and the beat bucket of its last
+	 *  sample. A write re-lists the roster when this list changes, which is why a
+	 *  screen **appearing** pings it and a seek does not. */
+	const listed_now = () =>
+		[...held.entries()]
+			.filter(([, row]) => clock - row.stage.at <= STAGE_FRESH_MS)
+			.map(([device, row]) => [
+				device,
+				String(row.stage.name ?? ""),
+				!!row.stage.bed.playing || !!row.stage.show?.playing,
+				JSON.stringify(row.stage.idle),
+				Math.floor(row.beat / STAGE_BEAT_MS),
+			])
 
 	/** **A body in its one spelling** (`db/cue.rs::Body::plain`) — the identity a
 	 *  device's clock sample names: a list is its kind, its source and its index;
@@ -297,6 +315,10 @@ export function fake_box() {
 		const existed = row.stage.at > 0
 		const id = `${act.at}|${act.by}|${JSON.stringify(act)}`
 		if (row.said.includes(id)) return { applied: false, listed: false, row }
+		// **the picker's answer before the act** — the roster re-lists when the act
+		// changed it (`Cues::apply`'s `before != self.listed(now)`), which is how a
+		// screen appearing reaches every picker at once
+		const before = listed_now()
 		const stood = structuredClone(row.stage)
 		let chose = false
 		const at = ++clock
@@ -338,7 +360,7 @@ export function fake_box() {
 				if (["kind", "source", "record", "index"].some((field) => field in patch)) chose = true
 				// **the roster's beat is the device's own sample** (§7.1): a hand's seek
 				// does not re-list the room, a beat does
-				if (Number(patch.sampled_at) > 0) listed_at.set(device, Math.floor(Number(patch.sampled_at) / STAGE_BEAT_MS))
+				if (Number(patch.sampled_at) > 0) row.beat = Number(patch.sampled_at)
 				row.stage.bed = next
 				wrote("bed")
 			}
@@ -388,12 +410,10 @@ export function fake_box() {
 		}
 		row.said.push(id)
 		if (row.said.length > 8) row.said.shift()
-		// **the roster is a list, not a clock** (§7.1): a press that chose something
-		// re-lists it, and a device's own sample re-lists once per beat bucket
-		const bucket = listed_at.get(device)
-		const last = listed_at.get(`said:${device}`)
-		const listed = applied && (chose || (bucket !== undefined && bucket !== last))
-		if (bucket !== undefined) listed_at.set(`said:${device}`, bucket)
+		// **the roster is a list, not a clock** (§7.1): it re-lists when the act
+		// changed what a picker draws — a press that chose something (`chose`) or a
+		// row that appeared, moved, or said a new beat (`before != listed_now`)
+		const listed = applied && (chose || JSON.stringify(before) !== JSON.stringify(listed_now()))
 		return { applied, listed }
 	}
 

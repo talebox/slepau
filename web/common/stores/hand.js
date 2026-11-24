@@ -16,7 +16,7 @@
  * `Shell.svelte`, `Cast.svelte`, `Vidni*.svelte`, rilti's bar and the pixel walk
  * keep saying a verb while the wire speaks state. The box answers with the row
  * that stands, and that answer is the freshest reading of that screen this page
- * will get — the presser's row is drawn from it at once (`cue.js::rows_with`),
+ * will get — the presser's row is drawn from it at once (`cue.js::drawn_row`),
  * and "sending…" is derived from the row's own clocks (`cue.js::pending_of`),
  * never from a request somebody has to remember to clear.
  *
@@ -37,13 +37,14 @@ import {
 	cast_door_of,
 	claim_up,
 	contested,
+	drawn_row,
+	drawn_rows,
 	fresh_rows,
 	holder_of,
 	listed,
+	outranks,
 	pending_of,
-	pressed_row,
 	row_of,
-	rows_with,
 	witness_of,
 } from "../../apps/talebox/cue.js"
 import { bar_at, item_of, place_of, queue_of, session_of } from "../../apps/talebox/session.js"
@@ -87,13 +88,13 @@ const FRESH_TICK_MS = 5_000
  *  more): it is the one fact "sending…" is derived from, by comparing its `at`
  *  with the clock of the group it named (`cue.js::pending_of`) — and the one
  *  fact a press's own **projection** is drawn from before the box answers
- *  (`cue.js::pressed_row`), so the act's group values ride beside its clocks. */
+ *  (`cue.js::drawn_row`), so the act's group values ride beside its clocks. */
 const acts = {}
 /** **The row the box answered each press with** — the write's reply is the one
  *  standing row (`slepau/chunk/src/socket.rs`), and the presser never hears its
  *  own `stage` ping, so this is the freshest reading of that screen the page
- *  will get. `cue.js::rows_with` folds it over the roster until the roster has
- *  caught up. */
+ *  will get. `cue.js::outranks` is the one comparison that folds it over the row
+ *  it was pressed at, until that row's own stamp reaches the answer. */
 const answered = {}
 /** A counter a press bumps so every `screens$` reader repaints its own row now
  *  (`answered` above); the value is never read. */
@@ -113,16 +114,16 @@ const stamped$ = writable(0)
  *  45 s.
  *
  *  **A press is drawn at the speed of the press** (§7.1): each row carries the
- *  hand's own in-flight act (`cue.js::pressed_row`) and the box's answer to its
- *  last write (`cue.js::rows_with`), so the presser's row — which never hears
- *  its own ping (`common/src/socket.rs`) — is right in milliseconds. */
+ *  hand's own in-flight act and the box's answer to its last write (`cue.js::
+ *  drawn_rows` folds both), so the presser's row — which never hears its own
+ *  ping (`common/src/socket.rs`) — is right in milliseconds. */
 export const screens$ = readable([], (set) => {
 	let rows = []
 	const push = () => {
 		const mine = get(device$)
-		const list = rows_with(rows, answered)
-			.map((row) => pressed_row(row, acts[String(row?.device ?? "")]))
-			.filter((row) => row?.device && String(row.device) !== mine)
+		const list = drawn_rows(rows, answered, acts).filter(
+			(row) => row?.device && String(row.device) !== mine,
+		)
 		set(fresh_rows(list, Date.now()))
 	}
 	const stop = roster().subscribe((next) => {
@@ -292,7 +293,7 @@ const holder_seen = {}
  * **The hand's in-flight act at a screen**, or `null` — one narrow reader for
  * the map `@stores/screens` keeps private (`acts`), because a surface that draws
  * a row may need to know what its own press is still owed ("sending…" is
- * `cue.js::pending_of`'s, and the projection `cue.js::pressed_row` is this
+ * `cue.js::pending_of`'s, and the projection `cue.js::drawn_row` is this
  * module's). The act's group values ride beside its clocks for exactly that
  * projection; nothing else about this page's presses is a surface's business.
  */
@@ -353,14 +354,14 @@ export function watch_holders(devices = []) {
  *  is `landing`, not dead: its act goes out.
  *
  *  **The press is remembered twice** (§7.1, §7.2): `acts` for the projection
- *  (`pressed_row`) and the beat's deadline (`pending_of`), and the box's own
+ *  (`drawn_row`) and the beat's deadline (`pending_of`), and the box's own
  *  answer in `answered` — the reply is the standing row, and the roster will not
  *  tell this presser anything until it catches up.
  */
 function press(device, verb, opts = {}) {
 	const reading = opts.row ?? heard_of[device] ?? null
 	if (reading && !claim_up(reading)) return Promise.resolve(null)
-	const row = opts.row ?? pressed_row(rows_of[device] ?? null, flight_of(device)) ?? null
+	const row = opts.row ?? drawn_row(rows_of[device] ?? null, null, flight_of(device)) ?? null
 	const act = act_of(verb, { ...opts, at: Date.now(), by: me(), row })
 	if (!act) return Promise.resolve(null)
 	// **a pose ask is its own row** (`cue.js::act_of` says `word`, the wire's
@@ -392,13 +393,12 @@ function press(device, verb, opts = {}) {
 			{ resource, value: JSON.stringify(act) },
 			(v) => {
 				const next = row_of(v)
-				// **the box's answer outranks the roster** (`cue.js::rows_with`): the
+				// **the box's answer outranks the roster** (`cue.js::outranks`): the
 				// reply carries no `device`, so this is where one is spliced in, and a
 				// stale answer (the row on the box is older than one this page has
 				// drawn) never walks a row backwards
 				if (next && !("word" in act)) {
-					const before = answered[device]
-					if (!before || next.at >= before.at) answered[device] = { ...next, device }
+					if (outranks(next.at, answered[device]?.at)) answered[device] = { ...next, device }
 					// **the act's own landing stamp**: this answer is the box's row when it
 					// accepted the act, so each group's witness here is the stamp that says
 					// "mine is drawn from here on". A second press may have replaced the
@@ -420,7 +420,7 @@ function press(device, verb, opts = {}) {
 /** The row each claimed screen last published, so a press can be translated
  *  against the state it was made in (`skip` names the *next* index) — projected
  *  with the hand's own in-flight act, so two presses in one round trip step
- *  twice (`cue.js::pressed_row`). */
+ *  twice (`cue.js::drawn_row`). */
 const rows_of = {}
 /** **The row the box last said**, unprojected — the only one a write may be
  *  refused by (`cue.js::claim_up`): a row this page projected is fresh by its
@@ -727,12 +727,12 @@ function open_claim(device) {
 		if (stopped) return
 		// **the row the box holds, then the row this hand draws** (§7.1): the
 		// presser never hears its own `stage` ping, so the box's answer to its last
-		// write outranks the roster (`cue.js::rows_with`), and the act still in
-		// flight is projected over it (`cue.js::pressed_row`) — a press is on the
+		// write outranks the roster (`cue.js::outranks`), and the act still in
+		// flight is projected over it (`cue.js::drawn_row`) — a press is on the
 		// glass at the speed of a press, and the projection is a no-op the moment
 		// the echo catches up.
-		const seen_row = quiet ? null : (rows_with(state ? [state] : [], answered)[0] ?? null)
-		const drawn = pressed_row(seen_row, acts[device])
+		const seen_row = quiet ? null : drawn_row(state, answered[device], null)
+		const drawn = quiet ? null : drawn_row(seen_row, null, acts[device])
 		heard_of[device] = quiet ? null : seen_row
 		rows_of[device] = quiet ? null : drawn
 		// **"sending…" is derived from the row the box holds**, never from the
@@ -870,8 +870,8 @@ function open_claim(device) {
 			return
 		}
 		quiet = false
-		// **a single-device read names no screen, and `rows_with` is a roster fold**
-		// (`cue.js::rows_with` drops a row with no `device`): the claim's own row is
+		// **a single-device read names no screen, and `drawn_row` folds a row**
+		// (`cue.js::drawn_rows` drops a row with no `device`): the claim's own row is
 		// spliced in exactly where a press's answer is (`press`), or the one row
 		// this reading exists for would be folded away and the bar would draw
 		// `landing` — *waiting for the screen…* — on a screen it is reading fine.

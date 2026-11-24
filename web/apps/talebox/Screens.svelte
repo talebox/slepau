@@ -301,6 +301,10 @@
 						<strong>{rest_of($bar.home)}</strong>
 					</span>
 				{:else}
+					<!-- **a next is drawn only where there is a next** (§7.9): a list is not
+					     a ring, and at its last item the arrow was a press that asked for
+					     nothing. A film's next is its own +10 s, which always has somewhere
+					     to go. -->
 					<SoundPill
 						bar
 						cover={$bar.cover}
@@ -313,7 +317,7 @@
 						said={bar_sub}
 						transport={$bar.transport}
 						prev={true}
-						skip={$bar.film || !!$bar.place}
+						skip={$bar.film || $bar.index + 1 < $bar.of}
 						on:toggle={bar_toggle}
 						on:seek={(e) => bar_seek(e.detail)}
 						on:prev={bar_prev}

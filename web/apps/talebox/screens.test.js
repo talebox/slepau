@@ -602,7 +602,7 @@ test("a hand is never offered itself, held by or not", () => {
 	// it as a screen made a press claim itself, attach, pause the palm and sit in
 	// `landing` for 45 s
 	const STORE = room_source();
-	assert.match(STORE, /\.filter\(\(row\) => row\?\.device && String\(row\.device\) !== mine\)/);
+	assert.match(STORE, /\.filter\(\s*\(row\) => row\?\.device && String\(row\.device\) !== mine,?\s*\)/);
 	const DOOR = read("../../common/stores/screen_door.js");
 	assert.match(DOOR, /export function marks_of\(rows, attached = ""\)/);
 	// the corner's list is the picker's, and the picker's is `screens$` — one

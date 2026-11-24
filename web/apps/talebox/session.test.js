@@ -175,8 +175,8 @@ test("a claimed bar repaints between rows on the page's own tick", () => {
 	assert.match(SCREENS, /set\(fresh_rows\(list, Date\.now\(\)\)\)/, "the push is the page's fresh list")
 	// **and the press is drawn now** (§7.1): the roster is folded with the box's
 	// answer and the hand's own in-flight act before it is judged
-	assert.match(SCREENS, /rows_with\(rows, answered\)/)
-	assert.match(SCREENS, /pressed_row\(row, acts\[String\(row\?\.device \?\? ""\)\]\)/)
+	assert.match(SCREENS, /drawn_rows\(rows, answered, acts\)/)
+	assert.match(SCREENS, /drawn_row\(state, answered\[device\], null\)/)
 })
 
 

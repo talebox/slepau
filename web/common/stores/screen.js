@@ -555,7 +555,13 @@ function echo(beat = false, after_start = false) {
 	const bed = row.bed
 	const on_bed = !!(bed.record || listed(bed))
 	const show = stage.show
-	const film = show?.mode === "video"
+	// **a film only where the row names a body for it** (§7.3): the drawing can
+	// be a film the row does not hold — a screen's *pin* is drawn on the same
+	// channel (`draw_idle`) and a pin is the idle, so the row's `show` is null.
+	// A show clock there would be a show with neither a record nor a list, and
+	// the box refuses the whole act (`db/cue.rs::Show::validate`): the screen's
+	// own liveness and bed sample would go with it.
+	const film = show?.mode === "video" && !!row.show
 	// the bed's own clock: the element's, **frozen while a film owns the room**
 	// (§7.3) — a film pauses the music and the music keeps its own position
 	const clock = get(sound)

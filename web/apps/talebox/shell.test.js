@@ -742,3 +742,34 @@ test("the room's clock is @utils/media's, floored at the call site, never a dash
 	assert.match(cue, /import \{[^}]*\bduration_pretty\b[^}]*\} from "\.\.\/\.\.\/common\/utils\/media\.js"/);
 	assert.doesNotMatch(cue, /padStart\(2, "0"\)/, "cue.js spells m:ss of its own again");
 });
+
+/**
+ * **A hand page does not watch its own stage row** (`docs/vidni.md` §7.1,
+ * §7.4). The shell mounts one watcher for the page's lifetime, and the store
+ * used to subscribe to `stage/{own device}` whatever the pose: a browser that
+ * was a screen inside the freshness window still has that row, so a page acting
+ * as a hand played that room's bed on its own element — two sounds, one page.
+ * The row is a screen's, and the pose is the page's own fact.
+ */
+test("only a screen page subscribes to its own stage row", () => {
+	const store = code("../../common/stores/screens.js");
+	const watch = store.slice(
+		store.indexOf("export function watch()"),
+		store.indexOf("function heard(raw)"),
+	);
+	assert.ok(watch.length > 0, "watch() is still the one watcher");
+	assert.match(watch, /get\(pose\$\) === "screen"/, "the row subscription asks the pose");
+	assert.equal(
+		watch.split("db.subscribeTo(CHUNK.stage(device)").length - 1,
+		1,
+		"watch() opens exactly one stage row — the guard has no second road around it",
+	);
+	const opened = watch.indexOf("db.subscribeTo(CHUNK.stage(device)");
+	assert.ok(
+		opened > watch.indexOf('get(pose$) === "screen"'),
+		"and it is opened inside the pose's guard",
+	);
+	// the subscription's lifetime is still the shell's
+	assert.match(shell, /const unwatch = watch_screen\(\);/);
+	assert.match(shell, /return \(\) => \{\s*unwatch\(\);/);
+});

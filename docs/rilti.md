@@ -203,7 +203,7 @@ arithmetic, with four rules added and one rule about how the answers are put in 
   floor is deliberate: a member who has heard nothing for a season still gets a rail, and tonight's
   offer can still be something they finished last winter.
 - **Repetition suppression.** The album itself, lately, is read as a brake rather than a boost: an
-  album heard within six hours steps aside, one heard earlier today steps aside a third as far. The
+  album heard within six hours steps aside, one heard earlier today less than half as far. The
   two rungs say two different things (*you just heard this* / *you've played it twice today*),
   because an hour ago and this morning are two different reasons to leave a record alone.
 - **The run.** The session's own momentum: an artist on the deck in the last ninety minutes is a
@@ -455,6 +455,10 @@ Each ships alone and has its proof; "plain work" means no decision is owed first
    which is what survives a reload. *Proof:*
    `a_skipped_album_falls_below_one_heard_whole_at_the_same_hour`,
    `the_suggest_door_ranks_the_askers_own_listening`, and the app's `suggest.test.js`.
+   **The pass of 2026-11-28** (also §3, §5): recency decay, repetition suppression, the session's
+   own run, the collection's shape for a cold start, the answer's `cold` flag, and `spread` — the
+   set's rule — with a lead card on the Play tab instead of a rail of equal rows. *Proof:* the
+   per-rule witnesses listed in §3, and `suggest.test.js`'s `cold` cell.
 4. **Playlists** — Q1's word, **built 2026-11-20** (`slepau/rilti/src/playlist.rs`,
    `ends::playlist`, `ends::playlists`; `web/apps/rilti/playlists.js`, the Playlists tab).
    The second shape — `playlist {id, name, tracks, at, deleted?}` — and its LWW fold by

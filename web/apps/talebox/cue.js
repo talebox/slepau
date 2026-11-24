@@ -1,69 +1,69 @@
 /**
- * **The screen's two rows** (`docs/vidni.md` §7.1) — `stage/{device}`, the
- * screen's own echo, and `cue/{device}`, a hand's intent — as pure rules, so
- * the wire's shapes, the order and the clock are testable with no browser and
- * no box in the room.
+ * **The room's one row** — `stage/{device}` (`docs/vidni.md` §7.1) — as pure
+ * rules: its shape, the act a hand's press is, and the two clocks it carries.
+ * No browser, no box, no socket: `web/apps/talebox/cue.test.js` holds every cell
+ * here, and `@stores/screens` is the store that writes and reads it.
  *
- * The rows are `{at, name?, home, session?, index, position, duration,
- * playing, present?, error?}` on the screen's side and `{at, from, verb, …}`
- * on the hand's, on chunk's memory-only resource table; this module is the only
- * place the browser spells either, `web/apps/talebox/cue.test.js` holds the
- * cells, and `@stores/screens` is the store that holds the sockets. The Rust
- * half is `slepau/chunk/src/db/cue.rs`.
+ * **A row is state, and a write is an act.** The row is
  *
- * Three rules, and no fourth:
+ *     {at, by, name?, idle, bed, show, pose?, error?}
  *
- * - **One writer each.** Only the screen writes a stage row, only a hand writes
- *   a cue row; the two are folded in two separate maps (`fold` and
- *   `fold_stage`), so no heartbeat can overwrite an intent — the bug §7.1
- *   removes.
- * - **The cue's verb is a closed word**: the built acts (`play`, `pause`,
- *   `skip`, `stop`) and a screen's `refused`. Later wins by `(at, from)` — no
- *   queue and no merge. The stage's law is newest-`at`-wins, one writer
- *   needing no tie-break.
- * - **The sender's cue `kind` is a hint, never the truth** (§4). The screen
- *   draws the record's *fetched* answer, and a hint that disagrees draws
- *   nothing: that is the kind gate, and it is [`shown_of`]'s whole job.
+ * — the act's own clock (`at`, ms) and author (`by`), the four **groups** a
+ * write may name (`idle`, `bed`, `show`, `name`), and the two facts the device
+ * owns alone (`pose` in its own row, `error` on this one). A hand does not send
+ * a verb: [`act_of`] **translates** a press into the diff of the groups it
+ * changes ("`skip`" is `{bed: {index: i + 1, position: 0, playing: true}}`), and
+ * the box applies each named group by its own `at` — an older act loses **for
+ * that group only**, so a stale `bed` can lose while its `show` lands, and a
+ * field an act does not name is a field it cannot clobber.
+ *
+ * **`bed` names a list, or one record.** `{kind, source}` is an album's shelf
+ * key or a playlist's `playlist:<id>`; `record` is a single record. The items
+ * and the words (a title, an artist, a cover, an order) are the **list owner's**
+ * — kurji's album, rilti's playlist — resolved by the surface that draws them,
+ * never stored on the row (§7.2's session used to carry them, and a row that
+ * carries a catalogue is a row that can disagree with it).
+ *
+ * **`show` carries a film's clock.** `position`/`duration`/`playing` are the
+ * presentation video's own, written by the device: a film can be paused from a
+ * hand and survives a reload. `bed` and `show` are the two groups with a clock
+ * inside them, which is the whole of what "sending…" is derived from
+ * ([`pending_of`]).
+ *
+ * **`idle` is what the screen shows at rest** (the gear, a list, a record) and
+ * `pose` is §7.10's word for what this device should be — the device's own to
+ * write, in a row of its own ([`POSE`]).
  */
 import { PICTURE_STAGE_Q, POSTER_Q, poster_at } from "../../common/utils/media.js"
 import { bed_under, present_row, word_of } from "./stage.js"
-
-/** The closed verb list as slices A–D and §7.10 obey it — the built acts, **B's**
- *  `load` (a session), `seek` (a position) and `name` (a hand naming a screen,
- *  §7.4), **C's** `present` and `dismiss` (a note, an image or a video over the
- *  bed), **§7.10's** `pose` (a hand asking the device to become a hand again),
- *  **D's** `pin` (a hand says what the screen's home is, §7.5) and `release` (it
- *  puts the screen back on that home), and a screen's answer. `here` is the stage
- *  row now; the same words are what `db/cue.rs::VERBS` refuses. */
-export const VERBS = [
-	"load",
-	"play",
-	"pause",
-	"skip",
-	"stop",
-	"seek",
-	"present",
-	"dismiss",
-	"name",
-	"refused",
-	"pose",
-	"pin",
-	"release",
-]
-
-/** **The three pose words** (§1, §7.10) — a `pose` cue carries one of these and
- *  nothing else. The table itself is Rust's (`core::vidni`), never spelled a
- *  second time here; this is only the wire's closed vocabulary. */
-export const POSE_WORDS = ["auto", "screen", "hand"]
+import { expected_at } from "./session.js"
 
 /**
  * A chunk note's family word. A note is the one record that is not kurji's, so
- * its believed kind is chunk's own name for it — the only cue `kind` that
+ * its believed kind is chunk's own name for it — the only `kind` that
  * `utils/media.js::kind_of` does not answer, because a note is not media.
  */
 export const NOTE = "note"
 
-/** How long a screen's echo makes it a screen that is up, ms — the box's own
+/** **The three pose words** (§1, §7.10) — a pose row carries one of these and
+ *  nothing else. The table itself is Rust's (`core::vidni`), never spelled a
+ *  second time here; this is only the wire's closed vocabulary. */
+export const POSE_WORDS = ["auto", "screen", "hand"]
+
+/** The pose row's own address — `pose/{device}` (`docs/vidni.md` §1, §7.10).
+ *  Spelled here because it is the one resource the browser writes that the
+ *  generated table (`@stores/resources/chunk.ts`) does not carry yet: the box's
+ *  half owns the table, and this is the name it will publish. */
+export const POSE = (device) => `pose/${device}`
+
+/**
+ * **The groups a write may name** — the closed vocabulary of an act, and the
+ * whole of the merge's unit: each is applied by its own `at`, so a row is four
+ * independent last-writer-wins facts and never one.
+ */
+export const GROUPS = ["bed", "show", "idle", "name"]
+
+/** How long a screen's row makes it a screen that is up, ms — the box's own
  *  window (`db/cue.rs::STAGE_FRESH_MS`). Three wire beats ([`STAGE_BEAT_MS`])
  *  fit it, so one lost beat is not a screen gone. The picker judges the same
  *  window on its own clock ([`fresh_rows`]): the wire no longer pings the
@@ -72,30 +72,30 @@ export const NOTE = "note"
 export const STAGE_FRESH_MS = 45_000
 
 /** **How long a hand holds a screen it spoke to**, ms (`docs/vidni.md` §7.4):
- *  thirty minutes with no intent and any hand may take the screen *without a
- *  fight* — the difference is not who wins (a later `at` always does) but whether
- *  the hand that lost is told. The box's own number, spelled once here
+ *  thirty minutes with no act and any hand may take the screen *without a
+ *  fight* — the difference is not who wins (a later `at` always does) but
+ *  whether the hand that lost is told. The box's own number, spelled once here
  *  (`db/cue.rs::AUTHORITY_MS`). */
 export const AUTHORITY_MS = 30 * 60_000
 
-/** **How often a screen echoes its stage**, ms (`db/cue.rs::STAGE_BEAT_MS`) —
+/** **How often a screen echoes its clock**, ms (`db/cue.rs::STAGE_BEAT_MS`) —
  *  one beat for a playing screen and an idle one alike, because the echo is no
  *  longer the clock a hand reads. **The wire carries samples for liveness; the
- *  page carries the clock**: an echo says where the element was at its own `at`,
- *  and a bar between echoes is `session.js::bar_at`'s arithmetic, repainted on
- *  the page's own tick (`@stores/screens::claim`). Every *change* is still
+ *  page carries the clock**: the row says where the element was at its own
+ *  `at`, and a bar between rows is `session.js::bar_at`'s arithmetic, repainted
+ *  on the page's own tick (`@stores/screens::claim`). Every *change* is still
  *  written at once, so this cadence is only what makes a screen that is up
  *  provably up. */
 export const STAGE_BEAT_MS = 15_000
 
-/** **How old a cue may be and still be obeyed**, ms (`docs/vidni.md` §7.6) — the
- *  box's own number, spelled once here (`db/cue.rs::CUE_STALE_MS`). Two minutes:
- *  a screen that wakes goes to its **home** rather than starting a ten-minute-old
- *  video to an empty room, and a cast a rebooting screen (or a dropped socket)
- *  missed this minute is still the room's. */
+/** **How old an act may be and still be drawn**, ms (`docs/vidni.md` §7.6) —
+ *  the box's own number, spelled once here (`db/cue.rs::CUE_STALE_MS`). Two
+ *  minutes: a screen that wakes goes to its **idle** rather than starting a
+ *  ten-minute-old video to an empty room, and a cast a rebooting screen (or a
+ *  dropped socket) missed this minute is still the room's. */
 export const CUE_STALE_MS = 2 * 60_000
 
-/** **The closed set of words a stage row's `error` may carry** (`docs/vidni.md`
+/** **The closed set of words a row's `error` may carry** (`docs/vidni.md`
  *  §7.6) — the box refuses any other (`db/cue.rs::ERRORS`). Both are words the
  *  tree already speaks: `media` is `@stores/sound`'s word for a body the element
  *  refused (a `404`, a codec, a truncated file), and `unknown` is
@@ -112,22 +112,6 @@ export const ERROR_WORDS = {
 	unknown: "the box has no such record",
 }
 
-/** **Is this cue too old to obey at `now`?** (`docs/vidni.md` §7.6) The one
- *  rule, and its own boundary: two minutes old is stale, a millisecond short of
- *  it is not. A row whose clock is *ahead* of this page's gives a negative
- *  difference, which is never past the window — skew is not age (the same
- *  reading `db/cue.rs::Cue::stale` takes with `saturating_sub`).
- *
- *  `row` is a cue row (or anything carrying `at`); a row with no clock is not a
- *  cue at all (`row_of` refuses it first) and is *not* called stale here, so a
- *  caller cannot turn a malformed row into an obeyed one by accident.
- */
-export const stale = (row, now = Date.now()) => {
-	const at = Number(row?.at)
-	if (!Number.isFinite(at) || at <= 0) return false
-	return Number(now) - at >= CUE_STALE_MS
-}
-
 /** **What a hand's strip says about an `error`** (`docs/vidni.md` §7.6): one
  *  sentence, a refusal's name and not a stack — and `""` for a screen with
  *  nothing wrong, which is every screen most of the time. */
@@ -137,13 +121,106 @@ export const error_said_of = (error) => {
 	return `won't play: ${ERROR_WORDS[word] ?? "the screen could not play it"}`
 }
 
+/** A finite, non-negative number, or `0` — the one floor every clock on the row
+ *  gets, so a strip can never draw `NaN:NaN`. */
+const num = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : 0)
+
 /**
- * **A cue row, as the box reads it** — a JSON string (the socket's `value`) or
- * an object, normalized, or `null` when it is not a cue at all. The verb is the
- * only closed part: a row that names a word this build does not know is no cue,
- * and a screen that acted on one would be obeying a stranger's new verb.
+ * **A bed group, as the box and a device read it** — `{kind, source}` for a list
+ * (`kind` is `"album"` or `"playlist"`, `source` the list owner's key), or a
+ * lone `record`. A bed with neither is the room with nothing on it.
+ */
+export function bed_of(value) {
+	const row = value && typeof value === "object" ? value : {}
+	return {
+		kind: String(row.kind ?? ""),
+		source: String(row.source ?? ""),
+		record: String(row.record ?? ""),
+		index: num(row.index),
+		position: num(row.position),
+		duration: num(row.duration),
+		playing: !!row.playing,
+		at: num(row.at),
+	}
+}
+
+/** **Is this bed a list** (an album, a playlist) rather than one record? */
+export const listed = (bed) => !!bed?.kind && !!bed?.source
+
+/**
+ * **A show group, as a device reads it** — `null` when nothing is up, else the
+ * record it draws, its kind, the **list** a slideshow walks (`{kind: "reel",
+ * source}`), where in it, and the clock a *film* keeps. `until` is a reel's own
+ * hold, and `0` for everything only a hand ends.
+ */
+export function show_of(value) {
+	if (!value || typeof value !== "object") return null
+	const list = value.list && typeof value.list === "object" ? value.list : null
+	const show = {
+		record: String(value.record ?? ""),
+		kind: String(value.kind ?? ""),
+		list: list ? { kind: String(list.kind ?? ""), source: String(list.source ?? "") } : null,
+		index: num(value.index),
+		position: num(value.position),
+		duration: num(value.duration),
+		playing: !!value.playing,
+		at: num(value.at),
+		until: num(value.until),
+	}
+	return show.record || show.list ? show : null
+}
+
+/**
+ * **A screen's idle** (`docs/vidni.md` §7.5) — `"gear"`, a list `{kind, source}`,
+ * or one record `{record, kind}`: what it shows when nobody is casting. A value
+ * that is none of them is **the gear**: an idle this build cannot read is no
+ * pin, and a hand that drew it as one would offer a release to nowhere.
  *
- * A stage row is **not** a cue and never parses as one: it carries no `verb`.
+ * It also accepts the shape a *surface* pins with — a resolved session
+ * (`{session: {kind, key, …}}`, `Cast.svelte`'s reel) — because the press knows
+ * a list by its items and the row names it by its owner's key.
+ */
+export function home_of(value) {
+	if (value == null || typeof value === "string") return "gear"
+	if (typeof value !== "object") return "gear"
+	if (value.session && typeof value.session === "object") {
+		const session = value.session
+		if (!session.key) return "gear"
+		return { kind: String(session.kind ?? ""), source: String(session.key) }
+	}
+	if (value.kind && value.source) return { kind: String(value.kind), source: String(value.source) }
+	const record = String(value.record ?? "")
+	if (!record) return "gear"
+	return { record, kind: String(value.kind ?? "") }
+}
+
+/** **The words a hand reads for an idle** (§7.5): `home: the gear`, or
+ *  `home: an album`. The row carries no title any more — the words belong to
+ *  the list's owner (§7.2) — so this says the kind, and the surface that draws
+ *  a name asks that owner. */
+export function home_said_of(home) {
+	const value = home_of(home)
+	if (value === "gear") return "home: the gear"
+	if (value.source)
+		return `home: ${value.kind === "album" ? "an album" : value.kind ? `a ${value.kind}` : "a list"}`
+	return `home: ${value.record}`
+}
+
+/** An idle's **identity**, without its words: `gear`, `record:<id>`,
+ *  `list:<kind>:<source>` — what "the same idle" means when two rows are
+ *  compared. */
+export function home_key_of(home) {
+	const value = home_of(home)
+	if (value === "gear") return "gear"
+	if (value.source) return `list:${value.kind}:${value.source}`
+	return `record:${value.record}`
+}
+
+/**
+ * **The row, as the box and every surface read it** — a JSON string (the
+ * socket's `value`) or an object, normalized, or `null` when it is not a row at
+ * all. A row with no `at` is not state; `by` may be absent (a row written by a
+ * build that did not say who) and is `""` then.
  */
 export function row_of(value) {
 	if (value == null) return null
@@ -156,581 +233,299 @@ export function row_of(value) {
 		}
 	}
 	if (!row || typeof row !== "object") return null
-	const verb = String(row.verb ?? "")
-	if (!VERBS.includes(verb)) return null
 	const at = Number(row.at ?? 0)
-	const from = String(row.from ?? "")
-	if (!from || !at) return null
-	const cue = {
-		verb,
-		record: row.record ? String(row.record) : "",
-		kind: row.kind ? String(row.kind) : "",
-		at,
-		from,
-	}
-	// The redesign's own fields are carried when present and obeyed when their
-	// slice lands (§7.7): `session`/`index` are B, `present` is C's — the id a
-	// `present`/`dismiss` names — `name`/`home` are D's, and `pose` is §7.10's
-	// word the device should become.
-	for (const key of ["session", "name", "home", "present", "pose"])
-		if (row[key] != null && row[key] !== "") cue[key] = row[key]
-	for (const key of ["index", "position"])
-		if (Number.isFinite(Number(row[key]))) cue[key] = Number(row[key])
-	return cue
-}
-
-/** **A stage row, as the box and a hand read it** — the screen's echo,
- *  normalized, or `null` when it is not one. A cue row is **not** a stage row:
- *  it carries no `playing`, and the two shapes never parse as each other. */
-export function stage_of(value) {
-	if (value == null) return null
-	let row = value
-	if (typeof value === "string") {
-		try {
-			row = JSON.parse(value)
-		} catch {
-			return null
-		}
-	}
-	if (!row || typeof row !== "object") return null
-	const at = Number(row.at ?? 0)
-	if (!at) return null
-	// `playing` is the one field a cue never carries: without it this is not an
-	// echo, whatever else it looks like.
-	if (typeof row.playing !== "boolean") return null
-	const num = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : 0)
+	if (!at || !Number.isFinite(at)) return null
 	return {
 		at,
-		name: row.name ? String(row.name) : "",
-		// **the home** (§7.5): `"gear"`, or a pin — a hand reads it the same way
-		// the screen writes it ([`home_of`])
-		home: home_of(row.home),
-		// **the bed's own body** — the record the screen is holding and its kind,
-		// for a screen on a single record (no session to name it with)
-		record: row.record ? String(row.record) : "",
-		kind: row.kind ? String(row.kind) : "",
-		session: row.session ? String(row.session) : "",
-		index: num(row.index),
-		position: num(row.position),
-		duration: num(row.duration),
-		playing: row.playing,
-		// **the presentation** (§7.3): `{record, kind, at, until?}` — what is up
-		// over the bed, and (for a reel's own clock) when it ends by itself.
-		// The bed's `session`/`index` above are untouched by it: a presentation
-		// is not a session change.
-		present: present_of(row.present),
-		error: row.error ? String(row.error) : "",
+		by: String(row.by ?? ""),
+		name: String(row.name ?? ""),
+		idle: home_of(row.idle),
+		bed: bed_of(row.bed),
+		show: show_of(row.show),
+		pose: POSE_WORDS.includes(String(row.pose ?? "")) ? String(row.pose) : "",
+		error: ERRORS.includes(String(row.error ?? "")) ? String(row.error) : "",
+	}
+}
+
+/** **A list's own clock** — `bed`'s or `show`'s `at`, in ms; `0` when the group
+ *  is not on the row. What a hand's act is compared with ([`pending_of`]). */
+export const clock_at = (group) => num(group?.at)
+
+/**
+ * **A bed with nothing on it**, as an act names it — **`null` wherever it had a
+ * body**: a group is a *patch*, so an empty string or a `0` would be a value
+ * the next reader could mistake for a body, and `null` is the wire's word for
+ * "this field is gone". What a `stop` cannot do is leave a record behind by
+ * forgetting to name it.
+ */
+export const NO_BED = {
+	kind: null,
+	source: null,
+	record: null,
+	index: 0,
+	position: 0,
+	duration: 0,
+	playing: false,
+}
+
+/** One step of a list: the press's own place when it named one, else the next
+ *  index — floored at zero, because a list has no place before its first item. */
+const step_of = (index, next) =>
+	index != null && Number.isFinite(Number(index)) ? Math.max(0, Math.trunc(Number(index))) : next
+
+/**
+ * **A hand's press, translated** (`docs/vidni.md` §7.1, §7.2) — the verb and its
+ * options become the **act**: `{at, by, …only the groups it changes}`, and inside
+ * a group only the fields the verb decides. **An act is a diff, never a row**:
+ * the box patches each named group, so a `skip` that named the bed's `kind` could
+ * only restate it, and one that forgot it would erase it — while the fields an
+ * act does not name cannot be clobbered by it at all. **`null` is a field's
+ * absence** (`source: null` turns a list into a lone record, `show: null` takes
+ * the show down, `idle: "gear"` un-pins), which is why every clearing act here
+ * says `null` rather than `""`.
+ *
+ * This is the seam the surfaces keep: `Shell.svelte`, `Cast.svelte`,
+ * `Vidni*.svelte`, rilti's bar and the pixel walk still say a verb, and a verb is
+ * a diff of state and nothing else.
+ *
+ * `row` is what the press was made against (the row the hand last read), which
+ * the verbs that step or pause need: a `skip` names the next index, and a `pause`
+ * the second it paused at. `null` is "this press asks for nothing this build can
+ * say" — a `skip` with no list to step, a `seek` with no position — and the
+ * caller writes no row at all.
+ */
+export function act_of(verb, { at = Date.now(), by = "", row = null, record = "", kind = "", session = null, position = null, index = null, name = "", present = "", pose = "", home = null } = {}) {
+	const when = Number(at) || Date.now()
+	const who = String(by ?? "")
+	const act = { at: when, by: who }
+	switch (String(verb)) {
+		case "load": {
+			const items = Array.isArray(session?.items) ? session.items : []
+			if (!session?.key || !items.length) return null
+			const index = Math.max(0, Math.trunc(Number(session.index)) || 0)
+			// **a reel is not a bed** (§7.3): it is a slideshow, drawn on the
+			// presentation channel, and a load of one clears the bed it replaced
+			if (String(session.kind) === "reel")
+				return {
+					...act,
+					// `until: null` because a reel's hold is the device's own clock
+					// (`hold_of`), and the one it replaced is no part of this one
+					show: { list: { kind: "reel", source: String(session.key) }, index, until: null },
+					bed: { ...NO_BED },
+				}
+			return {
+				...act,
+				bed: {
+					kind: String(session.kind || "album"),
+					source: String(session.key),
+					// a bed names a list **or** a record, so the record goes by name
+					record: null,
+					index,
+					position: 0,
+					duration: 0,
+					playing: true,
+				},
+				show: null,
+			}
+		}
+		// **A single record takes the bed's body** (§7.2): a bed names a list or a
+		// record, never both, so the list's two fields are cleared by name
+		case "play":
+			if (!record) return { ...act, bed: { playing: true } }
+			return {
+				...act,
+				bed: {
+					kind: null,
+					source: null,
+					record: String(record),
+					index: 0,
+					position: 0,
+					duration: 0,
+					playing: true,
+				},
+			}
+		// **a pause names the second it paused at** (§7.1): the row's sample
+		// extrapolated to now, so the screen freezes where the hand saw it — and
+		// never a whole second behind, which a `playing: false` alone would be
+		case "pause": {
+			const bed = row?.bed
+			return { ...act, bed: { playing: false, position: expected_at(bed, when) } }
+		}
+		case "seek":
+			return position != null && Number.isFinite(Number(position)) && Number(position) >= 0
+				? { ...act, bed: { position: Number(position) } }
+				: null
+		// **§7.9's answered question**: the list's next item — a slideshow's own
+		// when one is up, the bed's otherwise — and `null` at the end (a list is not
+		// a ring; only a pinned reel loops, and that is the device's `after_of`).
+		// `index` is the press's own place, which is what the room's left arrow
+		// means (`prev_of`): a list too, a step back.
+		case "skip": {
+			const show = row?.show
+			if (show?.list) {
+				const of = step_of(index, Number(show.index) + 1)
+				// **the next item's hold is the device's to arm** (§7.3): a step clears
+				// the one it replaced rather than carrying a clock across bodies
+				return { ...act, show: { index: of, until: null } }
+			}
+			const bed = row?.bed
+			if (!listed(bed)) return null
+			return { ...act, bed: { index: step_of(index, Number(bed.index) + 1), position: 0, playing: true } }
+		}
+		// **Nothing is left on a screen nobody asked for** (§7.5, §7.6): the bed and
+		// the show are emptied and the screen lands on its `idle`
+		case "stop":
+		case "release":
+			return { ...act, bed: { ...NO_BED }, show: null }
+		case "present": {
+			const what = String(present || record || "")
+			if (!what) return null
+			// **what is up, and only that**: the record, the kind a hand believed, and
+			// no hold — a show's clock (`position`/`playing`) is the device's to write,
+			// and the item before this one's `until` is not this one's
+			return { ...act, show: { record: what, kind: String(kind ?? ""), until: null } }
+		}
+		case "dismiss":
+			return { ...act, show: null }
+		case "name":
+			return name ? { ...act, name: String(name) } : null
+		// **A pin says what the idle is *and* takes the screen with it** (§7.5): the
+		// gear is the one press back to no pin
+		case "pin":
+			return home == null ? null : { ...act, idle: home_of(home), bed: { ...NO_BED }, show: null }
+		// **§7.10's way out**: a hand asks the device to become a pose word, and the
+		// device writes its own row when it hears it (`pose/{device}`)
+		case "pose":
+			return POSE_WORDS.includes(String(pose ?? "")) ? { ...act, pose: String(pose) } : null
+		default:
+			return null
 	}
 }
 
 /**
- * **A screen's home** (`docs/vidni.md` §7.5) — `"gear"`, or a pin: one record
- * `{record, kind, title}`, or a session `{session}`. Those are the three shapes
- * the wire carries, and a value that is none of them is **the gear**: a home this
- * build cannot read is no pin, and a hand that drew it as one would offer a
- * release to nowhere.
+ * **Is this act too old to draw at `now`?** (`docs/vidni.md` §7.6) The one
+ * rule, and its own boundary: two minutes old is stale, a millisecond short of
+ * it is not. A row whose clock is *ahead* of this page's gives a negative
+ * difference, which is never past the window — skew is not age (the same
+ * reading `db/cue.rs::Cue::stale` takes with `saturating_sub`).
+ *
+ * `row` is a row (or an act); a row with no clock is not state at all
+ * (`row_of` refuses it first) and is *not* called stale here, so a caller
+ * cannot turn a malformed row into a drawn one by accident.
  */
-export function home_of(value) {
-	if (value == null || typeof value === "string") return "gear"
-	if (typeof value !== "object") return "gear"
-	// a pin to a session: §7.2's own session, whose display fields a hand reads
-	if (value.session && typeof value.session === "object") {
-		const session = value.session
-		if (!Array.isArray(session.items) || !session.items.length) return "gear"
-		return { session }
-	}
-	const record = String(value.record ?? "")
-	if (!record) return "gear"
-	return { record, kind: String(value.kind ?? ""), title: String(value.title ?? "") }
-}
-
-/**
- * **The words a hand reads for a home** (§7.5): `home: the gear`, or
- * `home: Shopping list`. The title a hand gave the pin when it made it, and the
- * record's id when it gave none — never a second catalogue read (the reason
- * §7.2 gives a session its display fields: a hand may not re-resolve a record to
- * say what a screen's home is).
- */
-export function home_said_of(home) {
-	const value = home_of(home)
-	if (value === "gear") return "home: the gear"
-	const words = value.title || value.record || value.session?.title || ""
-	return `home: ${words || "a pin"}`
-}
-
-/** A home's **identity**, without its display words: `gear`, `record:<id>`,
- *  `session:<id>` — what "the same home" means when a request is compared with
- *  the echo that answers it ([`reflects`]). */
-export function home_key_of(home) {
-	const value = home_of(home)
-	if (value === "gear") return "gear"
-	if (value.session) return `session:${String(value.session.id ?? "")}`
-	return `record:${value.record}`
+export const stale = (row, now = Date.now()) => {
+	const at = Number(row?.at)
+	if (!Number.isFinite(at) || at <= 0) return false
+	return Number(now) - at >= CUE_STALE_MS
 }
 
 /**
  * **Is `mine` still a hold at `now`?** (§7.4) — the one rule authority's expiry
- * is made of: a hand that wrote an intent less than [`AUTHORITY_MS`] ago still
- * holds the screen; one that has said nothing since does not, and any hand may
- * take the screen without a fight. `mine` is `{at}` (or a whole cue row), or
+ * is made of: a hand that wrote a row less than [`AUTHORITY_MS`] ago still holds
+ * the screen; one that has said nothing since does not, and any hand may take
+ * the screen without a fight. `mine` is `{at}` (or a whole row), or
  * `null`/absent when this hand never wrote one.
  */
 export const contested = (mine, now = Date.now()) =>
 	!!mine && Number(mine.at) > 0 && Number(now) - Number(mine.at) < AUTHORITY_MS
 
 /**
- * **Who holds a screen, and whether the hold is live** (§7.4) — the hand that
- * wrote the last intent, told apart by `from`, judged at `now`. A stale row is
- * nobody's: it still says who spoke last, and `live: false` says the hold has
- * expired, which is the whole difference between taking a screen and taking one
- * from somebody.
+ * **Who holds a screen, and whether the hold is live** (§7.4) — the author of
+ * the row's last act, when that author is not the screen itself. A row written
+ * by the device is the room echoing its own state and holds nothing; a row a
+ * hand wrote is a hand driving it. A stale author is nobody's: it still says who
+ * spoke last, and `live: false` says the hold has expired, which is the whole
+ * difference between taking a screen and taking one from somebody.
+ *
+ * `device` is the screen the row belongs to (`stage/{device}`), so "the screen
+ * itself" is knowable without a second field on the wire.
  */
-export function holder_of(row, now = Date.now()) {
-	const cue = row_of(row)
-	// a screen's own answer (`refused`) is not a hand holding the screen: it is
-	// the device saying it could not obey, and the sentence for it is another one
-	if (!cue || cue.verb === "refused") return null
-	return { from: cue.from, at: cue.at, live: contested(cue, now), until: cue.at + AUTHORITY_MS }
+export function holder_of(row, device = "", now = Date.now()) {
+	const state = row_of(row)
+	if (!state) return null
+	const from = state.by && state.by !== String(device) ? state.by : ""
+	return { from, at: state.at, live: !!from && contested(state, now), until: state.at + AUTHORITY_MS }
 }
 
-/** A stage row's `present`, as a hand reads it — `null` when nothing is up, and
- *  `until: 0` for a presentation only a hand ends (a note, a video). */
-export function present_of(value) {
-	if (!value || typeof value !== "object") return null
-	const record = String(value.record ?? "")
-	if (!record) return null
-	const at = Number(value.at) || 0
-	const until = Number(value.until) > 0 ? Number(value.until) : 0
-	return { record, kind: String(value.kind ?? ""), at, until }
-}
+/** Is this row a screen that is up, at `now`? (§7.1, §7.4) — the picker's whole
+ *  directory. */
+export const up = (row, now, window = STAGE_FRESH_MS) =>
+	!!row && Number.isFinite(row.at) && now - row.at <= window
 
-/** **Is there anything on this screen for `Dismiss` to take down?** (§7.3, the
- *  owner's report 2026-11-25: *dismiss button doesn't work*).
- *
- *  A hand's `dismiss` is obeyed by `screens.js::end_presentation`, which answers
- *  `false` at its first line when nothing is up — so a panel that offers the
- *  press over an empty stage offers an act that does nothing and says nothing.
- *  The panel's honesty rule (§7.13) is that the press does not exist then.
- *
- *  And **a pin is not a cast** (§7.5): *to take a screen off its pin a hand pins
- *  the gear*, so a presentation that *is* the screen's home cannot be dismissed
- *  either — that is the second dead press, and it is the one a photo frame would
- *  have offered all day. Hence the two tests: something is up, and it is not
- *  what the echo says the screen goes back to.
- *
- *  A corner, said rather than hidden: a *cast* of exactly the record a screen is
- *  pinned to reads as the pin here, and loses its Dismiss. The echo's `present`
- *  carries no `pinned` field (`db/cue.rs::Present`), so a hand cannot tell the
- *  two apart — and a missing press is the honest half of that guess.
- */
-export function dismissable_of(stage) {
-	const row = stage_of(stage)
-	if (!row?.present) return false
-	const home = row.home
-	if (home === "gear") return true
-	// a pinned *reel*: its items are the home, so the present is the home while
-	// the echo's session is that pin's session
-	if (home.session) return row.session !== String(home.session.id ?? "")
-	return home.record !== row.present.record
-}
-
-/** **Later wins, by `(at, from)`** (§7.1) — one hand's cue row against
- *  another's. The device id breaks an equal millisecond, so two hands are
- *  always told apart by the row itself. */
-export function later(a, b) {
-	if (!a) return true
-	if (!b) return false
-	if (a.at !== b.at) return a.at > b.at
-	return String(a.from) > String(b.from)
-}
-
-/** The cue row after `next` is written: `next` when it wins, else the row
- *  held. A stage row is never folded here — its writer is the screen alone. */
-export const fold = (held, next) => (later(next, held) ? next : held)
-
-/** The stage row after `next` is written: newest `at` wins, and only the
- *  screen writes it. Kept apart from [`fold`] on purpose — one shared fold is
- *  the one-row bug of §7.1. */
-export const fold_stage = (held, next) => (!held || !next ? next ?? held : next.at >= held.at ? next : held)
-
-/** Is this stage row a screen that is up, at `now`? (§7.1, §7.4) — the
- *  picker's whole directory, and a `cue` row is never one. */
-export const up = (stage, now, window = STAGE_FRESH_MS) =>
-	!!stage && Number.isFinite(stage.at) && now - stage.at <= window
-
-/** **The rows of a picker's list that are still screens that are up** —
- *  [`up`] applied to the box's answer, on this page's own clock. The box pings
- *  the `stage` roster only when the answer changes (`db/cue.rs::StageWrite`),
- *  so a row that merely went quiet is the page's to drop: `@stores/screens::
+/** **The rows of a picker's list that are still screens that are up** — [`up`]
+ *  applied to the box's answer, on this page's own clock. The box pings the
+ *  `stage` roster only when the answer changes (`db/cue.rs::StageWrite`), so a
+ *  row that merely went quiet is the page's to drop: `@stores/screens::
  *  screens$` re-filters with this on a local tick, and never on a wire the
  *  roster no longer sends. */
 export const fresh_rows = (rows, now = Date.now()) =>
 	(Array.isArray(rows) ? rows : []).filter((row) => up(row, now))
 
 /**
- * **An intent is obeyed at most once** (`docs/vidni.md` §7.2). A screen holds
- * the `(at, from)` of the last cue it *executed*; a redelivered row — a
- * resubscribed read, a focus/visibility re-read, a reconnecting socket, a
- * duplicate ping — is an update to state, never a second act. The row is the
- * same words either way, and `later` is already the wire's own ordering; this
- * is that ordering asked about *execution* rather than about which row stands.
- *
- * `seen` is `{at, from}` (or a whole cue row); `{at: 0}` obeys the first row.
+ * **The clock of one group, as a witness** — `bed.at`/`show.at` when the group is
+ * there, and the row's own `at` when it is not: a `show: null` act has no clock
+ * of its own to answer with, and the row's own clock is what says it landed.
  */
-export const obeyed = (seen, row) => !later(row, seen)
-
-/**
- * **What a hand's act asks the echo to say** — the display half of a request,
- * so a bar can tell "the screen has not heard me yet" from "the screen is on
- * it" without reading the wire (`pending_of`). One shape per verb:
- *
- *   load   `{session, index}`   — that session, on that item
- *   skip   `{session, index}`   — the same session, on the next item
- *   play   `{playing: true}`    / pause `{playing: false}`
- *   seek   `{position}`         — within a beat of that second
- *   stop   `{session: ""}`      — no session, not playing
- *   name   `{name}`
- *   pin    `{home}`             — the echo's own `home` is that home
- *
- * Anything else (`present`, `dismiss`, `release`, a screen's `refused`) asks the
- * *stage* channel, not the bar, and has no pending state here: what a `release`
- * asks for is the home, and the echo's `home` line is its answer, not a bar.
- */
-export function want_of(
-	verb,
-	{ at = 0, from = "", session = "", index = 0, position = 0, name = "", home = null, title = "" } = {}
-) {
-	switch (verb) {
-		case "load":
-		case "skip":
-			return {
-				verb,
-				at,
-				from,
-				session: String(session ?? ""),
-				index: Number(index) || 0,
-				// the item's own words, so a bar can say *what* is on its way
-				title: String(title ?? ""),
-			}
-		case "play":
-		case "pause":
-			return { verb, at, from, playing: verb === "play" }
-		case "seek":
-			return { verb, at, from, position: Number(position) || 0 }
-		case "stop":
-			return { verb, at, from, session: "" }
-		case "name":
-			return { verb, at, from, name: String(name ?? "") }
-		// **D's `pin`** (§7.5) — the bar can say it is in flight like any other
-		// act, and the echo that confirms it is the one whose `home` is this home
-		case "pin":
-			return { verb, at, from, home: home_of(home) }
-		default:
-			return null
-	}
-}
-
-/** Does this echo say what the request asked? **By content, not by arrival** —
- *  a redelivered old row is the one thing a focus re-read can hand back, and
- *  it must never confirm a request it predates. */
-export function reflects(want, echo) {
-	const row = stage_of(echo)
-	if (!want) return true
-	if (!row) return false
-	switch (want.verb) {
-		case "load":
-			return row.session === want.session && row.index === want.index
-		case "skip":
-			// a session this hand has not seen named (a fresh claim) confirms on
-			// the index alone; one it has must be the same session
-			return (!want.session || row.session === want.session) && row.index === want.index
-		case "play":
-			return row.playing === true
-		case "pause":
-			return row.playing === false
-		case "seek":
-			return Math.abs(row.position - want.position) <= 2
-		case "stop":
-			return !row.session && !row.playing
-		case "name":
-			return !want.name || row.name === want.name
-		case "pin":
-			return home_key_of(row.home) === home_key_of(want.home)
-		default:
-			return true
-	}
+const witness_of = (row, group) => {
+	if (group === "bed") return num(row?.bed?.at) || num(row?.at)
+	if (group === "show") return row?.show ? num(row.show.at) || num(row?.at) : num(row?.at)
+	return num(row?.at)
 }
 
 /**
- * **A request still in flight**, or `null` once the echo has answered it.
+ * **An act still in flight, or `null`** — "sending…", derived and never
+ * remembered (`docs/vidni.md` §7.2).
  *
- * Two ways it ends: the echo **reflects** the request (`reflects`), or the echo
- * is **newer than the request and does not** — a later row that ignores what
- * was asked is the screen's (or another hand's) answer, and the bar must not
- * keep a lost request pending forever. An echo **older** than the request that
- * does not reflect it is the one a focus re-read can hand back: it is dropped
- * as evidence, and the request stays in flight. That is the whole of "drop an
- * echo older than the cue it does not reflect".
+ * The wire has no request to answer: a hand's act *is* state, and the room's row
+ * says when it landed. So the question is one comparison — is my last act's `at`
+ * newer than the clock of the group it names? A `bed`/`show` act is answered by
+ * that group's own `at` (`bed.at`, `show.at`); the two clockless groups by the
+ * row's, which any act moves. A group the row still answers with an older clock
+ * is mine on its way; when it is not, there is nothing to say.
+ *
+ * `last` is `{at, verb, groups, title}` — the hand's last press, kept per
+ * claimed screen by `@stores/screens`, and not a map of anything.
  */
-export function pending_of(want, echo) {
-	if (!want) return null
-	const row = stage_of(echo)
-	if (!row) return want
-	if (reflects(want, row)) return null
-	return Number(row.at) >= Number(want.at) ? null : want
+export function pending_of(last, row) {
+	const at = Number(last?.at) || 0
+	if (!at) return null
+	const groups = Array.isArray(last.groups) ? last.groups : []
+	const owed_by_the_row = groups.some((group) => witness_of(row, group) < at)
+	return owed_by_the_row ? { verb: String(last.verb ?? ""), at, title: String(last.title ?? "") } : null
 }
-
-/** A cue row, as written — the one place its fields are laid out. */
-export function cast(verb, { record = "", kind = "", present = "", from = "", at = Date.now(), ...rest } = {}) {
-	const row = { verb, at, from }
-	if (record) row.record = record
-	if (kind) row.kind = kind
-	// **C's target** (§7.3): the record a `present` shows, or the one a `dismiss`
-	// takes down (absent means "whatever is up").
-	if (present) row.present = present
-	// slice B's and D's fields, when a caller already has them (declared on the
-	// wire, and obeyed when their slice lands)
-	for (const [key, value] of Object.entries(rest))
-		if (value != null && value !== "") row[key] = value
-	return row
-}
-
-/** **A stage row, as written** — the screen's echo, in one place. Only the
- *  fields slice A carries: the element's real `position`/`duration`/`playing`.
- *  `session` and `index` are present so B fills them without a wire change — and
- *  `record`/`kind` are the **bed's own body**: a screen on a single record (A's
- *  act) has no session to name it with, and the record it is holding is the one
- *  fact no hand can reconstruct (the owner's report, *“Rilti's player still
- *  don't show cover for cast music”*). */
-export function stage_row({
-	at = Date.now(),
-	name = "",
-	home = "gear",
-	record = "",
-	kind = "",
-	session = "",
-	index = 0,
-	position = 0,
-	duration = 0,
-	playing = false,
-	present = null,
-	error = "",
-} = {}) {
-	const row = { at, home: home_of(home), index, position, duration, playing }
-	if (name) row.name = name
-	// **the bed's record** — its own id and kind, so a bare cast has a body on the
-	// row, not only a clock (a session names its items; a single record does not)
-	if (record) row.record = String(record)
-	if (kind) row.kind = String(kind)
-	if (session) row.session = session
-	// **what is up over the bed** (§7.3) — `{record, kind, at, until?}`, and
-	// its absence is a screen with nothing over its bed
-	const up = present_row(present)
-	if (up) row.present = up
-	// **a record that will not play** (§7.6) — a word from `ERRORS`, and its
-	// absence is a screen with nothing wrong
-	if (error && ERRORS.includes(String(error))) row.error = String(error)
-	return row
-}
-
-/** One clock, `m:ss` — and **never a dash**: a strip that said `—:—` would be
- *  a screen telling a hand nothing (`docs/vidni.md` §7.7's proof). Not a
- *  Number, or less than nothing, is `0:00`. */
-export function clock(seconds) {
-	const s = Math.max(0, Math.floor(Number.isFinite(Number(seconds)) ? Number(seconds) : 0))
-	const m = Math.floor(s / 60)
-	const rest = s % 60
-	return `${m}:${String(rest).padStart(2, "0")}`
-}
-
-/** The echo's clock as a hand's strip draws it: `m:ss / m:ss`. */
-export const clock_of = (position, duration) => `${clock(position)} / ${clock(duration)}`
 
 /**
- * **What a hand's strip says about a screen** (`docs/vidni.md` §7.7): the name
- * if a hand gave one, else the device id; the echo's clock; whether it is
- * playing; and — with the cue the hand is watching (`cue.session`) — the item's
- * own **title** and the session's **place** (`2 of 9`), so a strip that has a
- * session says what is on, not only how far in it is. The display fields are
- * on the wire (the session's `items`), so this is a fold of two rows and never
- * a catalogue read.
+ * **Which groups of `row` this device has not drawn yet** — the device's one
+ * reader (`docs/vidni.md` §7.1). `drawn` is the row it last drew from (or `null`
+ * at boot), and each group is asked by its own law:
  *
- * `cue` is the hand's own row, or the session it holds for the screen it is
- * watching (`@stores/screens` keeps it across the later intents a row would
- * otherwise erase) — `{session}` is all this needs. A stage row whose `session`
- * disagrees with it is another session, and no title is drawn from a session
- * that is not the one on screen.
- *
- * **And what is up over the bed** (§7.3, §7.12): the echo's own `present`, as
- * the record (`over`) and one phrase — `a picture over the music`, `a video on
- * the screen` — so a hand reads what the room is showing off the row the
- * *screen* wrote, never off the intent it sent.
+ * - **`bed`/`show` by their clocks**: a group whose `at` is not newer than the
+ *   one drawn owes nothing, *even when the row around it is newer* — which is
+ *   exactly the stale group that loses alone while its sibling lands;
+ * - **`idle`/`name` by value** (they carry no clock of their own on the wire):
+ *   the same value drawn twice owes nothing, which is what makes a redelivered
+ *   act a no-op.
  */
-export function strip_of(device, stage, cue = null) {
-	const row = stage_of(stage)
-	if (!row) return null
-	const session =
-		cue?.session && Array.isArray(cue.session.items) && (!row.session || cue.session.id === row.session)
-			? cue.session
-			: null
-	const item = session ? session.items[row.index] : null
-	const present = row.present
+export function owed(drawn, row) {
+	const next = row_of(row)
+	if (!next) return { bed: false, show: false, idle: false, name: false }
+	const before = drawn ? row_of(drawn) : null
 	return {
-		name: row.name || String(device || ""),
-		clock: clock_of(row.position, row.duration),
-		playing: row.playing,
-		said: row.playing ? "playing" : "paused",
-		session: String(row.session ?? ""),
-		index: row.index,
-		title: String(item?.title ?? ""),
-		artist: String(item?.artist ?? ""),
-		// **what the screen's home is** (§7.5): the echo's own `home` — the gear, or
-		// the pin a hand set — so a hand reads where a released screen lands
-		home: row.home,
-		home_said: home_said_of(row.home),
-		// `1 of N` when the hand holds the session on screen; `""` otherwise
-		place: session && session.items.length ? `${row.index + 1} of ${session.items.length}` : "",
-		of: session?.items?.length ?? 0,
-		// **what is presented** (§7.3): the echo's `present.record`, and the
-		// kind's own word placed by what it did to the bed — a video is on the
-		// screen (the bed paused), everything else is over the music
-		over: present?.record ?? "",
-		over_kind: present?.kind ?? "",
-		over_said: present
-			? `${word_of(present.kind)} ${bed_under(present.kind) === "paused" ? "on the screen" : "over the music"}`
-			: "",
-		// **why nothing played** (§7.6): the echo's own `error`, as one sentence a
-		// strip draws beside `over_said` — a refusal's name, never a stack
-		error: row.error,
-		error_said: error_said_of(row.error),
+		bed: clock_at(next.bed) > clock_at(before?.bed),
+		// **a show that came down has no clock to read** (§7.1): its absence is
+		// news exactly when the row is newer than the one this page drew
+		show: next.show
+			? clock_at(next.show) > clock_at(before?.show)
+			: !!before?.show && Number(next.at) > 0,
+		idle: home_key_of(next.idle) !== home_key_of(before?.idle),
+		name: next.name !== (before?.name ?? ""),
 	}
 }
 
 /**
- * **The screen's state, as the cast card reads it** (`docs/vidni.md` §7.13) —
- * the same `@stores/bar` facts the sound slot draws (`bar$`): attached, the
- * screen's echo (its name, the session's place, the item, the clock, playing);
- * detached, nothing, because a detached hand's bar is its own element and the
- * card has no bed to describe.
- *
- * It is a fold of `strip_of`, not a second reader: the same words, the same
- * phrase helpers (`word_of`, `bed_under`, `home_said_of`, `error_said_of`,
- * `clock_of`) — only the source is the one derivation rather than the `stage`
- * row again. The drift counter and the request in flight are the claim's
- * (`@stores/screens`), and are not a bar's to say.
- */
-export function strip_of_bar(bar) {
-	if (!bar?.remote) return null
-	const present = present_row(bar.present)
-	return {
-		name: bar.name || String(bar.device || ""),
-		clock: clock_of(bar.position, bar.duration),
-		playing: !!bar.playing,
-		said: bar.playing ? "playing" : "paused",
-		title: String(bar.title ?? ""),
-		place: String(bar.place ?? ""),
-		home: bar.home ?? "gear",
-		home_said: home_said_of(bar.home),
-		over: present?.record ?? "",
-		over_kind: present?.kind ?? "",
-		over_said: present
-			? `${word_of(present.kind)} ${bed_under(present.kind) === "paused" ? "on the screen" : "over the music"}`
-			: "",
-		error: bar.error ?? "",
-		error_said: error_said_of(bar.error),
-	}
-}
-
-/**
- * **What a cue row asks a screen to do** — the verb→act rule, and nothing about
- * what is drawn. `none` is a row a screen does nothing for: a `refused` (an
- * answer, not a request), or a row that is no cue at all.
- *
- * **B's verbs carry their payload** (§7.2): a `load` its session, a `seek` its
- * position, a `name` its name — a row missing one asks for nothing. A `play`
- * with no record is **resume** (the hand's pause/play toggle after a pause); a
- * `play` with a record is the built single-record act, unchanged.
- */
-export function request_of(row) {
-	const cue = row_of(row)
-	if (!cue) return { action: "none" }
-	switch (cue.verb) {
-		case "load":
-			return cue.session && Array.isArray(cue.session.items) && cue.session.items.length
-				? { action: "load", session: cue.session }
-				: { action: "none" }
-		case "play":
-			return cue.record
-				? { action: "play", record: cue.record, kind: cue.kind }
-				: { action: "resume" }
-		case "pause":
-		case "skip":
-		case "stop":
-			return { action: cue.verb }
-		case "seek":
-			return Number.isFinite(cue.position) && cue.position >= 0
-				? { action: "seek", position: cue.position }
-				: { action: "none" }
-		// **C's two verbs** (§7.3): a `present` names the record it shows —
-		// its channel is the record's own kind's, never the verb's — and a
-		// `dismiss` names nothing and takes down whatever is up.
-		case "present":
-			return cue.present
-				? { action: "present", record: cue.present, kind: cue.kind }
-				: { action: "none" }
-		case "dismiss":
-			return { action: "dismiss", record: cue.present || "" }
-		case "name":
-			return cue.name ? { action: "name", name: cue.name } : { action: "none" }
-		// **D's two verbs** (§7.5): a `pin` carries the home it sets — the gear, a
-		// record or a reel — and a `release` carries nothing, because it asks for the
-		// home the screen already has. A row that names no home pins nothing.
-		case "pin":
-			return cue.home == null ? { action: "none" } : { action: "pin", home: home_of(cue.home) }
-		case "release":
-			return { action: "release" }
-		// **§7.10's way out**: a hand asks the device to become a pose word, and
-		// **the device writes its own word when it hears it** — the hand only
-		// asks. A row that names no pose word asks nothing (the closed
-		// vocabulary is `POSE_WORDS`, never a sender's new pose).
-		case "pose":
-			return POSE_WORDS.includes(cue.pose) ? { action: "pose", pose: cue.pose } : { action: "none" }
-		default:
-			return { action: "none" }
-	}
-}
-
-/**
- * **The word a `pose` cue asks this device to become**, or `null` — the verb,
- * the closed vocabulary, and nothing the row only implies. `request_of` already
- * answers it; this is the one sentence both the store and its cell read.
- */
-export function pose_word_of(row) {
-	const request = request_of(row)
-	return request.action === "pose" ? request.pose : null
-}
-
-/**
- * **The device writes its own word when it hears a `pose` cue** (`docs/vidni.md`
- * §7.10): the row is a request from a hand, and the pose is a device fact — so
- * the only act here is this device's own turn. Answers the word written, or
- * `""` when the row asks nothing this build may obey.
- *
- * `turn` is `@stores/pose::turn`, passed in rather than imported: the rule has
- * no browser in it, so `cue.test.js` proves "a `pose:hand` cue calls it exactly
- * once" with a counting stand-in, and the store supplies the real one.
- */
-export async function obey_pose(row, turn) {
-	const word = pose_word_of(row)
-	if (!word) return ""
-	await turn(word)
-	return word
-}
-
-/**
- * **What a screen shows for a `play`/`present`, given the record's fetched
- * answer** — the kind gate (§4) and the drawer's own mode, pure. Which channel
- * that mode lands on is `stage.js::channel_of`'s question, not this one.
+ * **What a screen shows for a record, given the box's own answer** — the kind
+ * gate (§4) and the drawer's own mode, pure. Which channel that mode lands on is
+ * `stage.js::channel_of`'s question, not this one.
  *
  * `truth` is what the box said, never what the sender said:
  *
@@ -740,7 +535,7 @@ export async function obey_pose(row, turn) {
  * - a note's own view — `{kind: NOTE, title, body}`;
  * - `{kind: "unknown", said}` where the record could not be read at all.
  *
- * The sender's `kind` is compared here and **only** here: a cue that claims
+ * The sender's `kind` is compared here and **only** here: a row that claims
  * `audio` for bytes the probe calls a video draws nothing and says which word
  * was the lie. An `unknown` record draws the id and one sentence and no
  * element — never a guess at a drawer.
@@ -812,4 +607,107 @@ export function shown_of(request, truth = {}) {
 					: `This screen plays a sound, a note, a picture or a video — not a ${kind}.`,
 		},
 	}
+}
+
+/**
+ * **Is there anything on this screen for `Dismiss` to take down?** (§7.3, the
+ * owner's report 2026-11-25: *dismiss button doesn't work*).
+ *
+ * A hand's `dismiss` is obeyed by the device, which answers `false` at its first
+ * line when nothing is up — so a panel that offers the press over an empty stage
+ * offers an act that does nothing and says nothing. The panel's honesty rule
+ * (§7.13) is that the press does not exist then.
+ *
+ * And **a pin is not a cast** (§7.5): *to take a screen off its pin a hand pins
+ * the gear*, so a presentation that *is* the screen's idle cannot be dismissed
+ * either — that is the second dead press, and it is the one a photo frame would
+ * have offered all day. Hence the two tests: something is up, and it is not what
+ * the row says the screen goes back to.
+ *
+ * A corner, said rather than hidden: a *cast* of exactly the record a screen is
+ * pinned to reads as the pin here, and loses its Dismiss. The row's `show`
+ * carries no `pinned` field (`db/cue.rs::Show`), so a hand cannot tell the two
+ * apart — and a missing press is the honest half of that guess.
+ */
+export function dismissable_of(row) {
+	const state = row_of(row)
+	if (!state?.show) return false
+	const idle = state.idle
+	if (idle === "gear") return true
+	// a pinned *reel*: its items are the idle, so the show is the idle while the
+	// row's bed is that list
+	if (idle.source) return !listed(state.bed) || state.bed.source !== idle.source
+	return idle.record !== state.show.record
+}
+
+/** One clock, `m:ss` — and **never a dash**: a strip that said `—:—` would be
+ *  a screen telling a hand nothing (`docs/vidni.md` §7.7's proof). Not a
+ *  Number, or less than nothing, is `0:00`. */
+export function clock(seconds) {
+	const s = Math.max(0, Math.floor(Number.isFinite(Number(seconds)) ? Number(seconds) : 0))
+	const m = Math.floor(s / 60)
+	const rest = s % 60
+	return `${m}:${String(rest).padStart(2, "0")}`
+}
+
+/** The row's clock as a hand's strip draws it: `m:ss / m:ss`. */
+export const clock_of = (position, duration) => `${clock(position)} / ${clock(duration)}`
+
+/**
+ * **The screen's state, as the cast card reads it** (`docs/vidni.md` §7.13) —
+ * the same `@stores/bar` facts the sound slot draws (`bar$`): attached, the
+ * screen's row (its name, the list's place, the item, the clock, playing);
+ * detached, nothing, because a detached hand's bar is its own element and the
+ * card has no bed to describe.
+ *
+ * The words come from the list's owner, resolved by the device that draws them
+ * (`@stores/screens` puts them on `remote$`), so this is a fold and never a
+ * catalogue read of its own.
+ */
+export function strip_of_bar(bar) {
+	if (!bar?.remote) return null
+	const present = present_row(bar.present)
+	return {
+		name: bar.name || String(bar.device || ""),
+		clock: clock_of(bar.position, bar.duration),
+		playing: !!bar.playing,
+		said: bar.playing ? "playing" : "paused",
+		title: String(bar.title ?? ""),
+		place: String(bar.place ?? ""),
+		home: bar.home ?? "gear",
+		home_said: home_said_of(bar.home),
+		over: present?.record ?? "",
+		over_kind: present?.kind ?? "",
+		over_said: present
+			? `${word_of(present.kind)} ${bed_under(present.kind) === "paused" ? "on the screen" : "over the music"}`
+			: "",
+		error: bar.error ?? "",
+		error_said: error_said_of(bar.error),
+	}
+}
+
+/**
+ * **The word a pose row asks this device to become**, or `null` — the closed
+ * vocabulary, and nothing the row only implies.
+ */
+export function pose_word_of(row) {
+	const state = row_of(row)
+	return state?.pose ? state.pose : null
+}
+
+/**
+ * **The device writes its own word when it hears a `pose` row** (`docs/vidni.md`
+ * §7.10): the row is a hand's request, and the pose is a device fact — so the
+ * only act here is this device's own turn. Answers the word written, or `""`
+ * when the row asks nothing this build may obey.
+ *
+ * `turn` is `@stores/pose::turn`, passed in rather than imported: the rule has
+ * no browser in it, so `cue.test.js` proves "a `pose:hand` row calls it exactly
+ * once" with a counting stand-in, and the store supplies the real one.
+ */
+export async function obey_pose(row, turn) {
+	const word = pose_word_of(row)
+	if (!word) return ""
+	await turn(word)
+	return word
 }

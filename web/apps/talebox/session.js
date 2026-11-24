@@ -1,43 +1,33 @@
 /**
- * **The session, and the hand's drift** (`docs/vidni.md` §7.2, §7.7 B) — the
- * pure half of slice B, so the wire's session, the queue it came from and the
- * one correction a drifting hand writes are cells with no browser and no box in
- * the room.
+ * **The list a bed names, and the queue it came from** (`docs/vidni.md` §7.2,
+ * §7.7 B) — the pure half of slice B, so a resolved list, the queue behind it
+ * and the arithmetic of a clock read off a *sample* are cells with no browser
+ * and no box in the room.
  *
- * **The hand owns intent; the screen owns the clock.** A hand casts a `load`
- * whose `session` is `{id, kind, key, title, items, index}` — display fields
- * included, so a screen (and a second hand) can draw a bar without asking a
- * catalogue who a record is. From then on the hand writes one cue per action
- * (`play`, `pause`, `skip`, `seek`) and the screen echoes
- * `{session, index, position, duration, playing}`; a hand that reads itself
- * more than [`DRIFT_S`] out corrects with exactly one `seek`, no faster than
- * [`DRIFT_MIN_MS`] apart.
+ * **The row names a list; the list's owner says what is in it.** The wire's bed
+ * is `{kind, source}` (an album's shelf key, a playlist's `playlist:<id>`) or a
+ * lone `record` — it carries **no items and no words**. A device resolves it
+ * against the list's owner ([`list_of`]'s answer: `{kind, key, title, items}`),
+ * and this file is the shape of that resolution: [`session_of`] folds a queue
+ * into it, [`queue_of`] folds it back, and [`next_of`]/[`prev_of`] are what a
+ * `skip` and the room's left arrow mean — the next item, `null` at the end,
+ * never a wrap.
  *
- * The queue is the hand's (`@stores/queue`), and this file is the seam:
- * [`session_of`] turns what rilti is playing into the wire's session,
- * [`queue_of`] turns a session back into the same queue shape so "also play
- * here" can mirror it into the hand's own element, and [`next_of`] is what a
- * `skip` means — the session's next item, `null` at the end, never a wrap.
+ * **There is no mirror.** The row is state, written by whoever owns the fact
+ * (a hand its intent, the device its clock), so a hand reads the row and
+ * extrapolates ([`bar_at`]) — the drift corrector this file used to hold was a
+ * second clock reconciling with the first, and §7.2 has one.
  */
 
-/** The most items a session carries — the box's own bound
- *  (`db/cue.rs::SESSION_ITEMS_MAX`); a queue is clipped to it, and a session
- *  longer than this is not one this build writes. */
+/** The most items a resolved list carries — the box's own old bound
+ *  (`db/cue.rs::SESSION_ITEMS_MAX`), kept as a ceiling on what one resolution
+ *  draws: a list longer than this is clipped, never carried whole. */
 export const ITEMS_MAX = 100
 
-/** How far the hand may drift from the screen before it writes one `seek`,
- *  seconds (§7.2's "~1.5 s"). */
-export const DRIFT_S = 1.5
-
-/** The floor between two corrections, ms — the codebase's habit for a repeated
- *  write (`sound.js` throttles the media session's position the same way). A
- *  buffering screen echoes the same second twice; it must not cause a storm. */
-export const DRIFT_MIN_MS = 5_000
-
-/** **The kinds a session may be** (§7.2) — and **a reel is the one whose items
- *  are not only tracks**: an album is music, a playlist is music, a reel is
- *  pictures, notes and clips too (§7.3). The item's own `kind` (below) is what
- *  the screen draws it as. */
+/** **The kinds a queue may be** (§7.2) — an album, a playlist, and a **reel**: a
+ *  slideshow is not a *bed* kind (the row's `bed.kind` is `album` or
+ *  `playlist`), but a hand still plays one as a queue, and the act a load of one
+ *  becomes is `show.list` (`cue.js::act_of`). */
 export const KINDS = ["album", "playlist", "reel"]
 
 /** The kinds a session item may name, when the hand knows one. A hint like the
@@ -159,23 +149,9 @@ export const place_of = (session) =>
 		? `${place_in(session.index, session.items.length) + 1} of ${session.items.length}`
 		: ""
 
-/** The title of the item a stage row names, given the session the hand holds. */
-export const title_of = (session, index) => String(item_of(session, index)?.title ?? "")
-
-/**
- * **The hand's expectation**: where it believes the screen is, anchored at an
- * intent. `{session, index, position, at, playing}` — `position` at `at`, and
- * the screen's own clock is `position + the seconds since` while playing.
- */
-export const expect_of = ({ session = "", index = 0, position = 0, at = Date.now(), playing = true } = {}) => ({
-	session: String(session ?? ""),
-	index: Math.max(0, Math.trunc(Number(index) || 0)),
-	position: Math.max(0, Number(position) || 0),
-	at: Number(at) || Date.now(),
-	playing: !!playing,
-})
-
-/** Where the expectation says the screen is at `at` — seconds. */
+/** Where a clock sample says the thing is at `at` — seconds. `sample` is
+ *  `{position, at, playing}`, which is exactly `bed`'s and `show`'s own clock
+ *  on the row: a paused sample does not tick, so its bar is its own number. */
 export function expected_at(expect, at = Date.now()) {
 	if (!expect) return 0
 	const elapsed = expect.playing ? Math.max(0, (Number(at) - expect.at) / 1000) : 0
@@ -183,17 +159,17 @@ export function expected_at(expect, at = Date.now()) {
 }
 
 /**
- * **Where the bar is between two echoes** — the one arithmetic of a clock read
- * off a *sample*. An echo is `{position, at, playing}` and says only where the
- * element was at the moment it wrote; a hand's expectation is that same sample,
- * re-anchored by its own intent. While the sample is playing the bar is
- * [`expected_at`] (position + the seconds since its own `at`); a paused sample
- * does not tick, so its bar is the echo's own number.
+ * **Where a bar is between two rows** — the one arithmetic of a clock read off
+ * a *sample*. The row's `bed`/`show` group is `{position, at, playing}` and says
+ * only where the element was at the moment the device wrote; a hand reads that
+ * sample and extrapolates. While it is playing the bar is what
+ * [`expected_at`] says (position + the seconds since its own `at`); a paused
+ * sample does not tick, so its bar is the row's own number.
  *
  * **The wire carries samples for liveness, the page carries the clock**
  * (`docs/vidni.md` §7.1): `@stores/screens::claim` repaints this on a local
- * tick, so a strip moves between pings without a frame being sent — and the
- * echo's cadence is free to be as slow as freshness needs.
+ * tick, so a strip moves between rows without a frame being sent — and the
+ * device's cadence is free to be as slow as freshness needs.
  */
 export const bar_at = (expect, echo, now = Date.now()) => {
 	const sample = expect ?? echo
@@ -202,51 +178,4 @@ export const bar_at = (expect, echo, now = Date.now()) => {
 	return Math.max(0, Number(echo?.position ?? sample.position) || 0)
 }
 
-/** **Signed drift**, seconds: the echo's position against the expectation at the
- *  echo's own `at` (the screen's clock at the moment it wrote), so a slow
- *  socket is never mistaken for a drifting screen. */
-export function drift_of(expect, stage) {
-	if (!expect || !stage) return null
-	return Number(stage.position) - expected_at(expect, Number(stage.at))
-}
 
-/**
- * **One correction, or none** — the rule §7.2 asks for.
- *
- * A correction is owed when the echo is more than [`DRIFT_S`] from the
- * expectation, the echo is of the same session and item, the screen agrees
- * about whether it is playing, and no correction has been written inside
- * [`DRIFT_MIN_MS`]. The correction seeks to where the hand believes the screen
- * should be **now** (`now`, not the echo's `at` — the seek lands at the screen
- * after the round trip).
- */
-export function correction_of(expect, stage, { last = 0, now = Date.now() } = {}) {
-	if (!expect || !stage) return null
-	if (String(stage.session) !== expect.session) return null
-	if (Number(stage.index) !== Number(expect.index)) return null
-	if (!!stage.playing !== !!expect.playing) return null
-	if (Math.abs(drift_of(expect, stage)) <= DRIFT_S) return null
-	if (now - last < DRIFT_MIN_MS && last > 0) return null
-	return { position: expected_at(expect, now) }
-}
-
-/**
- * **Fold the echo back into the expectation** — the hand re-anchors its clock
- * to the screen's own word while the two agree. A drift past the threshold is
- * left standing (so the correction can fire), and an echo of another item
- * re-anchors the hand to what the screen is actually doing (the screen's own
- * end of an album is the screen's to continue).
- */
-export function accept(expect, stage) {
-	if (!expect || !stage) return expect
-	if (String(stage.session) !== expect.session || Number(stage.index) !== Number(expect.index))
-		return expect_of({
-			session: stage.session,
-			index: stage.index,
-			position: stage.position,
-			at: stage.at,
-			playing: stage.playing,
-		})
-	if (Math.abs(drift_of(expect, stage)) > DRIFT_S) return expect
-	return { ...expect, position: Number(stage.position) || 0, at: Number(stage.at) || Date.now(), playing: !!stage.playing }
-}

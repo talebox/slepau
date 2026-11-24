@@ -24,10 +24,9 @@
 	 * once): the screen's state — which screen, where in it, its clock, playing
 	 * or paused, what is over the bed — is `@stores/bar`'s, the same derivation
 	 * the slot draws (`strip_of_bar`, `cue.js`). What only this card knows is on
-	 * `@stores/screens`' claim: the cue row it wrote (`$claimed$.row`), its drift
-	 * counter, its request in flight, and the screen's own `stage` row for the
-	 * one question the bar does not ask — *is there a presentation a `dismiss`
-	 * may take down*.
+	 * `@stores/screens`' claim: the row it read (`$claimed$.row`), the act in
+	 * flight, and that row again for the one question the bar does not ask — *is
+	 * there a presentation a `dismiss` may take down*.
 	 *
 	 * **The picker is not a directory read.** A screen makes itself pickable by
 	 * echoing its `stage` row (`@stores/screens::screens$`, the box's freshness
@@ -130,29 +129,26 @@
 				? pin_home.session.title || "the reel"
 				: pin_home.title || pin_home.record;
 	// **The screen's state is the bar's** (§7.13): the same `@stores/bar` facts
-	// the sound slot draws — attached, the screen's echo; detached, nothing this
-	// card has to say about a bed. The drift and the request in flight are the
-	// claim's (`@stores/screens`), and the stage row is read for the one question
-	// the bar does not answer: is there a presentation a `dismiss` may take down.
+	// the sound slot draws — attached, the screen's row; detached, nothing this
+	// card has to say about a bed. The act in flight is the claim's
+	// (`@stores/screens`), and the row is read for the one question the bar does
+	// not answer: is there a presentation a `dismiss` may take down.
 	$: strip = strip_of_bar($bar);
-	$: drift = $claimed$?.drift;
 	$: dismissable = dismissable_of($claimed$?.stage);
 	// **who holds each screen the picker lists** (§7.4) — one cue row per screen,
 	// read only while the list is open, so a second hand sees `held by <who>` and
 	// takes over with one press.
 	$: watch_holders($card$ && !device ? $screens$.map((row) => row.device) : []);
 	/** **One line of state** (§7.13) — the screen's answer, never a restatement of
-	 *  the strip: a takeover, a holder, a refusal. */
+	 *  the strip: a takeover or a holder. §7.2 has no refusal any more: a device
+	 *  that cannot draw what it is told says why in the row's `error`, and the
+	 *  strip draws that (`strip.error_said`). */
 	$: status = $claimed$
 		? $claimed$.taken
 			? "Another hand took the screen."
 			: $claimed$.held_by
 				? `Held by ${$claimed$.held_by} — a press takes it over.`
-				: $claimed$.row?.verb === "refused"
-					? $claimed$.row.present
-						? "The screen won't show that one over the music — cast it with Play."
-						: "This device is a hand — nothing was sent."
-					: ""
+				: ""
 		: "";
 	/** …and the one case the strip cannot say it: a screen picked a moment ago
 	 *  whose first echo has not landed yet. */
@@ -295,11 +291,14 @@
 		return send("present", { present: $sound.id || "", kind: $sound.kind || "" });
 	}
 	function dismiss() {
-		return send("dismiss", { present: $claimed$?.stage?.present?.record || "" });
+		return send("dismiss", { present: $claimed$?.stage?.show?.record || "" });
 	}
 
-	/** What a picker row says a screen is showing, in the row's own words. */
-	const shown = (row) => (row.playing ? "playing" : row.position > 0 ? "paused" : "nothing playing");
+	/** What a picker row says a screen is showing, in the row's own words — the
+	 *  bed's clock is the row's `bed` group (`docs/vidni.md` §7.1: one row, four
+	 *  groups). */
+	const shown = (row) =>
+		row.bed?.playing ? "playing" : row.bed?.position > 0 ? "paused" : "nothing playing";
 
 	/** The row's name, or its id — a screen a hand has named is that name. */
 	const name_of = (row) => row.name || row.device;
@@ -407,15 +406,13 @@
 			     down), and the rare acts behind one quiet press. -->
 			{#if attached}
 				{#if state}<p class="line" data-cast-status>{state}</p>{/if}
-				<!-- the screen's own echo, read off the bar the slot draws (§7.13) -->
+				<!-- the screen's own row, read off the bar the slot draws (§7.13) -->
 				{#if strip}
 					<p
 						class="strip"
 						data-cast-strip
-						data-cast-drift={drift == null ? "" : Number(drift).toFixed(2)}
-						data-cast-corrections={$claimed$?.corrections ?? 0}
-						data-cast-index={$claimed$?.stage ? $claimed$.stage.index + 1 : ""}
-						data-cast-session={$claimed$?.stage?.session ?? ""}
+						data-cast-index={$claimed$?.stage?.bed ? $claimed$.stage.bed.index + 1 : ""}
+						data-cast-session={$claimed$?.stage?.bed?.source ?? ""}
 						data-cast-over={$bar.present?.record ?? ""}
 						data-cast-home={strip.home_said}
 						data-cast-pending={$claimed$?.pending?.verb ?? ""}
@@ -543,7 +540,7 @@
 						<span class="name">{name_of(row)}</span>
 						<span class="what">{shown(row)}</span>
 						<!-- **the screen's home** (§7.5) and **who holds it** (§7.4) -->
-						<span class="home" data-cast-row-home>{home_said_of(row.home)}</span>
+						<span class="home" data-cast-row-home>{home_said_of(row.idle)}</span>
 						{#if $holders$[row.device] && $holders$[row.device] !== me()}
 							<span class="held" data-cast-held>held by {$holders$[row.device]}</span>
 						{/if}

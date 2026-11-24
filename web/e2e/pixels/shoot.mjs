@@ -335,10 +335,13 @@ const NAMED = [
 	".rail .corr .cut",
 	".rail .corr .tick",
 	".rail .corr .line",
-	// the ask row: the kept words and the input, and the vocabulary rows
-	// whose fixed boxes are the ones that must not move (`docs/room.md` §4)
+	// the ask row: one input whose text *is* the question's words, and the
+	// vocabulary rows whose fixed boxes are the ones that must not move
+	// (`docs/room.md` §4). Nothing to name for a kept word: the kept-word
+	// chips were retired on 2026-09-22, and `.rail .ask .tok` with them.
+	// `.row.vocab` is named and folded off today (`Rail.svelte`'s
+	// `SHOW_VOCAB`), so it is skipped like any other box the pose lacks.
 	".rail .ask",
-	".rail .ask .tok",
 	".rail .ask .qin",
 	".rail .row.vocab",
 	".rail .row.people",
@@ -839,6 +842,57 @@ const measure_js = `(() => {
 
 // ── the flow ────────────────────────────────────────────────────────────
 
+/** The Words strip's count line, landed: a number, not a settling `…` (and an
+ * idle row shows its hint and never a number). */
+const COUNT_LINE = `/\\d+ of \\d+/.test(document.querySelector(".rail .corr .line")?.textContent ?? "")`
+/** The question's own sentence — `sentence_of`'s line in the rail's head. It
+ * reads the **membership**, never the tail, so it is where a commit lands. */
+const SENTENCE = `(document.querySelector(".rail .line.sentence")?.textContent ?? "").toLowerCase()`
+
+/** The box says `text`: its own value, and the event a keystroke fires.
+ * `settle` is the beat between the two events — the store has the new `q`
+ * synchronously (`on:input` → `type_words`), and the rail's own
+ * `$: q = question?.q` catches up in the frame it waits for. The `sleep(200)`
+ * this replaces said the same thing and named no event; what Enter reads is
+ * checked by `keep`'s own wait below, never by a timer. */
+async function say(page, text) {
+	await page.eval(`(() => {
+		const el = document.querySelector(".rail .ask .qin")
+		el.focus()
+		el.value = ${JSON.stringify(text)}
+		el.dispatchEvent(new Event("input", { bubbles: true }))
+		return true
+	})()`)
+	await page.settle(50)
+}
+
+/** The box's text, kept: `text` goes into the box and Enter commits it — the
+ * product's own path (`type_words(q, { commit_tail: true })`), which mints
+ * nothing and clears nothing. The wait is the **question's own sentence**
+ * naming the word as the librarian's (`Says "word"`, `views.js`'s
+ * `filter_label`), which is exactly what Enter changed: the word was a live
+ * tail (or a `Like "word"` bar clause) before, and a word of the question
+ * after. A `q` that had not caught up would leave the old words in the
+ * sentence and this wait would fail by name — so the checkpoint cannot pass
+ * on a commit that never happened. */
+async function keep(page, text, word) {
+	await say(page, text)
+	await page.eval(`(() => {
+		const el = document.querySelector(".rail .ask .qin")
+		el.focus()
+		el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+		return true
+	})()`)
+	await page.waitFor(
+		`${SENTENCE}.includes(${JSON.stringify(`says "${word}"`)})`,
+		`the question's sentence to say ${`Says "${word}"`}`
+	)
+	// The kept word's number lands with it, as at every other checkpoint: a
+	// row still saying `… asking` is a picture of the wait, not of the row.
+	await page.waitFor(COUNT_LINE, "the kept word's count line")
+	await page.settle()
+}
+
 /**
  * kurji's room, driven once per size. Each size reloads the page, so every
  * size starts from the same state (browse, rail closed) and a pose only one
@@ -846,16 +900,22 @@ const measure_js = `(() => {
  *
  *   browse  the Library as it lands: the bar's one grammar over the flow
  *   rail    the pencil opened the builder: the rail with its modes row
- *   typed   a word typed into the ask: the Words row in `words` mode,
- *           the bar greyed and inert (`docs/room.md` §4)
- *   bar     the same word on the bar side: the cut, the density, the line
- *   kept    Enter keeps the word: the ask row holds a chip of its own, and
- *           every row under it must keep the slot it had (`docs/room.md`
- *           §4's stillness — the row that grew under the hand)
- *   kept2   two kept words: still one line, the input keeping its floor
- *   kept3   three kept words: the state the row used to wrap in and grow
- *           (the audit's own `ask3` pose), so the strips below it moved;
- *           one line, always, and nothing under the row changes its y
+ *   typed   a word typed into the ask: the tail is live, the Words row in
+ *           `words` mode, the bar greyed and inert (`docs/room.md` §4)
+ *   bar     the same word on the bar side: a mode tapped on a *live tail*
+ *           crystallizes it (`set_word_mode` — a direction made durable), so
+ *           the word becomes the question's `near` clause; the cut, the
+ *           density and the line
+ *   kept    Enter keeps the word: the box's text is the question's words
+ *           (`type_words(q, { commit_tail: true })`), so the question's own
+ *           sentence says it and every row under the ask must keep the slot
+ *           it had (`docs/room.md` §4's stillness — the row that grew under
+ *           the hand when it held chips)
+ *   kept2   two words kept: still one line, the input keeping its floor
+ *   kept3   three words kept: the audit's own `ask3` pose — the row the chips
+ *           wrapped in and grew by a line at. One line, always: `.ask` is
+ *           `nowrap` with `overflow: hidden` and the input holds a floor
+ *           inside it, and nothing under the row changes its y
  *   field   (≤56em) the rail's ▤ switched poses: the field with its one-line bar
  *
  * A size where the rail is at its narrowest (`--sizes 1100x800`: the grid
@@ -882,85 +942,61 @@ async function drive(page, size, shoot) {
 	// words strip's row appears with the bar greyed under `words`. The word
 	// is `seed.mjs`'s own — the corpus is built around it, and the two must
 	// not drift.
-	await page.eval(`(() => {
-		const el = document.querySelector(".rail .ask .qin")
-		el.focus()
-		el.value = ${JSON.stringify(WORD)}
-		el.dispatchEvent(new Event("input", { bubbles: true }))
-		return true
-	})()`)
+	await say(page, WORD)
 	// The count line, not `…` — and the row is live, because an idle row
 	// shows its hint and never a number, so this one wait is the row's own
 	// gate: the words side is priced off the landed snapshot (the literal
 	// family), and an asking row is a checkpoint that would prove nothing.
-	await page.waitFor(`/\\d+ of \\d+/.test(document.querySelector(".rail .corr .line")?.textContent ?? "")`, "the words row's count line")
+	await page.waitFor(COUNT_LINE, "the words row's count line")
 	await page.settle()
 	await shoot("typed", size)
 
 	// The bar side: same word, the correlation asked once and cut locally.
+	// The tap is also a commit — a mode chosen on a live tail crystallizes
+	// it (`set_word_mode`), so the word becomes the question's `near` clause.
 	await page.click(".rail .corr .m + .m")
 	await page.waitFor(`!!document.querySelector(".rail .corr .axis:not(.off)")`, "the bar side")
 	// The distribution and the cut, not a settling `…`: the line's two
 	// numbers are the bar's own count (`kept of hits`), and they land with
 	// the `/kurji/members` answer.
-	await page.waitFor(`/\\d+ of \\d+/.test(document.querySelector(".rail .corr .line")?.textContent ?? "") && !!document.querySelector(".rail .corr .cut")`, "the bar's cut and count")
+	await page.waitFor(`${COUNT_LINE} && !!document.querySelector(".rail .corr .cut")`, "the bar's cut and count")
+	// The tap committed the word: the question's own sentence says the near
+	// clause (`Like "guitar"`, `filter_label`'s word for a `near` seed), and
+	// the box goes on saying the word — `Rail.svelte`'s own fix-up puts every
+	// committed word back into the text, so the box and the question can never
+	// disagree about which words are asking.
+	await page.waitFor(
+		`${SENTENCE}.includes(${JSON.stringify(`like "${WORD}"`.toLowerCase())})`,
+		"the bar's word in the question"
+	)
 	await page.settle(600) // let the ~300 ms settling ask land
 	await shoot("bar", size)
 
-	// Enter keeps the word: the ask row now holds a chip of its own beside
-	// the input. The strips under it must not move — that is the whole
-	// measurement this checkpoint exists for.
-	await page.eval(`(() => {
-		const el = document.querySelector(".rail .ask .qin")
-		el.focus()
-		el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
-		return true
-	})()`)
-	await page.waitFor(`!!document.querySelector(".rail .ask .tok")`, "the kept word's chip")
-	await page.settle()
+	// Enter keeps the word. The box's text *is* the question, so the commit
+	// lands in the question's own sentence (`sentence_of` reads the
+	// membership and never the tail): the word the bar left as a `Like
+	// "guitar"` clause is said again in the box — which is how this question
+	// drops a clause, by not saying it — and Enter keeps the text as the
+	// librarian's own word (`Says "guitar"`). The strips under the ask must
+	// not move: that is the whole measurement this checkpoint exists for.
+	await keep(page, WORD, WORD)
 	await shoot("kept", size)
 
-	// A second kept word: two chips and the input is where the row used to
-	// wrap and grow (a strip under it then moves too). The same rule holds:
-	// one line, nothing below the row changes its y. Two evals on purpose:
-	// the typed word has to reach the question before Enter can keep it.
-	await page.eval(`(() => {
-		const el = document.querySelector(".rail .ask .qin")
-		el.focus()
-		el.value = "rehearsal"
-		el.dispatchEvent(new Event("input", { bubbles: true }))
-		return true
-	})()`)
-	await sleep(200) // the typed word has to reach the question before Enter keeps it
-	await page.eval(`(() => {
-		const el = document.querySelector(".rail .ask .qin")
-		el.focus()
-		el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
-		return true
-	})()`)
-	await page.waitFor(`document.querySelectorAll(".rail .ask .tok").length === 2`, "the second kept word")
-	await page.settle()
+	// A second word in the box, kept by the same Enter: the text grows and the
+	// row still cannot wrap — the pose the chips' row grew in, now answered by
+	// `nowrap` and the input's own floor. The same rule holds: one line,
+	// nothing below the row changes its y.
+	await keep(page, `${WORD} night`, "night")
 	await shoot("kept2", size)
 
-	// A third: the audit's own `ask3` pose (two kept, a third landing), the
-	// state the old row wrapped in and grew by a line — the strips below it
-	// moved with it. The rule is the same one line.
-	await page.eval(`(() => {
-		const el = document.querySelector(".rail .ask .qin")
-		el.focus()
-		el.value = "sunday"
-		el.dispatchEvent(new Event("input", { bubbles: true }))
-		return true
-	})()`)
-	await sleep(200)
-	await page.eval(`(() => {
-		const el = document.querySelector(".rail .ask .qin")
-		el.focus()
-		el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
-		return true
-	})()`)
-	await page.waitFor(`document.querySelectorAll(".rail .ask .tok").length === 3`, "the third kept word")
-	await page.settle()
+	// A third: the audit's own `ask3` pose, the state the chip row wrapped in
+	// and grew by a line at — three words asking, and the row cannot grow:
+	// `.ask` is `nowrap` with `overflow: hidden`, the input a box with a floor
+	// inside it. The rule is the same one line. (`night` and `practice` are
+	// the seed's own words too: one record carries both beside `guitar`, so
+	// the question keeps a record as its words grow rather than emptying the
+	// grid.)
+	await keep(page, `${WORD} night practice`, "practice")
 	await shoot("kept3", size)
 
 	if (size.phone) {

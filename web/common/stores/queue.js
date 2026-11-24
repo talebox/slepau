@@ -259,13 +259,28 @@ async function start_and_wait(queue) {
  * wire's session into one). **D: replace this `stop` with `release`/home**
  * (§7.5): `stop` is the only verb this build has that puts a screen back to its
  * gear, and the seam is the one line below.
+ *
+ * **The wire is best effort; the local let-go is not** (§7.2). The `stop` is a
+ * cast like any other — a page with no cast installed has no screen to send it
+ * to, and a box that refuses it leaves the screen playing, which is the
+ * screen's business. What this hand *is* is local, and it is one write:
+ * `attached$` is the truth for *which screen*, so the hand's bar, the one open
+ * reading (`@stores/screens`) and the reading's own facts (`@stores/bar`) all
+ * close on that store's edge — no `stop`, and no `cast`, in the path.
+ *
+ * The send goes **first**, while the reading is still in hand: a press is
+ * translated from the row this hand holds (`cast` → `press`), and letting go
+ * first would close the very reading the act is read off.
  */
 export async function take(queue, position = 0) {
 	if (!queue || !track_of(queue)) return false;
 	const screen = get(attached$);
-	attached$.set(null);
 	// D: replace this stop with release/home
 	if (screen) ride_to_screen?.(screen, "stop");
+	// **the local let-go, and it depends on nothing** (§7.2): one truth for which
+	// screen, written here exactly as a detach writes it, so *take it with me* has
+	// no second copy of "not attached" to keep in step
+	attached$.set(null);
 	const held = get(queue$);
 	if (held && held.key !== queue.key) listening.left(get(sound), "stop");
 	queue$.set(queue);

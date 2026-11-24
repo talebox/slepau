@@ -1,8 +1,10 @@
 /**
  * **The bar's three questions, answered in one place** (`docs/vidni.md` §7.2,
  * §7.3, §7.13) — driven, not read: `@stores/bar` is a pure derivation over
- * `remote$` (the attached screen's echo) and `@stores/sound` (this hand's own
- * element), so a cell can set the echo and read the bar.
+ * `remote$` (the attached screen's echo), `@stores/sound` (this hand's own
+ * element) and the pair that says *which screen* (`@stores/queue::attached$`
+ * for the truth, `attach$` for the reading's own facts), so a cell can set them
+ * and read the bar.
  *
  * The three, and why they are not one:
  *
@@ -21,18 +23,32 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { get } from "svelte/store";
 
 import { attach$, bar$, remote$ } from "./bar.js";
+import { attached$ } from "./queue.js";
 import { sound } from "./sound.js";
+import { attach_row } from "../../apps/talebox/cue.js";
 
-/** the bar, once, for one echo — and one attachment */
-const bar_of = (echo, attach = {}) => {
-	attach$.set({ attached: "", name: "", quiet: false, taken_at: 0, held_by: "", held_at: 0, ...attach });
-	remote$.set(echo);
+/** the bar as it stands, without touching what stands — the new shape has two
+ *  writers (`attached$` for *which screen*, `attach$` for the reading's facts),
+ *  and a case about the pair cannot set them with a helper that erases both */
+const bar_now = () => {
 	let seen = null;
 	const stop = bar$.subscribe((v) => (seen = v));
 	stop();
 	return seen;
+};
+
+/** the bar, once, for one echo, one attachment and one truth for which screen */
+const bar_of = (echo, attach = {}) => {
+	// **two writes, the way life makes them** (`@stores/screens::attach`): the
+	// screen first (`attached$`, `bar.js` clears the facts when it empties), then
+	// the reading's facts about it
+	attached$.set(attach.attached || null);
+	attach$.set({ attached: "", name: "", quiet: false, taken_at: 0, held_by: "", held_at: 0, ...attach });
+	remote$.set(echo);
+	return bar_now();
 };
 
 /** an attached screen's echo, with only what a case cares about */
@@ -202,4 +218,55 @@ test("the bar knows the attachment's own pose — and never lends the palm's son
 	const held = bar_of(null, { held_by: "tablet", held_at: Date.now() });
 	assert.equal(held.held_by, "tablet");
 	assert.equal(bar_of(null, { held_by: "tablet", held_at: Date.now() - 31 * 60_000 }).held_by, "");
+});
+
+test("one truth for which screen: a bar cannot outlive it, and the door row agrees", () => {
+	// **the owner's report, 2026-11-28**: *take it with me* let go of the screen
+	// (`attached$` → `null`) and the room and home drew *detached* while rilti's
+	// bar still read the screen — pose `landing` (*"waiting for the screen…"* and
+	// the screen's name) and a door row that said *Attach*. One truth for which
+	// screen: `attached$` alone, `attach$` the reading's facts — driven here the
+	// way `@stores/queue::take` drives it, with the facts written behind
+	// `attach$`'s back and no wire in the path at all.
+	const row = {
+		device: "kitchen",
+		name: "Kitchen",
+		at: Date.now(),
+		bed: { kind: "album", source: "k", index: 0, playing: true, at: Date.now() },
+	};
+	// attached, as `@stores/screens::attach` writes the pair (facts first, then
+	// the truth — the order `attach` makes them in)
+	attach$.set({ attached: "kitchen", name: "Kitchen", quiet: false, taken_at: 0, held_by: "", held_at: 0 });
+	attached$.set("kitchen");
+	remote$.set(null);
+	assert.equal(bar_now().pose, "landing");
+	assert.equal(bar_now().name, "Kitchen");
+	assert.equal(attach_row([row], String(get(attached$) ?? "")).act, "detach", "the row is the let-go while the hand is on it");
+
+	// **the let-go**: the truth, alone — and the bar, the facts and the row go
+	// with it or they do not agree about one screen
+	attached$.set(null);
+	const gone = bar_now();
+	assert.equal(gone.pose, "own", "the bar is the hand's own again — never `landing` for a screen it left");
+	assert.equal(gone.name, "", "…and no screen's name is left on it");
+	assert.equal(gone.device, "");
+	assert.equal(get(attach$).attached, "", "the reading's facts name no screen either");
+	const door = attach_row([row], String(get(attached$) ?? ""));
+	assert.equal(door.act, "attach", "the row says attach to the screen that is still playing");
+	assert.equal(door.say, "Attach to Kitchen");
+
+	// **the reverse**: the facts cannot lend a screen the truth does not name (a
+	// half-applied pair — the reading of another screen entirely)
+	attached$.set("kitchen");
+	attach$.set({ attached: "tv", name: "Tv", quiet: false, taken_at: 0, held_by: "", held_at: 0 });
+	remote$.set(null);
+	assert.equal(bar_now().pose, "landing", "attached, with no reading that is this screen's");
+	assert.equal(bar_now().name, "kitchen", "the device id, not the other screen's name");
+	assert.notEqual(bar_now().name, "Tv", "a stale name from another screen is not this attachment's");
+	// …and the reading that *does* name it is the bar's
+	remote$.set(echo({ device: "kitchen", name: "Kitchen" }));
+	assert.equal(bar_now().pose, "bar");
+	assert.equal(bar_now().name, "Kitchen");
+	remote$.set(null);
+	attached$.set(null);
 });

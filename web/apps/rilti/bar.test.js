@@ -85,7 +85,13 @@ test("the second bar is gone: rilti reads the room's fold", () => {
 	assert.match(BAR, /\$: own = on_queue && pose === "own"/);
 	assert.match(BAR, /\$: same_session = /);
 	assert.match(BAR, /\$queue\$\?\.cover/);
-	assert.match(BAR, /let refused = ""/);
+	// **a refusal is drawn here too, and it is the room's** (§7.6): the screen's own
+	// sentence, said on the line where the press was. The bar's *own* write
+	// refusals went with the panel's second transport — rilti presses screens
+	// through the room's three presses now, which report by echo — so the one
+	// refusal left is the reading's, and this holds it where the owner can see it
+	assert.match(BAR, /\$: refused_said = strip\?\.error_said/);
+	assert.match(BAR, /\{refused_said\}/);
 });
 
 test("a bare cast: the record at the record's name, and no second line to disagree about", () => {

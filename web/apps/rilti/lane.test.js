@@ -137,4 +137,49 @@ test("the corner's pills name the screen, and the door is one hold", () => {
 	const DOOR = readFileSync(new URL("../../common/comps/ScreenDoor.svelte", import.meta.url), "utf8");
 	has_all(DOOR, ['class="screen-marks"', 'class="screen-mark"', 'class="name"', "class:active=", "class:here"]);
 	has_all(INDEX, ["<ScreenDoor ", "<Bar ", "const hold = screen_door()"]);
+	// **and the pill is not drawn over the panel** (the owner, 2026-11-28, with the
+	// screenshot: the corner's `▭ jokik_tajas` floating over the album's last row).
+	// It is `position: fixed`, so only the page can take it away: the bar says when
+	// its panel is up, and the corner is drawn only while it is down.
+	has_all(INDEX, ["{#if !player_open}", "bind:open={player_open}"]);
+});
+
+/**
+ * **The panel is the bar, expanded** (`docs/rilti.md` §5) — the owner's rule, and
+ * the six things he counted on the panel this replaces: the record's name three
+ * times, two transports, the clock and the place twice, a dead band, the corner's
+ * fixed pill over the list, and the family player standing where a sheet's own
+ * wave belongs.
+ *
+ * A surface's proof is its markup (there is no store to drive here: the numbers
+ * are `@stores/bar`'s, held in `bar.test.js`): **one of each thing**, counted, so
+ * a second copy is a red cell and not a screenshot.
+ */
+test("the panel is the bar expanded: one sleeve, one name, one clock, one transport", () => {
+	const count = (re) => (BAR.match(re) || []).length;
+	// **one of each** — the strip's row *is* the panel's head, so nothing it draws
+	// may be written twice: the sleeve, the name, the reading's two numbers and the
+	// three transport glyphs are each here once
+	assert.equal(count(/<Cover /g), 1, "one sleeve");
+	assert.equal(count(/<strong>\{on_bar\.title\}<\/strong>/g), 1, "the name once");
+	assert.equal(count(/class="clock"/g), 1, "one clock");
+	assert.equal(count(/class="place"/g), 1, "one place");
+	assert.equal(count(/class="main"/g), 1, "one play/pause");
+	// …and the family `Player` is gone from the sheet: the wave is the family's own
+	// drawing at `strip` pose, with the sheet's seek on it (the owner: the pill at
+	// `scale=1.6` read as a dead black box)
+	assert.doesNotMatch(BAR, /from "@comps\/Player\.svelte"/);
+	assert.doesNotMatch(BAR, /class="sheet-acts"|class="sheet-player"|class="shade"/);
+	has_all(BAR, ['<Waveform', 'pose="strip"', "on:seek={(e) => seek(e.detail)}"]);
+	// **one transport, and every glyph able to act**: no second acts row in the
+	// sheet, no ■ at a screen (a screen keeps playing when the hand lets go, so its
+	// row ends with the let-go)
+	assert.doesNotMatch(BAR, /class="sheet-acts"/);
+	has_all(BAR, ["{#if !strip}", "on:click={stop_bar}"]);
+	// **the album's rows are the album page's rows**: the number cell, the meter in
+	// it while that row is on (`Tracks.svelte`'s mark), the length tabular at the
+	// right, and no hairline between rows fighting the panel's edges
+	has_all(BAR, ['class="queue"', 'class="no"', 'class="title"', 'class="time"', "d={HEARD}"]);
+	// the sheet's own door, in words, where the floating pill used to be
+	has_all(BAR, ['class="toward"', "{door_name}"]);
 });

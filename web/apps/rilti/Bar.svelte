@@ -57,7 +57,7 @@
 	import { sound, seek, stop as sound_stop } from "@stores/sound";
 	import { as_named, facts_of } from "@stores/facts";
 	import { peaks_of } from "@stores/peaks";
-	import { bar_prev, bar_skip, bar_toggle, screens$ } from "@stores/screens";
+	import { bar_prev, bar_skip, bar_toggle, let_go_here, screens$ } from "@stores/screens";
 	import {
 		attached$,
 		begin_at,
@@ -275,8 +275,23 @@
 		: "";
 	function door_press() {
 		if (!door_row || door_row.act === "card") return;
+		// **a quiet screen is one press from the music that was always this hand's**
+		// (§7.1): `attach` paused the palm's element, so the room's let-go at a dead
+		// screen is *let go and play here* — one act, not two. The same press here,
+		// or a hand that let go on this bar would have to find the music again.
+		if (door_row.act === "detach" && pose === "quiet" && $bar.palm) {
+			hold.leave();
+			let_go_here();
+			return;
+		}
 		hold.press(door_row.act, door_row.device);
 	}
+	/** What the door says to a screen reader — the room's own two words (§7.1):
+	 *  a detach, or the let-go that also hands the music back. */
+	$: door_say =
+		door_row?.act === "detach" && pose === "quiet" && $bar.palm
+			? "Let go and play here"
+			: String(door_row?.say ?? "");
 
 	/** What the ■ stops: an album or a playlist while the bar is a queue's, and
 	 *  one sound when it is a record's — the button says which, to a screen
@@ -497,8 +512,8 @@
 					<button
 						class="attach"
 						on:click={door_press}
-						aria-label={door_row.say}
-						title={door_row.say}
+						aria-label={door_say}
+						title={door_say}
 					>
 						<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
 							><path d={SCREEN} /></svg
@@ -613,8 +628,8 @@
 						<button
 							class="toward"
 							on:click={door_press}
-							aria-label={door_row.say}
-							title={door_row.say}
+							aria-label={door_say}
+							title={door_say}
 						>
 							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
 								><path d={SCREEN} /></svg

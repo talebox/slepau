@@ -6,8 +6,9 @@
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 
-import { HOLD_MS, READING_PX_S, crawl_at, scroll_of } from "./note.js"
+import { HOLD_MS, READING_PX_S, crawl_at, crawling, scroll_of } from "./note.js"
 
 test("a note shorter than the room sits still; a taller one crawls", () => {
 	// a short note: no scroll, no timer, nothing to do
@@ -49,4 +50,52 @@ test("the crawl goes down, holds at the last line, jumps to the top and holds, t
 	// a note that does not scroll is at the top whatever the clock says
 	assert.equal(crawl_at({ scroll: false, distance: 0, ms: 0 }, 5_000), 0)
 	assert.equal(crawl_at(null, 5_000), 0)
+})
+
+/**
+ * **The crawl runs only while nothing has taken the note from it** — the owner,
+ * 2026-11-28: *"turn off auto scroll on notes when on a touchscreen enabled
+ * device and the user is actively controlling the scroll"*. One cell for the
+ * question, and one for the surface's reach (a rule that only exists in a
+ * comment is the failure the house's source cells prevent).
+ */
+test("a hand on the note owns the scroll; a note that fits and a cut never crawl", () => {
+	const plan = scroll_of({ content: 1_000, room: 600 })
+	assert.equal(crawling(plan), true)
+	// a body that fits has nothing to move, and `held` cannot invent one
+	assert.equal(crawling(scroll_of({ content: 400, room: 900 })), false)
+	assert.equal(crawling(scroll_of({ content: 400, room: 900 }), { held: true }), false)
+	// reduced motion is a cut, not a slower crawl
+	assert.equal(crawling(plan, { still: true }), false)
+	// **a finger on the wall wins**
+	assert.equal(crawling(plan, { held: true }), false, "the hand owns the scroll")
+	assert.equal(crawling(plan, { still: true, held: true }), false)
+	// nothing measured yet is nothing to run
+	assert.equal(crawling(undefined), false)
+	assert.equal(crawling({ scroll: false, distance: 0, ms: 0 }), false)
+})
+
+test("the room's note yields its own scroll to a finger, and comes back from there", () => {
+	const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8")
+	const NOTE = read("./Note.svelte")
+	// the crawl asks the one question, not a second copy of it
+	assert.match(NOTE, /if \(!crawling\(plan, \{ still, held \}\)\)/)
+	assert.match(NOTE, /import \{[^}]*\bcrawling\b[^}]*\} from "\.\/note\.js"/)
+	// the hold the resume waits is the room's own, so it must be imported, not assumed
+	assert.match(NOTE, /import \{[^}]*\bHOLD_MS\b[^}]*\} from "\.\/note\.js"/)
+	// **a finger can be here**: the body is a real scroll box only where the CSS
+	// says a finger can be, so a mouse-only wall keeps `overflow: hidden`
+	assert.match(NOTE, /@media \(any-pointer: coarse\) \{[\s\S]*?\.note\.scrolling \.body \{[\s\S]*?overflow-y: auto/)
+	assert.match(NOTE, /touch-action: pan-y/)
+	assert.match(NOTE, /scrollbar-width: none/)
+	// the take is wired to the pointer and the wheel, and gated on a finger
+	assert.match(NOTE, /on:pointerdown=\{take\}/)
+	assert.match(NOTE, /on:wheel=\{take\}/)
+	assert.match(NOTE, /matchMedia\?\.\("\(any-pointer: coarse\)"\)/)
+	assert.match(NOTE, /e\.pointerType !== "touch" && e\.pointerType !== "pen"/)
+	// …and it resumes from where the person left it, after the room's own hold
+	assert.match(NOTE, /\}, HOLD_MS\)/)
+	assert.match(NOTE, /shift = Math\.min\(plan\.distance, Math\.max\(0, box\.scrollTop\)\)/)
+	// a shot can tell who is moving the note
+	assert.match(NOTE, /box\.dataset\.noteHand = held \? "1" : ""/)
 })

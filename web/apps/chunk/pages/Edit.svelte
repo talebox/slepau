@@ -27,7 +27,7 @@
 	import Player from "@comps/Player.svelte";
 	import { NOTE } from "../../talebox/cue.js";
 	import { cast_of } from "../../talebox/stage.js";
-	import { ask_cast } from "../../talebox/cast.js";
+	import { ask_cast, door$ } from "../../talebox/cast.js";
 	import {
 		applyDiff,
 		fnv1a,
@@ -943,6 +943,11 @@
 		<Takeover />
 	{/if}
 	{#key _id}
+	<!-- **the container is the editor's paste/drop/key surface**: its handlers are
+	     the whole note (a drop anywhere lands the media, Escape anywhere closes),
+	     and the interactive element is the textarea it wraps. The house's own
+	     suppression, not a role on a box that has no semantics of its own. -->
+	<!-- svelte-ignore a11y-no-static-element-interactions -->
 	<div
 		class="container"
 		class:previewing={showing_preview}
@@ -1099,6 +1104,7 @@
 						data-cast-title={preview_title ?? seed?.title ?? ""}
 						data-cast-act={note_deed.act}
 						data-cast-said={note_deed.said}
+						disabled={!$door$}
 						on:click={() =>
 							ask_cast({ record: _id, kind: NOTE, title: preview_title ?? seed?.title ?? "" })}
 					>

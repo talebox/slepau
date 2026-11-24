@@ -25,7 +25,7 @@
  * the card's question). A surface that draws more than one door makes **one**
  * hold and shares it — two holds on one page would claim twice.
  */
-import { attach, claim, detach, refresh_screens } from "./screens.js";
+import { attach, claim, detach, me, refresh_screens } from "./screens.js";
 
 /**
  * **One hold, held by one surface.** The release it keeps is this page's to
@@ -80,7 +80,13 @@ export function screen_door() {
  * device is no screen.
  */
 export function marks_of(rows, attached = "") {
-	const out = (Array.isArray(rows) ? rows : []).filter((row) => row?.device);
+	// **a hand is never offered itself** (§7.1): the row of the device this page
+	// *is* is the palm's own sound, and a press at it would claim itself, attach,
+	// pause the palm and sit in `landing` for 45 s
+	const who = me();
+	const out = (Array.isArray(rows) ? rows : []).filter(
+		(row) => row?.device && String(row.device) !== who,
+	);
 	const on = String(attached ?? "");
 	if (!on || out.some((row) => String(row.device) === on)) return out;
 	return [...out, { device: on, name: "" }];

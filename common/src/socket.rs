@@ -320,7 +320,8 @@ impl PenWatch {
 /// Per-connection context handed to the resource handler
 pub struct SocketCtx {
 	pub tx_resource: ResourceSender,
-	/// Broadcast ids this connection sent itself, whose echoes get skipped
+	/// Broadcast ids this connection sent itself, whose **value-carrying** echoes
+	/// get skipped (a bare ping is delivered: it carries nothing to already hold)
 	own_ids: Arc<RwLock<HashSet<usize>>>,
 }
 impl SocketCtx {
@@ -388,8 +389,19 @@ fn handle_resource(
 	{
 		return Err(());
 	}
-	// Skip echoes of messages this socket sent itself
-	if ctx.own_ids.wlock().remove(&message.id) {
+	// Skip the echo of a **value-carrying** message this socket sent itself — it
+	// already holds that value (`chunks/<id>/value/diff` carries the diff the
+	// writer just applied). **A bare ping is never skipped**: it carries nothing,
+	// and it is the only push a client gets — skipping it left the writer waiting
+	// for something else to move the row (a screen's `stage` row up to
+	// `STAGE_BEAT_MS` later, the owner's *"out of sync for a whole 15 seconds"*).
+	// A writer hears its own act and re-reads its own state at once; a read
+	// notifies nothing, so the rule cannot feed a loop.
+	//
+	// The id is consumed whether it is skipped or not, so a redelivered message
+	// is not skipped twice.
+	let own = ctx.own_ids.wlock().remove(&message.id);
+	if own && message.message.value.is_some() {
 		return Ok(None);
 	}
 	// Only continue if the connected user is part of the list of users in the message
@@ -793,13 +805,55 @@ mod tests {
 	}
 
 	#[test]
-	fn own_echo_is_skipped_once() {
+	fn own_value_echo_is_skipped_once() {
 		let ctx = test_ctx();
-		let m = ResourceMessage::from("chunks");
+		// a value the writer already holds (a diff's echo) is not sent back to it
+		let m = ResourceMessage::from((
+			"chunks/1/value/diff",
+			users(&["anna"]),
+			&serde_json::json!([1, 2]),
+		));
 		ctx.own_ids.wlock().insert(m.id);
 		assert_eq!(handle_resource("anna", &ctx, m.clone()), Ok(None));
 		// The id is consumed: the same message again is delivered normally
 		assert!(matches!(handle_resource("anna", &ctx, m), Ok(Some(_))));
+	}
+
+	/// **A writer hears its own ping, and never its own value** (`docs/vidni.md`
+	/// §7.1): a ping is a bare frame — no value at all — and it is the only push a
+	/// client gets. Skipping it left a hand that pressed a screen it is not
+	/// attached to waiting for the screen's next beat (15 s), the owner's *"out of
+	/// sync for a whole 15 seconds… unacceptable"*. A ping carries no value, and the
+	/// client answers it with a *read*, which notifies nothing — so the delivery
+	/// cannot feed a write loop.
+	#[test]
+	fn a_sockets_own_ping_is_delivered_and_its_own_value_is_not() {
+		let ctx = test_ctx();
+		// the ping: delivered, with its resource intact
+		let ping = ResourceMessage::from("stage/nunup_batum");
+		ctx.own_ids.wlock().insert(ping.id);
+		let Ok(Some(text)) = handle_resource("anna", &ctx, ping) else {
+			panic!("a socket must hear the ping it sent itself")
+		};
+		let parsed: SocketMessage = serde_json::from_str(&text).unwrap();
+		assert_eq!(parsed.resource, "stage/nunup_batum");
+		assert!(parsed.value.is_none(), "a ping carries no value");
+
+		// the value: still skipped, because the writer already holds it
+		let diff = ResourceMessage::from((
+			"chunks/1/value/diff",
+			users(&["anna"]),
+			&serde_json::json!({"a": 1}),
+		));
+		ctx.own_ids.wlock().insert(diff.id);
+		assert_eq!(handle_resource("anna", &ctx, diff), Ok(None));
+
+		// a ping the socket did *not* send is delivered too, and its own id is not
+		// what made the difference
+		assert!(matches!(
+			handle_resource("anna", &test_ctx(), ResourceMessage::from("stage/x")),
+			Ok(Some(_))
+		));
 	}
 
 	#[test]

@@ -1,40 +1,43 @@
 <script>
 	/**
 	 * **The bar** — the room's one player strip, at both sizes (`docs/rilti.md`
-	 * §5). It owns everything it says: what is on, the two numbers it says
-	 * (`0:07 / 0:44` and `2 of 9`), what is under it, and the five presses —
-	 * because a bar that has to be told what it is on is a bar that can be told
-	 * wrong. The page mounts it and measures it; nothing else.
+	 * §5). It owns the presses, the sleeve and the album panel; **what it says
+	 * about a screen it says through the room's own bar** (`@stores/bar::bar$`
+	 * folded by `cue.js::strip_of_bar`), because two derivations of one screen
+	 * are two ways to disagree about it — which is exactly what the owner saw:
+	 * *"why is the Rilti player still not agreeing with what our player is
+	 * showing"*.
 	 *
-	 * **Three truths, in this order** (§7.2, §7.3):
+	 * **Three truths, in this order** (§7.2, §7.3), and the first two are the
+	 * room's:
 	 *
-	 * - **a film owns the screen, and therefore this bar.** Its clock is the
-	 *   row's `show` group, not the bed's — the bed is paused underneath it — so
-	 *   what the bar says about *what is playing* reads from `present` while
-	 *   this is true, and every transport press is the film's own act
-	 *   (`present_toggle` / `present_step`). The owner: *"it should probably be
-	 *   able to hand any media not just songs so even a movie can be seeked"*.
-	 * - **a screen's echo** while this hand is attached (`@stores/screens::
-	 *   remote$`, sampled by the claim): its item, its place, its clock. While
-	 *   attached and the echo has not arrived, the bar draws the screen's
-	 *   *nothing* (`blank_remote`) — never its own queue pretending to be the
-	 *   room.
+	 * - **a screen's reading** while this hand is attached — its record (a
+	 *   film's own clock included: the bed is paused under it), its place, its
+	 *   clock, the screen's `landing` (the first echo has not landed) and its
+	 *   `quiet` (the screen went under the hand). One fold, `strip_of_bar`, so a
+	 *   bare cast's second line, a still over a stopped room, the sleeve, the
+	 *   name a landing shows, the sentence a takeover owes and a refusal all read
+	 *   the same here as in the corner. A screen that hears nothing has **no
+	 *   transport** (`live`): the bar draws its last word, not a live one.
 	 * - **the hand's own element** (`@stores/sound`), and only while the queue
 	 *   really is what the element holds (`on_queue`): a queue is what this hand
 	 *   *loaded*, `$sound.id` is the record the one element is *holding*, and
 	 *   they are two the moment something else owns the element.
+	 * - **what is rilti's alone**: the queue's track, its album and artist, the
+	 *   sleeve the queue lends the screen when the two sessions are the same
+	 *   picture, the opened player, and the refusal of this bar's own writes.
 	 *
-	 * It is the page's own `$queue$`, `$sound` and `$remote$`, and its own
+	 * It is the page's own `$queue$`, `$sound` and the room's `$bar`, and its own
 	 * `photo` of the door (`@stores/screen_door`): the attach press here and the
 	 * corner's pills give back the same claim.
 	 */
-	import { sound, seek, stop as sound_stop, toggle } from "@stores/sound";
+	import { sound, seek, stop as sound_stop } from "@stores/sound";
 	import { as_named, facts_of } from "@stores/facts";
 	import {
+		bar_prev,
+		bar_skip,
+		bar_toggle,
 		cast as cast_at,
-		present_step,
-		present_toggle,
-		remote$,
 		screens$,
 	} from "@stores/screens";
 	import {
@@ -50,9 +53,16 @@
 		stop,
 		track_of,
 	} from "@stores/queue";
+	import { bar$ as bar } from "@stores/bar";
 	import { duration_pretty, time_readout } from "@utils/media";
-	import { attach_row, clock_of, state_said } from "../talebox/cue.js";
-	import { exclusive_of } from "../talebox/stage.js";
+	import {
+		attach_row,
+		claim_said,
+		LANDING_SAID,
+		pending_said,
+		QUIET_SAID,
+		strip_of_bar,
+	} from "../talebox/cue.js";
 	import { BACK, CROSS, FORWARD, PAUSE, PLAY, SCREEN, STOP } from "@comps/marks.js";
 	import Player from "@comps/Player.svelte";
 	import Cover from "./Cover.svelte";
@@ -77,91 +87,41 @@
 
 	$: current = $queue$ ? track_of($queue$) : undefined;
 
-	/** **The screen's bar** (§7.2): the echo the hand follows. While a cast
-	 *  stands the bar is the screen's **even before an echo names an item** — so
-	 *  a hand that just started another album shows the screen's nothing (or the
-	 *  item it is still on) beside its request, never its own queue pretending to
-	 *  be the room. */
-	$: remote = $remote$ ?? ($attached$ ? blank_remote($attached$) : null);
-	/** **A request in flight** (§7.2) — the item this hand asked for and the echo
-	 *  has not confirmed; drawn as "sending…" beside the echoed item, which stays
-	 *  authoritative until the screen says otherwise. */
-	$: pending = remote?.pending ?? null;
-
-	/** What a bar draws while attached and the screen's echo has not arrived yet:
-	 *  the screen's *nothing* — its name as the title, no place, no clock — never
-	 *  a fallback to the hand's own queue. */
-	function blank_remote(device) {
-		return {
-			device,
-			name: device,
-			id: "",
-			session: "",
-			index: 0,
-			of: 0,
-			position: 0,
-			duration: 0,
-			playing: false,
-			pending: null,
-			present: null,
-		};
-	}
-
 	/** **Is the shell's one element really on the queue's track?** (`@stores/
-	 *  sound::id` is the record the one element is *holding* — `@stores/queue`'s
-	 *  `item_of` hands it the track's own id). While an album plays through they
-	 *  are one fact, and they are two the moment something else owns the
-	 *  element: a sound streamed from kurji, a voice note in chunk, a clip from
-	 *  anywhere. Every line below is drawn off this question, so the bar can
-	 *  never claim a queue that is not playing. */
+	 *  sound::id` is the record the one element is *holding*) — the one question
+	 *  that is rilti's alone, because a queue is what this hand *loaded* and the
+	 *  element may be holding something else (a sound streamed from kurji, a
+	 *  voice note in chunk). */
 	$: on_queue = !!current && !!$sound.id && current.id === $sound.id;
-	/** The queue's place in the album — `2 of 9`, the *other* number the bar
-	 *  says, kept apart from the track's own clock (`@stores/queue`'s
-	 *  `place_of`, a projection of `session.js::place_of`) — and `""` when the
-	 *  bar is not on a queue's track: a record played on its own has no place in
-	 *  an album to claim, and neither has a film (the bed is paused under it, so
-	 *  its place would number an album nobody is hearing). */
-	$: place = film ? "" : remote ? remote.place : on_queue ? place_of($queue$) : "";
 
-	/** **A film owns the screen** (§7.3): its record, and its own clock. */
-	$: film = !!remote?.present && exclusive_of(remote.present.kind);
-	$: film_record = film ? String(remote.present.record ?? "") : "";
-	/** the film's own second: the row's sample extrapolated by the store already
-	 *  (`@stores/bar` does the same arithmetic for the sound slot) */
-	$: film_clock = film
-		? {
-				position: Number(remote.present.position) || 0,
-				duration: Number(remote.present.duration) || 0,
-				playing: !!remote.present.playing,
-			}
-		: null;
-
-	/** **The record's own name, when the caller's word is only its id** — the
-	 *  element's record. The facts door (`@stores/facts`) answers the stored
-	 *  filename; `null` is "no better word yet", never a wait. */
+	/** **The screen's bar is the room's bar** (`@stores/bar::bar$`) — one reading
+	 *  of one screen, the same fold the shell's corner draws (`cue.js::strip_of_bar`),
+	 *  so this bar cannot say a different song, a different clock, a different
+	 *  picture or a different *nothing* than the room it is playing on. The owner:
+	 *  *"why is the Rilti player still not agreeing with what our player is
+	 *  showing"* — the two bars were two derivations, and each state they spelled
+	 *  twice drifted: a bare cast's second line, a still over a stopped room, the
+	 *  sleeve, `landing` (a device id where the room said the name), `quiet` (a
+	 *  live bar over a dead screen), `taken`, and a refusal only the room drew. */
+	/** **The attachment's own pose** (`cue.js::room_pose`): `own` (this hand's
+	 *  element), `bar` (the screen's reading), `landing` (a screen picked a beat
+	 *  ago whose first echo has not landed) or `quiet` (the screen went quiet under
+	 *  the hand). */
+	$: pose = $bar.pose;
+	/** **The screen's reading**, folded once (`cue.js::strip_of_bar`); `null`
+	 *  while the bar is this hand's own sound — there is no screen to describe. */
+	$: strip = strip_of_bar($bar);
+	/** **The name for a record the row names and does not describe** — a screen's
+	 *  film, or the single record a cast pinned: the `stage` row carries the record
+	 *  and its kind, never its tags, so its name is the facts door's, one ask per id
+	 *  (the owner: *"rilti's player itself goes blank and weird with a strange id"*).
+	 *  `@stores/bar` names what its own row carries; this is the one answer a strip
+	 *  needs that a fold cannot ask for it. */
+	let named_for = "";
 	let named = null;
-	/** the id `named` was asked for, so the ask is one per record */
-	let named_for = null;
-	$: if ($sound.id && $sound.id !== named_for && !as_named($sound.title, $sound.id)) {
-		named_for = $sound.id;
-		named = null;
-		facts_of($sound.id).then((f) => {
-			if (named_for === $sound.id) named = f?.name ?? null;
-		});
-	}
-	/** **A *cast* record's own name, asked the same door** — the screen's echo
-	 *  carries the record's id and kind and no title (the row's closed shape), so
-	 *  the bar asks once per id — never the record's id, never the screen's name
-	 *  standing in for a title (the screen's name is *where* it plays,
-	 *  `album_line`). While the answer is out the title is empty, which is the
-	 *  honest word until the box says one. */
+	let remote_named_for = "";
 	let remote_named = null;
-	let remote_named_for = null;
-	/** **Which record the bar needs a name for**: the screen's film while one
-	 *  owns it (its row carries the record and its kind, never its tags), else
-	 *  the bed's item. One ask per id, one answer — a film's title is kurji's,
-	 *  not the bed's. */
-	$: name_wanted = film ? film_record : (remote?.id ?? "");
+	$: name_wanted = strip?.id ?? "";
 	$: if (name_wanted && name_wanted !== remote_named_for) {
 		remote_named_for = name_wanted;
 		remote_named = null;
@@ -169,98 +129,120 @@
 			if (remote_named_for === name_wanted) remote_named = f?.name ?? null;
 		});
 	}
-
+	/** …and the element's own record, named the same way when the queue is not it
+	 *  (`$sound.title` is the record's own tag, which a streamed sound often has
+	 *  not). */
+	$: if ($sound.id && $sound.id !== named_for) {
+		named_for = $sound.id;
+		named = null;
+		facts_of($sound.id).then((f) => {
+			if (named_for === $sound.id) named = f?.name ?? null;
+		});
+	}
 	/** **The one record the element holds, when the queue is not it** — a sound
-	 *  streamed on its own with no album behind it. `null` once a body has played
-	 *  out (`@stores/queue`'s `finished`): a record at its end is nothing to hold,
-	 *  so the bar goes with it. */
+	 *  streamed on its own with no album behind it. `undefined` once a body has
+	 *  played out (`@stores/queue`'s `finished`): a record at its end is nothing to
+	 *  hold, so the bar goes with it. */
 	$: streamed =
 		$sound.src && !finished($sound)
-			? { id: $sound.id, title: as_named($sound.title, $sound.id) || as_named(named, $sound.id) }
+			? {
+					id: $sound.id,
+					title: as_named($sound.title, $sound.id) || as_named(named, $sound.id),
+				}
 			: undefined;
-
-	/** What the bar is on: the screen's item, the hand's own queue's track, or
-	 *  the record the element is holding on its own. **A screen on a single
-	 *  record has an id and no title** (`remote$.id` is the echo's own
-	 *  `record`), so the bar asks the facts door for its name and says the
-	 *  screen's name only when there is no record at all (a blank screen — a
-	 *  machine's name in the strong line over a flat wave was the owner's
-	 *  *"rilti's player itself goes blank and weird with a strange id"*). */
-	$: on_bar = film
-		? { id: film_record, title: as_named(remote_named, film_record) }
-		: remote
-			? remote.id
-				? {
-						id: remote.id,
-						title: as_named(remote.title, remote.id) || as_named(remote_named, remote.id),
-					}
-				: { id: "", title: remote.name }
+	/** **A screen that hears nothing has no transport to lend** (§7.1): `landing`
+	 *  and `quiet` are rows about a screen, and a press at them would be a press
+	 *  into the void — the reason rilti used to draw a live bar over a dead
+	 *  television and write into it. */
+	$: live = pose === "own" || (!!strip && strip.transport);
+	/** **What the bar is on** (§7.2, §7.3): the screen's record while a reading
+	 *  stands (a film's included — `bar$` gives the film's own clock), the hand's
+	 *  queue's track, or the record the one element is holding on its own. A bar
+	 *  with nothing on it is nothing to draw; a screen holding nothing is the
+	 *  screen's name (`landing`/`quiet`) or where it rests (`blank`). */
+	$: on_bar = strip
+		? strip.id
+			? {
+					id: strip.id,
+					title: as_named(strip.title, strip.id) || as_named(remote_named, strip.id),
+				}
+			: { id: "", title: strip.blank ? strip.home_said : strip.name }
+		: pose !== "own"
+			? { id: "", title: $bar.name }
 			: on_queue
 				? current
 				: streamed;
 
-	/** The line under the title. **The screen's name is kept even for a bare
-	 *  cast**, and it is the honest word there: the echo carries the record's id
-	 *  and kind, not its tags, so an album · artist line would be invented —
-	 *  while `name` really does answer *where* the record is playing, which is
-	 *  what this line means. A screen holding nothing says one of the card's
-	 *  three words instead (`cue.js::state_said`, the one owner of them). */
-	$: album_line = film
-		? remote.name
-		: remote
-			? remote.id
-				? remote.name
-				: state_said(!!remote.playing, Math.max(remote.duration, remote.position))
-			: on_queue
-				? `${$queue$?.title ?? ""}${$queue$?.artist ? ` · ${$queue$.artist}` : ""}`
-				: [$sound.album, $sound.artist].filter(Boolean).join(" · ");
+	/** **The line under the title** — the room's own fold (`strip.over_said`,
+	 *  `strip.place`) so the two bars describe one screen one way; this hand's
+	 *  queue's name and artist while the bar is its own; and the sentences a
+	 *  screen owes: an act in flight or lost, another hand's takeover, a refusal,
+	 *  and the age of a screen that stopped answering. */
+	$: album_line = strip
+		? strip.blank
+			? strip.name
+			: strip.transport
+				? [strip.over_said, strip.artist, strip.place].filter(Boolean).join(" · ")
+				: // **a still is words, not a clock** (§7.3): the room's own word for what
+					// is up (`strip.still`: *a picture*, *a note*) — never a fourth state word
+					strip.still || strip.over_said || strip.home_said
+		: pose === "quiet"
+			? QUIET_SAID
+			: pose === "landing"
+				? LANDING_SAID
+				: on_queue
+					? `${$queue$?.title ?? ""}${$queue$?.artist ? ` · ${$queue$.artist}` : ""}`
+					: [$sound.album, $sound.artist].filter(Boolean).join(" · ");
+	$: screen_said = claim_said({ quiet: pose === "quiet", taken: $bar.taken, held_by: $bar.held_by });
+	$: sending = pending_said($bar.pending);
+	$: refused_said = strip?.error_said ?? "";
+	/** **the clock the bar draws** — the screen's own sample (a film's included),
+	 *  and only where there is a transport (§7.3): a picture over a stopped room
+	 *  is words, not seconds. */
+	$: shown_at = strip
+		? { position: strip.position, duration: strip.duration }
+		: pose === "own"
+			? { position: $sound.position, duration: $sound.duration }
+			: { position: 0, duration: 0 };
+	$: played =
+		shown_at.duration > 0 ? Math.min(100, (shown_at.position / shown_at.duration) * 100) : 0;
+	$: clock = strip ? strip.clock : time_readout($sound.position, $sound.duration);
+	$: playing = strip ? strip.playing : $sound.playing;
 
 	/** As the bar's own hooks, in the words it says them: which item of how
-	 *  many, in which album (the lane's `data-index`/`data-tracks`). `0`/`""` is
-	 *  "no queue" — a record played on its own has no place, and `1 of 1` would
-	 *  be one invented. A **screen on a single record** has no session at all, so
-	 *  it is the same `0`/`""`, even though its echo's `index` is an honest zero
-	 *  of nothing. */
-	$: in_queue = film
-		? 0
-		: remote
-			? remote.session
-				? remote.index + 1
-				: 0
-			: on_queue
-				? $queue$.index + 1
-				: 0;
-	$: of_queue = film ? 0 : remote ? remote.of : on_queue ? $queue$.tracks.length : 0;
-	$: queue_key = film ? "" : remote ? remote.session : on_queue ? $queue$.key : "";
-	/** The cover is the hand's queue's, when the screen is on that same session.
-	 *  A session is `kind:key` both ends (`@stores/screens` publishes it in the
-	 *  one spelling a bar compares). */
-	$: local_session = $queue$ ? `${$queue$.kind}:${$queue$.key}` : "";
-	/** **Two sources, and they are two because a bar can be on two things.** An
-	 *  album's sleeve sits right there in the queue — one picture for nine tracks
-	 *  — so while the element holds the queue's track the bar wears that. A
-	 *  record played on its own has no queue to borrow one from, so it wears
-	 *  **its own**: `$sound.id` at the gallery's poster rung. **And a screen's
-	 *  record is the same picture**: while a cast stands and the screen is not on
-	 *  the hand's own queue, the echo's `remote.id` is the record the bar wears —
-	 *  a cast single record included (the owner's report: *"Rilti's player still
-	 *  don't show cover for cast music"*). The queue's sleeve is only the right
-	 *  one when there really is a session both ends know — `local_session` alone
-	 *  is not enough, because a hand with no queue and a screen with no session
-	 *  are both `""`, and `null` is not a picture. */
-	$: cover = film
-		? film_record || null
-		: remote
-			? local_session && remote.session === local_session
+	 *  many, in which album (the lane's `data-index`/`data-tracks`). A film is not
+	 *  a list's place — the bed is paused under it — so it draws `0`/`""`, as a
+	 *  bare record does. */
+	$: in_queue = strip
+		? $bar.film || !strip.session
+			? 0
+			: strip.index + 1
+		: on_queue
+			? $queue$.index + 1
+			: 0;
+	$: of_queue = strip ? ($bar.film ? 0 : strip.of) : on_queue ? $queue$.tracks.length : 0;
+	$: queue_key = strip ? ($bar.film ? "" : strip.session) : on_queue ? $queue$.key : "";
+	$: place = strip ? ($bar.film ? "" : strip.place) : on_queue ? place_of($queue$) : "";
+
+	/** **The sleeve is the room's** (§7.13): the same record the bar names — a
+	 *  still's own picture while a still is up, a film's poster while one owns the
+	 *  screen, the screen's record otherwise. The hand's album sleeve is the one
+	 *  exception, and it is not an exception of *what* is named: while the
+	 *  screen's session **is** the hand's queue, the queue's one picture for nine
+	 *  tracks is the same picture. */
+	$: same_session = !!$queue$ && !!strip?.session && strip.session === `${$queue$.kind}:${$queue$.key}`;
+	$: cover = strip
+		? strip.id
+			? same_session
 				? ($queue$?.cover ?? null)
-				: remote.id || null
+				: strip.id
+			: ""
+		: pose !== "own"
+			? ""
 			: on_queue
 				? ($queue$?.cover ?? null)
 				: $sound.id || null;
-	/** …and which rung that record's picture lives at (`@utils/media`'s two keys):
-	 *  a video's poster is asked a millisecond in and a sound's is not. A cast
-	 *  record's kind is the echo's own (`remote.kind`). */
-	$: cover_kind = film ? "video" : remote ? remote.kind || "" : on_queue ? "" : $sound.kind;
+	$: cover_kind = strip ? strip.kind : on_queue ? "" : $sound.kind;
 
 	/** **The door to the screen that is playing** — the same row home draws under
 	 *  *you* (`cue.js::attach_row`), because a person listening on this page is
@@ -275,77 +257,60 @@
 		hold.press(door_row.act, door_row.device);
 	}
 
-	/** **The clock is the screen's while following** (§7.2) — never the paused
-	 *  element's, which is why a cast hand's bar still moves. */
-	$: playing = film ? !!film_clock?.playing : remote ? remote.playing : $sound.playing;
-	$: shown_at = film
-		? { position: film_clock.position, duration: film_clock.duration }
-		: remote
-			? { position: remote.position, duration: remote.duration }
-			: { position: $sound.position, duration: $sound.duration };
-	$: played =
-		shown_at.duration > 0 ? Math.min(100, (shown_at.position / shown_at.duration) * 100) : 0;
-	/** …and its clock, `0:07 / 0:44` (`clock_of` while a screen's, the house's
-	 *  player readout `@utils/media::time_readout` on the hand's own element). */
-	$: clock =
-		remote || film
-			? clock_of(shown_at.position, shown_at.duration)
-			: time_readout($sound.position, $sound.duration);
-
 	/** What the ✕ stops: an album or a playlist while the bar is a queue's, and
 	 *  one sound when it is a record's — the button says which, to a screen
 	 *  reader first. */
-	$: stop_label = remote || on_queue ? "Stop the album" : "Stop the sound";
+	$: stop_label = strip || on_queue ? "Stop the album" : "Stop the sound";
 
-	/** **Next/previous when there is nowhere to go**: a film's own ends, a
-	 *  screen's session's ends, the hand's queue's ends. A session has no
-	 *  `previous` intent in B, so the back control is disabled while following. */
-	$: no_prev = film
-		? shown_at.position <= 0
-		: remote
-			? true
-			: !on_queue || !previous($queue$);
-	$: no_next = film
-		? shown_at.duration > 0 && shown_at.position >= shown_at.duration
-		: remote
-			? !remote.session || (!!remote.of && remote.index >= remote.of - 1)
-			: !on_queue || !next($queue$);
+	/** **Next/previous when there is nowhere to go** — the room's own answer, for
+	 *  every medium (`cue.js::bar_prev`/`bar_skip`): a **film** steps its own ±10 s,
+	 *  bound at its own ends; a **screen's session** steps an item, and its first
+	 *  item's "before" is its own `0:00`; a lone record on the screen has no next
+	 *  but does have a start. Only this hand's own queue knows an end. */
+	$: no_prev = strip
+		? $bar.film
+			? shown_at.position <= 0
+			: false
+		: !on_queue || !previous($queue$);
+	$: no_next = strip
+		? $bar.film
+			? shown_at.duration > 0 && shown_at.position >= shown_at.duration
+			: !strip.session
+		: !on_queue || !next($queue$);
 
-	/** **A transport press goes to the screen while a cast stands** (§7.2): one
-	 *  intent, and the echo comes back — the hand's bar is the screen's bar. */
+	/** **A transport press goes where the bar's truth is** (§7.2): the room's own
+	 *  three presses (`@stores/screens::bar_toggle`/`bar_prev`/`bar_skip`), which
+	 *  already decide by medium — a film's own clock, a screen's session, or this
+	 *  hand's element — so this bar says no verb of its own and cannot disagree
+	 *  with the corner. `remote_act` is only the ✕ (a cast's stop, which is an act
+	 *  at the screen and not a local stop). */
 	async function remote_act(verb) {
-		if (!remote) return;
+		if (!strip) return;
 		refused = "";
 		try {
-			await cast_at(remote.device, verb);
+			await cast_at($bar.device, verb);
 		} catch (e) {
 			refused = e?.message ?? "The box wouldn't take that.";
 		}
 	}
 
-	/** **The bar's one play/pause**, whatever it is on: the film's own clock when
-	 *  a film owns the screen, the screen's bed while following one, the hand's
-	 *  own element otherwise. */
+	/** **The bar's one play/pause**, whatever it is on: a film's own clock, the
+	 *  screen's bed while following one, the hand's own element otherwise — and
+	 *  nothing at a screen that went quiet (§7.1: `live` is false there). */
 	function bar_press() {
 		refused = "";
-		if (film)
-			return present_toggle(remote.device).catch(
-				(e) => (refused = e?.message ?? "The box wouldn't take that."),
-			);
-		return remote ? remote_act(playing ? "pause" : "play") : toggle();
+		if (!live) return;
+		return bar_toggle();
 	}
 
-	/** Next/previous: a film's own ±10 s when one owns the screen (it has no
-	 *  list), the screen's session's next item while following one, the hand's
-	 *  own queue otherwise. */
-	const go = (by) =>
-		film
-			? present_step(by > 0 ? 10 : -10, remote.device).catch(() => {})
-			: remote
-				? by > 0
-					? remote_act("skip")
-					: undefined
-				: step(by);
+	/** Next/previous: the room's own two presses for every medium (`bar_prev`/
+	 *  `bar_skip`), except this hand's own queue — which is rilti's, and the only
+	 *  thing in this bar that is. */
+	const go = (by) => {
+		if (!live) return;
+		if (strip) return by > 0 ? bar_skip() : bar_prev();
+		return step(by);
+	};
 
 	/** **Stop, whichever thing the bar is on.** The queue's stop writes the `stop`
 	 *  fact and puts the album down (`@stores/queue`), and the element then lets
@@ -362,7 +327,7 @@
 	 *  opens nothing — its list is the screen's (§7.2), and a mirror of it here
 	 *  would be the second player this build refuses — and a record played on its
 	 *  own has no queue to lay out. */
-	$: own = on_queue && !remote && !film;
+	$: own = on_queue && pose === "own";
 	$: if (!own) open = false;
 	/** The queue's own item, in the family player's shape (`@stores/queue::
 	 *  item_of` is the one place a track becomes a URL). */
@@ -539,11 +504,20 @@
 				aria-label={own ? (open ? "Close the player" : "Open the player") : undefined}
 			>
 				<strong>{on_bar.title}</strong>
-				<span
-					>{album_line}{#if pending}<span class="sending"
-							> · {pending.title ? `sending ${pending.title}…` : "sending…"}</span
-						>{/if}{#if refused}<span class="refused"> · {refused}</span>{/if}</span
-				>
+				<!-- **one line, and every sentence on it is the room's own** (§7.13):
+				     the bar's fold (`strip.over_said`, `strip.place`), what a press is
+				     owed (`cue.js::pending_said` — including an act the screen never
+				     took), the takeover a hand is owed (`claim_said`), and the screen's
+				     own refusal (`strip.error_said`). A bar over a screen that hears
+				     nothing says its last word and offers no transport (`live`). -->
+				<span>
+					{album_line}{#if sending}<span class="sending"> · {sending}</span>{/if}{#if screen_said}<span
+							class="sending"> · {screen_said}</span
+						>{/if}{#if refused_said}<span class="refused"> · {refused_said}</span>{/if}{#if refused}<span
+							class="refused"
+							> · {refused}</span
+						>{/if}
+				</span>
 			</svelte:element>
 			<!-- **Two numbers, and they are not the same number.** The clock is where
 			     the element is in the song (`0:07 / 0:44`); the place is which song of
@@ -551,7 +525,10 @@
 			     for "how long is this" and a hand looking for "how far in the album"
 			     are asking two questions. -->
 			<span class="at">
-				<span class="clock">{clock}</span>
+				<!-- **a still is words, not seconds** (§7.3): the clock is drawn only
+				     where there is something a playhead could act on — the room's own
+				     rule (`bar.js::transport`) -->
+				{#if live && (strip ? strip.transport : true)}<span class="clock">{clock}</span>{/if}
 				<span class="place">{place}</span>
 			</span>
 			<span class="acts">
@@ -567,45 +544,51 @@
 						>
 					</button>
 				{/if}
-				<button
-					on:click={() => go(-1)}
-					disabled={no_prev}
-					aria-label={film ? "Back 10 seconds" : "Previous track"}
-					title={film ? "Back 10 seconds" : "Previous track"}
-				>
-					<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-						><path d={BACK} /></svg
+				<!-- **a screen that hears nothing has no transport to lend** (§7.1):
+				     `landing` and `quiet` are rows about a screen, and a press at them
+				     would be a press into the void. The door above stays — letting go is
+				     this hand's own act and needs no wire. -->
+				{#if live}
+					<button
+						on:click={() => go(-1)}
+						disabled={no_prev}
+						aria-label={$bar.film ? "Back 10 seconds" : "Previous track"}
+						title={$bar.film ? "Back 10 seconds" : "Previous track"}
 					>
-				</button>
-				<button
-					class="main"
-					on:click={bar_press}
-					aria-label={playing ? "Pause" : "Play"}
-					title={playing ? "Pause" : "Play"}
-				>
-					<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-						><path d={playing ? PAUSE : PLAY} /></svg
+						<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+							><path d={BACK} /></svg
+						>
+					</button>
+					<button
+						class="main"
+						on:click={bar_press}
+						aria-label={playing ? "Pause" : "Play"}
+						title={playing ? "Pause" : "Play"}
 					>
-				</button>
-				<button
-					on:click={() => go(1)}
-					disabled={no_next}
-					aria-label={film ? "Forward 10 seconds" : "Next track"}
-					title={film ? "Forward 10 seconds" : "Next track"}
-				>
-					<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-						><path d={FORWARD} /></svg
+						<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+							><path d={playing ? PAUSE : PLAY} /></svg
+						>
+					</button>
+					<button
+						on:click={() => go(1)}
+						disabled={no_next}
+						aria-label={$bar.film ? "Forward 10 seconds" : "Next track"}
+						title={$bar.film ? "Forward 10 seconds" : "Next track"}
 					>
-				</button>
-				<button
-					on:click={() => (remote ? remote_act("stop") : stop_bar())}
-					aria-label={stop_label}
-					title={stop_label}
-				>
-					<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-						><path d={STOP} /></svg
+						<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+							><path d={FORWARD} /></svg
+						>
+					</button>
+					<button
+						on:click={() => (strip ? remote_act("stop") : stop_bar())}
+						aria-label={stop_label}
+						title={stop_label}
 					>
-				</button>
+						<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+							><path d={STOP} /></svg
+						>
+					</button>
+				{/if}
 			</span>
 		</div>
 	</div>

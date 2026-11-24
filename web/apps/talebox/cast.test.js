@@ -45,6 +45,9 @@ const HOLD = read("../../common/stores/screen_door.js")
 const RILTI_BAR = read("../rilti/Bar.svelte")
 const SHELL = read("./Shell.svelte")
 const HOME = read("./Home.svelte")
+/** **The room under *you*** — the one component both pages mount (`Screens.svelte`),
+ *  and where the pill, its screen and its place now live. */
+const SLOT = read("./Screens.svelte")
 const PILL = read("../../common/comps/SoundPill.svelte")
 const CURRI = read("../kurji/Details.svelte")
 const INSPECTOR = read("../kurji/Inspector.svelte")
@@ -80,7 +83,11 @@ test("no page presses on the hand's behalf any more — the disc and its mechani
 test("each record's own page carries one pressed button, and it binds its own record", () => {
 	// **kurji's inspector** — a picture, a film, a document, a sound: the
 	// action row's one button names the record the viewer is showing
-	assert.match(INSPECTOR, /import \{ ask_cast \} from "\.\.\/talebox\/cast\.js"/)
+	// **the door comes with the press** (`cue.js::cast_door_of`): the record's
+	// button is disabled when there is no screen to cast to, so the page imports
+	// the one word the room keeps (`@stores/talebox/cast.js::door$`)
+	assert.match(INSPECTOR, /import \{ ask_cast, door\$ \} from "\.\.\/talebox\/cast\.js"/)
+	assert.match(INSPECTOR, /disabled=\{!ready \|\| !media\?\.id \|\| !\$door\$\}/)
 	assert.match(INSPECTOR, /import \{ cast_of \} from "\.\.\/talebox\/stage\.js"/)
 	assert.match(INSPECTOR, /data-cast-page/)
 	assert.match(INSPECTOR, /data-cast-record=\{media\?\.id \?\? ""\}/)
@@ -93,7 +100,8 @@ test("each record's own page carries one pressed button, and it binds its own re
 
 	// **chunk's editor** — a note, in the column of square icon doors: the
 	// owner's earlier note about the white pill among square icons
-	assert.match(NOTE_PAGE, /import \{ ask_cast \} from "\.\.\/\.\.\/talebox\/cast\.js"/)
+	assert.match(NOTE_PAGE, /import \{ ask_cast, door\$ \} from "\.\.\/\.\.\/talebox\/cast\.js"/)
+	assert.match(NOTE_PAGE, /disabled=\{!\$door\$\}/)
 	assert.match(NOTE_PAGE, /import \{ cast_of \} from "\.\.\/\.\.\/talebox\/stage\.js"/)
 	assert.match(NOTE_PAGE, /data-cast-page/)
 	assert.match(NOTE_PAGE, /data-cast-record=\{_id\}/)
@@ -113,13 +121,18 @@ test("each record's own page carries one pressed button, and it binds its own re
 	assert.doesNotMatch(DOOR, /\bcast\(|db\.|subscribeTo/, "the ask is local until the shell sends it")
 })
 
-test("the shell sends the page's record — to the screen this hand used last, else the picker on it", () => {
+test("the shell sends the page's record — to the screen this hand is on, else the picker on it", () => {
 	assert.match(CAST, /import \{ ask\$, card\$, close_card, open_card, toggle_card \} from "\.\/cast\.js"/)
 	assert.match(CAST, /if \(\$ask\$ && \$ask\$ !== seen_ask\)/)
 	assert.match(CAST, /async function cast_asked\(want\)/)
 	// one press, no question when the hand has a screen; the picker on the record
 	// when it does not — the same rule §7.12 gave the corner act
-	assert.match(CAST, /if \(device\) \{\s*attach\(device\);\s*const ok = await send_named\(want\)/)
+	// **the screen this hand is ON is the answer to "where to?"** (the owner,
+	// 2026-11-27: *"i attached but a cast button in kurji still asking where to?"*):
+	// the target is the card's own pick, else the hand's attachment — and the press
+	// claims it through the page's one hold, as a pick does
+	assert.match(CAST, /const target = device \|\| \$attached\$ \|\| ""/)
+	assert.match(CAST, /hold\.take\(target\);\s*const ok = await send_named\(want\)/)
 	assert.match(CAST, /open_card\(\);\s*nominate\(want\);\s*refresh_screens\(\)/)
 	// the verb is `cast_of`'s / a `load` for a session — never a second decision
 	assert.match(CAST, /function send_named\(want\)/)
@@ -143,21 +156,32 @@ test("the card lives in the machine's corner, and the sound slot is its door", (
 		stack.indexOf("<Identity />") < stack.indexOf("<Cast />"),
 		"the card hangs under the identity card",
 	)
-	// **opened by the sound slot** — `@comps/SoundPill`'s body dispatches `open`,
-	// and both mounts of it are the same door (`sound_pill.test.js` pins that they
-	// stay prop-identical)
+	// **opened by the sound slot** — `@comps/SoundPill`'s body dispatches `open`
+	// for the bands that have no other press (a chat's row, a note's embed), and
+	// the room's own sound row hands its press to the card from a control that says
+	// what it does (`Cast`), because a room that says *this hand* has room for the
+	// word (the owner: *a row must tell me at a glance what it can do*)
 	assert.match(PILL, /export let open = ""/)
 	assert.match(PILL, /on:click=\{\(\) => dispatch\("open", \{ el: root \}\)\}/)
-	assert.match(SHELL, /on:open=\{toggle_card\}/)
-	assert.match(HOME, /on:open=\{toggle_card\}/)
+	assert.match(SLOT, /on:click=\{toggle_card\}/, "the hand's own strip hands its press to the card")
+	// **a door exists only if it can act** (`cue.js::cast_door_of`): the room's own
+	// row wears the word only while another screen is up and none is attached
+	assert.match(SLOT, /aria-label=\{\$door\$\}/)
+	assert.match(SLOT, /\{#if \$door\$\}/)
+	assert.match(SHELL, /<Screens\b/, "the launcher's corner mounts the room")
+	assert.match(HOME, /<Screens\b/, "…and home mounts the same one")
 	// The slot stays a transport and a state: while attached it says which screen
 	// and where in it, and adds the one transport a session has beyond play.
-	assert.match(PILL, /export let screen = ""/)
+	assert.doesNotMatch(PILL, /export let screen = ""/, "the screen is the room's strip, not the capsule's")
 	assert.match(PILL, /export let place = ""/)
 	assert.match(PILL, /export let skip = false/)
-	assert.match(SHELL, /screen=\{\$bar\.remote \? \$bar\.name \|\| \$bar\.device : ""\}/)
-	assert.match(SHELL, /place=\{\$bar\.remote \? \$bar\.place : ""\}/)
-	assert.match(SHELL, /skip=\{\$bar\.remote && !\$bar\.film && !!\$bar\.place\}/)
+	// **which screen it is** is the room's under-strip, not the capsule's: a name and
+	// an icon inside the bar pushed the let-go out of the row (the owner, 2026-11-27)
+	assert.match(SLOT, /class="strip"[\s\S]{0,400}?\{on_name\}/)
+	// the place in a session rides the bar's own second line (`bar_sub`), and a
+	// **film's next is its own +10 s** (`@stores/screens::bar_skip`)
+	assert.match(SLOT, /said=\{bar_sub\}/)
+	assert.match(SLOT, /skip=\{\$bar\.film \|\| !!\$bar\.place\}/)
 	// **no cast mark bolted onto it**: the pill grows no second control of its own
 	assert.doesNotMatch(PILL, /data-cast/, "the slot names no cast witness")
 })
@@ -173,12 +197,11 @@ test("the card's row and home's attach row read one derivation of *playing*", ()
 		CUE,
 		/export function shown_said\(row\) \{[\s\S]{0,240}?state_said\(active_of\(row\), Math\.max\(/,
 	)
-	// …and the bar's own blank-screen line is that fold too, never a fourth
-	// spelling of the three words (it used to branch on `remote.playing` itself)
-	assert.match(
-		RILTI_BAR,
-		/state_said\(!!remote\.playing, Math\.max\(remote\.duration, remote\.position\)\)/,
-	)
+	// …and rilti's bar reads that same bar fold (`cue.js::strip_of_bar`), so it
+	// spells no state of its own at all — the divergences this cell's sibling
+	// (`apps/rilti/lane.test.js` and `apps/rilti/bar.test.js`) drives
+	assert.match(RILTI_BAR, /strip_of_bar\(\$bar\)/)
+	assert.doesNotMatch(RILTI_BAR, /state_said\(/)
 	assert.doesNotMatch(RILTI_BAR, /"nothing playing"/, "the bar spells no fourth state")
 	assert.match(CUE, /export function attach_row\(rows, attached = ""\)/)
 	assert.match(CUE, /\.filter\(\(row\) => row\?\.device && active_of\(row\)\)/)
@@ -217,7 +240,11 @@ test("a pick attaches; only a nomination or the card's own Cast sends", () => {
 		/const take = \(device\) => \{[\s\S]{0,160}?release = claim\(device\);[\s\S]{0,40}?attach\(device\);/,
 	)
 	assert.match(CAST, /function toggle_remote\(\) \{\s*return send\(strip\?\.playing \? "pause" : "play"\);/)
-	assert.match(CAST, /async function send\(verb, extra = \{\}\)[\s\S]*?await cast\(device, verb, extra\)/)
+	// **the write and the hold name one screen**: the card's pick, else the hand's
+	// attachment — `send` returning early on an empty pick was the cast that showed
+	// nothing after attaching
+	assert.match(CAST, /async function send\(verb, extra = \{\}\) \{\s*const target = device \|\| \$attached\$ \|\| ""/)
+	assert.match(CAST, /async function send\(verb, extra = \{\}\)[\s\S]*?await cast\(target, verb, extra\)/)
 })
 
 test("a screen's row carries its own transport, and attaching is not the way to reach it", () => {
@@ -239,7 +266,11 @@ test("a screen's row carries its own transport, and attaching is not the way to 
 	// **and the act carries the row it was read off** (`@stores/screens::press`'s
 	// `opts.row`): a pause names the second the screen was at, and a film's toggle
 	// finds a `show` to flip at all
-	assert.match(SCREENS, /row: opts\.row \?\? rows_of\[device\] \?\? null/)
+	assert.match(
+		SCREENS,
+		/const row = opts\.row \?\? pressed_row\(rows_of\[device\] \?\? null, flight_of\(device\)\) \?\? null/,
+		"the press is translated against the row as this hand draws it — its own act projected",
+	)
 	assert.match(SCREENS, /row: opts\.row \?\? null,/)
 })
 
@@ -250,16 +281,23 @@ test("the card reads the bar's facts, not a third copy of the echo", () => {
 	assert.match(CAST, /\$: strip = strip_of_bar\(\$bar\)/)
 	assert.match(
 		CAST,
-		/import \{ QUIET_SAID, control_of, dismissable_of, home_said_of, shown_said, strip_of_bar \} from "\.\/cue\.js"/
+		/import \{ claim_said, control_of, dismissable_of, home_said_of, shown_said, strip_of_bar \} from "\.\/cue\.js"/
 	)
+	// **one fold for the three sentences** (§7.4, §7.14): the card's status line and
+	// the room's own strip read `cue.js::claim_said`, so a screen cannot be *held by
+	// ruben* in one place and *another hand took it* in the other
+	assert.match(CAST, /\$: claim = \$claimed\$ && String\(\$claimed\$\.device \?\? ""\) === String\(device\) \? \$claimed\$ : null/)
+	assert.match(CAST, /\$: status = claim_said\(claim\)/)
+	assert.match(CUE, /export function claim_said\(claim\)/)
+	assert.match(CUE, /export const TAKEN_SAID = "Another hand took the screen\."/)
 	assert.match(CUE, /export function strip_of_bar\(bar\)/)
 	assert.match(CUE, /if \(!bar\?\.remote\) return null/)
 	// the bar carries the two facts the card's own lines need, off the row
 	assert.match(BAR, /name: \$remote\.name \|\| \$remote\.device \|\| ""/)
 	assert.match(BAR, /home: \$remote\.home \?\? "gear"/)
 	assert.match(BAR, /error: \$remote\.error \?\? ""/)
-	assert.match(SCREENS, /home: state\.idle,/)
-	assert.match(SCREENS, /error: state\.error,/)
+	assert.match(SCREENS, /home: drawn\.idle,/)
+	assert.match(SCREENS, /error: drawn\.error,/)
 	// **the holder is another hand, never the reader** (§7.4): the row's `by` is
 	// the hand's own device once it has pressed, and the card used to say "Held by
 	// <me> — a press takes it over."
@@ -268,7 +306,7 @@ test("the card reads the bar's facts, not a third copy of the echo", () => {
 	// the corrections count are gone, and the act in flight is the claim's, derived
 	// from the row's own clocks (`cue.js::pending_of`)
 	assert.doesNotMatch(CAST, /data-cast-drift|data-cast-corrections|\$: drift =/)
-	assert.match(CAST, /data-cast-pending=\{\$claimed\$\?\.pending\?\.verb \?\? ""\}/)
+	assert.match(CAST, /data-cast-pending=\{claim\?\.pending\?\.verb \?\? ""\}/)
 })
 
 test("pairing left the card for the family page, roster and all", () => {
@@ -299,7 +337,15 @@ test("the card's top channel is its transport's, and one act has one word", () =
 	// card's row 1 presses the film's own — toggle and ±10 s — never the bed's
 	// pause/skip/stop, which `screens.js::sync_element` holds paused under a film
 	assert.match(BAR, /const film = presents && exclusive_of\(present_kind\)/)
-	assert.match(BAR, /playing: !!clock\.playing/)
+	// **three questions, not one** (`bar.test.js` drives them): what the bar
+	// *names*, whether there is anything to *press* (`transport`: a film's own
+	// clock or a bed with a body — a still is words, not a clock), and the clock
+	// only while there is a transport. An idle screen's stale `4:54` and a picture's
+	// phantom seek were both a bar inheriting a clock it had no right to.
+	assert.match(BAR, /const transport = film \|\| !!bed_body/)
+	assert.match(BAR, /const blank = !id && !transport/)
+	assert.match(BAR, /playing: transport && !!clock\.playing/)
+	assert.match(BAR, /position: transport \? Number\(clock\.position\) \|\| 0 : 0/)
 	assert.match(SCREENS, /position: film \? bar_at\(null, show, Date\.now\(\)\) : 0/)
 	assert.match(CAST, /\{#if \$bar\.film\}/)
 	assert.match(CAST, /on:click=\{film_toggle\}/)
@@ -311,8 +357,7 @@ test("the card's top channel is its transport's, and one act has one word", () =
 	// a press belongs to)
 	assert.match(SCREENS, /export const bar_toggle = \(\) => \{/)
 	assert.match(SCREENS, /if \(bar\.film\) return Promise\.resolve\(present_toggle\(bar\.device\)\)/)
-	for (const page of [SHELL, HOME])
-		assert.match(page, /import \{[^}]*\bbar_toggle\b[^}]*\} from "@stores\/screens"/, "a page reads the store's press")
+	assert.match(SLOT, /import \{[^}]*\bbar_toggle\b[^}]*\} from "@stores\/screens"/, "the room reads the store's press")
 	// **a pick closes the card** (§7.13): the bar it leaves behind is the
 	// confirmation; only a screen's name and a pin's own `home:` line re-open it
 	assert.match(CAST, /if \(naming \|\| stay\) open_card\(\);/)
@@ -324,8 +369,9 @@ test("the card's top channel is its transport's, and one act has one word", () =
 	assert.doesNotMatch(CAST, /data-cast-nomination-kind/)
 	assert.match(CAST, /Cast <span class="title" data-cast-nomination-title/)
 	// **a disabled press that cannot act is not drawn** (§7.13)
-	assert.doesNotMatch(CAST, /disabled=\{busy \|\| !\$claimed\$\?\.session\}/)
-	assert.match(CAST, /\{#if \$claimed\$\?\.session\}[\s\S]{0,300}?<button data-cast-take/)
+	assert.doesNotMatch(CAST, /disabled=\{busy \|\| !claim\?\.session\}/)
+	assert.match(CAST, /\{#if claim\?\.session && !claim\?\.quiet\}[\s\S]{0,300}?<button data-cast-take/)
+	assert.match(CAST, /\{#if !claim\?\.quiet\}[\s\S]{0,220}?data-cast-release/, "a quiet screen hears no release")
 	// **two honest words for a pin** (§7.5): `Pin` could mean pin or un-pin,
 	// and the family page's `Pins` is a different idea entirely — it says what it
 	// is, an extra copy

@@ -9,7 +9,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
-import { CHANNELS, FADE, LAYERED, next_layers, top_of } from "./vidni.js"
+import { CHANNELS, FADE, LAYERED, gear_of, next_layers, top_of } from "./vidni.js"
 import { drawn } from "./stage.js"
 
 const bed = (id, extra = {}) => ({
@@ -104,7 +104,11 @@ test("a seek to the end of a screen's track is not played out, so its list stays
 test("the claimed row is `stage`, with no second name for the same state", () => {
 	const from = SCREENS.indexOf("claimed$.set({")
 	const set = SCREENS.slice(from, SCREENS.indexOf("})", from))
-	assert.match(set, /\bstage: quiet \? null : state,/, "the surfaces' name, `stage`, is the one that stays")
+	assert.match(
+		set,
+		/\bstage: quiet \? null : drawn,/,
+		"the surfaces' name, `stage`, is the one that stays — drawn as this hand sees it",
+	)
 	assert.doesNotMatch(set, /\brow:/, "`claimed$.row` has no reader — the row is `stage`")
 })
 
@@ -233,6 +237,71 @@ test("stopping empties the stage on the fade, so the gear comes back under it", 
 
 test("the fade is two seconds", () => {
 	assert.equal(FADE, 2000)
+})
+
+/**
+ * **Nothing turns for a room that is showing something** (`docs/vidni.md` §7.3).
+ * The gear is the room's "nothing" and it is a *drawing*, not furniture: while a
+ * bed or a show holds the stage its subtree is out of the document — a gear left
+ * mounted at `opacity: 0` is a rAF clock turning and a path in the tree for
+ * nobody (the owner, 2026-11-27: *shouldn't the screen hide the gear so its not
+ * eating DOM and rendering when it doesn't have to?*). The one exception is its
+ * own exit, which is what keeps the cross-fade into the ring two-ended.
+ */
+test("the gear is in the room only while it is the room's nothing", () => {
+	// boot, and a screen sitting at its gear: it is the face, and it is mounted
+	assert.deepEqual(gear_of([]), { up: true, here: true })
+	assert.deepEqual(gear_of(undefined), { up: true, here: true })
+	// something is up: **not there at all** — and while the room is still laying
+	// it down, there for the 2 s its own exit takes and no longer
+	const playing = next_layers([], state(bed("a")))
+	assert.deepEqual(gear_of(playing.layers), { up: false, here: false })
+	assert.deepEqual(gear_of(playing.layers, { tail: true }), { up: false, here: true })
+	// a note over the bed, a film instead of it, a picture or a sentence with no
+	// bed at all — the gear is the room's nothing in none of them
+	for (const shown of [
+		next_layers(playing.layers, state(bed("a"), present("note", "n"))),
+		next_layers(playing.layers, state(bed("a"), present("video", "v"))),
+		next_layers([], state(null, present("image", "i"))),
+		next_layers([], state(null, present("unknown", "u"))),
+	])
+		assert.equal(
+			gear_of(shown.layers).here,
+			false,
+			`the gear is mounted under ${shown.layers.map((l) => l.key).join()}`,
+		)
+	// …and a `stop` gives it back on the first frame of the fade: a *leaving*
+	// layer does not hold the room, so emptying it is a cross-fade and not a wait
+	const emptying = next_layers(playing.layers, state())
+	assert.deepEqual(gear_of(emptying.layers), { up: true, here: true })
+	// the tail is the exit's alone: an empty room is up, tail or no tail
+	assert.deepEqual(gear_of([], { tail: true }), { up: true, here: true })
+})
+
+/**
+ * **The room draws the gear behind its life, never behind an opacity** (§7.3):
+ * `Vidni.svelte` asks `vidni.js::gear_of` and mounts the drawing only where the
+ * answer says it belongs, so a screen showing a bed has no gear subtree and no
+ * gear clock — invisible is not the same as absent.
+ */
+test("the room mounts the gear behind its life, not behind an opacity", () => {
+	const room = readFileSync(new URL("./Vidni.svelte", import.meta.url), "utf8")
+	const drawing = readFileSync(new URL("./VidniGear.svelte", import.meta.url), "utf8")
+	assert.match(room, /\{#if gear\.here\}\s+<VidniGear\b/, "the mount is what `gear_of` answers")
+	assert.match(room, /gear_of\(layers/, "the rule is vidni.js's, not a second copy in the room")
+	assert.doesNotMatch(room, /gear_up/, "…and the always-mounted prop it replaced is gone")
+	// its own exit: the one time it is mounted and is *not* the room's face
+	assert.match(room, /gear = gear_of\(layers, \{ tail: true \}\)/)
+	// and the return is a frame at 0 first, so the arrival is the house's fade
+	// and not a gear landing at full ink under the layer that is still going out
+	assert.match(room, /gear_in = false[\s\S]{0,200}gear_in = true/)
+	// the component no longer claims to hang about at `opacity: 0` for the room
+	assert.doesNotMatch(drawing, /stays mounted at opacity 0/)
+	// **the room's other two drawings were already conditional**, so the gear was
+	// the only thing left mounted at an empty room (the same question, asked of
+	// each): the transport is gated on a shape or a bed, the words on a bed
+	assert.match(room, /\{#if transport !== "none" \|\| bed_here\}/)
+	assert.match(room, /\{#if bed_here && transport !== "video"\}/)
 })
 
 test("the strip's ⏮/⏭ are the room's skips, not a ten-second step", () => {

@@ -42,23 +42,50 @@
  * unchanged.
  */
 import { derived, writable } from "svelte/store"
-import { chunk_owned, exclusive_of } from "../../apps/talebox/stage.js"
+import { chunk_owned, exclusive_of, word_of } from "../../apps/talebox/stage.js"
+import { contested, room_pose } from "../../apps/talebox/cue.js"
 import { sound } from "./sound.js"
+import { poster_url } from "../utils/media.js"
 
 /** **The attached screen's echo, as a bar draws it** — `null` when no cast
  *  stands. Written by `@stores/screens::claim`; re-exported from there as
  *  `remote$` (the name the rest of the tree knows). */
 export const remote$ = writable(null)
 
+/**
+ * **The attachment itself, beside the reading** — `{attached, name, quiet,
+ * taken_at, held_by, held_at}`.
+ *
+ * `@stores/bar` is a common store (a login page may draw the serration), so it
+ * cannot import `@stores/screens` (chunk's socket). The two facts it needs
+ * about the *attachment* — which screen this hand is on, and whether that
+ * screen went quiet, was taken, or is held by somebody — are published here by
+ * `@stores/screens` as they happen, and this file folds them with the echo.
+ * `taken_at`/`held_at` are clocks, not booleans: a takeover and a hold both
+ * expire with `AUTHORITY_MS` (§7.4) and the bar says the sentence while the
+ * authority is live, with no timer of its own (`cue.js::contested`).
+ */
+export const attach$ = writable({ attached: "", name: "", quiet: false, taken_at: 0, held_by: "", held_at: 0 })
+
 /** The bar with nothing on it — a store with no sound and no screen. */
 export const empty_bar = () => ({
 	remote: false,
+	// **the attachment's own pose** (`cue.js::room_pose`): `own`, `bar`, `landing`
+	// or `quiet` — what the bar is about, beside which truth it draws
+	pose: "own",
+	// **another hand took it, or holds it now** (§7.4) — the two sentences that
+	// outlive the reading and expire with authority (`cue.js::contested`)
+	taken: false,
+	held_by: "",
 	device: "",
 	name: "",
 	id: "",
 	src: "",
 	title: "",
 	under: "",
+	// who it is by, when the screen's reading carries it (`2 of 6`'s neighbour: a
+	// row that says *what* and *where in it* owes the artist beside them)
+	artist: "",
 	playing: false,
 	position: 0,
 	duration: 0,
@@ -66,8 +93,25 @@ export const empty_bar = () => ({
 	pending: null,
 	refused: null,
 	present: null,
+	// **the session a bar compares** (`kind:key`) and its place — `0`/`""` when
+	// the bar names a lone record, which has no place in a list to claim
+	session: "",
+	index: 0,
+	of: 0,
 	// which channel the transport and clock belong to: a film's own, or the bed's
 	film: false,
+	// what kind of record the bar names, and — when there is nothing to press —
+	// the kind's word (`"a picture"`, `stage.js::word_of`)
+	kind: "",
+	still: "",
+	// does the bar name no body at all (an attached screen holding nothing)?
+	blank: false,
+	// **does this hand have a body of its own to come back to?** (§7.1) — a quiet
+	// screen's one press is *let go and play here*, and a palm with no sound has
+	// nothing to resume (`@stores/screens::let_go_here`)
+	palm: false,
+	// is there anything a transport could act on at all (a still's name is not)?
+	transport: false,
 	home: "gear",
 	error: "",
 })
@@ -83,52 +127,100 @@ export const empty_bar = () => ({
  * what is playing. A **note** is not kurji's (`stage.js::chunk_owned`), so it
  * names nothing here and the bar keeps the bed.
  */
-export const bar$ = derived([remote$, sound], ([$remote, $sound]) => {
+export const bar$ = derived([remote$, sound, attach$], ([$remote, $sound, $attach]) => {
+	// **the attachment's own state** (§7.2, §7.4, §7.14): which screen this hand
+	// is on, whether it went quiet, and the two sentences that expire with
+	// authority. The pose is `cue.js::room_pose`'s, so the room's head, the card
+	// and rilti's bar cannot say four different things about one attachment.
+	const attached = String($attach?.attached ?? "")
+	const quiet = !!attached && !!$attach?.quiet
+	const taken = !!$attach?.taken_at && contested({ at: $attach.taken_at })
+	const held_by = $attach?.held_by && contested({ at: $attach.held_at }) ? String($attach.held_by) : ""
+	const pose = room_pose(attached, { echo: !quiet && !!$remote, quiet })
+	const attachment = { pose, taken, held_by }
 	if ($remote) {
-		const present = $remote.present?.record ?? ""
+		const present = String($remote.present?.record ?? "")
 		const present_kind = String($remote.present?.kind ?? "")
-		// **Only a kind with a kurji face is the bar's to name.** A note is
-		// chunk's record: its id belongs to no `/{id}/facts` or `/{id}/peaks`,
-		// and its words are drawn on the screen by `Note.svelte`, so the bar
-		// falls back to the bed — the record that is playing.
+		// **Only a kind with a kurji face is the bar's to name.** A note is chunk's
+		// record: its id belongs to no `/{id}/facts` or `/{id}/peaks`, and its words
+		// are drawn on the screen by `Note.svelte`, so the bar falls back to the bed.
 		const presents = !!present && !chunk_owned(present_kind)
-		// **the top channel owns the transport while it is exclusive** — a film
-		// (§7.3). A still keeps the words (`presents`) but no transport: what it
-		// shows has no clock, and the music under it is still the bed's to pause.
+		// **the top channel owns the clock while it is exclusive** — a film (§7.3)
 		const film = presents && exclusive_of(present_kind)
+
+		// **Three questions, and they are not one question** (§7.3, §7.13). What
+		// this fixes, in the owner's words: an idle screen drew `4:54`, a playhead
+		// and a transport (*"it says its in the gear and after attaching it still
+		// lets me seek? … seeking and hitting play pause doesn't do anything on the
+		// screen"*), and a picture over a stopped room drew the same (*"i've only
+		// just put a picture on the screen"*).
+		//
+		//   `named`      which record the bar *names*: the film, else the still,
+		//                else the bed's own body — `""` for a screen holding nothing;
+		//   `transport`  is there anything a play/pause or a seek could act on: a
+		//                film's own clock, or **a bed that names a body**. A still is
+		//                words, not a clock — the only thing under it is the bed;
+		//   `clock`      whose seconds the bar draws, and **only while `transport`**.
+		//                A row's `position`/`duration` are samples a screen stops
+		//                writing when it goes quiet, so an empty screen's last second
+		//                is not the bar's to inherit.
+		const bed_body = String($remote.id ?? "")
+		const transport = film || !!bed_body
 		const clock = film ? $remote.present : $remote
-		const named = presents ? present : String($remote.id ?? "")
+		const named = presents ? present : bed_body
 		const kind = presents ? present_kind : String($remote.kind ?? "")
 		const id = named && !chunk_owned(kind) ? named : ""
-		// **The bar's own word for the record it names** — the caller's title when
-		// it has one, `""` when `@stores/facts` must name it with `id` (a
-		// presentation's own name, or a record the screen holds with no title on
-		// the echo). A screen holding nothing says its name only as *where* it
-		// plays, never as a title.
-		const word = presents
-			? ""
-			: id
-				? String($remote.title ?? "")
-				: present
-					? ""
-					: $remote.title || $remote.name || ""
+		// **nothing at all**: no body named and nothing to press (a screen at its
+		// gear) — the bar's row is then the screen's name and its `home`, never a bar
+		const blank = !id && !transport
+		// **The bar's own word for what it names** — `""` means `@stores/facts`
+		// names it with `id` (a film's or a still's own name, a record the screen
+		// holds with no title on the echo). **A screen's name is never a track's
+		// title**, which is how the idle bar came to read `jokik_tajas · jokik_tajas`.
+		const word = presents || !id ? "" : String($remote.title ?? "")
 		return {
+			...attachment,
 			remote: true,
 			device: $remote.device ?? "",
 			// **which screen it is** (§7.13): the slot says it while attached, the
-			// same fact rilti's bar and home's strip draw
+			// same fact rilti's bar and home's row draw
 			name: $remote.name || $remote.device || "",
 			id,
+			blank,
+			// **does this hand have a body of its own paused under the screen?**
+			palm: !!$sound.src,
+			// **is there anything to press**: a film's clock, or a bed with a body
+			transport,
 			src: id ? `/kurji/kurji/${id}` : "",
+			// **the sleeve, so the bar can show what it names** instead of a long
+			// record name (`@utils/media::poster_url`: kurji's own rung per kind — a
+			// sound's art, a picture's own image, a film's poster)
+			cover: id ? poster_url({ id, kind }) : "",
 			title: word,
 			under: word,
-			playing: !!clock.playing,
-			position: Number(clock.position) || 0,
-			duration: Number(clock.duration) || 0,
-			place: $remote.place ?? "",
+			artist: String($remote.artist ?? ""),
+			playing: transport && !!clock.playing,
+			position: transport ? Number(clock.position) || 0 : 0,
+			duration: transport ? Number(clock.duration) || 0 : 0,
+			// **a place is a session's, and a film has none**: the bed is paused under
+			// a film, so its `2 of 9` would number an album nobody is hearing (§7.3)
+			// — the same rule rilti's bar keeps, one fold
+			place: transport && !film ? String($remote.place ?? "") : "",
 			pending: $remote.pending ?? null,
 			refused: null,
 			present: $remote.present ?? null,
+			// **a screen's kind, off the record it names** (`word_of` is the room's
+			// one kind table): the no-transport word a bar owes a still
+			kind: id ? kind : "",
+			// **what kind of thing is up, when there is nothing to press** — a
+			// picture or a note over a stopped room is words, not a clock, and the
+			// word is `stage.js::word_of`'s (`"a picture"`), never a fourth spelling
+			still: transport || !kind ? "" : word_of(kind),
+			// **the session a bar compares** — `kind:key`, the one spelling both ends
+			// know (`@stores/screens` publishes it so), with its place and length
+			session: String($remote.session ?? ""),
+			index: Number($remote.index) || 0,
+			of: Number($remote.of) || 0,
 			film,
 			// **the home and the echo's refusal** (§7.5, §7.6): the card's own
 			// lines, read off this one derivation rather than off `stage` again
@@ -137,22 +229,50 @@ export const bar$ = derived([remote$, sound], ([$remote, $sound]) => {
 		}
 	}
 	return {
+		...attachment,
 		remote: false,
-		device: "",
-		name: "",
-		id: $sound.id || "",
-		src: $sound.src || "",
-		title: $sound.title || "",
-		under: $sound.title || "",
-		playing: !!$sound.playing,
-		position: Number($sound.position) || 0,
-		duration: Number($sound.duration) || 0,
-		place: "",
-		pending: null,
-		refused: $sound.error ?? null,
-		present: null,
-		film: false,
-		home: "gear",
-		error: "",
+		// **attached with no reading is not the palm's song** (§7.2): `landing`
+		// (the first echo has not landed) and `quiet` (the screen went under the
+		// hand) are rows about the screen, and the one thing they may never do is
+		// fall back to this hand's own element — the bug the pose exists for
+		...(attached
+			? {
+				...empty_bar(),
+				...attachment,
+				device: attached,
+				name: String($attach?.name || attached),
+				blank: true,
+				transport: false,
+				palm: !!$sound.src,
+			}
+			: {
+				device: "",
+				name: "",
+				id: $sound.id || "",
+				src: $sound.src || "",
+				cover: $sound.id ? poster_url({ id: $sound.id, kind: $sound.kind || "" }) : "",
+				title: $sound.title || "",
+				under: $sound.title || "",
+				artist: "",
+				blank: false,
+				palm: !!$sound.src,
+				// this hand's own element is its transport, always
+				transport: true,
+				playing: !!$sound.playing,
+				position: Number($sound.position) || 0,
+				duration: Number($sound.duration) || 0,
+				place: "",
+				pending: null,
+				refused: $sound.error ?? null,
+				present: null,
+				film: false,
+				kind: String($sound.kind ?? ""),
+				still: "",
+				session: "",
+				index: 0,
+				of: 0,
+				home: "gear",
+				error: "",
+			}),
 	}
 })

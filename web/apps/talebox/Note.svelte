@@ -23,10 +23,18 @@
 	 *   `prefers-reduced-motion` nothing moves: the note is drawn from its top and
 	 *   cut where the room ends (a crawl is an animation, and the cut is this
 	 *   house's one answer to one).
+	 * - **A hand on the note owns the scroll** (the owner, 2026-11-28: *"turn off
+	 *   auto scroll on notes when on a touchscreen enabled device and the user is
+	 *   actively controlling the scroll"*): where a finger can be
+	 *   (`any-pointer: coarse`) the body is a real scroll box and a finger on it
+	 *   stops the crawl at once; the note stays where the person put it, and the
+	 *   crawl only comes back after `HOLD_MS` of stillness, **from that line**
+	 *   (`crawling`, `take`) — a mouse press never stops it, because a wall with a
+	 *   pointer in it is not a touchscreen.
 	 */
 	import { afterUpdate, onDestroy, onMount } from "svelte"
 	import { bodyToHtml } from "@utils/formatting"
-	import { crawl_at, scroll_of, READING_PX_S } from "./note.js"
+	import { crawl_at, crawling, scroll_of, HOLD_MS, READING_PX_S } from "./note.js"
 
 	/** The note's title field (`props.title`) and its body field (`body`). */
 	export let title = ""
@@ -41,6 +49,14 @@
 	let shift = 0
 	let raf = 0
 	let html = ""
+	/** **A hand is on the note** — the crawl yields to it (see `take`). */
+	let held = false
+	/** …and the timer that gives it back (`HOLD_MS` of stillness). */
+	let resume = 0
+	/** **Is there a finger to be had?** — `any-pointer: coarse`, the same question
+	 *  the CSS asks before it lets the body scroll. A wall with a pointer in it is
+	 *  not a touchscreen, and a press there must not stop the crawl. */
+	let finger = false
 
 	// the house renderer, once per body — the preview's own policy, not a second
 	$: html = bodyToHtml(body) ?? ""
@@ -57,9 +73,13 @@
 	 *  the top, hold there (`HOLD_MS`), and down again — the owner, 2026-11-26. */
 	function crawl() {
 		stop()
-		if (!plan.scroll || still) {
-			box.scrollTop = 0
-			shift = 0
+		if (!crawling(plan, { still, held })) {
+			// a body that fits starts at its top, and a cut starts at its top too —
+			// but a hand on a scrolling note is left exactly where it is
+			if (!held) {
+				box.scrollTop = 0
+				shift = 0
+			}
 			return
 		}
 		// continue from where the wall stands, inside the loop's own clock
@@ -96,6 +116,11 @@
 	}
 
 	onMount(measure)
+	// **is there a finger to be had?** (`any-pointer: coarse` — the CSS's own
+	// question, asked here once so a press and the scroll box agree)
+	onMount(() => {
+		finger = globalThis.matchMedia?.("(any-pointer: coarse)")?.matches ?? false
+	})
 	// the live half: a body that grows or shrinks is measured again after the
 	// `{@html}` has landed
 	afterUpdate(measure)
@@ -114,8 +139,34 @@
 	})
 	onDestroy(() => {
 		room?.disconnect()
+		if (resume) clearTimeout(resume)
+		resume = 0
 		stop()
 	})
+
+	/** **The hand takes the scroll** — the owner, 2026-11-28: *"turn off auto
+	 *  scroll on notes when on a touchscreen enabled device and the user is
+	 *  actively controlling the scroll"*. A finger (or a pen) on the note stops the
+	 *  crawl at once and the note stays where the person put it; the crawl comes
+	 *  back only after [`HOLD_MS`] of stillness — the room's own hold, so "the hand
+	 *  is reading" and "the note is resting at its line" are one length — and then
+	 *  it continues **from the line the person left**, never from where the clock
+	 *  would have had it. A mouse press is not a hand on a scroll, and a wall
+	 *  that crawls under a finger is a wall that cannot be read. */
+	function take(e) {
+		if (!finger || !box || !crawling(plan, { still })) return
+		if (e?.pointerType && e.pointerType !== "touch" && e.pointerType !== "pen") return
+		stop()
+		held = true
+		if (resume) clearTimeout(resume)
+		resume = setTimeout(() => {
+			resume = 0
+			// where the finger left it, clamped to the plan's own end
+			shift = Math.min(plan.distance, Math.max(0, box.scrollTop))
+			held = false
+			crawl()
+		}, HOLD_MS)
+	}
 
 	$: if (box) {
 		box.dataset.note = plan.scroll ? "scroll" : "fit"
@@ -123,12 +174,21 @@
 		// the room's own answer, so a shot can tell a short note from a crawl that
 		// stopped early (`data-note-distance` = the plan's `distance`)
 		box.dataset.noteDistance = String(plan.distance)
+		// **who is moving the note**: the room's own clock, or the hand on it
+		box.dataset.noteHand = held ? "1" : ""
 	}
 </script>
 
 <article class="note" class:scrolling={plan.scroll}>
 	{#if title}<h1 data-note-title>{title}</h1>{/if}
-	<div class="body" bind:this={box} data-note-body style={`--read:${READING_PX_S}px`}>
+	<div
+		class="body"
+		bind:this={box}
+		data-note-body
+		style={`--read:${READING_PX_S}px`}
+		on:pointerdown={take}
+		on:wheel={take}
+	>
 		<div class="prose" bind:this={prose}>
 			{@html html}
 		</div>
@@ -180,6 +240,24 @@
 
 	.note.scrolling .body {
 		flex: 1 1 auto;
+	}
+
+	/* **the hand beats the crawl where a finger can be** (the owner, 2026-11-28):
+	   a touchscreen's note is a real scroll box, dragged by the person, and its bar
+	   is hidden because the movement is the note's own and not a chrome's
+	   (`Note.svelte::take` is what stops the crawl). A room whose only pointer is a
+	   mouse keeps `overflow: hidden`: nothing to drag, and the crawl is
+	   unopposed. */
+	@media (any-pointer: coarse) {
+		.note.scrolling .body {
+			overflow-y: auto;
+			touch-action: pan-y;
+			overscroll-behavior: contain;
+			scrollbar-width: none;
+		}
+		.note.scrolling .body::-webkit-scrollbar {
+			display: none;
+		}
 	}
 
 	.prose {

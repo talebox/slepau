@@ -21,12 +21,23 @@
 	 * With no `open` there is no door: a record's inline embed is a transport,
 	 * and the record it plays is not a place that strip can go.
 	 *
-	 * **While a hand is attached to a screen, the slot says so** (`docs/vidni.md`
-	 * §7.13): `screen` is which one it is playing on, `place` where in a session
-	 * it is, and `skip` adds the one transport a session has beyond play — the
-	 * next item (§7.3). All three are the caller's (`@stores/bar`, one
-	 * derivation), and all three are "" / false on a hand's own sound, so the
-	 * slot stays a transport and a state rather than growing a second row.
+	 * **While a hand is attached to a screen, the slot says what it can do**
+	 * (`docs/vidni.md` §7.13): `place` where in a session it is, `said` what kind of
+	 * thing is up, and `skip` adds the one transport a session (or a film, whose
+	 * skip is its own +10 s) has beyond play — the next item (§7.3). All three are
+	 * the caller's (`@stores/bar`, one derivation), and both are "" / false on a
+	 * hand's own sound. **Which screen it is, is not this component's**: the room
+	 * draws it as its own strip under the bar (`Screens.svelte`), together with the
+	 * one control that exists *only* while attached — the let-go — so a name and a
+	 * release never crowd a transport out.
+	 *
+	 * **One capsule, whichever machine is playing.** The owner's rule is that the
+	 * same bar does the same job for every medium — a sound in this hand, a
+	 * screen's session, a film on the television — so `prev`, `skip` and the wave
+	 * (the seek surface, `bar_seek`) are here once and the caller only says
+	 * *which* media it is. **Two shapes, one component** (`bar`, below): a capsule
+	 * where a sound has one line to itself (a chat's row, a note's embed), and the
+	 * room's bar, where the words are the row's two lines and the wave is its floor.
 	 *
 	 * **The face is asked for here.** `@stores/peaks` is one ask per record for
 	 * the whole session, so a pill beside a pill costs nothing — and the numbers
@@ -44,6 +55,7 @@
 	import { createEventDispatcher } from "svelte";
 	import Waveform from "./Waveform.svelte";
 	import Download from "./Download.svelte";
+	import { SCREEN } from "./marks.js";
 	import { id_of, peaks_of } from "@stores/peaks";
 	import { as_named, facts_of } from "@stores/facts";
 	import { duration_pretty } from "@utils/media";
@@ -64,15 +76,39 @@
 	export let refused = null;
 	/** the door's words — `""` for a sound with nowhere to go */
 	export let open = "";
-	/** **which screen this hand is attached to** — its name, or `""` for the
-	 *  hand's own sound (§7.13) */
-	export let screen = "";
 	/** where in the screen's session it is (`2 of 9`), or `""` */
 	export let place = "";
 	/** show the one transport a session has beyond play — its next item (§7.3) */
 	export let skip = false;
+	/** **the back control**, the mirror of `skip` — and drawn for any media, not
+	 *  only a list: a session's previous item, a film's own −10 s, a record's
+	 *  start. "Back" always means something (§7.3). */
+	export let prev = false;
+	/** **the room's shape, not the capsule** (`bar`) — see the CSS's own note: the
+	 *  words come out of the wave and into the layout, the sleeve gets a box, and the
+	 *  wave becomes the bar's floor. One component, one set of handlers, two shapes:
+	 *  a chat's row keeps a capsule where the sound has one line to itself. */
+	export let bar = false;
 	/** the download's filename; `""` draws none */
 	export let name = "";
+	/** **the sleeve of what this pill names** (`@stores/bar::cover`, kurji's rung):
+	 *  a record's name is not a picture of it, and a hand across a room reads the
+	 *  picture first. `""` draws no box at all, so a note's inline embed and a
+	 *  chat's strip are unchanged. */
+	export let cover = "";
+	/** **is there anything to press** — a film's own clock, or a bed with a body.
+	 *  `false` is a bar that names what is *up* with no transport of its own: a
+	 *  picture or a note over a stopped room, an attached screen holding nothing
+	 *  (`@stores/bar::transport`). Such a row keeps its words, its let-go and the
+	 *  door, and grows no glyph, no seek and no clock — a playhead over nothing was
+	 *  the owner's *"it still lets me seek"* (2026-11-27). */
+	export let transport = true;
+	/** **What kind of thing is up**, when there is nothing to press — `a picture`,
+	 *  `a note`, `a reel` (`stage.js::word_of`). The slot says *what* it is looking
+	 *  at, because a bar with no seeker and no clock must still answer *what is on
+	 *  the screen* (the owner: *"does the screen state not say what kind of media
+	 *  it has?"*, 2026-11-27). */
+	export let said = "";
 	/** the capsule's size, in em — `1` is the shell's pill, and a body in a
 	 *  conversation is sized by its own length (`@utils/media::strip_scale`) */
 	export let scale = 1;
@@ -124,7 +160,13 @@
 	 *  the screen it is playing on and the session's place lead the faint line:
 	 *  the slot says *which screen and where in it*, not only *what* (§7.13). */
 	$: titled = as_named(under, rid) || as_named(facts?.name, rid) || rid;
-	$: on_wall = [screen, place, titled].filter(Boolean).join(" · ");
+	/** **the faint half of the words**: where in a session it is and what kind of
+	 *  thing is up (`2 of 9`, `a picture over the music`) — the caller's, already
+	 *  joined by whoever knows the words (`Screens.svelte` passes the bar's own
+	 *  fold). In the capsule it is the rest of the woven line; in the bar it is the
+	 *  row's second line. */
+	$: sub = [place, said].filter(Boolean).join(" · ");
+	$: on_wall = [titled, sub].filter(Boolean).join(" · ");
 	/** …and the name a save lands as: the caller's own filename, else the
 	 *  record's. **`""` when that is only the id** — `Download` passes nothing
 	 *  then, so the door's own `Content-Disposition` names the file, where an id
@@ -146,7 +188,15 @@
 			: duration_pretty(Math.floor(total)) ?? "—:—";
 </script>
 
-<div class="pill" bind:this={root} style={`--strip-scale:${scale}`} data-play="pill" aria-label={on_wall || titled || "audio"}>
+<div
+	class="pill"
+	class:bar
+	bind:this={root}
+	style={`--strip-scale:${scale}`}
+	data-play="pill"
+	data-pose={bar ? "bar" : "capsule"}
+	aria-label={on_wall || titled || "audio"}
+>
 	{#if open}
 		<!-- **The pill is the door**: one transparent button under the row, and the
 		     wave and the play button painted above it with their own handlers — so
@@ -161,23 +211,44 @@
 			title={open}
 			on:click={() => dispatch("open", { el: root })}></button>
 	{/if}
-	<button
-		class="go"
-		type="button"
-		on:click={() => dispatch("toggle")}
-		aria-label={playing ? "pause" : "play"}
-		title={playing ? "pause" : "play"}
-	>
-		{#if playing}<span class="pause" aria-hidden="true"></span>{:else}<span
-				class="play"
-				aria-hidden="true"
-			></span>{/if}
-	</button>
-	{#if skip}
+	<!-- **the transport is three buttons in one order for every medium** (`prev`,
+	     play/pause, `skip`): a bare glyph on the pill's ink, a filled circle inside a
+	     capsule being a second shape competing with the one that means something
+	     (§7.3). Back is drawn whenever the caller has a back to offer — a session's
+	     previous item, a film's −10 s, a record's start. -->
+	{#if cover}
+		<span class="thumb" aria-hidden="true"><img src={cover} alt="" loading="lazy" /></span>
+	{/if}
+	{#if transport && prev}
+		<button
+			class="go"
+			type="button"
+			on:click={() => dispatch("prev")}
+			aria-label="previous"
+			title="previous"
+		>
+			<span class="back" aria-hidden="true"></span>
+		</button>
+	{/if}
+	{#if transport}
+		<button
+			class="go"
+			type="button"
+			on:click={() => dispatch("toggle")}
+			aria-label={playing ? "pause" : "play"}
+			title={playing ? "pause" : "play"}
+		>
+			{#if playing}<span class="pause" aria-hidden="true"></span>{:else}<span
+					class="play"
+					aria-hidden="true"
+				></span>{/if}
+		</button>
+	{/if}
+	{#if transport && skip}
 		<!-- **the session's next item** (§7.3): one glyph, only while a screen's
 		     session is what the bar is (§7.13) — a palm has no next. -->
 		<button
-			class="next"
+			class="go"
 			type="button"
 			on:click={() => dispatch("skip")}
 			aria-label="skip"
@@ -186,26 +257,42 @@
 			<span class="skip" aria-hidden="true"></span>
 		</button>
 	{/if}
-	<div class="wavebox">
-		<Waveform
-			pose="strip"
-			peaks={face?.peaks ?? null}
-			secs={wave_secs}
-			{position}
-			{playing}
-			on:seek={(e) => dispatch("seek", e.detail)}
-			on:scrub={(e) => {
-				scrubbing = e.detail;
-				dispatch("scrub", e.detail);
-			}}
-		/>
-		{#if titled}
-			<div class="under" title={on_wall}>{on_wall}</div>
+	{#if transport}
+		<div class="wavebox">
+			<Waveform
+				pose="strip"
+				peaks={face?.peaks ?? null}
+				secs={wave_secs}
+				{position}
+				{playing}
+				on:seek={(e) => transport && dispatch("seek", e.detail)}
+				on:scrub={(e) => {
+					scrubbing = transport && e.detail;
+					if (transport) dispatch("scrub", e.detail);
+				}}
+			/>
+		</div>
+	{/if}
+	<!-- **The words, once.** In the capsule they are the sound's own name, faint and
+	     woven through the wave; in the bar they are the row's two lines — what is
+	     on, then where in it (`sub`, the caller's place and kind). **A bar with
+	     nothing to press says what kind of thing is up** (`said`), never the
+	     record's name: a picture's name is the file it was uploaded as
+	     (`tavla_f953e2a2-…`), and the sleeve beside it already says which picture it
+	     is (the owner: *"look at how ugly the attached now looks"*, 2026-11-27). -->
+	<div class="words" class:bare={!transport} title={on_wall}>
+		{#if transport}
+			<strong>{titled}</strong>
+			{#if sub}<span>{sub}</span>{/if}
+		{:else}
+			<strong>{said || place || titled}</strong>
 		{/if}
 	</div>
-	<span class="clock" class:refused data-play="clock" title={refused?.message ?? ""}
-		>{clock}</span
-	>
+	{#if transport}
+		<span class="clock" class:refused data-play="clock" title={refused?.message ?? ""}
+			>{clock}</span
+		>
+	{/if}
 	{#if name}
 		<!-- The mark alone, in a chip: the pill has no room for a word, and the
 		     chip's own title and accessible name say what it saves. **The name
@@ -261,7 +348,7 @@
 		   get a rounder corner with it — the corner is the same hand's corner at
 		   every size, so it is stated smaller than the one the launcher's pill wears
 		   and lands at about the same pixels (owner, 2026-11-01). */
-		border-radius: 0.5em;
+		border-radius: var(--pill-radius, 0.5em);
 		/* **The fill is the caller's too**, for the same reason the size is: a band
 		   that is not a surface — a chat's row, the launcher's corner — gets the
 		   capsule, and a band that *is* one (home's sound strip is a strip card)
@@ -287,8 +374,8 @@
 	   wave and the play button *falls through* to it, so the clock, the name and
 	   the quiet between them are the way into the record (the sketch's rule). */
 	.go,
-	.next,
 	.wavebox,
+	.words,
 	.clock,
 	.get {
 		position: relative;
@@ -309,10 +396,39 @@
 	.wavebox :global(.face) {
 		pointer-events: auto;
 	}
+	/* **The sleeve** (`cover`): what the bar names, as a picture of it. A record's
+	   name is not a picture of it, and a hand across a room reads the picture
+	   first — the owner's rule, which is why the bar reserved this box at all
+	   (*"can't we just pull the cover/image whatever from kurji and reserve a bit of
+	   space on the left"*). **It has a size of its own**: an `<img>` with none is
+	   drawn at the picture's own pixels, which on a 500 px poster is a row eaten by
+	   its sleeve and on a 24 px one a dot — the two ways this box went wrong before
+	   it had a rule. */
+	.thumb {
+		flex: 0 0 auto;
+		position: relative;
+		z-index: 1;
+		width: 2.2em;
+		height: 2.2em;
+		border-radius: 0.28em;
+		overflow: hidden;
+		background: color-mix(in srgb, var(--text-main) 10%, transparent);
+		pointer-events: none;
+	}
+	.thumb img {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+	}
 	/* **A glyph, not a button-shaped button.** The sketch's transport is a bare ▷
 	   on the pill's ink: a filled circle inside a capsule is a second shape
 	   competing with the one that means something. The box stays (a thumb needs a
-	   target, a keyboard a focus ring), it just stops being *drawn*. */
+	   target, a keyboard a focus ring), it just stops being *drawn*.
+
+	   **One box for the three transport glyphs** — `prev`, play and `skip` are the
+	   same button at three places on the capsule, and three spellings of one box is
+	   how a row goes ragged. */
 	.go {
 		flex: 0 0 auto;
 		display: grid;
@@ -331,27 +447,6 @@
 		outline: 2px solid currentColor;
 		outline-offset: 1px;
 	}
-	/* **The session's next item** (§7.3): the same bare glyph as the play button,
-	   drawn rather than typed, and only while the caller says a screen's session
-	   is what the bar is (§7.13): a palm has no next. */
-	.next {
-		flex: 0 0 auto;
-		display: grid;
-		place-items: center;
-		width: 1.75em;
-		height: 1.75em;
-		padding: 0;
-		margin: 0;
-		border: 0;
-		border-radius: 50%;
-		background: none;
-		color: inherit;
-		cursor: pointer;
-	}
-	.next:focus-visible {
-		outline: 2px solid currentColor;
-		outline-offset: 1px;
-	}
 	/* a triangle against the bar it skips to — `▷|` read left to right */
 	.skip {
 		position: relative;
@@ -366,6 +461,25 @@
 		content: "";
 		position: absolute;
 		right: -0.3em;
+		top: -0.34em;
+		width: 0.13em;
+		height: 0.68em;
+		background: currentColor;
+	}
+	/* …and the same mark mirrored — `|◁`, the item before */
+	.back {
+		position: relative;
+		width: 0;
+		height: 0;
+		border-right: 0.5em solid currentColor;
+		border-top: 0.34em solid transparent;
+		border-bottom: 0.34em solid transparent;
+		margin-left: 0.36em;
+	}
+	.back::after {
+		content: "";
+		position: absolute;
+		left: -0.3em;
 		top: -0.34em;
 		width: 0.13em;
 		height: 0.68em;
@@ -405,9 +519,9 @@
 	}
 	/* **The name is in the wave, not under it** (the owner: *centred and almost
 	   intertwined with the path itself, low alpha*). It is the sound's identity
-	   rather than a heading, so it is out of the layout entirely: placed across
-	   the wave's box, low, faint, and never a target — the pill is the door
-	   (`open`), so no button. */
+	   rather than a heading, so in the capsule it is out of the layout entirely:
+	   placed across the pill's box, low, faint, and never a target — the pill is the
+	   door (`open`), so no button. */
 	/* **The name arrives after the shape, in ink, not in words** (owner,
 	   2026-11-02): the wave stands up from the floor and the name fades in over
 	   it — the order a person learns the thing: the sound's body first, its
@@ -423,7 +537,7 @@
 			transform: none;
 		}
 	}
-	.under {
+	.words {
 		position: absolute;
 		left: 0;
 		right: 0;
@@ -438,11 +552,21 @@
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
+		/* the name is the way *in*, like the clock and the quiet: the door (`open`)
+		   takes the press, never the label over it */
+		pointer-events: none;
 		/* …and it arrives after the shape does (`name-in` above). */
 		animation: name-in 520ms ease-out 160ms both;
 	}
+	/* the two halves are one line in the capsule: the name, then where in it */
+	.words strong {
+		font-weight: inherit;
+	}
+	.words strong + span::before {
+		content: " · ";
+	}
 	@media (prefers-reduced-motion: reduce) {
-		.under {
+		.words {
 			animation: none;
 		}
 	}
@@ -467,5 +591,88 @@
 	.get {
 		flex: 0 0 auto;
 		font-size: 0.7em;
+	}
+
+	/* ── the bar pose (`bar`) ─────────────────────────────────────────────────
+
+	   **The room's own shape**: the capsule is a *strip* (a chat's row, a note's
+	   embed) where the sound has one line to itself; the room is a *list* of
+	   screens, and a screen's bar there is a card with two lines and a wave under
+	   them. The owner, looking at the list (2026-11-28): *"now look how ugly the
+	   row is in home"* — a 580 px capsule that was 90% wave, with the name a faint
+	   almost-invisible string inside it and the sleeve a dot.
+
+	   So the words come out of the wave and into the layout, the sleeve gets a box
+	   of its own, and the wave becomes the bar's **floor**: the whole width, the
+	   height of a seeker, under the words rather than beside them. The transport is
+	   the same three buttons in the same order — one component, one set of
+	   handlers, two shapes, and the caller says which. */
+	.pill.bar {
+		/* the wave takes its own line, so the words get the width */
+		flex-wrap: wrap;
+		align-items: center;
+		row-gap: 0;
+		padding: 0.3em 0.45em 0;
+	}
+	/* the sleeve leads, the words take the slack, the glyphs and the clock end it */
+	.pill.bar .thumb {
+		order: 0;
+	}
+	.pill.bar .words {
+		order: 1;
+		position: static;
+		flex: 1 1 0;
+		min-width: 0;
+		/* the reading is the room's type, not the strip's: the scale is the caller's
+		   size, and a bar's words do not shrink with it */
+		font-size: 0.86em;
+		line-height: 1.3;
+		text-align: left;
+		opacity: 1;
+		white-space: normal;
+		animation: none;
+		pointer-events: none;
+	}
+	.pill.bar .words strong,
+	.pill.bar .words span {
+		display: block;
+		min-width: 0;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.pill.bar .words strong {
+		font-weight: 600;
+	}
+	.pill.bar .words span {
+		font-size: 0.85em;
+		opacity: 0.6;
+	}
+	/* a still has no transport to wear, so its kind word is the whole of the bar and
+	   it leans like the caption it stands in for */
+	.pill.bar .words.bare strong {
+		opacity: 0.75;
+		font-weight: 500;
+	}
+	.pill.bar .words strong + span::before {
+		content: none;
+	}
+	.pill.bar .go {
+		order: 2;
+	}
+	.pill.bar .clock {
+		order: 3;
+	}
+	.pill.bar .get {
+		order: 4;
+	}
+	.pill.bar .wavebox {
+		order: 9;
+		flex: 1 0 100%;
+		min-width: 0;
+		margin-top: 0.28em;
+	}
+	.pill.bar .wavebox :global(.face) {
+		height: 1.1em;
 	}
 </style>

@@ -40,8 +40,12 @@ const album = {
 	index: 1,
 }
 
-const stage = ({ at, position, index = 1, session = "album:k", playing = true } = {}) => ({
+// **Two clocks, named** (§7.1): `at` is the box's merge stamp, `sampled_at` the
+// screen's own anchor for `position`. A helper that leaves the anchor at the
+// merge stamp is saying the box heard the sample as it was played.
+const stage = ({ at = 1_000, sampled_at = at, position, index = 1, session = "album:k", playing = true } = {}) => ({
 	at,
+	sampled_at,
 	position,
 	index,
 	playing,
@@ -121,13 +125,22 @@ test("the bar's clock is the echo's sample, not the wire's next frame", () => {
 	// `@stores/screens::claim` repaints it on a local tick.
 	const echo = stage({ at: 1_000, position: 10 })
 	assert.equal(bar_at(null, echo, 1_000), 10, "the echo's own sample, exactly")
-	assert.equal(bar_at(null, echo, 3_500), 12.5, "…and the seconds since its own `at`")
+	assert.equal(bar_at(null, echo, 3_500), 12.5, "…and the seconds since its own `sampled_at`")
 
 	// **one clock**: the sample is `bed`'s (or `show`'s) own group, and a paused
 	// sample does not tick (`expected_at`)
 	assert.equal(expected_at(echo, 3_500), 12.5)
-	assert.equal(expected_at({ position: 10, at: 1_000, playing: false }, 9_000), 10)
+	assert.equal(expected_at({ position: 10, sampled_at: 1_000, playing: false }, 9_000), 10)
 	assert.equal(expected_at(null), 0)
+
+	// **the merge stamp is not a clock** (§7.1): `at` is the box noticing the
+	// row, so it may be an age ahead or behind the sample — seconds come from
+	// `sampled_at` alone
+	assert.equal(expected_at({ position: 10, playing: true, at: 9_000, sampled_at: 1_000 }, 3_500), 12.5)
+	// an anchor-less sample is an **intent**, and an intent does not tick:
+	// a seek lands at 10 even though a hand wrote it a minute ago
+	assert.equal(expected_at({ position: 10, playing: true }, 9_000), 10)
+	assert.equal(expected_at({ position: 10, sampled_at: 0 }, 9_000), 10)
 
 	// a paused screen does not tick: the bar is the echo's own number
 	assert.equal(bar_at(null, stage({ at: 1_000, position: 10, playing: false }), 9_000), 10)
@@ -139,13 +152,13 @@ test("a frozen playing sample stops at its own length, never past the end", () =
 	// 200 s track is five minutes old on a hand's page, and the extrapolation
 	// used to read 8:10 / 3:20 — then a pause wrote 490 back as an act.
 	const now = 1_700_000_300_000
-	const frozen = { position: 190, duration: 200, at: now - 300_000, playing: true }
+	const frozen = { position: 190, duration: 200, at: now - 300_000, sampled_at: now - 300_000, playing: true }
 	assert.equal(expected_at(frozen, now), 200, "the sample's duration, not 490")
 	assert.equal(bar_at(frozen, null, now), 200, "and the bar reads the same number")
 	// a paused sample keeps its own number, length or no length
-	assert.equal(expected_at({ position: 190, duration: 200, at: now - 300_000, playing: false }, now), 190)
+	assert.equal(expected_at({ position: 190, duration: 200, sampled_at: now - 300_000, playing: false }, now), 190)
 	// no duration known is no clamp: a sample cannot invent a length
-	assert.equal(expected_at({ position: 190, at: now - 300_000, playing: true }, now), 490)
+	assert.equal(expected_at({ position: 190, sampled_at: now - 300_000, playing: true }, now), 490)
 })
 
 test("a claimed bar repaints between rows on the page's own tick", () => {
@@ -158,7 +171,11 @@ test("a claimed bar repaints between rows on the page's own tick", () => {
 	assert.match(SCREENS, /clearInterval\(tick\)/, "the tick dies with the claim")
 	// and the roster's own ageing is the page's: a local tick over `fresh_rows`
 	assert.match(SCREENS, /setInterval\(push, FRESH_TICK_MS\)/)
-	assert.match(SCREENS, /fresh_rows\(rows, Date\.now\(\)\)/)
+	assert.match(SCREENS, /set\(fresh_rows\(list, Date\.now\(\)\)\)/, "the push is the page's fresh list")
+	// **and the press is drawn now** (§7.1): the roster is folded with the box's
+	// answer and the hand's own in-flight act before it is judged
+	assert.match(SCREENS, /rows_with\(rows, answered\)/)
+	assert.match(SCREENS, /pressed_row\(row, acts\[String\(row\?\.device \?\? ""\)\]\)/)
 })
 
 

@@ -109,3 +109,26 @@ export const top_of = (layers) => {
 	const live = (layers ?? []).filter((l) => !l.leaving)
 	return live.length ? live[live.length - 1].key : null
 }
+
+/**
+ * **The room's gear, right now** — the machine's outline at the room's centre,
+ * which is what a screen shows when it shows nothing (§7.3).
+ *
+ * `up` is §7.3's own rule: the gear is the room's face only while **no layer is
+ * live**. What is *leaving* does not count, which is the half that matters —
+ * a `stop` gives the gear back on the first frame of the 2 s and the bed fades
+ * out over it, so emptying the room stays a cross-fade and never a cut.
+ *
+ * `here` is the extra the DOM needs and the rule above does not say: a gear that
+ * has stopped being the face is not *drawn* any more, and **a gear mounted at
+ * `opacity: 0` is not nothing** — its own rAF clock turns for a room nobody is
+ * looking at, and its subtree sits in the document (the owner, 2026-11-27:
+ * *shouldn't the screen hide the gear so its not eating DOM and rendering when
+ * it doesn't have to?*). So it leaves the tree. The one extension is the fade
+ * itself: `tail` keeps it mounted for the 2 s its exit takes, or the cross-fade
+ * into the ring would have one end and become a cut.
+ */
+export function gear_of(layers, { tail = false } = {}) {
+	const up = !(layers ?? []).some((l) => !l.leaving)
+	return { up, here: up || tail }
+}

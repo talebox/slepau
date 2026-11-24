@@ -150,17 +150,28 @@ export const place_of = (session) =>
 		: ""
 
 /** Where a clock sample says the thing is at `at` — seconds. `sample` is
- *  `{position, at, playing, duration?}`, which is exactly `bed`'s and `show`'s
- *  own clock on the row: a paused sample does not tick, so its bar is its own
- *  number. **A playing sample stops at its own length** (`duration`, when the
- *  row knows one): a screen that went quiet mid-track would otherwise count
- *  past the end for as long as nobody wrote a new row, and a hand's pause would
- *  write that impossible second back as an act. */
+ *  `{position, sampled_at, playing, duration?}`, which is exactly `bed`'s and
+ *  `show`'s own clock on the row. **`sampled_at` is the device's own clock**: the
+ *  instant the element read `position`, and the only clock the sample's
+ *  arithmetic is allowed to use (`docs/vidni.md` §7.1, §7.6). `at` beside it on
+ *  the row is the **box's merge stamp** — the order a write landed in, never a
+ *  second to extrapolate from — and a sample with no anchor (`sampled_at` `0`, an
+ *  intent like a hand's `seek`) does not tick.
+ *
+ *  A paused sample does not tick, so its bar is its own number. **A playing
+ *  sample stops at its own length** (`duration`, when the row knows one): a screen
+ *  that went quiet mid-track would otherwise count past the end for as long as
+ *  nobody wrote a new row. */
 export function expected_at(expect, at = Date.now()) {
 	if (!expect) return 0
 	const position = Math.max(0, Number(expect.position) || 0)
 	if (!expect.playing) return position
-	const elapsed = Math.max(0, (Number(at) - expect.at) / 1000)
+	const sampled = Number(expect.sampled_at) || 0
+	// **an intent is not a sample**: a second the device never anchored is a seek
+	// the element has not reached yet, and ticking it would invent seconds the
+	// room has not played
+	if (!sampled) return position
+	const elapsed = Math.max(0, (Number(at) - sampled) / 1000)
 	const expected = position + elapsed
 	const duration = Number(expect.duration)
 	// a length nobody knows is no clamp, not a zero-length track
@@ -169,17 +180,20 @@ export function expected_at(expect, at = Date.now()) {
 
 /**
  * **Where a bar is between two rows** — the one arithmetic of a clock read off
- * a *sample*. The row's `bed`/`show` group is `{position, at, playing}` and says
- * only where the element was at the moment the device wrote; a hand reads that
- * sample and extrapolates. While it is playing the bar is what
- * [`expected_at`] says (position + the seconds since its own `at`, never past
- * the sample's `duration` when it knows one); a paused
+ * a *sample*. The row's `bed`/`show` group is `{position, sampled_at, playing}`
+ * and says only where the element was at the instant the **device** read it; a
+ * hand reads that sample and extrapolates on the page's own tick. While it is
+ * playing the bar is what [`expected_at`] says (position + the seconds since
+ * `sampled_at`, never past the sample's `duration` when it knows one); a paused
  * sample does not tick, so its bar is the row's own number.
  *
  * **The wire carries samples for liveness, the page carries the clock**
  * (`docs/vidni.md` §7.1): `@stores/screens::claim` repaints this on a local
  * tick, so a strip moves between rows without a frame being sent — and the
- * device's cadence is free to be as slow as freshness needs.
+ * device's cadence is free to be as slow as freshness needs. The row's own `at`
+ * and the group's `at` are the **box's** merge stamps and are never read here:
+ * extrapolating from a merge stamp is exactly the clock mix the one-clock pass
+ * removed.
  */
 export const bar_at = (expect, echo, now = Date.now()) => {
 	const sample = expect ?? echo

@@ -63,3 +63,16 @@ export function crawl_at(plan, elapsed = 0) {
 	if (t < ms + HOLD_MS) return plan.distance
 	return 0
 }
+
+/**
+ * **Does the crawl run at all?** — the three ways it must not, in one place so
+ * the surface and the cells ask the same question: a body that fits has nothing
+ * to move; `prefers-reduced-motion` cuts instead of moving; and **a hand on the
+ * note owns the scroll** — the owner, 2026-11-28: *"turn off auto scroll on
+ * notes when on a touchscreen enabled device and the user is actively
+ * controlling the scroll"*. A wall that crawls out from under a finger is a
+ * wall that cannot be read.
+ */
+export function crawling(plan, { still = false, held = false } = {}) {
+	return !!plan?.scroll && !still && !held
+}

@@ -27,7 +27,7 @@ export const CHUNK = {
 	history_step: (id: string | number, n: string | number) => `chunks/${id}/history/${n}`,
 	/** **The screens that are up** (`docs/vidni.md` §7.1): the fresh `stage/{device}` rows — the hand's picker, and the only device directory there is (a row that is fresh is what makes a screen say so). */
 	stages: "stage",
-	/** **A screen's row: the room's state** — `{at, by, name?, idle, bed, show, pose?, error?}` (`docs/vidni.md` §7.1). Read without a value; written with one, and a write is an **act**: `{at, by, …only the groups it changes}` — `bed`, `show`, `idle`, `name` (plus the device's own `pose` and `error`), each applied **wholesale** and judged by its own `at`, so a stale act loses for the groups it names and touches nothing else. The write answers with the row that now stands. */
+	/** **A screen's row: the room's state** — `{at, by, age_ms?, name?, idle, bed, show, pose?, error?}` (`docs/vidni.md` §7.1). Read without a value; written with one, and a write is an **act**: `{at, by, …only the groups it changes}` — `bed`, `show`, `idle`, `name` (plus the device's own `pose` and `error`), each patched in and **stamped with the box's own clock** on arrival: the row's and a group's `at` are the box's order, a sample's `sampled_at` the device's own. The write answers with the row that now stands, `age_ms` included. */
 	stage: (device: string | number) => `stage/${device}`,
 	/** **A hand asking a device to become a hand** — `{word, at, by}` (`docs/vidni.md` §7.10), the one intent left on the wire. Later wins by `(at, by)`; the device answers by writing its own pose word onto its `stage/{device}` row, and this row is never the room's state. */
 	pose: (device: string | number) => `pose/${device}`,

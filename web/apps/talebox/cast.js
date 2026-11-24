@@ -29,6 +29,20 @@ export const ask$ = writable(null)
 export const card$ = writable(false)
 
 /**
+ * **Is there a door a cast could go to?** — the words a cast press wears, or
+ * `""` when the press would have nowhere to land (`cue.js::cast_door_of`).
+ *
+ * A page's own record button (`kurji`'s inspector, chunk's note) and the room's
+ * own-sound row all read this one word, so a press that cannot act does not
+ * exist anywhere — the owner: *"why is the cast button still showing for media
+ * playing on this hand when there's no screens available"*. It lives here
+ * rather than in `@stores/screens` for the reason `ask$` does: a record page
+ * must not drag chunk's socket in to ask whether a door exists. `@stores/
+ * screens` (which does own the screens) keeps it written.
+ */
+export const door$ = writable("")
+
+/**
  * **A page's own press.** A record with no id and no session asks for nothing:
  * a page that *is* a record always has one, and an empty ask would open the
  * card on a question nobody asked.

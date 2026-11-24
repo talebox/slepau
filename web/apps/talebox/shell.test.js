@@ -35,7 +35,10 @@ const optics = raw("../../common/optics/styles/index.css");
 const water = raw("../../common/optics/styles/water.css");
 const shell = code("./Shell.svelte");
 const shelljs = code("./shell.js");
-const home = code("./Home.svelte");
+const home = code("./Home.svelte")
+/** **The room under *you*** — the one component both pages mount, and where the
+ *  sound slot’s presses are wired (`Screens.svelte`). */
+const slot = code("./Screens.svelte");
 // the screen pose's own drawing — the room and the four drawings it composes,
 // read as one source so a rule that moved between them is still the pose's
 const vidni_stage = [
@@ -692,23 +695,30 @@ test("an item's end is @stores/queue's `finished`, never a page's own clock", ()
  * They were spelled twice, verbatim, and two copies of that rule is how the
  * phone and the TV came to disagree about a film once already.
  */
-test("the sound slot's three presses are the store's, read by both pages", () => {
+test("the sound slot's three presses are the store's, read by the one room component", () => {
+	// **one owner of the slot** (the owner, 2026-11-27: a list of screens under
+	// *you*, the attached one drawn as the bar): the launcher's corner and home both
+	// mount `Screens.svelte`, so the presses are wired once
 	for (const [name, src] of [
 		["Shell.svelte", shell],
 		["Home.svelte", home],
+	]) assert.match(src, /<Screens\b/, `${name} mounts the room`);
+	for (const [name, src] of [
+		["Screens.svelte", slot],
 	]) {
 		assert.match(
 			src,
 			/import \{[^}]*\bbar_toggle\b[^}]*\} from "@stores\/screens"/,
 			`${name} reads the store's transport presses`,
 		);
-		for (const fn of ["bar_toggle", "bar_seek", "bar_skip"])
+		for (const fn of ["bar_toggle", "bar_seek", "bar_skip", "bar_prev"])
 			assert.doesNotMatch(src, new RegExp(`const ${fn} =`), `${name} declares \`${fn}\` again`);
 	}
 	const store = code("../../common/stores/screens.js");
-	for (const fn of ["bar_toggle", "bar_seek", "bar_skip"])
+	for (const fn of ["bar_toggle", "bar_seek", "bar_skip", "bar_prev"])
 		assert.match(store, new RegExp(`export const ${fn} =`), `@stores/screens owns \`${fn}\``);
 	// …and the film's own transport is still the top channel's, in the one place
+	assert.match(store, /if \(bar\.film\) return Promise\.resolve\(present_step\(-10, bar\.device\)\)/);
 	assert.match(store, /if \(bar\.film\) return Promise\.resolve\(present_toggle\(bar\.device\)\)/);
 });
 

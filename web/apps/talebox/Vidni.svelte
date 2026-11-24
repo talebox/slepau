@@ -30,9 +30,11 @@
 	 * the room wears: the **ring** over a bed, a **hairline** under a note or a
 	 * picture, a **video's own strip**, or the **gear** for nothing. Each change
 	 * is the house's one 2 s fade (`--vidni-fade`); `prefers-reduced-motion`
-	 * makes it a cut. The gear is the bed's own "nothing", so idle and playing
-	 * cross-fade in place. A **video** is away by default and comes back on a
-	 * gesture for `STRIP_MS` (`stage.js::transport_shown`).
+	 * makes it a cut. The gear is the bed's own "nothing" and is mounted **only**
+	 * while it is that (`vidni.js::gear_of`): idle and playing cross-fade in place,
+	 * and nothing's subtree sits in the room while something is on it. A **video**
+	 * is away by default and comes back on a gesture for `STRIP_MS`
+	 * (`stage.js::transport_shown`).
 	 */
 	import { onMount, tick } from "svelte";
 	import {
@@ -48,7 +50,7 @@
 	import { peaks_of } from "@stores/peaks";
 	import { turn as turn_pose } from "@stores/pose";
 	import { drawn, transport_shown, STRIP_MS } from "./stage.js";
-	import { FADE, next_layers, top_of } from "./vidni.js";
+	import { FADE, gear_of, next_layers, top_of } from "./vidni.js";
 	import { on_ground, press_hold } from "./hold.js";
 	import VidniStage from "./VidniStage.svelte";
 	import VidniGear from "./VidniGear.svelte";
@@ -117,10 +119,17 @@
 	 *  transport stays mounted through the 2 s return so the ring can fade with
 	 *  the cover instead of vanishing under it. */
 	$: bed_here = layers.some((l) => l.channel === "bed");
-	/** **The gear is the room's "nothing"** (§7.3): it is up whenever no layer is
-	 *  live, so idle → bed and bed → idle are one cross-fade in place, at the
-	 *  same centre and the same diameter. */
-	$: gear_up = !layers.some((l) => !l.leaving);
+	/** **The gear's own life** (`vidni.js::gear_of`, §7.3) — §7.3's "nothing",
+	 *  which is a drawing and not furniture. While it is not the room's face its
+	 *  subtree is **gone**, not transparent: a gear at `opacity: 0` keeps its own
+	 *  rAF clock turning and its tree in the document for nobody (the owner,
+	 *  2026-11-27). `gear_in` is the one frame a *returning* gear spends at 0, so
+	 *  its arrival is the room's 2 s fade instead of landing at full ink under
+	 *  the bed that is still fading out over it; a gear the room opens on (a
+	 *  boot) is simply there. */
+	let gear = { up: true, here: true };
+	let gear_in = true;
+	let gear_tail = 0;
 	/** the bed's own room-size transport — the ring — or the hairline / a video's,
 	 *  which are drawn exactly as they were */
 	$: ring_shape = bed_here && transport !== "hairline" && transport !== "video";
@@ -375,17 +384,46 @@
 		remote_key(e);
 	}
 
-	/** Drop a landed leaving layer. Under reduced motion the cut is one frame. */
-	function prune() {
-		// read the live answer: the media query's change event can land a frame
-		// after the record, and a cut must not leave a fading layer behind
+	/** **How long the house's fade takes here** — the one clock the room's own
+	 *  timers run on (`FADE`), or a cut under `prefers-reduced-motion`. Read from
+	 *  the media query and not from `still`: its change event can land a frame
+	 *  after the record, and a cut must not leave a fading layer behind. */
+	function fade_ms() {
 		const instant =
 			still || globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+		return instant ? 0 : FADE + 80;
+	}
+
+	/** Drop a landed leaving layer. Under reduced motion the cut is one frame. */
+	function prune() {
 		clearTimeout(stale);
-		stale = setTimeout(
-			() => (layers = layers.filter((l) => !l.leaving)),
-			instant ? 0 : FADE + 80
-		);
+		stale = setTimeout(() => (layers = layers.filter((l) => !l.leaving)), fade_ms());
+	}
+
+	/** **Does the gear's subtree belong in the room?** (`vidni.js::gear_of`) It is
+	 *  mounted while it is the face, stays for the 2 s of its own exit (the
+	 *  cross-fade's other end), and comes back a frame *before* it is shown. */
+	function settle_gear() {
+		const next = gear_of(layers);
+		if (next.up) {
+			clearTimeout(gear_tail);
+			gear_tail = 0;
+			const back = !gear.here;
+			gear = next;
+			if (!back) return;
+			// a returning gear: mounted at 0 first, then the room's own fade up
+			gear_in = false;
+			requestAnimationFrame(() => requestAnimationFrame(() => (gear_in = true)));
+			return;
+		}
+		if (!gear.here) return;
+		// it is on its way out: one timer for its own 2 s, armed once
+		gear = gear_of(layers, { tail: true });
+		if (!gear_tail)
+			gear_tail = setTimeout(() => {
+				gear_tail = 0;
+				gear = { up: false, here: false };
+			}, fade_ms());
 	}
 
 	function sync(state) {
@@ -408,6 +446,7 @@
 			);
 		}
 		prune();
+		settle_gear();
 	}
 
 	onMount(() => {
@@ -423,6 +462,7 @@
 		return () => {
 			stop();
 			clearTimeout(stale);
+			clearTimeout(gear_tail);
 			mq.removeEventListener("change", on_mq);
 		};
 	});
@@ -443,10 +483,13 @@
 >
 	<VidniStage {layers} {top_key} {dim} {transport} {still} />
 
-	<!-- the machine's own gear: the room's "nothing", raised whenever no layer is
-	     live — it fades out under the ring when a bed arrives and back in when the
-	     bed stops (§7.3), one 2 s cross-fade in place. -->
-	<VidniGear up={gear_up} {still} />
+	<!-- the machine's own gear: the room's "nothing", **mounted only while it is
+	     the room's nothing** — something on the stage unmounts it (its clock and
+	     its subtree have nothing to turn for), and it is mounted for the 2 s of
+	     its own exit so the cross-fade into the ring still has two ends (§7.3). -->
+	{#if gear.here}
+		<VidniGear up={gear.up && gear_in} {still} />
+	{/if}
 
 	<!-- **One transport for the room** (§7.3): the bed's own is the ring,
 	     `Waveform`'s dial at the gear's own diameter, the three controls in its

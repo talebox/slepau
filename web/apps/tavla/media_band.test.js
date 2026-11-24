@@ -263,7 +263,10 @@ test("the band's doors open the message's album, and the transport opens nothing
 	// control wherever the pill stands (the launcher, a note, this chat).
 	assert.match(pill, /class="door"[\s\S]{0,200}dispatch\("open", \{ el: root \}\)/)
 	assert.match(pill, /on:click=\{\(\) => dispatch\("toggle"\)\}/)
-	assert.match(pill, /on:seek=\{\(e\) => dispatch\("seek", e\.detail\)\}/)
+	// …and the wave is a seek only where there is something to seek: a bar with no
+	// transport (a picture over a stopped room, `@stores/bar::transport`) keeps the
+	// wave as the shape of what is up and takes no pointer
+	assert.match(pill, /on:seek=\{\(e\) => transport && dispatch\("seek", e\.detail\)\}/)
 })
 
 test("a card wears its family's icon and the facts the record answered", () => {

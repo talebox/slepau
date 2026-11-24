@@ -147,13 +147,14 @@ common::resources! {
 		/// `stage/{device}` rows — the hand's picker, and the only device
 		/// directory there is (a row that is fresh is what makes a screen say so).
 		Stages = "stage" (Read),
-		/// **A screen's row: the room's state** — `{at, by, name?, idle, bed,
-		/// show, pose?, error?}` (`docs/vidni.md` §7.1). Read without a value;
+		/// **A screen's row: the room's state** — `{at, by, age_ms?, name?, idle,
+		/// bed, show, pose?, error?}` (`docs/vidni.md` §7.1). Read without a value;
 		/// written with one, and a write is an **act**: `{at, by, …only the groups
 		/// it changes}` — `bed`, `show`, `idle`, `name` (plus the device's own
-		/// `pose` and `error`), each applied **wholesale** and judged by its own
-		/// `at`, so a stale act loses for the groups it names and touches nothing
-		/// else. The write answers with the row that now stands.
+		/// `pose` and `error`), each patched in and **stamped with the box's own
+		/// clock** on arrival: the row's and a group's `at` are the box's order, a
+		/// sample's `sampled_at` the device's own. The write answers with the row
+		/// that now stands, `age_ms` included.
 		Stage = "stage/{device}" (ReadWrite),
 		/// **A hand asking a device to become a hand** — `{word, at, by}`
 		/// (`docs/vidni.md` §7.10), the one intent left on the wire. Later wins by
@@ -646,14 +647,16 @@ fn dispatch(
 		// screens themselves echo their `stage` row, and a row that went quiet
 		// is a screen that went away. `now` is the box's clock, the one that
 		// receives the rows, so freshness is judged by one clock rather than a
-		// picker's.
+		// picker's — and every row is served with the box's own `age_ms`
+		// (`Stage::json_at`), so the picker can age it without ever subtracting its
+		// own clock from a writer's.
 		Chunk::Stages => {
 			let now = common::utils::get_ms();
 			let rows: Vec<Value> = db::read(db)
 				.screens_up(now)
 				.into_iter()
 				.map(|(device, stage)| {
-					let mut row = stage.to_json();
+					let mut row = stage.json_at(now);
 					if let Value::Object(row) = &mut row {
 						row.insert("device".into(), Value::String(device.into()));
 					}
@@ -666,31 +669,31 @@ fn dispatch(
 		// **A screen's row — the room's state** (`docs/vidni.md` §7.1): reading it is
 		// what a hand's strip draws; writing it is an **act**, and every write is the
 		// same shape whatever it does (`skip`, `pause`, `load`, a beat). The box
-		// applies each group the act names wholesale and judges each by its own `at`
-		// ([`crate::db::cue::Cues::apply`]), so a stale act loses for the groups it
-		// names and nothing else. **A write pings its own row; the picker's list
-		// (`stage`) is pinged only when its answer changed**
-		// ([`crate::db::cue::StageWrite`]): a position tick is a new row and the same
-		// list, and a hand that re-read the whole roster every beat was reading for
-		// the clock the page now carries.
+		// **owns the merge**: each group the act names is stamped with the box's own
+		// clock (`db::cue::Cues::apply`), so two machines' clocks are never compared
+		// and a press cannot lose to a faster group's writer. **A write pings its own
+		// row — and the writer hears it** (`common/src/socket.rs`: a bare ping is
+		// never skipped), so a hand's page re-reads its own act at once instead of
+		// waiting for the screen's next beat. The picker's list (`stage`) is pinged
+		// when its answer changed: a press that chose something (or the device's own
+		// beat bucket, `db::cue::STAGE_BEAT_MS`).
 		Chunk::Stage => {
 			let device = hit.param("device").unwrap_or_default();
 			let Some(raw) = m.value else {
-				return Ok(Some((&db::read(db).stage(device)).into()));
+				let row = db::read(db).stage(device).map(|stage| stage.json_at(common::utils::get_ms()));
+				return Ok(Some((&row).into()));
 			};
 			if user == "public" {
 				return Err("A stage is family state; this socket is nobody's.".into());
 			}
+			// The act is the writer's clock and its words; the **box's** clock is what
+			// each group it lands is stamped with, and there is no skew to refuse any
+			// more (`docs/vidni.md` §6: freshness is an age, not a difference).
 			let act = crate::db::cue::Act::parse(&raw)?;
-			// **A clock far ahead of the box's is a refusal, not a row** (§7.6): a
-			// group's clock only moves forward, so a row from the future could never
-			// be superseded and its writer would stand frozen behind it.
-			if let Some(why) = crate::db::cue::clock_skew(act.at, common::utils::get_ms()) {
-				return Err(why);
-			}
+			let now = common::utils::get_ms();
 			// A patch that merges into a group nobody could draw is refused here, with
 			// the row exactly as it stood.
-			let wrote = db::write(db).stage_act(device, act)?;
+			let wrote = db::write(db).stage_act(device, act, now)?;
 			if wrote.applied {
 				ctx.notify(authored(
 					ResourceMessage::from(format!("stage/{device}").as_str()),
@@ -704,8 +707,10 @@ fn dispatch(
 				}
 			}
 			// The row that stands, whether this act was the one that moved it or not —
-			// a losing act is answered the row that won, in the place it asked.
-			Ok(Some((&db::read(db).stage(device)).into()))
+			// a redelivered act is answered the row it is already in, in the place it
+			// asked (`age_ms` says how old the box's stamp is).
+			let row = db::read(db).stage(device).map(|stage| stage.json_at(common::utils::get_ms()));
+			Ok(Some((&row).into()))
 		},
 
 		// **A hand asking a device to become a hand** (`docs/vidni.md` §7.10): the
@@ -723,10 +728,9 @@ fn dispatch(
 				return Err("A pose is family state; this socket is nobody's.".into());
 			}
 			let pose = crate::db::cue::Pose::parse(&raw)?;
-			// The same skew law as the row's own write (§7.6).
-			if let Some(why) = crate::db::cue::clock_skew(pose.at, common::utils::get_ms()) {
-				return Err(why);
-			}
+			// The pose ask is an intent between hands, ordered by their own clocks
+			// (`Pose::later_than`) — a social ask, not the room's freshness, so there
+			// is no skew refusal here either (`docs/vidni.md` §6).
 			if db::write(db).pose_apply(device, pose) {
 				ctx.notify(authored(
 					ResourceMessage::from(format!("pose/{device}").as_str()),
@@ -1529,20 +1533,28 @@ mod tests {
 		db.rlock().get_chunks("john").first().unwrap().chunk().id
 	}
 
-	/// A screen's beat, as `stage/{device}` carries it (`docs/vidni.md` §7.1): one
-	/// act naming the bed, the whole bed, and nothing else.
+	/// **A screen's beat, as `stage/{device}` carries it** (`docs/vidni.md` §7.1):
+	/// one act naming **only the clock the device owns** — `position`, `duration`,
+	/// `playing` (when the element's own state changed) and the device's own
+	/// `sampled_at` anchor beside them. A beat that restated `kind`/`source`/
+	/// `index` would be a hand's fields written by the device, which is the one
+	/// restatement §7.1 forbids and the bug this pass removes.
 	fn stage_act(at: u64, position: f64, playing: bool) -> String {
+		stage_sample(at, at, position, playing)
+	}
+
+	/// A beat with an explicit **device sample clock** — the roster's beat bucket is
+	/// `sampled_at / STAGE_BEAT_MS` (`db::cue::ListedRow`), so a cell about the
+	/// bucket owns the anchor rather than the wall clock.
+	fn stage_sample(at: u64, sampled_at: u64, position: f64, playing: bool) -> String {
 		json!({
 			"at": at,
 			"by": "nunup_batum",
 			"bed": {
-				"kind": "album",
-				"source": "[\"Mira Vane\",\"Night Ferry\"]",
-				"index": 0,
 				"position": position,
 				"duration": 242.0,
 				"playing": playing,
-				"at": at,
+				"sampled_at": sampled_at,
 			},
 		})
 		.to_string()
@@ -4770,7 +4782,7 @@ mod tests {
 	}
 	/// **The row is state and a write is an act, end to end on a real chunk**
 	/// (`docs/vidni.md` §2, §7.1): a hand writes `stage/{device}` naming only the
-	/// group it changes, the screen reads its own row, a stale act loses for the
+	/// group it changes, the screen reads its own row, a late act still lands for the
 	/// group it names and is handed the row that won — and the row is **no
 	/// record**: the seeded note is still the only note, with the same history it
 	/// had.
@@ -4846,8 +4858,10 @@ mod tests {
 			"[\"Mira Vane\",\"Night Ferry\"]"
 		);
 
-		// a second hand's act with an earlier clock loses for the bed it names, and
-		// is told by the answer which word won
+		// **the box is the order**: a second hand's act with an earlier *writer's*
+		// clock lands anyway — comparing the two machines' clocks was what lost a
+		// hand's press whenever the group's last writer was ahead. Arrival is the
+		// later word, and the box's answer is the row that stands.
 		let mut old = msg("stage/nunup_batum");
 		old.value =
 			Some(json!({"at": now - 1, "by": "tilit_fosop", "bed": {"index": 9}}).to_string());
@@ -4856,8 +4870,8 @@ mod tests {
 			.unwrap();
 		assert_eq!(
 			value_json(&reply)["bed"]["index"],
-			json!(1),
-			"a losing act is answered the row that won"
+			json!(9),
+			"the later arrival landed, whatever its writer's clock said"
 		);
 
 		// **No record was made**: one note, one row, one history.
@@ -4867,7 +4881,7 @@ mod tests {
 			1,
 			"a stage row is not a note"
 		);
-		assert_eq!(read.stage("nunup_batum").unwrap().bed.index, 1);
+		assert_eq!(read.stage("nunup_batum").unwrap().bed.index, 9);
 		assert_eq!(read.counts(), (1, 0), "one row, and no pose ask");
 		assert_eq!(
 			read
@@ -4969,14 +4983,15 @@ mod tests {
 			"the row moved"
 		);
 		assert!(
-			!pings.iter().any(|r| r == "stage"),
-			"a new bed is not a fact the picker draws"
+			pings.iter().any(|r| r == "stage"),
+			"a new bed is a press that chose something — every picker's copy of the row must refresh"
 		);
 
-		// **a position tick is a row, not a list**: the same screen, playing the
-		// same thing, at a new second — its row pings and the roster does not
+		// **the first device sample is the beat's own liveness**: the roster's beat
+		// bucket moves from "no sample" to the device's own clock (`ListedRow`), and a
+		// picker that never heard it would age the row out of its own list
 		let mut tick = msg("stage/nunup_batum");
-		tick.value = Some(stage_act(now + 2_000, 2.0, true));
+		tick.value = Some(stage_sample(now + 2_000, 15_000, 2.0, true));
 		let reply = dispatch(tick, &ctx, &db, &user("john"), test_ip())
 			.unwrap()
 			.unwrap();
@@ -4994,8 +5009,41 @@ mod tests {
 			"the row still pings"
 		);
 		assert!(
+			pings.iter().any(|r| r == "stage"),
+			"the first sample is the beat's own re-list"
+		);
+
+		// **a sample inside the same beat is a row, not a list**: the same screen,
+		// playing the same thing, at a new second of the same device beat — the box
+		// stamps a new `at`, but the roster's bucket is the device's own sample and
+		// has not moved
+		let mut within = msg("stage/nunup_batum");
+		within.value = Some(stage_sample(now + 3_000, 20_000, 3.0, true));
+		dispatch(within, &ctx, &db, &user("john"), test_ip()).unwrap();
+		let mut pings = Vec::new();
+		while let Ok(ping) = rx.try_recv() {
+			pings.push(ping.message.resource);
+		}
+		assert!(
+			pings.iter().any(|r| r == "stage/nunup_batum"),
+			"the row moved"
+		);
+		assert!(
 			!pings.iter().any(|r| r == "stage"),
-			"a position tick is not a change the picker draws"
+			"a sample inside the beat is not a change the picker draws: {pings:?}"
+		);
+
+		// …and the *next* device beat re-lists: the bucket is one advanced
+		let mut beat = msg("stage/nunup_batum");
+		beat.value = Some(stage_sample(now + 15_000, 30_000, 3.5, true));
+		dispatch(beat, &ctx, &db, &user("john"), test_ip()).unwrap();
+		let mut pings = Vec::new();
+		while let Ok(ping) = rx.try_recv() {
+			pings.push(ping.message.resource);
+		}
+		assert!(
+			pings.iter().any(|r| r == "stage"),
+			"one beat, one re-list: the picker keeps hearing the screen is up"
 		);
 
 		// **a fact the picker draws moves both**: a name (§7.4), and a play→pause
@@ -5015,7 +5063,7 @@ mod tests {
 		);
 
 		let mut paused = msg("stage/nunup_batum");
-		paused.value = Some(stage_act(now + 4_000, 2.0, false));
+		paused.value = Some(stage_sample(now + 4_000, 30_000, 2.0, false));
 		dispatch(paused, &ctx, &db, &user("john"), test_ip()).unwrap();
 		let mut pings = Vec::new();
 		while let Ok(ping) = rx.try_recv() {
@@ -5028,7 +5076,7 @@ mod tests {
 
 		// **the redelivery is silent**: the same act again is the same row
 		let mut again = msg("stage/nunup_batum");
-		again.value = Some(stage_act(now + 4_000, 2.0, false));
+		again.value = Some(stage_sample(now + 4_000, 30_000, 2.0, false));
 		dispatch(again, &ctx, &db, &user("john"), test_ip()).unwrap();
 		let mut pings = Vec::new();
 		while let Ok(ping) = rx.try_recv() {
@@ -5203,94 +5251,62 @@ mod tests {
 		);
 	}
 
-	/// **A device whose clock is far from the box's is refused by name**
-	/// (`docs/vidni.md` §7.6): a group's clock only ever moves forward, so a row
-	/// from the future can never be superseded — and a row from a clock ten
-	/// minutes slow is already outside every picker's window, which is the same
-	/// silent death from the other side. Both write arms judge `at` against the
-	/// box's clock and answer a sentence naming the skew. A couple of seconds
-	/// either way is jitter, and stands.
+	/// **A screen whose clock is wrong still reports, and the box stamps its own**
+	/// (`docs/vidni.md` §6, the one-clock pass): the old refusal is gone with the
+	/// comparison it protected. An act an hour ahead and one an hour behind both
+	/// land; the row's `at` is the **box's** clock (the age is the box's too), and
+	/// the writer's clock rides only as the sample anchor beside its seconds. A
+	/// skewed screen therefore cannot freeze its row, cannot age out of a picker,
+	/// and cannot lose a press to a faster machine.
 	#[test]
-	fn a_clock_far_from_the_box_is_refused_on_both_write_arms() {
+	fn a_skewed_screen_lands_and_the_box_stamps_its_own_clock() {
 		let (db, ctx, _rx) = test_setup();
-		let now = common::utils::get_ms();
-		let hour = now + 3_600_000;
-		let slow = now - 3_600_000;
+		let before = common::utils::get_ms();
+		let hour = before + 3_600_000;
+		let slow = before - 3_600_000;
 
+		// an hour ahead: stored, and stamped with the box's clock
 		let mut echo = msg("stage/nunup_batum");
 		echo.value = Some(stage_act(hour, 0.0, false));
-		let why = dispatch(echo, &ctx, &db, &user("john"), test_ip()).unwrap_err();
+		let reply = dispatch(echo, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		let row = value_json(&reply);
 		assert!(
-			why.contains("s ahead of the box"),
-			"the row names the skew: {why}"
+			row["at"].as_u64().unwrap() >= before,
+			"the row is stamped by the box, not the writer: {row}"
 		);
-		assert!(
-			db::read(&db).stage("nunup_batum").is_none(),
-			"nothing was stored"
+		assert_eq!(
+			row["bed"]["sampled_at"],
+			json!(hour),
+			"…and the writer's clock is the sample anchor"
 		);
+		assert_eq!(row["age_ms"].as_u64().unwrap() <= 5, true, "served with its age: {row}");
 
-		let mut ask = msg("pose/nunup_batum");
-		ask.value =
-			Some(json!({"word": "hand", "at": hour, "by": "hahad_bodok"}).to_string());
-		let why = dispatch(ask, &ctx, &db, &user("john"), test_ip()).unwrap_err();
-		assert!(
-			why.contains("s ahead of the box"),
-			"the ask's row too: {why}"
-		);
-		assert!(
-			db::read(&db).pose("nunup_batum").is_none(),
-			"nothing was stored"
-		);
-
-		// A clock an hour *behind* is the same silence, refused the same way.
+		// an hour behind: the same, and still a screen the picker lists
 		let mut echo = msg("stage/nunup_batum");
-		echo.value = Some(stage_act(slow, 0.0, false));
-		let why = dispatch(echo, &ctx, &db, &user("john"), test_ip()).unwrap_err();
-		assert!(
-			why.contains("s behind the box"),
-			"the row names the skew: {why}"
-		);
-		assert!(
-			db::read(&db).stage("nunup_batum").is_none(),
-			"nothing was stored"
-		);
-
-		let mut ask = msg("pose/nunup_batum");
-		ask.value =
-			Some(json!({"word": "hand", "at": slow, "by": "hahad_bodok"}).to_string());
-		let why = dispatch(ask, &ctx, &db, &user("john"), test_ip()).unwrap_err();
-		assert!(why.contains("s behind the box"), "the ask's row too: {why}");
-		assert!(
-			db::read(&db).pose("nunup_batum").is_none(),
-			"nothing was stored"
-		);
-
-		// A couple of seconds late is jitter, and both arms take it.
-		let late = now - 2_000;
-		let mut echo = msg("stage/nunup_batum");
-		echo.value = Some(stage_act(late, 0.0, false));
+		echo.value = Some(stage_act(slow, 1.0, false));
 		dispatch(echo, &ctx, &db, &user("john"), test_ip()).unwrap();
-		let mut ask = msg("pose/nunup_batum");
-		ask.value =
-			Some(json!({"word": "hand", "at": late, "by": "hahad_bodok"}).to_string());
-		dispatch(ask, &ctx, &db, &user("john"), test_ip()).unwrap();
 		let read = db::read(&db);
-		assert_eq!(read.stage("nunup_batum").unwrap().at, late);
-		assert_eq!(read.pose("nunup_batum").unwrap().at, late);
+		let held = read.stage("nunup_batum").unwrap();
+		assert!(held.at >= before, "the box's stamp moved, not to the writer's");
+		assert_eq!(held.bed.sampled_at, slow, "the writer's own anchor");
+		assert!(
+			!held.stale(before),
+			"a slow clock is not an old row: age is the box's"
+		);
+		assert!(read.screens_up(before).iter().any(|(d, _)| *d == "nunup_batum"));
 		drop(read);
 
-		// …and so is a couple of seconds ahead.
-		let soon = now + 2_000;
-		let mut echo = msg("stage/nunup_batum");
-		echo.value = Some(stage_act(soon, 0.0, false));
-		dispatch(echo, &ctx, &db, &user("john"), test_ip()).unwrap();
+		// the pose ask is a hand's intent between hands: skew does not refuse it
 		let mut ask = msg("pose/nunup_batum");
-		ask.value =
-			Some(json!({"word": "hand", "at": soon, "by": "hahad_bodok"}).to_string());
+		ask.value = Some(json!({"word": "hand", "at": hour, "by": "hahad_bodok"}).to_string());
 		dispatch(ask, &ctx, &db, &user("john"), test_ip()).unwrap();
-		let read = db::read(&db);
-		assert_eq!(read.stage("nunup_batum").unwrap().at, soon);
-		assert_eq!(read.pose("nunup_batum").unwrap().at, soon);
+		assert_eq!(
+			db::read(&db).pose("nunup_batum").unwrap().word,
+			"hand",
+			"an ask from a fast hand is still an ask"
+		);
 	}
 
 	/// **§7.10's way out is the one intent left on the wire** (`docs/vidni.md`
@@ -5386,12 +5402,17 @@ mod tests {
 		ask.value = Some(json!({"word": "hand", "at": now, "by": "hahad_bodok"}).to_string());
 		dispatch(ask, &ctx, &db, &user("john"), test_ip()).unwrap();
 
-		// a fresh screen and a stale one
-		for (device, at) in [("nunup_batum", now), ("nunup_bunup", now - 46_000)] {
-			let mut echo = msg(&format!("stage/{device}"));
-			echo.value = Some(stage_act(at, 0.0, false));
-			dispatch(echo, &ctx, &db, &user("john"), test_ip()).unwrap();
-		}
+		// a fresh screen, and one the box accepted 46 s ago — freshness is the
+		// **box's age**, so a stale row is one the box stamped long ago, not one whose
+		// writer's clock was wrong
+		let mut echo = msg("stage/nunup_batum");
+		echo.value = Some(stage_act(now, 0.0, false));
+		dispatch(echo, &ctx, &db, &user("john"), test_ip()).unwrap();
+		let stale = crate::db::cue::Act::parse(&stage_act(now, 0.0, false)).unwrap();
+		db::write(&db)
+			.stage_act("nunup_bunup", stale, now - 46_000)
+			.unwrap();
+
 		let mut quiet = msg("pose/nunup_bunup");
 		quiet.value = Some(
 			json!({"word": "screen", "at": now - 46_000, "by": "hahad_bodok"}).to_string(),
@@ -5404,6 +5425,10 @@ mod tests {
 		let rows = value_json(&up);
 		assert_eq!(rows.as_array().map(Vec::len), Some(1), "one fresh row");
 		assert_eq!(rows[0]["device"], "nunup_batum");
+		assert!(
+			rows[0]["age_ms"].as_u64().unwrap() <= 45_000,
+			"every listed row carries the box's own age: {rows}"
+		);
 
 		// the stale screen is gone from the directory; its ask still stands
 		let read = db::read(&db);
@@ -5423,12 +5448,14 @@ mod tests {
 		);
 		drop(read);
 
-		// **held for a window, not forever** (§7.1): the next row — from another
-		// screen whose own clock is the skew allowance ahead — prunes a row the
-		// picker would no longer list, and leaves the ask alone
-		let mut later = msg("stage/nunup_batum");
-		later.value = Some(stage_act(now + 119_100, 0.0, false));
-		dispatch(later, &ctx, &db, &user("john"), test_ip()).unwrap();
+		// **held for a window, not forever** (§7.1): a write the box accepts later
+		// than fresh+stale prunes a row the picker would no longer list, and leaves
+		// the ask alone
+		let later = now + 120_000;
+		let fresh = crate::db::cue::Act::parse(&stage_act(now + 1, 0.0, false)).unwrap();
+		db::write(&db)
+			.stage_act("nunup_batum", fresh, later)
+			.unwrap();
 		let read = db::read(&db);
 		assert!(
 			read.stage("nunup_bunup").is_none(),
@@ -5440,5 +5467,71 @@ mod tests {
 			"…and pruning a screen never takes the ask"
 		);
 		assert_eq!(read.counts(), (1, 2), "one fresh row, and both hands' asks");
+	}
+
+	/// **The presser reads its own accept** — the other half of the self-ping pass
+	/// (`docs/vidni.md` §7.1; `common/src/socket.rs` skips only a message that
+	/// carries a **value** it sent, never a bare ping). A write is answered with the
+	/// standing row, and a read of the same resource straight after says the same
+	/// thing: one row, one merge stamp, one age. A presser whose answer and whose
+	/// own echo disagreed would watch its screen's age jump on the glass.
+	#[test]
+	fn the_presser_reads_its_own_accept() {
+		let (db, ctx, mut rx) = test_setup();
+		let now = common::utils::get_ms();
+		// a screen an hour fast: the answer is still the **box's** row, with the
+		// device's own anchor riding beside the seconds it measured
+		let writer = now + 3_600_000;
+		let mut beat = msg("stage/nunup_batum");
+		beat.value = Some(stage_act(writer, 12.0, true));
+		let answered = dispatch(beat, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		let answer = value_json(&answered);
+		assert!(
+			answer["at"].as_u64().unwrap() >= now,
+			"the merge stamp is the box's clock, not the writer's: {answer}"
+		);
+		assert_eq!(
+			answer["bed"]["sampled_at"].as_u64(),
+			Some(writer),
+			"the sample anchor is the device's own clock"
+		);
+		assert_eq!(answer["bed"]["position"].as_f64(), Some(12.0));
+		assert!(
+			answer["age_ms"].as_u64().unwrap() <= 5,
+			"the answer is a row served now: {answer}"
+		);
+
+		// **the storm audit, as a cell** (`docs/vidni.md` §6): the write pings its own
+		// row and the roster, and a **read notifies nothing** — so a presser that
+		// hears its own bare ping, reads the row, and re-pings nothing cannot feed
+		// itself. Two pings, then silence.
+		let mut pings = Vec::new();
+		while let Ok(ping) = rx.try_recv() {
+			pings.push(ping.message.resource);
+		}
+		assert_eq!(
+			pings,
+			vec!["stage/nunup_batum".to_string(), "stage".to_string()],
+			"the write's own two bare pings, and nothing else"
+		);
+
+		// the presser's own read follows its accept, and is the same row
+		let read = dispatch(msg("stage/nunup_batum"), &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert!(
+			rx.try_recv().is_err(),
+			"a read is not a write: it notifies nothing, so no presser can loop"
+		);
+		let row = value_json(&read);
+		assert_eq!(row["at"], answer["at"], "one row, one merge stamp");
+		assert_eq!(row["bed"], answer["bed"], "and one set of groups");
+		assert_eq!(row["by"], "nunup_batum");
+		assert!(
+			row["age_ms"].as_u64().unwrap() <= 5,
+			"the same row, a moment older: {row}"
+		);
 	}
 }

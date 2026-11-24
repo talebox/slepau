@@ -1,0 +1,624 @@
+/**
+ * **The room under *you*** (`docs/vidni.md` §7.1, §7.13, §7.14) — one list, drawn
+ * from the one component both pages mount (`Screens.svelte`), and the row rules it
+ * reads (`cue.js`).
+ *
+ * The owner's model (2026-11-27), which these cells hold:
+ *
+ * - a screen with something on it shows *what* it is playing, with **one**
+ *   pressable control — play/pause — and **everything else on the row attaches**;
+ * - a screen holding nothing is its name and where it rests, dimmer;
+ * - this device's own sound is a row **only while it is detached**;
+ * - attached, that screen's row *is* the bar — prev, play/pause, next, seek, and
+ *   the let-go on the strip that says which screen — and the hand's own row is
+ *   gone;
+ * - the launcher's corner draws them all, home only the ones with something on.
+ *
+ * **The matrix** (`docs/vidni.md` §7.14), which is the other half of this file:
+ * every pose a hand's room can be in has a *reachable* row here — a film, a bed
+ * with and without a list, a still over each kind of bed, a screen holding
+ * nothing, the hand's own sound, the first echo that has not landed, a screen that
+ * went quiet, another hand's hold, an act in flight, a refusal, and the empty
+ * room. The row *questions* are `cue.js`'s; this file is the reachability of the
+ * surface — a state that only exists in a note about the design is the failure
+ * these cells exist to prevent.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { parse as parse_js } from "acorn";
+import {
+	active_of,
+	channel_of,
+	claim_said,
+	holds_of,
+	LANDING_SAID,
+	over_said_of,
+	press_of,
+	QUIET_SAID,
+	rest_of,
+	room_pose,
+	title_of,
+	transport_of,
+} from "./cue.js";
+
+const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+const ROOM = read("./Screens.svelte");
+const LIST = read("./screens_list.js");
+const SHELL = read("./Shell.svelte");
+const HOME = read("./Home.svelte");
+const css = ROOM.slice(ROOM.indexOf("<style>"), ROOM.indexOf("</style>"));
+
+const row = ({ bed = null, show = null } = {}) => ({ device: "kitchen", name: "Kitchen", bed, show });
+
+test("a screen holding something is a row; one holding nothing is a name", () => {
+	// **paused is still *what it is playing***: a hand that paused a screen is owed
+	// a play button, not a name — `active_of` is the other question (is a sound
+	// coming out of it), and the glyph folds both
+	assert.equal(holds_of(row({ bed: { record: "kama", playing: false } })), true);
+	assert.equal(holds_of(row({ bed: { kind: "album", source: "kurji:x", playing: false } })), true);
+	assert.equal(holds_of(row({ show: { record: "film", kind: "video", playing: true } })), true);
+	assert.equal(holds_of(row({ show: { record: "note", kind: "note" } })), true, "a note is something on it");
+	// nothing on either channel: the dim row
+	assert.equal(holds_of(row()), false);
+	assert.equal(holds_of(row({ bed: { playing: false, position: 0 } })), false);
+	// and a row that is not even a row
+	assert.equal(holds_of(null), false);
+});
+
+test("a film names itself; a still leaves the bed playing underneath", () => {
+	const film = row({ bed: { record: "kama", playing: false }, show: { record: "film", kind: "video" } });
+	assert.equal(channel_of(film).record, "film", "the film's own record and clock are the row's");
+	// a picture or a note is not a film (`stage.js::exclusive_of`): the bed is what
+	// is playing, and the row says so
+	const still = row({ bed: { record: "kama", playing: true }, show: { record: "pic", kind: "raster" } });
+	assert.equal(channel_of(still).record, "kama");
+	// a lone record with no show at all is the bed too
+	assert.equal(channel_of(row({ bed: { record: "kama", playing: true } })).record, "kama");
+	// and a row with a list names the list
+	const album = channel_of(row({ bed: { kind: "album", source: "kurji:x", index: 2 } }));
+	assert.equal(album.source, "kurji:x");
+	assert.equal(album.index, 2);
+});
+
+test("a row shows a glyph only where it can act: a still is words, not a clock", () => {
+	// the same rule `@stores/bar::transport` keeps for the attached bar, off a row
+	// (§7.3): a film's own toggle, or a bed that names a body
+	assert.equal(transport_of(row({ bed: { record: "kama" } })), true);
+	assert.equal(transport_of(row({ bed: { kind: "album", source: "kurji:x" } })), true, "a list is a body");
+	assert.equal(transport_of(row({ show: { record: "film", kind: "video" } })), true, "a film carries its own");
+	// **the owner's report** (2026-11-27: *"i've only just put a picture on the
+	// screen"*): a photograph over a stopped room has nothing to play, pause or seek
+	assert.equal(transport_of(row({ show: { record: "pic", kind: "raster" } })), false);
+	assert.equal(transport_of(row({ show: { record: "note", kind: "note" } })), false);
+	assert.equal(transport_of(row()), false);
+	// …and the row draws no glyph for it: a control that cannot act is not a control
+	assert.equal(press_of(row({ show: { record: "pic", kind: "raster" } })), null);
+	assert.equal(press_of(row()), null);
+	// while a picture over a *playing* bed keeps the bed's glyph — the music is still
+	// there to pause (`bar.js::transport`'s rule, the same one)
+	assert.deepEqual(
+		press_of(row({ bed: { record: "kama", playing: true }, show: { record: "pic", kind: "raster" } })),
+		{ verb: "pause", film: false },
+	);
+});
+
+test("the row's one glyph is that screen's transport, never a cast", () => {
+	// a film: its own toggle (`present_toggle`), because the bed is paused under it
+	assert.deepEqual(press_of(row({ show: { record: "film", kind: "video", playing: true } })), {
+		verb: "present_toggle",
+		film: true,
+	});
+	// a paused film is still the film's toggle: pressing it plays the film again
+	assert.deepEqual(press_of(row({ show: { record: "film", kind: "video", playing: false } })), {
+		verb: "present_toggle",
+		film: true,
+	});
+	// music playing → pause; music held → play (the same row, one glyph)
+	assert.deepEqual(press_of(row({ bed: { record: "kama", playing: true } })), { verb: "pause", film: false });
+	assert.deepEqual(press_of(row({ bed: { record: "kama", playing: false } })), { verb: "play", film: false });
+	// nothing on it: there is nothing to press, and the row is the door anyway
+	assert.equal(press_of(row()), null);
+});
+
+test("a screen holding nothing leads with its name and tails with where it rests", () => {
+	// the owner: *"do we have any other info than just an id?"* — an idle row said
+	// an id on its own and read as nothing. The **name leads** now, because the name
+	// is the whole of what there is to choose between, and the rest is the quiet tail
+	assert.equal(rest_of("gear"), "the gear");
+	assert.equal(rest_of({ kind: "album", source: "kurji:x" }), "an album");
+	assert.equal(rest_of({ kind: "playlist", source: "playlist:p" }), "a playlist");
+	assert.equal(rest_of({ kind: "reel", source: "kurji:r" }), "a reel");
+	// **a record's id is not a name**: a pin of one record says what kind of thing it
+	// is (`cue.test.js` holds the rule; this is what the card's `home:` prefix reads)
+	assert.equal(rest_of({ record: "kama", kind: "audio" }), "a sound");
+	assert.equal(rest_of(undefined), "the gear", "an idle this build cannot read is the gear");
+	// the row's two ends: the family's screen mark and the name leading, the rest as
+	// the tail — the mark drawn, never typed
+	assert.match(ROOM, /class="where lead" title=\{name_of\(row\)\}/);
+	assert.match(ROOM, /<span class="rest" title=\{rest_of\(row\.idle\)\}>\{rest_of\(row\.idle\)\}<\/span>/);
+	// **a screen's name is worn by every kind of row**: the live one (in `.say`, under
+	// the clock), the attached bar, the landing/quiet pair, and this hand's own — the
+	// same mark, the same size, the same place (the owner: it read as *a stray tag*)
+	const wheres = (ROOM.match(/class="where"/g) ?? []).length;
+	assert.equal(wheres, 3, "a live row, the bar, and the landing/quiet row");
+	assert.match(ROOM, /class="where own"/, "and this hand's own row says what it is not");
+});
+
+test("the row is the door, and the only control on it is the glyph", () => {
+	// **the door is a sibling under everything the row draws** (the pill's own
+	// shape): the wave, the words and the readings fall through to it, so aiming at
+	// the screen attaches
+	assert.match(ROOM, /<button\s*\n?\s*class="door"[\s\S]{0,220}?on:click=\{\(\) => hold\.take\(row\.device\)\}/);
+	assert.match(
+		css,
+		/\.wave,\s*\n\t*\.what,\s*\n\t*\.say \{[^}]*pointer-events: none/,
+		"the row's ink falls through to the door",
+	);
+	// …and the one control stands above it
+	const glyph = ROOM.slice(ROOM.indexOf("{#if press_of(row)}"), ROOM.indexOf("{#if press_of(row)}") + 600);
+	assert.match(glyph, /class="go"/, "the glyph is inside the transport's gate");
+	assert.match(glyph, /on:click=\{\(\) => press\(row\)\}/);
+	assert.match(css, /\.go \{[^}]*z-index: 2/);
+	// **nothing else is a press on a live row**: a door and a glyph, an idle row is a
+	// name, the bar's strip carries the let-go (twice: the reading, and the landing
+	// or quiet pose), and the hand's own row carries its cast
+	const buttons = (ROOM.match(/<button/g) ?? []).length;
+	assert.equal(buttons, 6, "door, glyph, idle, let-go ×2, cast");
+});
+
+test("a row is a sample, two lines, and a thumb's height", () => {
+	// the clock is `bar_at`'s arithmetic on the page's own tick, never a stream
+	assert.match(ROOM, /import \{ bar_at \} from "\.\/session\.js"/);
+	assert.match(ROOM, /const at_of = \(row\) => \(transport_of\(row\) \? bar_at\(null, channel_of\(row\), now\) : 0\)/);
+	assert.match(ROOM, /setInterval\(\(\) => \(now = Date\.now\(\)\), 1000\)/);
+	assert.match(css, /\.top \{[^}]*min-height: 44px/, "a row is a thumb's target");
+	assert.match(css, /\.what strong \{[^}]*text-overflow: ellipsis/, "a name never wraps the row");
+	// **the words are the elastic part, the wave is the floor**: no graphic takes a
+	// name's width, which is the row the owner called ugly
+	assert.match(css, /\.what \{[^}]*flex: 1 1 auto/);
+	assert.match(css, /\.wave \{[^}]*flex: 0 0 auto/);
+	assert.match(css, /\.screen\.idle \{[^}]*opacity: 0\.72/, "a screen holding nothing is dimmer");
+	assert.match(css, /\.screen \{[^}]*border: 1px solid var\(--border\)/, "a row is a card, not a faded wash");
+	// **the words are the list owner's**: a row asks `items_of`/`facts_of`, it never
+	// fetches a catalogue of its own
+	assert.match(LIST, /import \{ items_of \} from "@stores\/screens"/);
+	assert.match(LIST, /await items_of\(\{ kind: chan\.kind, source: chan\.source \}\)/);
+	assert.match(LIST, /facts_of\(record\)/);
+	assert.doesNotMatch(LIST, /fetch\(|fetchJson|\/rilti\/shelf|\/kurji\//);
+});
+
+test("a row says what is up over the sound, and what kind of thing it is", () => {
+	// **the second line**, in the order a person asks: *what is happening*, then
+	// *what is it*, then *who* — and the two ends of it are pure rules, never markup
+	const line = ROOM.slice(ROOM.indexOf("const line_of"), ROOM.indexOf("const pic_of"));
+	assert.match(line, /over_said_of\(row\)/, "a picture over the music is the row's news");
+	assert.match(line, /word\(row, "by"\)/);
+	assert.match(line, /word\(row, "place"\)/);
+	assert.match(line, /held_said_of\(row, row\.device, me\(\), now\)/, "and who else is driving it");
+	// **the strong word** is the title, or the kind where a title would say nothing
+	assert.match(ROOM, /const title_of_row = \(row\) => title_of\(row, word\(row, "title"\)\)/);
+	assert.equal(title_of(row({ show: { record: "pic", kind: "raster" } }), "tavla_f953e2a2.png"), "a picture");
+	// **a sleeve only where a door can answer** (`cue.js::poster_of`), and the room
+	// never asks a note's id at kurji's facts door (`chunk_owned`)
+	assert.match(ROOM, /const pic_of = \(row\) => poster_of\(word\(row, "record"\), word\(row, "kind"\)\)/);
+	assert.match(LIST, /!chunk_owned\(chan\.kind\) \? await facts_of\(record\) : null/);
+	// …and where there is no transport the row draws no seeker: words, not a clock
+	assert.match(ROOM, /\{#if transport_of\(row\)\}\s*\n\t*<span class="clock">/);
+	assert.match(ROOM, /\{#if transport_of\(row\)\}\s*\n\t*<span class="wave"/);
+});
+
+test("one sound is one row: the screen's bar, or this hand's own", () => {
+	// **the room's head is the attachment's** (`cue.js::room_pose`): attached, the
+	// screen's bar; detached, this hand's own sound — and never both
+	assert.match(ROOM, /\$: pose = room_pose\(attached, \{ echo: \$bar\.remote, quiet \}\)/);
+	assert.match(ROOM, /\$: attached = \$bar\.remote \? String\(\$bar\.device \?\? ""\) : String\(\$attached\$ \?\? ""\)/);
+	assert.match(ROOM, /\{#if pose === "bar"\}[\s\S]*?<SoundPill/);
+	// …and this hand's own row is drawn only while it is detached
+	assert.match(ROOM, /\$: held = pose === "own" && !!\$bar\.src/);
+	assert.match(ROOM, /\{#if held\}/);
+	// **the other screens' rows do not draw a pill**: one wave, one glyph, one door
+	const others = ROOM.slice(ROOM.indexOf("{#each others"), ROOM.indexOf("{#if held}"));
+	assert.doesNotMatch(others, /<SoundPill/, "a screen you are not on is not a bar");
+});
+
+test("the room's head is one of four poses, and every one of them is drawn", () => {
+	// **the matrix** (§7.14), as the surface can reach it: `own` (the hand's own
+	// sound), `bar` (the screen's reading), `landing` (a screen picked a beat ago
+	// whose first echo has not landed) and `quiet` (a screen that went silent under
+	// the hand). The pure fold is `cue.test.js`'s; this is that each pose has a row
+	assert.deepEqual(
+		[room_pose(""), room_pose("tv", { echo: true }), room_pose("tv"), room_pose("tv", { quiet: true })],
+		["own", "bar", "landing", "quiet"],
+	);
+	// `landing` and `quiet` share one row: the screen's name, one sentence, the let-go
+	const head = ROOM.slice(ROOM.indexOf('{#if pose === "bar"}'), ROOM.indexOf("{#each others"));
+	assert.match(head, /\{:else if pose === "landing" \|\| pose === "quiet"\}/);
+	assert.match(head, /\{pose === "quiet" \? QUIET_SAID : LANDING_SAID\}/);
+	assert.equal(LANDING_SAID, "waiting for the screen…");
+	assert.equal(QUIET_SAID, "The screen went quiet.");
+	// **never the palm's own song under an attached screen**: the hand's own row is
+	// `pose === "own"` and nothing else (the bug: a hand that had just pressed
+	// *attach* saw its own last track for as long as the box took to answer)
+	const lost = ROOM.slice(ROOM.indexOf('{:else if pose === "landing"'), ROOM.indexOf("{#each others"));
+	assert.doesNotMatch(lost, /<SoundPill/, "neither the landing nor the quiet row lends the palm's sound");
+	// …and the let-go is the one press both of them keep
+	assert.equal((lost.match(/class="strip-go detach"/g) ?? []).length, 1);
+	assert.equal((head.match(/class="strip-go detach"/g) ?? []).length, 2, "the reading's and the landing's");
+});
+
+test("the bar holding nothing offers the let-go only", () => {
+	// the owner: *"it says its in the gear and after attaching it still lets me
+	// seek?"* — a screen with nothing on it lends the bar nothing (`bar.js::blank`):
+	// the row is where it rests, and the one control is the release
+	assert.match(ROOM, /\{#if \$bar\.blank\}[\s\S]{0,240}?rest_of\(\$bar\.home\)/);
+	const blank = ROOM.slice(ROOM.indexOf("{#if $bar.blank}"), ROOM.indexOf("{:else}", ROOM.indexOf("{#if $bar.blank}")));
+	assert.doesNotMatch(blank, /<SoundPill|Waveform|class="clock"/, "no wave, no clock, no glyph");
+	// …and the sentence the screen owes a hand goes on the strip that has room for it
+	assert.match(
+		ROOM,
+		/\$: bar_aside = \[[\s\S]{0,320}?error_said_of\(\$bar\.error\),[\s\S]{0,200}?pending_said\(\$bar\.pending\),[\s\S]{0,400}?age_said_of\(ours\?\.stage, now\)/,
+		"the same strip says why nothing played, what is on its way, and how old a silent screen's word is",
+	);
+	assert.match(ROOM, /\{#if bar_aside\}[\s\S]{0,200}?\{bar_aside\}/);
+	// **the let-go and the strip are one object** (`$bar`'s screen is named by the
+	// reading, and by the row it was read off while landing): square where they meet,
+	// one card, one border
+	assert.match(css, /\.strip \{[^}]*border-top: 1px solid var\(--border\)/);
+	assert.match(css, /\.strip \{[^}]*background: var\(--background-alt\)/);
+});
+
+test("the hand's own sound wears the same strip as a screen's", () => {
+	// the owner: the detached pill *"looks related to nothing"*. Same card, same
+	// strip, `this hand` where a screen's name goes — and its one press is the cast
+	const own = ROOM.slice(ROOM.indexOf('class="screen bar own"'));
+	assert.match(own, /<span class="where own"><span>this hand<\/span><\/span>/);
+	assert.match(own, /class="strip-go cast"/);
+	assert.match(own, /on:click=\{toggle_card\}/);
+	// **a door exists only if it can act** (`cue.js::cast_door_of`): the word and
+	// the press come from the screens, not from a literal (the owner: a Cast button
+	// with no screens available)
+	assert.match(own, /aria-label=\{\$door\$\}/);
+	assert.match(own, /\{#if \$door\$\}[\s\S]{0,400}?class="strip-go cast"/);
+	assert.match(ROOM, /import \{ toggle_card, door\$ \} from "\.\/cast\.js"/);
+	// …and it is a *bar*, like the screen's: one shape, two owners
+	assert.match(own, /<SoundPill\n\t+bar/);
+});
+
+test("the empty room says so in the corner, and says nothing on home", () => {
+	// the corner is the *room*, so an empty one owes the sentence; home's room is one
+	// strip among many and silence is its way of having nothing — the same rule as
+	// every other capability-gated strip on the page
+	assert.match(ROOM, /\{#if all && !rows\.length\}[\s\S]{0,400}?No screens yet\./);
+	assert.match(ROOM, /<p class="none">/);
+});
+
+test("the bar that is already the screen's is not a door to *where to?*", () => {
+	// the owner, 2026-11-27: *"also clicking on it opens this screen? huhh…"* — the
+	// cast card is the question *where to?*, and a hand attached to a screen has
+	// answered it: the attached bar has no `open` door at all. The **hand's own**
+	// row keeps one — it is the pill's own body (the family's rule: the pill is the
+	// door wherever it stands) *and* a control on the strip that says what it does,
+	// because a row in the room has to say what it can do
+	const head = ROOM.slice(ROOM.indexOf('{#if pose === "bar"}'), ROOM.indexOf("{#each others"));
+	assert.doesNotMatch(head, /open="Cast to a screen"/, "the attached bar asks nothing");
+	assert.doesNotMatch(head, /\bon:open=/, "…and opens nothing");
+	const own = ROOM.slice(ROOM.indexOf('class="screen bar own"'));
+	assert.match(own, /open=\{\$door\$\}/, "the hand's own pill is the card's door — while there is one");
+	assert.match(own, /on:open=\{toggle_card\}/);
+	assert.match(own, /on:click=\{toggle_card\}/, "…and the strip says the same press in a word");
+});
+
+test("the bar's reading is the attachment's, not the surface's", () => {
+	// the owner, 2026-11-28: *"it seems rilti's attach and the shell's are
+	// disconnected somehow?"* — rilti's bar and this room are two surfaces in
+	// **one** document (an island mounts into the shell's page), and a claim used
+	// to belong to a surface: crossing rilti → the shell's pose released the only
+	// one there was, and `remote$` went with it, so the room drew the hand detached
+	// while `attached$` still named the screen (and rilti's bar fell back to the
+	// screen's *nothing*). One reading per screen per document, and the
+	// **attachment** holds it — `attach` takes it, `detach` gives it back, and a
+	// surface's release only gives back its own reference.
+	const STORE = read("../../common/stores/screens.js");
+	assert.match(STORE, /const claims = new Map\(\)/, "one reading per screen, kept by device");
+	assert.match(STORE, /entry\.refs\+\+/);
+	assert.match(
+		STORE,
+		/function settle\(device, entry\) \{[\s\S]*?if \(String\(get\(attached\$\).*?\) === device\) return/,
+		"a release never closes the reading of the screen the hand is on",
+	);
+	assert.match(STORE, /export function attach\(device\)[\s\S]*?release: claim\(key\)/, "attaching takes the reading");
+	assert.match(STORE, /export function detach\(\) \{\s*holding\?\.release\(\)\s*holding = null/, "letting go gives it back");
+	// …and no other road writes the attachment: a cast attaches through the same
+	// two words, so there is one owner of *which screen this hand is on*
+	const cast = STORE.slice(STORE.indexOf("export function cast("), STORE.indexOf("/** **The attachment's own reference"));
+	assert.match(cast, /attach\(device\)/);
+	assert.match(cast, /\bdetach\(\)/);
+	assert.doesNotMatch(cast, /attached\$\.set/, "a cast attaches; it does not write the field");
+	// rilti gives back its own reference on the way out, and nothing else
+	const RILTI = read("../rilti/Index.svelte");
+	assert.match(RILTI, /onDestroy\(hold\.let_go\)/, "crossing away is not a detach");
+});
+
+test("the corner draws the whole room; home draws only what is on — and what it is on", () => {
+	// the owner, 2026-11-27: *"For Home we show only active screens. For Shell's
+	// corner stack we show them all"*
+	assert.match(SHELL, /<Screens all \/>/);
+	assert.match(HOME, /<Screens \/>/);
+	assert.match(ROOM, /export let all = false/);
+	assert.match(
+		ROOM,
+		/\$: rows = \(\$screens\$ \?\? \[\]\)\.filter\(\s*\n?\s*\(row\) => row\?\.device && \(all \|\| holds_of\(row\) \|\| String\(row\.device\) === attached\)/,
+	);
+	// **the attached screen is never dropped by home's filter**: a hand on a screen
+	// that is resting at its gear is still on that screen, and its row is the bar
+	assert.match(ROOM, /String\(row\.device\) === attached\)/);
+	// both mounts are the same component, so the two pages cannot drift
+	assert.match(SHELL, /import Screens from "\.\/Screens\.svelte"/);
+	assert.match(HOME, /import Screens from "\.\/Screens\.svelte"/);
+});
+
+test("a surface that compiles is not a surface that runs", () => {
+	// **the class of bug this exists for**: Svelte compiles an unknown identifier as
+	// a global, so a call to something the file never imported is a green build and a
+	// white page. The owner's dev node found two of them in this pass
+	// (`active_of is not defined`, `chunk_owned is not defined`), and no suite cell
+	// could see either — so the room's own names are read here: every lowercase call
+	// in the file (the script and the markup, never the stylesheet) is either
+	// imported, declared, or one of the four globals the template genuinely calls.
+	const GLOBALS = new Set(["setInterval", "clearInterval", "parseInt", "setTimeout"]);
+	const calls = (src) => {
+		const body = src.slice(0, src.lastIndexOf("<style>"));
+		const imported = new Set();
+		for (const m of body.matchAll(/import\s+([\s\S]*?)\s+from\s+["'][^"']+["']/g))
+			for (const part of m[1].replace(/[{}]/g, " ").split(",")) {
+				const name = part.trim().split(/\s+as\s+/).pop().trim();
+				if (name) imported.add(name);
+			}
+		const declared = new Set();
+		for (const m of body.matchAll(/\b(?:function|const|let|var)\s+([a-z][a-z0-9_]*)/g)) declared.add(m[1]);
+		const called = new Set();
+		for (const m of body.matchAll(/(^|[^.\w])([a-z][a-z0-9_]*)\(/g)) called.add(m[2]);
+		return [...called].filter((n) => !imported.has(n) && !declared.has(n) && !GLOBALS.has(n));
+	};
+	assert.deepEqual(calls(ROOM), [], "the room calls only what it imports or declares");
+	assert.deepEqual(calls(read("../../common/comps/SoundPill.svelte")), [], "…and so does the bar");
+});
+
+/**
+ * **A name a surface uses must be a name it has** — the second half of the cell
+ * above, and the bug that got past it (the owner's console, 2026-11-28):
+ * `Bar.svelte` shipped `streamed is not defined`, because the rewrite that
+ * deleted a local left one reference behind. Svelte compiles an unknown
+ * identifier as a global, so the build was green, the markup compiled, and the
+ * page was white — and the `calls` check above sees only *calls*, never a name
+ * used as a value.
+ *
+ * So every surface's `<script>` is parsed (both blocks) and every identifier it
+ * **reads** is required to be one it declares, imports, or that the platform
+ * provides: a `let`/`const`/`var`, a function or class, an import (renames
+ * included), a parameter, a `$:` assignment's own target, a property key or a
+ * member's name (those are not names this file owns), or a browser global (a
+ * bare `addEventListener` is `window`'s, which is the one loose spelling the
+ * platform allows). An identifier that is none of those is a name nothing has.
+ */
+const FREE = new Set(
+	`if else for of in const let var function return new typeof this true false null undefined void do while switch
+	case break continue await async throw try catch finally delete instanceof yield class extends super static
+	Math Date Number String Boolean Array Object Promise Set Map WeakMap WeakSet Symbol BigInt Proxy Reflect RegExp
+	Error TypeError RangeError Intl JSON isNaN isFinite parseInt parseFloat encodeURIComponent decodeURIComponent
+	Infinity NaN globalThis window document navigator console performance crypto
+	setTimeout clearTimeout setInterval clearInterval requestAnimationFrame cancelAnimationFrame
+	requestIdleCallback queueMicrotask structuredClone fetch matchMedia getComputedStyle
+	Event CustomEvent EventTarget AbortController AbortSignal Blob File FormData Headers Response Request
+	URL URLSearchParams URLPattern localStorage sessionStorage indexedDB location history atob btoa
+	ResizeObserver MutationObserver IntersectionObserver PerformanceObserver
+	HTMLImageElement HTMLVideoElement HTMLCanvasElement HTMLElement Element Node
+	Uint8Array Int8Array Uint16Array Int16Array Uint32Array Int32Array Float32Array Float64Array
+	ArrayBuffer SharedArrayBuffer DataView TextDecoder TextEncoder MediaRecorder MediaSource WebSocket
+	AudioContext webkitAudioContext AudioWorkletNode OffscreenCanvas DOMPoint DOMMatrix CanvasRenderingContext2D
+	addEventListener removeEventListener dispatchEvent postMessage innerHeight innerWidth devicePixelRatio
+	visualViewport speechSynthesis SpeechSynthesisUtterance Notification DOMException queueMicrotask`
+		.split(/\s+/)
+		.filter(Boolean),
+);
+
+/** Crude but sufficient: a walk of the ESTree, no scope, no types. */
+const walk = (node, fn) => {
+	if (!node || typeof node !== "object") return;
+	if (Array.isArray(node)) return node.forEach((one) => walk(one, fn));
+	if (typeof node.type !== "string") return;
+	fn(node);
+	for (const key of Object.keys(node)) {
+		if (key === "loc" || key === "start" || key === "end" || key === "range") continue;
+		walk(node[key], fn);
+	}
+};
+
+/** every name a binding pattern declares (`x`, `{a, b: c}`, `[d]`, `…e = 1`) */
+const bound = (pattern, into) => {
+	if (!pattern) return;
+	if (pattern.type === "Identifier") into.add(pattern.name);
+	else if (pattern.type === "ObjectPattern")
+		for (const p of pattern.properties) bound(p.type === "RestElement" ? p.argument : p.value, into);
+	else if (pattern.type === "ArrayPattern") for (const p of pattern.elements) bound(p, into);
+	else if (pattern.type === "RestElement") bound(pattern.argument, into);
+	else if (pattern.type === "AssignmentPattern") bound(pattern.left, into);
+};
+
+/** the names a surface reads that nothing in it declares */
+function unknown_names(src) {
+	const blocks = [...src.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+	if (!blocks.length) return [];
+	const declared = new Set();
+	const mute = new Set();
+	const trees = blocks.map((block) => parse_js(block, { ecmaVersion: "latest", sourceType: "module" }));
+	for (const tree of trees)
+		walk(tree, (node) => {
+			if (node.type === "ImportDeclaration") {
+				for (const one of node.specifiers) declared.add(one.local.name);
+				walk(node, (inner) => mute.add(inner));
+			}
+			if (node.type === "VariableDeclarator") bound(node.id, declared);
+			if (node.type === "FunctionDeclaration" || node.type === "FunctionExpression") bound(node.id, declared);
+			if (node.type.startsWith("Function") || node.type === "ArrowFunctionExpression")
+				for (const p of node.params) bound(p, declared);
+			if (node.type === "CatchClause") bound(node.param, declared);
+			if (node.type === "ClassDeclaration" || node.type === "ClassExpression") bound(node.id, declared);
+			// `$: name = …` declares its own target, and a write is not a read
+			if (node.type === "AssignmentExpression" && node.operator === "=") {
+				bound(node.left, declared);
+				bound(node.left, mute);
+			}
+			// a key and a member's name are not names this file owns
+			// `$:` is a label, not a name this file reads
+			if (node.type === "LabeledStatement") mute.add(node.label);
+			if (node.type === "MemberExpression" && !node.computed) mute.add(node.property);
+			if ((node.type === "Property" || node.type === "MethodDefinition") && !node.computed)
+				mute.add(node.key);
+		});
+	const named = new Set();
+	for (const tree of trees)
+		walk(tree, (node) => {
+			if (node.type === "Identifier" && !mute.has(node)) named.add(node.name);
+		});
+	const has = (name) =>
+		declared.has(name) || (name.startsWith("$") && declared.has(name.slice(1))) || FREE.has(name);
+	return [...named].filter((name) => !has(name));
+}
+
+test("a surface uses only names it declares, imports or the platform provides", () => {
+	// the cell above reads calls; this reads **every name**, and it exists because
+	// `streamed` (rilti's bar) and `remote_named` were deleted by a rewrite and left
+	// behind as references — a green suite, a white page, a console full of
+	// `ReferenceError`. The surfaces are the ones this room's campaign owns: every
+	// page of the hand's room and the shell, rilti's page, and the two shared
+	// components they draw.
+	const dir = (path) =>
+		readdirSync(new URL(path, import.meta.url))
+			.filter((one) => one.endsWith(".svelte"))
+			.map((one) => [path + one, read(path + one)]);
+	const surface = [
+		...dir("./"),
+		...dir("../rilti/"),
+		["common/comps/SoundPill.svelte", read("../../common/comps/SoundPill.svelte")],
+		["common/comps/ScreenDoor.svelte", read("../../common/comps/ScreenDoor.svelte")],
+	];
+	assert.ok(surface.length >= 20, `the list is the room's surfaces, not a sample (${surface.length})`);
+	const broken = surface
+		.map(([path, src]) => [path, unknown_names(src)])
+		.filter(([, names]) => names.length)
+		.map(([path, names]) => `${path}: ${names.join(", ")}`);
+	assert.deepEqual(broken, [], "every name a surface reads is a name it has");
+});
+
+test("a paused screen keeps the row, and its glyph is the play it is owed", () => {
+	// `active_of` is *is a sound coming out of it* — the row's `live` — and it is
+	// not the question that decides whether the row exists (`holds_of`)
+	assert.match(ROOM, /\$: others = rows\.filter\(\(row\) => String\(row\.device\) !== attached\)/);
+	assert.match(ROOM, /const live_of = \(row\) => active_of\(row\)/);
+	assert.match(ROOM, /class:paused=\{!live_of\(row\)\}/);
+	assert.match(ROOM, /data-live=\{live_of\(row\) \? "1" : ""\}/);
+	// the glyph says which press it is: pause while it plays, play while it does not
+	assert.match(ROOM, /aria-label=\{live_of\(row\) \? "Pause" : "Play"\}/);
+	// …and the shape stays drawn, quieter: a paused screen is still what it holds
+	assert.match(css, /\.screen\.paused \.wave \{[^}]*opacity/);
+	// the sentence about another hand is the card's own fold (§7.4), one spelling
+	assert.match(ROOM, /\$: ours = \$claimed\$ && String\(\$claimed\$\.device \?\? ""\) === attached \? \$claimed\$ : null/);
+	assert.match(ROOM, /\$: told = claim_said\(ours\)/);
+	assert.equal(claim_said({ held_by: "tablet" }), "Held by tablet — a press takes it over.");
+});
+
+// ── the machine's own half (§7.1, §7.3, §7.4) ───────────────────────────
+
+test("a screen that hears nothing is one press from the palm's own music", () => {
+	// **the owner, offline while attached**: *"what happens when a device goes
+	// offline while you're attached to it"*. The row keeps the let-go, and at a
+	// screen that went quiet that one press is **let go and play here** — `attach`
+	// paused the palm's element, and a detach that never resumed it needed a second
+	// press on a bar that had just changed shape.
+	assert.match(ROOM, /on:click=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/);
+	assert.match(ROOM, /Let go and play here/);
+	assert.match(ROOM, /\$bar\.palm/, "a hand with no body of its own only lets go");
+	const STORE = read("../../common/stores/screens.js");
+	assert.match(STORE, /export function let_go_here\(\) \{\s*\n\s*detach\(\)\s*\n\s*if \(get\(sound\)\.src\) sound_resume\(\)/);
+	// …and a plain detach never resumes: the screen keeps playing, the hand may
+	// have paused on purpose
+	const detach = STORE.slice(STORE.indexOf("export function detach()"), STORE.indexOf("export function let_go_here()"));
+	assert.doesNotMatch(detach, /sound_resume\(/, "letting go is not a play");
+});
+
+test("a hand is never offered itself, held by or not", () => {
+	// **the row of the device this page is** is the palm's own sound, and offering
+	// it as a screen made a press claim itself, attach, pause the palm and sit in
+	// `landing` for 45 s
+	const STORE = read("../../common/stores/screens.js");
+	assert.match(STORE, /\.filter\(\(row\) => row\?\.device && String\(row\.device\) !== mine\)/);
+	const DOOR = read("../../common/stores/screen_door.js");
+	assert.match(DOOR, /export function marks_of\(rows, attached = ""\)/);
+	// the corner's list is the picker's, and the picker's is `screens$` — one
+	// answer, so the two cannot drift — and it drops this page's own device too,
+	// for a caller that hands it a raw list
+	assert.match(DOOR, /const who = me\(\)/);
+	assert.match(DOOR, /row\?\.device && String\(row\.device\) !== who/);
+});
+
+test("a press at a dead row is not written, and a fresh one is", () => {
+	const STORE = read("../../common/stores/screens.js");
+	// **a client-side write is refused at a screen whose row is not fresh**
+	// (`cue.js::claim_up`): a press must not resurrect a dead row on the box
+	assert.match(
+		STORE,
+		/const reading = opts\.row \?\? heard_of\[device\] \?\? null\s*\n\s*if \(reading && !claim_up\(reading\)\) return Promise\.resolve\(null\)/,
+	);
+	// …and a screen this page has no reading of yet (`landing`) still hears the act
+	assert.match(STORE, /const heard_of = \{\}/);
+});
+
+test("a finished list leaves the bed empty, and an empty screen goes to its gear", () => {
+	const STORE = read("../../common/stores/screens.js");
+	// **anything with a clock that runs out is cleared** (§7.3, §7.5): the last
+	// item's end (and a lone record's) writes `clear` — the bed group emptied by
+	// name — never a pause at the end, never a replay
+	const end = STORE.slice(STORE.indexOf("function advance_at_the_end("), STORE.indexOf("function beat_idle("));
+	assert.match(end, /want = \{ playing: false \}/);
+	assert.match(end, /press_here\("skip"\)/, "a list with a next item advances…");
+	assert.match(end, /press_here\("clear"\)/, "…and the last item's act is the clear's");
+	assert.doesNotMatch(end, /\becho\(\)/, "a finished list is not left as a paused sample at its end");
+	assert.doesNotMatch(end, /stage_error|failed\(/, "a finished list is not a refusal");
+	// the intent is off before the act, so `sync_element` cannot resume the finished
+	// body while the clear is on its way (the replay the owner reported)
+	assert.match(STORE, /const on = !!want\.playing && !exclusive_of\(stage\.show\?\.kind\)/);
+	// **a film that plays out is a clock too** (§7.3): a list's next item takes the
+	// screen, a lone film is cleared — one path, `advance_reel`'s own (`dismiss` at
+	// the end, `skip` inside a list, the pinned reel's loop)
+	const ended = STORE.slice(STORE.indexOf('addEventListener("ended"'), STORE.indexOf('addEventListener("timeupdate"'));
+	assert.match(ended, /if \(stage\.show\?\.mode !== "video"\) return/);
+	assert.match(ended, /advance_reel\(\)/);
+	// **the loop is the show's own**, not the idle's: a *cast* reel over a pinned
+	// home still ends (the owner's invariant)
+	assert.match(STORE, /const at = after_of\(now, \{ pin: !!stage\.show\?\.pinned \}\)/);
+	assert.doesNotMatch(ended, /press_here\("dismiss"\)/, "the one path is the reel's, never a second spelling");
+	// **the gear is the room's own home logic, no special case**: a row with nothing
+	// on either channel draws the idle, which for an unpinned screen is the gear
+	assert.match(STORE, /if \(empty\(next\)\) \{\s*\n\s*if \(idle_drawn !== home_key_of\(next\.idle\)\) draw_idle\(gen\)/);
+	assert.match(STORE, /if \(pin === "gear"\) \{/);
+});
+
+test("one claim store, and every surface asks it about its own screen", () => {
+	// **`claimed$` is one slot for N readings** (`@stores/screens::claim` keeps one
+	// per device): a surface that reads it without naming its screen can print
+	// another screen's sentence, so every read is guarded by device
+	const CAST = read("./Cast.svelte");
+	assert.match(CAST, /\$: claim = \$claimed\$ && String\(\$claimed\$\.device \?\? ""\) === String\(device\) \? \$claimed\$ : null/);
+	assert.match(CAST, /claim_said\(claim\)/);
+	assert.match(CAST, /dismissable_of\(claim\?\.stage\)/);
+	assert.doesNotMatch(CAST, /\$claimed\$\?\./, "the card reads its screen's claim and no other");
+	assert.doesNotMatch(CAST, /\$claimed\$\.(?!device)/, "…and every field of it comes from `claim`");
+	const STORE = read("../../common/stores/screens.js");
+	assert.match(
+		STORE,
+		/const device = String\(get\(attached\$\) \?\? ""\)[\s\S]{0,200}?const held = get\(claimed\$\)[\s\S]{0,300}?if \(!device \|\| String\(held\?\.device \?\? ""\) !== device\) return false/,
+		"taking a session is the attached screen's, never another claim's",
+	);
+});

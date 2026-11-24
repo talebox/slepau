@@ -168,8 +168,15 @@ test("the device writes only what it owns, so a beat cannot overwrite a hand's c
 	// nothing else: no `record`/`kind`/`source`/`index`, no `idle`, no `name`
 	for (const field of ["record:", "kind:", "source:", "index:", "idle:", "name:"])
 		assert.ok(!echo.includes(field), `the echo does not write \`${field.slice(0, -1)}\``)
-	for (const field of ["position:", "duration:", "playing:", "error:"])
+	for (const field of ["position:", "duration:", "sampled_at:", "error:"])
 		assert.ok(echo.includes(field), `the echo writes \`${field.slice(0, -1)}\``)
+	// **`playing` only when the element's own state changed** (the one-clock pass):
+	// a beat that restated it would land *after* a hand's pause — arrival is the
+	// order — and start the song again. One guard per element, bed and film.
+	assert.match(SCREENS, /if \(wrote_playing !== element_playing\) \{\s*acted\.bed\.playing = element_playing/)
+	assert.match(SCREENS, /if \(wrote_film_playing !== film_playing\) \{\s*acted\.show\.playing = film_playing/)
+	assert.match(SCREENS, /let wrote_playing = null/)
+	assert.match(SCREENS, /let wrote_film_playing = null/)
 	// …and the rule is stated where the rule lives
 	assert.match(SCREENS, /A device writes only what it owns/)
 	assert.match(SCREENS, /the 15 s beat touches nothing but the clock fields/)
@@ -184,23 +191,31 @@ test("the device writes only what it owns, so a beat cannot overwrite a hand's c
 const VIDNI_DOC = read("../../../docs/vidni.md")
 
 /**
- * **§7.6's skew paragraph is the box's rule, and the box refuses both ways.**
- * `db/cue.rs::clock_skew` refuses a write more than `CUE_STALE_MS` from the
- * box's clock **on either side** — behind as well as ahead — with a sentence
- * naming the direction and the seconds ("… 3600 s ahead of the box", or
- * "… 3600 s behind the box"). The doc described the ahead half only, which is
- * the half a person reading it would call a bug in their clock; the behind half
- * is a screen that never appears in a picker, so it is the half worth saying.
- * This cell reads the prose because the prose is where a person learns the
- * rule; the numbers it quotes are `db/cue.rs`'s and that file's own tests hold
- * the behaviour.
+ * **§7.6's freshness paragraph is the box's rule, and the rule is an age.**
+ * The one-clock pass removed `db/cue.rs::clock_skew` and the write refusal it
+ * justified: the box stamps every group with **its own** clock on arrival and
+ * serves `age_ms`, which this page adds to the time it has held the row
+ * (`cue.js::age_of`). The doc said otherwise — "both ends compare the row's
+ * `at` with the reader's clock" — and a paragraph that says a screen can be
+ * refused for its clock is exactly the drift this cell is for. It reads the
+ * prose *and* the box: the prose is where a person learns the rule, the Rust is
+ * where the rule lives.
  */
-test("the doc's clock-skew rule is the code's: either side, not ahead-only", () => {
-	const from = VIDNI_DOC.indexOf("**Skew, said plainly.**")
-	assert.ok(from > 0, "§7.6 still states the skew rule")
+test("the doc's freshness rule is the code's: an age served, never clocks compared", () => {
+	const from = VIDNI_DOC.indexOf("**Age, not skew.**")
+	assert.ok(from > 0, "§7.6 states freshness as an age")
 	const para = VIDNI_DOC.slice(from, VIDNI_DOC.indexOf("\n- **What a waking screen does", from))
-	assert.match(para, /on either side, on both\s+write arms/, "the refusal is symmetric, on stage and pose")
-	assert.match(para, /this device's clock is 3600 s ahead of the box/, "the ahead sentence")
-	assert.match(para, /3600 s behind the box/, "…and the behind sentence the code also says")
-	assert.doesNotMatch(para, /more than\s+two minutes ahead of its own clock/, "the doc says ahead-only again")
+	assert.match(para, /`age_ms`/, "the box's age is named")
+	assert.match(para, /`heard_at`/, "and the page's own hold beside it")
+	assert.match(para, /reader's clock is never compared with a\s+writer's/, "one clock, said plainly")
+	assert.doesNotMatch(para, /on either side, on both\s+write arms/, "no refusal paragraph survives")
+	// **and the box has no skew refusal left to read**: the comparison and its
+	// sentence are gone, and the two fields that replaced it are on the row
+	assert.doesNotMatch(BOX, /fn clock_skew/, "db/cue.rs has no clock_skew rule")
+	assert.match(BOX, /sampled_at/, "the device's anchor is on the wire")
+	assert.match(BOX, /fn json_at/, "and a served row carries its age")
+	assert.match(BOX, /age_ms/, "freshness is the row's age")
+	// the client's side reads the served age too, never a subtraction of clocks
+	assert.match(CUE, /export const age_of = \(row, now = Date\.now\(\)\)/)
+	assert.match(CUE, /heard_at/)
 })

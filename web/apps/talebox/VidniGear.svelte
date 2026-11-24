@@ -4,13 +4,16 @@
 	 * (`@utils/gears/core::gear`), drawn as an **outline** in white on black: a
 	 * stroke, never a filled disc. The room's ink is a line, and a filled gear is
 	 * a white plate on a television in a dark room. It is the room's "nothing":
-	 * `Vidni.svelte` raises it whenever no layer is live.
+	 * `Vidni.svelte` mounts it while no layer is live — and **only** then, plus the
+	 * 2 s its own exit takes (`vidni.js::gear_of`): nothing here is in the document
+	 * to be invisible.
 	 *
 	 * **What this file owns**: the path, its own weight, and the clock that turns
 	 * it. **What it does not own**: whether the gear is up (the room's `up`
-	 * prop), the 2 s cross-fade into the ring (`--vidni-fade`, the stylesheet's
-	 * shared token), or whether motion is allowed (`still`, the room's media
-	 * query answer) — it obeys them. Nothing in `gears/` owns a timeline
+	 * prop), its 2 s cross-fade into the ring (`--vidni-fade`, the stylesheet's
+	 * shared token), whether it exists at all (the room mounts it, and unmounts
+	 * it), or whether motion is allowed (`still`, the room's media query answer)
+	 * — it obeys them. Nothing in `gears/` owns a timeline
 	 * (`Gears.svelte`, `gears/Rack.svelte` say why), so the clock is here, one
 	 * property written on the node per frame: `--phi`, transform only.
 	 */
@@ -56,9 +59,12 @@
 	});
 </script>
 
-<!-- It stays mounted at opacity 0 so its clock never restarts: a gear that
-     jumped back to its first tooth every pause would be a second kind of
-     motion. -->
+<!-- **Mounted only while it is the room's face** (`Vidni.svelte`'s
+     `{#if gear.here}`, `vidni.js::gear_of`): nothing turns for a room that is
+     showing something else, so there is no gear at `opacity: 0` waiting here.
+     Its clock therefore starts from the first tooth on every return, which is
+     invisible — 17 identical teeth are symmetric at any phase, and it arrives
+     through the house's fade rather than landing at full ink. -->
 <svg
 	class="gear"
 	class:up

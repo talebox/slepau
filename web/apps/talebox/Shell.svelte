@@ -42,9 +42,9 @@
 	import Atoms from "@comps/Atoms.svelte";
 	import Search from "@comps/Search.svelte";
 	import Identity from "@comps/Identity.svelte";
-	import SoundPill from "@comps/SoundPill.svelte";
+	import Screens from "./Screens.svelte";
 	import { bar$ as bar } from "@stores/bar";
-	import { bar_skip, bar_seek, bar_toggle, watch as watch_screen } from "@stores/screens";
+	import { watch as watch_screen } from "@stores/screens";
 	import Vidni from "./Vidni.svelte";
 	import Pair from "./Pair.svelte";
 	import Cast from "./Cast.svelte";
@@ -86,24 +86,16 @@
 	}
 
 	/**
-	 * **The sound, once** — `@stores/sound` holds the family's one element, and
-	 * this is the chrome that shows it. The pill is `@comps/SoundPill`, the same
-	 * component a chat's strip is, and it lives **under the identity card** in
-	 * the launcher (`docs/ui/chrome.md`, "The sound, once"): the two things the
-	 * launcher's corner is for are *who you are* and *what is playing*, in that
-	 * order.
+	 * **The room, under *you*** (`Screens.svelte`): every screen the box lists —
+	 * what it is playing, its one transport, and the screen this hand is on drawn
+	 * as the bar — and this hand's own sound while it is detached. The launcher's
+	 * corner is the place with room for the whole room; home draws the same
+	 * component with only the screens that have something on them.
 	 *
-	 * It appears while an item is **held — playing or paused**, because a pause
-	 * is an interruption and not a dismissal: hiding it on pause would strand the
-	 * position with no control able to resume it. It goes when the item is **let
-	 * go** (`stop()`, above) or when it **finishes** — a finished item is nobody's
-	 * six seconds later, and the machine's old corner pill was the thing that
-	 * said so. **Home draws its own copy** of this pill as an island strip, under
-	 * its identity strip (`Home.svelte`, and docs/ui/chrome.md "The sound,
-	 * once"): the owner put it there, and what home still has none of is the
-	 * *chrome* — the machine's corner, the serration, the launcher.
+	 * It is drawn whether the launcher is up or not, and only in the corner: the
+	 * two things the corner is for are *who you are* and *what is playing*, in
+	 * that order (`docs/ui/chrome.md`, "The sound, once").
 	 */
-	$: held = !!$bar.remote || !!$bar.src;
 	/**
 	 * **The pill's three presses are the store's** (§7.2, §7.3): which truth a
 	 * press goes to — a film's own clock, the screen's echo, or this page's own
@@ -570,38 +562,13 @@
 	     The stack is drawn whether the launcher is up or not, because the card has
 	     two doors — the launcher's sound slot and a record's own button — and a
 	     card that vanished with the launcher would be a page press that opened
-	     nothing. The identity card and the pill are the launcher's, so they render
-	     only while it is open; the card renders itself (`Cast.svelte`) and hangs
-	     under them (§7.12, §7.13). -->
+	     nothing. The identity card and the room (`Screens`) are the launcher's, so
+	     they render only while it is open; the card renders itself (`Cast.svelte`)
+	     and hangs under them (§7.12, §7.13). -->
 	<div class="corner-stack">
 		{#if !home && open}
 			<div class="identity"><Identity /></div>
-			{#if held}
-				<!-- **The sound slot is the card's door** (§7.13): a press anywhere but
-				     the wave and the play button opens the cast card right under it —
-				     no cast mark bolted onto the pill, and no second control. While
-				     attached the slot also says which screen and where in it, and
-				     offers the one transport a session has beyond play: skip. -->
-				<div class="sound">
-					<SoundPill
-						src={$bar.src}
-						id={$bar.id}
-						under={$bar.under}
-						playing={$bar.playing}
-						position={$bar.position}
-						length={$bar.duration}
-						refused={$bar.refused}
-						screen={$bar.remote ? $bar.name || $bar.device : ""}
-						place={$bar.remote ? $bar.place : ""}
-						skip={$bar.remote && !$bar.film && !!$bar.place}
-						open="Cast on a screen"
-						on:toggle={bar_toggle}
-						on:seek={(e) => bar_seek(e.detail)}
-						on:skip={bar_skip}
-						on:open={toggle_card}
-					/>
-				</div>
-			{/if}
+			<Screens all />
 		{/if}
 		<!-- the cast card — the questions a page's own press cannot answer -->
 		<Cast />
@@ -717,9 +684,11 @@
 		bottom: calc(env(safe-area-inset-bottom, 0px) + 0.75em);
 		right: calc(env(safe-area-inset-right, 0px) + 0.75em);
 		z-index: 11;
-		/* the card's own width, and the pill's: one column, so the sound hangs
-		   off the identity rather than floating in the corner */
-		width: min(16em, 62vw);
+		/* the card's own width, and the room's: one column, so the rooms hang off
+		   the identity rather than floating in the corner. `18em` rather than the
+		   pill's `16em`, because a screen's row carries a wave, a title, a clock and
+		   a glyph — the pill alone fitted the narrower column */
+		width: min(18em, 78vw);
 		display: flex;
 		flex-direction: column;
 		gap: 0.5em;
@@ -749,10 +718,6 @@
 		box-shadow: 0 8px 24px #0004;
 	}
 	/* the sound under the card: the card's full width, and a target */
-	.sound {
-		pointer-events: auto;
-		min-width: 0;
-	}
 	/* The shell's cover. Above the machine's raised layer (11), which is the
 	   only z in this root above the veil — while this is up it is the whole
 	   screen, and something painting over it would defeat it.

@@ -230,6 +230,10 @@ export const KIND_WORDS = {
 	vector: "a picture",
 	video: "a video",
 	document: "a page",
+	// **a reel is a kind too** (§7.3): a screen showing a slideshow has one word
+	// for what it is, and it is not "something" — the room's row and the card's
+	// sentence both read this table
+	reel: "a slideshow",
 	unknown: "a sentence",
 }
 export const word_of = (kind) => KIND_WORDS[String(kind)] ?? "something"

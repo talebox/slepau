@@ -24,7 +24,7 @@
 	 * once): the screen's state — which screen, where in it, its clock, playing
 	 * or paused, what is over the bed — is `@stores/bar`'s, the same derivation
 	 * the slot draws (`strip_of_bar`, `cue.js`). What only this card knows is on
-	 * `@stores/screens`' claim: the row it read (`$claimed$.stage`), the act in
+	 * `@stores/screens`' claim: the row it read (`claim.stage`), the act in
 	 * flight, and that row again for the one question the bar does not ask — *is
 	 * there a presentation a `dismiss` may take down*.
 	 *
@@ -62,7 +62,7 @@
 	} from "@stores/screens";
 	import { cast_of } from "./stage.js";
 	import { screen_door } from "@stores/screen_door";
-	import { QUIET_SAID, control_of, dismissable_of, home_said_of, shown_said, strip_of_bar } from "./cue.js";
+	import { claim_said, control_of, dismissable_of, home_said_of, shown_said, strip_of_bar } from "./cue.js";
 	import { session_of } from "./session.js";
 	import { ask$, card$, close_card, open_card, toggle_card } from "./cast.js";
 
@@ -139,24 +139,22 @@
 	// (`@stores/screens`), and the row is read for the one question the bar does
 	// not answer: is there a presentation a `dismiss` may take down.
 	$: strip = strip_of_bar($bar);
-	$: dismissable = dismissable_of($claimed$?.stage);
+	// **the claim about *this* screen** — `claimed$` is one slot for every open
+	// reading (`@stores/screens::claim`), so a room's other screen is never read as
+	// a fact about the one this card is showing (§7.1, §7.4)
+	$: claim = $claimed$ && String($claimed$.device ?? "") === String(device) ? $claimed$ : null;
+	$: dismissable = dismissable_of(claim?.stage);
 	// **who holds each screen the picker lists** (§7.4) — each screen's own stage
 	// row, read only while the list is open, so a second hand sees `held by <who>`
 	// and takes over with one press.
 	$: watch_holders($card$ && !device ? $screens$.map((row) => row.device) : []);
 	/** **One line of state** (§7.13) — the screen's answer, never a restatement of
-	 *  the strip: a takeover or a holder. §7.2 has no refusal any more: a device
-	 *  that cannot draw what it is told says why in the row's `error`, and the
-	 *  strip draws that (`strip.error_said`). */
-	$: status = $claimed$
-		? $claimed$.quiet
-			? QUIET_SAID
-			: $claimed$.taken
-				? "Another hand took the screen."
-				: $claimed$.held_by
-					? `Held by ${$claimed$.held_by} — a press takes it over.`
-					: ""
-		: "";
+	 *  the strip: a takeover, a holder, a screen that went quiet. The fold is
+	 *  `cue.js::claim_said`, which the room's own strip reads too (§7.14), so one
+	 *  screen cannot be *held by ruben* in the corner and *another hand took it* on
+	 *  home. A device that cannot draw what it is told says why in the row's
+	 *  `error`, and the strip draws that (`strip.error_said`). */
+	$: status = claim_said(claim);
 	/** …and the one case the strip cannot say it: a screen picked a moment ago
 	 *  whose first echo has not landed yet. */
 	$: state = status || (attached && !strip ? `Playing on ${name_in || device}` : "");
@@ -168,8 +166,15 @@
 	 *  attaches the hand — the strip that says what is up is the bar's). */
 	async function cast_asked(want) {
 		if (!want) return;
-		if (device) {
-			attach(device);
+		// **The screen this hand is already on is the answer to "where to?"** (the
+		// owner, 2026-11-27: *"i attached but a cast button in kurji still asking
+		// where to?"*). A press is a cast at the held screen — claiming it through
+		// the page's one hold, exactly as a pick does — and only a hand with no
+		// screen asks, because *which* screen is the one question a press could not
+		// answer when there are several.
+		const target = device || $attached$ || "";
+		if (target) {
+			hold.take(target);
 			const ok = await send_named(want);
 			if (ok) drop_nomination();
 			return;
@@ -201,12 +206,20 @@
 		drop_nomination();
 	}
 
-	/** One write to the chosen screen. A failed write is said, never swallowed. */
+	/** One write to the chosen screen. A failed write is said, never swallowed.
+	 *
+	 * **The screen is the same one the hold took**: the card's own pick, else the
+	 * screen this hand is attached to (`$attached$`) — the target `cast_asked`
+	 * resolved, read the one way here too, so a press while attached writes at the
+	 * screen it claimed instead of returning early with nothing sent (the owner,
+	 * 2026-11-27: *"the cast button after attaching isn't showing anything on the
+	 * screen"*). */
 	async function send(verb, extra = {}) {
-		if (!device) return false;
+		const target = device || $attached$ || "";
+		if (!target) return false;
 		busy = true;
 		try {
-			await cast(device, verb, extra);
+			await cast(target, verb, extra);
 			said = "";
 			return true;
 		} catch (e) {
@@ -329,7 +342,7 @@
 		return send("present", { present: $sound.id || "", kind: $sound.kind || "" });
 	}
 	function dismiss() {
-		return send("dismiss", { present: $claimed$?.stage?.show?.record || "" });
+		return send("dismiss", { present: claim?.stage?.show?.record || "" });
 	}
 
 	/** **What a picker row says a screen is showing** — `cue.js::shown_said`'s
@@ -476,12 +489,12 @@
 					<p
 						class="strip"
 						data-cast-strip
-						data-cast-index={$claimed$?.stage?.bed ? $claimed$.stage.bed.index + 1 : ""}
-						data-cast-session={$claimed$?.stage?.bed?.source ?? ""}
+						data-cast-index={claim?.stage?.bed ? claim.stage.bed.index + 1 : ""}
+						data-cast-session={claim?.stage?.bed?.source ?? ""}
 						data-cast-over={$bar.present?.record ?? ""}
 						data-cast-home={strip.home_said}
-						data-cast-pending={$claimed$?.pending?.verb ?? ""}
-						data-cast-pending-title={$claimed$?.pending?.title ?? ""}
+						data-cast-pending={claim?.pending?.verb ?? ""}
+						data-cast-pending-title={claim?.pending?.title ?? ""}
 					>
 						<span class="who" data-cast-name>{strip.name}</span>
 						{#if strip.place}<span class="place" data-cast-place>{strip.place}</span>{/if}
@@ -498,10 +511,10 @@
 						<!-- **where a released screen lands** (§7.5): the echo's own `home` -->
 						<span class="home" data-cast-home-said>{strip.home_said}</span>
 						{#if strip.title}<span class="title" data-cast-title>{strip.title}</span>{/if}
-						{#if $claimed$?.pending}
+						{#if claim?.pending}
 							<span class="sending" data-cast-sending
-								>{$claimed$.pending.title
-									? `sending ${$claimed$.pending.title}…`
+								>{claim.pending.title
+									? `sending ${claim.pending.title}…`
 									: "sending…"}</span
 							>
 						{/if}
@@ -527,7 +540,7 @@
 				     row stays the bed's, which the music under it is still playing. -->
 				<!-- **a screen that went quiet has no transport to lend** (§7.13): the
 				     sentence above is the whole of what a hand is owed. -->
-				{#if !$claimed$?.quiet}
+				{#if !claim?.quiet}
 					{#if $bar.film}
 						<div class="acts">
 							<button data-cast-toggle on:click={film_toggle} disabled={busy}>
@@ -571,7 +584,7 @@
 			     is the button's title. `Dismiss` joins it only when the echo says
 			     there is something to take down. A page's own record is not this row:
 			     the page pressed for it. -->
-			{#if (cast_act || dismissable) && !$claimed$?.quiet}
+			{#if (cast_act || dismissable) && !claim?.quiet}
 				<div class="acts">
 					{#if cast_act === "present"}
 						<button data-cast-present title={cast_line} on:click={present_here} disabled={busy}
@@ -601,15 +614,19 @@
 					>
 					<!-- **A press that cannot act does not exist** (§7.13): what it would
 					     take is the screen's session, so with no session there is no button
-					     at all — a disabled one says nothing. -->
-					{#if $claimed$?.session}
+					     at all — a disabled one says nothing. A screen that went quiet
+					     (`claim.quiet`) hears nothing either: taking its session or releasing
+					     it would be a press into the void (§7.1). -->
+					{#if claim?.session && !claim?.quiet}
 						<button data-cast-take on:click={take_here} disabled={busy}>Take it with me</button>
 					{/if}
 					<!-- **Release to its home** (§7.5): the cast comes off and the screen
 					     lands on the pin a hand set, or on the gear -->
-					<button data-cast-release on:click={release_home} disabled={busy}>
-						Release to its home
-					</button>
+					{#if !claim?.quiet}
+						<button data-cast-release on:click={release_home} disabled={busy}>
+							Release to its home
+						</button>
+					{/if}
 					<button class="another" on:click={another}>Another screen…</button>
 				</div>
 			</details>

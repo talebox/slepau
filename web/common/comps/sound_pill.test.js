@@ -14,6 +14,9 @@ import fs from "node:fs";
 import { strip_comments } from "../../lint_islands.js";
 
 const read = (path) => fs.readFileSync(new URL(path, import.meta.url), "utf8");
+/** **The room under *you*** — the one component both pages mount, and the only
+ *  place the pill is wired (`apps/talebox/Screens.svelte`). */
+const slot = () => read("../../apps/talebox/Screens.svelte");
 
 test("the corner transport is gone, and the machine says a sound is playing another way", () => {
 	const machine = read("./Machine.svelte");
@@ -26,50 +29,43 @@ test("the corner transport is gone, and the machine says a sound is playing anot
 	assert.match(machine, /<Serration\b/);
 });
 
-test("the pill is one component: the player's strip pose is it, and both launchers carry it", () => {
+test("the pill is one component, and the room under *you* is the only place it is wired", () => {
 	const player = read("./Player.svelte");
 	const shell = strip_comments(read("../../apps/talebox/Shell.svelte"));
 	const home = strip_comments(read("../../apps/talebox/Home.svelte"));
 	const pill = read("./SoundPill.svelte");
+	const room = slot();
 
 	// the strip pose does not draw its own capsule any more — it renders the pill
 	assert.match(player, /<SoundPill\b/);
 	assert.doesNotMatch(player, /class:pill=/, "the capsule is SoundPill's, not the player's");
 
-	// the launcher's corner is one column: who you are, then what is playing
+	// **one owner of the slot** (the owner, 2026-11-27: *a list of screens under
+	// you*): the launcher's corner and home both mount the room, and the room is
+	// the only file that mounts the pill for the bar
+	assert.match(shell, /<Screens\b/);
+	assert.match(home, /<Screens\b/);
+	assert.doesNotMatch(shell, /<SoundPill\b/, "the launcher spells no second slot");
+	assert.doesNotMatch(home, /<SoundPill\b/, "…and neither does home");
+	// the room's order: who you are, then the screens, then this hand's own sound
 	const card = shell.indexOf("<Identity />");
-	const sound = shell.indexOf("<SoundPill", card + 1);
-	assert.ok(card > -1, "the launcher still shows the identity card");
-	assert.ok(sound > card, "the pill comes after the identity card, so it hangs under it");
-
-	// …and home is the second mount of the same column (the owner, 2026-11-…:
-	// "it should be under you strip"). Identity first, the sound directly after
-	// it inside home's own `.strips` — so home's sheet and the launcher's corner
-	// say one order rather than two.
-	const strips = home.slice(home.indexOf('<div class="strips">'));
-	const home_card = strips.indexOf("<Identity />");
-	const home_sound = strips.indexOf("<SoundPill", home_card + 1);
-	assert.ok(home_card > -1, "home still opens with the identity strip");
-	assert.ok(home_sound > home_card, "home's pill stands under the identity strip");
-	const safety = strips.indexOf("<Safety");
-	assert.ok(home_sound < safety, "…and above the safety strip, not among the later ones");
+	assert.ok(card > -1 && shell.search(/<Screens\b/) > card, "the room hangs under the identity card");
 
 	// the three things the sketch asks for, and the door that is the pill itself
 	assert.match(pill, /pose="strip"/);
 	assert.match(pill, /data-play="clock"/);
-	assert.match(pill, /class="under"/);
+	assert.match(pill, /class="words"/);
 	assert.match(pill, /class="door"/);
 	// one clock, one rule: the length while paused, the head while playing
 	assert.match(pill, /playing \|\| scrubbing\s*\?\s*duration_pretty\(Math\.floor\(position\)\)/);
+	// …and the room hands the cast card a press that says what it does
+	assert.match(room, /on:click=\{toggle_card\}/);
+	// **a door exists only if it can act** (`cue.js::cast_door_of`): the word the
+	// room's own row wears comes from the screens, not from a literal
+	assert.match(room, /aria-label=\{\$door\$\}/);
+	assert.match(room, /\{#if \$door\$\}/);
 });
 
-/**
- * **One clock in the family, and it is `@utils/media`'s.** The pill and the
- * player behind it draw the same second twice; two local `m:ss` spellings is how
- * they came to draw two. `duration_pretty` is the owner, and a face that
- * starts dividing by sixty again says so here instead of drifting a second from
- * the row above it.
- */
 test("the clock is the house's, never a spelling of its own", () => {
 	for (const [name, src] of [
 		["Player.svelte", read("./Player.svelte")],
@@ -81,71 +77,128 @@ test("the clock is the house's, never a spelling of its own", () => {
 	}
 });
 
-test("the capsule's fill is the band's, and home gives it up inside its card", () => {
+test("the capsule's fill is the band's, and a row around it never draws a second box", () => {
 	const pill = read("./SoundPill.svelte");
-	const home = strip_comments(read("../../apps/talebox/Home.svelte"));
-	const shell = strip_comments(read("../../apps/talebox/Shell.svelte"));
+	const room = slot();
 
-	// **The shape is the pill's, the fill is the caller's** (owner, 2026-11-02: the
-	// owner's home read as a box inside a box — the capsule's own paint inside the
-	// sound strip's card — and the card is the one that stays). The default is the
-	// capsule every band with no surface of its own gets, so a chat's row and the
-	// launcher's corner are painted exactly as before.
+	// **The shape is the pill's, the fill is the caller's** (owner, 2026-11-02: a
+	// box inside a box). The default is the capsule every band with no surface of
+	// its own gets, so a chat's row is painted exactly as before.
 	assert.match(pill, /background: var\(--pill-fill, var\(--background-alt/, "the fill names a caller's word");
-	assert.doesNotMatch(shell, /--pill-fill/, "the launcher's corner keeps the capsule's own paint");
-
-	// home: the card in `.strip` is untouched, and only the sound strip hands the
-	// fill back — one screen's choice, not the pill's second shape.
-	const sound = home.slice(home.indexOf(".strip.sound"), home.indexOf(".strip.line"));
-	assert.match(sound, /--pill-fill: none/, "home's sound strip gives up the capsule's fill");
-	assert.doesNotMatch(sound, /background:\s*none/, "…and keeps its own card");
-	assert.match(home, /\.strip \{\s*background: var\(--background\)/, "the strip card is still the surface");
+	// **a row that holds the pill gives it the surface**: the room's bar is the
+	// card, and the pill inside it paints nothing — the "box inside a box" the strip
+	// card used to have, one layer up
+	const css = room.slice(room.indexOf("<style>"), room.indexOf("</style>"));
+	assert.match(css, /\.screen\.bar \.top :global\(\.pill\) \{[^}]*--pill-fill: none/, "the pill is not a box in a box");
+	assert.match(css, /\.screen\.bar \.top \{[^}]*padding: 0/);
 });
 
-test("home's pill is the store's held item, with the shell's props and its finish rule", () => {
+test("the room draws one sound at a time: the screen's bar, or this hand's own", () => {
+	const room = slot();
 	const home = strip_comments(read("../../apps/talebox/Home.svelte"));
-	const shell = strip_comments(read("../../apps/talebox/Shell.svelte"));
 
-	// **Held, not playing** — the same word as the shell's: the bar (`@stores/bar`),
-	// which is the screen's echo while the hand is attached and `$sound` otherwise
-	// (#150) — so a pause keeps the strip (and the position a control can resume
-	// from), a `stop()` takes it away, and an attached hand never draws the palm's
-	// last local song. A second rule here would be a second answer.
-	assert.match(home, /\$: held = !!\$bar\.remote \|\| !!\$bar\.src;/);
-	assert.match(home, /\{#if held\}[\s\S]*?<SoundPill\b/);
+	// **the rule the owner gave** (2026-11-27): *if any of the screens is attached
+	// the normal LOCAL sound controls is hidden and what's shown for that screen's
+	// row is the upgraded (attached sound controls, prev, play/pause, next, seek,
+	// detach)* — one sound is one row, and the bar is the screen's (§7.2). The pose
+	// is the attachment's (`Screens.svelte`, `cue.js::room_pose`), never the echo's:
+	// an attached hand with no reading yet is *landing*, not detached.
+	assert.match(room, /\$: pose = room_pose\(attached, \{ echo: \$bar\.remote, quiet \}\)/);
+	assert.match(room, /\$: held = pose === "own" && !!\$bar\.src/, "the local row is the detached one");
+	assert.match(room, /\{#if pose === "bar"\}[\s\S]*?<SoundPill/, "the attached screen's row is the pill");
+	// the attached row is upgraded: back, play, next (a film's next is its own +10 s)
+	// in the bar, and the let-go in the screen's own strip under it
+	const attached = room.slice(room.indexOf('{#if pose === "bar"}'), room.indexOf("{#each others"));
+	assert.match(attached, /\bprev=\{true\}/);
+	assert.match(attached, /\bskip=\{\$bar\.film \|\| !!\$bar\.place\}/);
+	assert.match(attached, /class="strip"/);
+	assert.match(attached, /class="strip-go detach"[\s\S]{0,300}?hold\.leave\(\)/);
+	// the local row is the plain one: no screen, no place, and its strip says *this
+	// hand* with the one press that row can make
+	const local = room.slice(room.indexOf("{#if held}"));
+	assert.match(local, /<SoundPill/);
+	assert.doesNotMatch(local, /detach=/, "a detached hand has nothing to let go of");
+	assert.doesNotMatch(local, /screen=\{\$bar/, "…and no screen to name");
+	assert.match(local, /<span class="where own"><span>this hand<\/span><\/span>/);
+	// **home mounts the room, and the room is where the list comes from**
+	assert.match(home, /<Screens \/>/);
+	// home keeps only the sound's own end (`$bar.remote` says whether it is this
+	// hand's), and mounts no slot of its own
+	assert.doesNotMatch(home, /<SoundPill\b/);
+	assert.doesNotMatch(home, /\$bar\.(src|position|duration|place|name|under)/);
+});
 
-	// **The exact mount the shell makes** — one component, so the caller only
-	// hands over state. Comparing the normalised tags keeps the two from
-	// drifting prop by prop: a new prop added to one pill would show here.
-	const mount = (src) =>
-		(src.match(/<SoundPill\b[\s\S]*?\/>/) ?? [""])[0]
-			.replace(/\s+/g, " ")
-			.trim();
-	assert.equal(mount(home), mount(shell), "home mounts the launcher's pill, prop for prop");
-	// **and the door is on it** (`docs/vidni.md` §7.13): a press anywhere but the
-	// wave and the play button opens the cast card in the machine's corner, so
-	// both mounts hand `open` to the one component rather than one growing a
-	// second control.
-	assert.match(mount(home), /\bopen="Cast on a screen"/, "the slot is the cast card's door");
-	assert.match(mount(home), /\bon:open=\{toggle_card\}/, "…and both mounts open it the same way");
-	// **the slot is a transport and a state**: while attached it names the screen
-	// and the place in its session, and offers the one transport a session has
-	// beyond play — skip — all of it the caller's (`@stores/bar`, one derivation)
-	assert.match(mount(home), /\bscreen=\{\$bar\.remote \? \$bar\.name \|\| \$bar\.device : ""\}/);
-	assert.match(mount(home), /\bplace=\{\$bar\.remote \? \$bar\.place : ""\}/);
-	assert.match(mount(home), /\bskip=\{\$bar\.remote && !\$bar\.film && !!\$bar\.place\}/);
+test("the pill's transport is one row for every medium, and the wave is its floor", () => {
+	const pill = read("./SoundPill.svelte");
+	const screens = read("../../common/stores/screens.js");
 
-	// **The finish rule is the sound's, not the page's.** A finished item is
-	// nobody's six seconds later — but a page is destroyed by a crossing while a
-	// `setTimeout` it armed outlives it, so home's copy of the timer stopped
-	// whatever the *next* island had started (a voice note heard out on home,
-	// rilti opened, another record pressed, and its pill gone mid-track). The
-	// timer lives in `@stores/sound::retire` now; home arms it and any transport
-	// press cancels it. `Shell.svelte`'s own block is the launcher's, mounted
-	// once for the session, so its `else clearTimeout` re-runs on the same
-	// `$bar` change that starts the next sound.
-	assert.match(home, /\$: if \(finished\) sound_retire\(\);/, "home arms the store's timer");
-	assert.doesNotMatch(home, /retiring|setTimeout\(/, "home owns no timer to outlive it");
+	// the two controls the owner asked for, and the words a caller hands them
+	assert.match(pill, /export let prev = false/);
+	assert.match(pill, /export let skip = false/);
+	assert.match(pill, /dispatch\("prev"\)/);
+	assert.match(pill, /dispatch\("skip"\)/);
+
+	// **one order, whichever machine is playing**: back, play, next — in the DOM and
+	// in the bar pose alike, so no shape re-orders the transport
+	const body = pill.slice(pill.indexOf('data-play="pill"'));
+	assert.ok(body.indexOf('dispatch("prev")') < body.indexOf('dispatch("toggle")'), "back sits before play");
+	assert.ok(body.indexOf('dispatch("toggle")') < body.indexOf('dispatch("skip")'), "next sits after play");
+	// **the let-go left the capsule** (`Screens.svelte`'s strip owns it now): a
+	// release beside a name is one press, and the pill is a transport
+	assert.doesNotMatch(pill, /export let detach|dispatch\("detach"\)/);
+
+	// **one box for the glyph buttons** — two spellings of one button is how a row
+	// goes ragged (the `.next` box this replaced was the second)
+	assert.match(pill, /\.go \{/);
+	assert.doesNotMatch(pill, /\.next \{|\.drop \{/, "no second or third box grew back");
+	// **the bar pose**: the wave moves out of the line and becomes the bar's floor
+	assert.match(pill, /\.pill\.bar \.wavebox \{[^}]*flex: 1 0 100%/);
+	assert.match(pill, /\.pill\.bar \.words \{[^}]*flex: 1 1 0/);
+	assert.match(pill, /\.thumb \{[^}]*width: 2\.2em/, "the sleeve has a size of its own — a dot was the bug");
+
+	// **back is a `skip` that names its index** (§7.2, §7.3): the wire has no
+	// previous verb, and `cue.js::act_of`'s `step_of` takes a press's own place
+	// as the target — the same shape the room's left arrow writes
+	assert.match(screens, /export const bar_prev = \(\) => \{/);
+	assert.match(screens, /index: opts\.index \?\? null/);
+	assert.match(screens, /cast\(bar\.device, "skip", \{ index: at - 1 \}\)/);
+	// a film's back is its own −10 s, and **its next is its own +10 s** (no session
+	// to step, but the arrow always means something); a detached hand's is its
+	// record's start
+	assert.match(screens, /if \(bar\.film\) return Promise\.resolve\(present_step\(-10, bar\.device\)\)/);
+	assert.match(screens, /if \(bar\.film\) return Promise\.resolve\(present_step\(10, bar\.device\)\)/);
+	assert.match(screens, /if \(!bar\.remote\) return Promise\.resolve\(sound_seek\(0\)\)/);
+});
+
+test("a bar with nothing to press draws no glyph, no clock and no seek", () => {
+	// the owner (2026-11-27): *"it says its in the gear and after attaching it still
+	// lets me seek?"* and, the same day, a picture over a stopped room — both are a
+	// bar inheriting a clock it has no right to. `transport` is the caller's fact
+	// (`@stores/bar::transport`: a film's own clock, or a bed with a body), and with
+	// it off the pill keeps its words and loses the rest.
+	const pill = read("./SoundPill.svelte");
+	assert.match(pill, /export let transport = true/);
+	assert.match(pill, /\{#if transport && prev\}/, "no back control without a transport");
+	assert.match(pill, /\{#if transport\}\s*\n\s*<button\s*\n\s*class="go"/, "no play/pause without a transport");
+	assert.match(pill, /\{#if transport && skip\}/, "no next item without a transport");
+	assert.match(pill, /\{#if transport\}\s*\n\s*<span class="clock"/, "no clock without a clock");
+	// **no wavebox at all**: a seeker over a photograph is a control that cannot act
+	// (the owner: *"the seeker is still visible even for an unseekable media kind?"*)
+	assert.match(pill, /\{#if transport\}\s*\n\s*<div class="wavebox">/);
+	assert.doesNotMatch(pill, /class:still/, "the wave is not drawn and then hushed");
+	// …and it says what *kind* of thing it is: a picture's name is the file it was
+	// uploaded as, and the sleeve beside it already says which picture it is
+	assert.match(pill, /<strong>\{said \|\| place \|\| titled\}<\/strong>/);
+	// **the screen is not the capsule's**: the room draws it as its own strip under
+	// the bar (`Screens.svelte`), so the pill stays a transport and nothing crowds it
+	assert.doesNotMatch(pill, /export let screen\b/);
+	assert.match(pill, /\$: on_wall = \[titled, sub\]/);
+	// …and the row says what *kind* of thing it is, which the caller owns
+	assert.match(pill, /export let said = ""/);
+	// …and the room hands over the bar's own answer, never a second guess
+	const room = slot();
+	assert.match(room, /transport=\{\$bar\.transport\}/);
+	assert.match(room, /\{#if \$bar\.blank\}/, "the screen's nothing is a status row, not a bar");
 });
 
 test("the guest door draws no transport: a guest is never handed a sound", () => {

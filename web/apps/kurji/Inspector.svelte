@@ -40,7 +40,7 @@ gone). Text that may be any length is a Clamped, never a wall.
 	import { at } from "./base"
 	import { kind_of } from "@utils/media"
 	import { cast_of } from "../talebox/stage.js"
-	import { ask_cast } from "../talebox/cast.js"
+	import { ask_cast, door$ } from "../talebox/cast.js"
 	import { places_label, spot_path, spot_label } from "./refs"
 	import { facts_of, builds_of } from "./facts"
 	import {
@@ -618,7 +618,7 @@ gone). Text that may be any length is a Clamped, never a wall.
 				data-cast-title={media?.name ?? ""}
 				data-cast-act={deed.act}
 				data-cast-said={deed.said}
-				disabled={!ready || !media?.id}
+				disabled={!ready || !media?.id || !$door$}
 				on:click={() => ask_cast({ record: media.id, kind, title: media.name ?? "" })}
 				>Cast</button
 			>

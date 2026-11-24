@@ -23,8 +23,11 @@
  *     is delivered **to its own writer too** (`common/src/socket.rs`: *a bare
  *     ping is never skipped*). The reader then asks again, and the answer is the
  *     new row — which is how a device hears its own act, and how a sample it
- *     wrote earlier comes back to it. The roster (`stage`) is pinged when a press
- *     chose something, and once per beat bucket of the device's own sample.
+ *     wrote earlier comes back to it. The roster (`stage`) is pinged when a write
+ *     changed what a picker draws — a press that chose something, a screen
+ *     **appearing** with its first word, a `playing` that moved — and once per
+ *     beat bucket of the device's own sample (`Cues::apply`'s `chose || before
+ *     != listed(now)`, the box's own rule; `room_roster.test.js`).
  *   - **a read** answers `{resource, value}` with the row, or `null`.
  *   - **arrival is the order**: a frame is applied when `flush()` (or `step()`)
  *     delivers it, so a cell can put a sample *after* a skip's answer on purpose

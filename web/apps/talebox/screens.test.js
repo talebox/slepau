@@ -295,6 +295,18 @@ test("the hand's own sound wears the same strip as a screen's", () => {
 	assert.match(own, /<SoundPill\n\t+bar/);
 });
 
+test("the attached bar's next is drawn only where the list has a next", () => {
+	// **a list is not a ring** (§7.9): the bar's ⏭ is `@stores/screens::bar_skip`,
+	// which is the *next item* — and at the last item there is no next, so the
+	// control was a press that asked for nothing (§7.2's act table). `$bar.place`
+	// stays drawn at *2 of 2*, which is why the guard is the index and the length,
+	// never “there is a place”; a film's next is its own +10 s, which always has
+	// somewhere to go. The pill draws no next for a false `skip`
+	// (`sound_pill.test.js`), so this one expression is the whole control.
+	assert.match(ROOM, /skip=\{\$bar\.film \|\| \$bar\.index \+ 1 < \$bar\.of\}/);
+	assert.doesNotMatch(ROOM, /skip=\{\$bar\.film \|\| !!\$bar\.place\}/);
+})
+
 test("the empty room says so in the corner, and says nothing on home", () => {
 	// the corner is the *room*, so an empty one owes the sentence; home's room is one
 	// strip among many and silence is its way of having nothing — the same rule as

@@ -406,6 +406,21 @@ test("a show changes sides: a record over a reel, and a reel over a record", () 
 	assert.deepEqual(other.list, { kind: "reel", source: "album:babab_danote" })
 })
 
+test("a presented record is a new body, so its clock starts at zero", () => {
+	// the owner's report: a new film's row drew the *old* film's seconds until its
+	// first sample. A `show` patch leaves every field it does not name standing
+	// (`ShowPatch::onto`), so the act must name the clock it means — zero — and
+	// `sampled_at: 0` is the wire's own "an intent, not a sample" (nothing ticks
+	// from it until the device's first reading of the new film).
+	const old = show_of({ record: "the_old_film", kind: "video", position: 42, duration: 90, playing: true, at, sampled_at: at - 5_000 })
+	const next = act_of("present", { at: at + 100, by: "phone", present: "the_new_film", kind: "video" })
+	const merged = show_of({ ...old, ...next.show })
+	assert.equal(merged.record, "the_new_film")
+	assert.equal(merged.position, 0, "the new film starts at its own zero")
+	assert.equal(merged.duration, 0, "…and has no length until its own sample")
+	assert.equal(merged.sampled_at, 0, "…and nothing to extrapolate from")
+})
+
 test("a press that asks for nothing writes no row at all", () => {
 	const row = row_of(state())
 	// a verb this build does not know — a screen that obeyed it would be taking

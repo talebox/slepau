@@ -82,7 +82,8 @@ pub const COLD_PLAYS: usize = 2;
 #[derive(Deserialize, Debug, Clone)]
 pub struct Ask {
 	pub now: u64,
-	/// Minutes east of the meridian's own convention: see the doc above.
+	/// The device's offset in minutes, `Date.getTimezoneOffset()`'s sign — see
+	/// the doc above; a caller that never says is UTC.
 	#[serde(default)]
 	pub tz_offset: i32,
 	#[serde(default)]
@@ -181,8 +182,11 @@ pub fn suggest(
 		.iter()
 		.map(|album| candidate(album, playlists))
 		.collect();
-	let ranked: Vec<Ranked> =
-		rank::rank(now, tz_offset, history, &pool, seed, limit.min(MOST));
+	// **`quiet` is the pool's word, not the cut's**: a caller that asks for no
+	// picks still learns whether anything stood out, so the rank runs one deep
+	// even then and the limit is taken from it.
+	let cap = limit.min(MOST);
+	let ranked: Vec<Ranked> = rank::rank(now, tz_offset, history, &pool, seed, cap.max(1));
 	let quiet = ranked.is_empty();
 	// The shelf's albums, by the key the ranker answered with. A missing key
 	// cannot happen — the pool was built from these albums — and dropping it
@@ -193,6 +197,7 @@ pub fn suggest(
 		.collect();
 	let picks = ranked
 		.into_iter()
+		.take(cap)
 		.filter_map(|ranked| {
 			by_key.remove(ranked.id.as_str()).map(|album| Pick {
 				album: album.clone(),
@@ -326,5 +331,19 @@ mod tests {
 		);
 		assert_eq!(answer.picks.len(), 1, "{answer:?}");
 		assert!(!answer.quiet, "a listed album stands out");
+
+		// A caller that asks for no picks still learns the pool's answer: the
+		// flag is about the candidates, never the cut.
+		let none = suggest(
+			NOW,
+			0,
+			&History::default(),
+			&listed,
+			&shelf,
+			Seed::default(),
+			0,
+		);
+		assert!(none.picks.is_empty());
+		assert!(!none.quiet, "nothing was cut: the listed album stood out");
 	}
 }

@@ -7,6 +7,7 @@
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 
 import { CHANNELS, FADE, LAYERED, next_layers, top_of } from "./vidni.js"
 
@@ -112,3 +113,25 @@ test("stopping empties the stage on the fade, so the gear comes back under it", 
 test("the fade is two seconds", () => {
 	assert.equal(FADE, 2000)
 })
+
+test("the strip's ⏮/⏭ are the room's skips, not a ten-second step", () => {
+	// **The owner's report** (2026-11-25): *"forward/back on screen still seek
+	// instead of skipping/prev song"* — the arrows had been the timeline since
+	// §7.3, but the strip's two buttons still pressed `@stores/sound`'s `back`/
+	// `forward`, which are ±10 s on the bed and say nothing about a song. A
+	// screen's transport speaks the room's language (`screens.js::skip`/
+	// `rewind`: the session's next/previous item, and with no session +10 s and
+	// the start), and a **video** keeps its own ±10 s (`stage.js`'s lifetime
+	// table: a film's unit is a second, not a song). The hold is the room's
+	// (`Vidni.svelte`); the words are the strip's (`VidniTransport.svelte`).
+	const room = readFileSync(new URL("./Vidni.svelte", import.meta.url), "utf8");
+	const strip = readFileSync(new URL("./VidniTransport.svelte", import.meta.url), "utf8");
+	assert.doesNotMatch(room, /\bforward\(\)|\bback\(\)/, "no bare ±10 s seek on the bed");
+	assert.match(room, /present_step\(10\) : skip\(\)/, "the forward button is the session's next");
+	assert.match(room, /present_step\(-10\) : rewind\(\)/, "…and back is the session's previous");
+	// the words follow the act: a session is a song, a single record is seconds
+	assert.match(room, /\$showing\$\.session/, "the strip knows whether it is on a session");
+	assert.match(strip, /songs\s*\n?\s*\? "Next song"/, "and a session's forward says *song*");
+	assert.match(strip, /songs\s*\n?\s*\? "Previous song"/, "…and so does back");
+	assert.match(strip, /"Back to the start"/, "a single record says what is left of it");
+});

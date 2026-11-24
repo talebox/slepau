@@ -36,7 +36,18 @@ const water = raw("../../common/optics/styles/water.css");
 const shell = code("./Shell.svelte");
 const shelljs = code("./shell.js");
 const home = code("./Home.svelte");
-const vidni_stage = code("./Vidni.svelte");
+// the screen pose's own drawing — the room and the four drawings it composes,
+// read as one source so a rule that moved between them is still the pose's
+const vidni_stage = [
+	"./Vidni.svelte",
+	"./VidniStage.svelte",
+	"./VidniGear.svelte",
+	"./VidniTransport.svelte",
+	"./VidniSheet.svelte",
+	"./VidniNowPlaying.svelte",
+]
+	.map((rel) => code(rel))
+	.join("\n");
 const vidni_rules = code("./vidni.js");
 
 test("identity's doors are live, and the launcher is where an island reaches them (SHELL-2)", () => {
@@ -619,14 +630,15 @@ test("the screen's fade is 2 s, and prefers-reduced-motion cuts it", () => {
 });
 
 test("the screen draws the shell's one sound — never a second media element", () => {
-	// The brief's §5.3 controls and §3's one-sound rule: the transport presses
-	// the store (`toggle`, and the same ±10 s steps the phone's card presses),
-	// and no `<audio>`/`<video>` is minted here. The element belongs to
-	// `@stores/sound`.
+	// The brief's §5.3 controls and §3's one-sound rule: pause/play presses the
+	// store (`toggle`), the two skips are the room's own session acts
+	// (`@stores/screens::rewind`/`skip`, the same acts a hand's skip sends —
+	// `docs/vidni.md` §7.3 and the owner's 2026-11-25 report), and no
+	// `<audio>`/`<video>` is minted here. The element belongs to `@stores/sound`.
 	assert.match(vidni_stage, /from "@stores\/sound"/, "the one store");
 	assert.match(vidni_stage, /toggle\(\)/, "pause/play is the store's");
-	assert.match(vidni_stage, /back\(\)/, "skip back is the store's own step");
-	assert.match(vidni_stage, /forward\(\)/, "skip forward is the store's own step");
+	assert.match(vidni_stage, /rewind\(\)/, "skip back is the room's previous song");
+	assert.match(vidni_stage, /skip\(\)/, "skip forward is the room's next song");
 	assert.ok(!/<(audio|video)\b/.test(vidni_stage), "no second element in the pose");
 	assert.ok(!/new Audio\b/.test(vidni_stage), "…and no second engine behind it");
 	// …and the two steps are one spelling: the session's handler table presses

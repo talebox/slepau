@@ -1082,7 +1082,7 @@ function watch_note(record) {
 				body: String(view.body ?? ""),
 			}
 			stage = { ...stage, present: { ...present, item } }
-			showing$.set(stage)
+			publish_stage()
 		}, 120)
 	})
 }
@@ -1186,7 +1186,30 @@ export function present_step(seconds = 10) {
 /** Set the bed half of the stage and publish it — the cover's layer. */
 function set_bed(bed) {
 	stage = { ...stage, bed }
-	showing$.set(stage)
+	publish_stage()
+}
+
+/**
+ * **Publish the stage, with the one fact a room's buttons need about it**
+ * (`docs/vidni.md` §7.9): is the bed on a **session** — an album, a playlist, a
+ * reel — or a single record? The room's two skips mean the session's items when
+ * it is, and the only two things left when it is not (+10 s, the start), so the
+ * strip's own ⏮/⏭ can name the press they will make without asking the box
+ * (`Vidni.svelte`'s `songs`). It rides the published object rather than a store
+ * of its own: one stage, one publication. The session object (not a boolean) is
+ * what a room reads for the bed's artist and album — `Vidni.svelte`'s `songs`
+ * is its truthiness.
+ */
+function publish_stage() {
+	showing$.set({
+		...stage,
+		// the session **as the screen stands on it**, never a copy: its fields may
+		// live on a prototype, and a spread would drop them. `track` is the one
+		// item `playing_session.index` names (the wire session's own index is
+		// where the cast started), so a room can say what is playing.
+		session: playing_session?.session ?? null,
+		track: playing_session ? item_of(playing_session.session, playing_session.index) : null,
+	})
 }
 
 /** **The session as it stands** — the wire session with the item the screen is
@@ -1229,7 +1252,7 @@ function end_presentation(why = "") {
 	// screen off its pin a hand pins the gear, which is one press
 	if (was.pinned && why === "dismissed") return false
 	stage = { ...stage, present: null }
-	showing$.set(stage)
+	publish_stage()
 	clearTimeout(reel_timer)
 	reel_timer = 0
 	stop_note()
@@ -1302,7 +1325,7 @@ async function set_presentation(next) {
 		}
 	}
 	stage = { ...stage, present: next }
-	showing$.set(stage)
+	publish_stage()
 	present$.set({ playing: false, position: 0, duration: 0 })
 	clearTimeout(reel_timer)
 	reel_timer = 0
@@ -1672,7 +1695,7 @@ function advance_at_the_end(s) {
  *  never a beat later. */
 function show(next) {
 	stage = { bed: next?.bed ?? null, present: next?.present ?? null }
-	showing$.set(stage)
+	publish_stage()
 	echo(stage, true)
 }
 

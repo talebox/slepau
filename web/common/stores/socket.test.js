@@ -183,6 +183,127 @@ test("request_on 'undefined' skips the request when a value exists", (t) => {
 	assert.equal(socket.sent.length, 0)
 })
 
+// ── one read, one ask ──
+//
+// A read asks the box the moment somebody listens to it. If the socket is
+// still dialing, `on_open` is already going to re-ask every listening sub the
+// instant the dial is up — so a read that also waited in `messages` was sent
+// twice in one tick (the owner's devtools: `{"resource":"stage"}` twice in a
+// millisecond on a page load). A read waits for the open; a **write** still
+// queues (`send`), because a write made before the open has no other road.
+
+test("a read subscribed while the socket is still dialing is asked exactly once when it opens", (t) => {
+	const [db, socket] = makeDb(t) // dialing, not open
+	const a = db.subscribeTo("stage").subscribe(() => {})
+	const b = db.subscribeTo("chunks").subscribe(() => {})
+	t.after(() => (a(), b()))
+
+	assert.deepEqual(socket.sent, [], "nothing on the wire yet")
+
+	socket.open()
+
+	// The regression: this used to be `chunks, chunks, stage, stage` — once
+	// from the queue's flush, once more from `on_open`'s re-ask.
+	assert.deepEqual(
+		socket.sent.map((s) => JSON.parse(s).resource).sort(),
+		["chunks", "stage"],
+		"one ask per listening read at the open — never two"
+	)
+})
+
+test("two readers of one resource cost one ask", (t) => {
+	const [db, socket] = makeDb(t)
+	socket.open()
+	const a = db.subscribeTo("stage").subscribe(() => {})
+	const b = db.subscribeTo("stage").subscribe(() => {})
+	t.after(() => (a(), b()))
+
+	assert.deepEqual(
+		socket.sent.map((s) => JSON.parse(s)),
+		[{ resource: "stage" }],
+		"the second reader holds the subscription that stands: one resource, one read"
+	)
+})
+
+test("a write made before the open still queues, and lands exactly once", (t) => {
+	const [db, socket] = makeDb(t) // dialing
+	const stop = db.subscribeTo("stage").subscribe(() => {})
+	t.after(stop)
+	db.send({ resource: "stage/kitchen", value: '{"name":"Kitchen"}' })
+
+	assert.deepEqual(
+		db.messages.map((m) => JSON.parse(m.text).resource),
+		["stage/kitchen"],
+		"the write waits for the wire; the read is not in the queue beside it"
+	)
+
+	socket.open()
+
+	const frames = socket.sent.map((s) => JSON.parse(s))
+	assert.deepEqual(
+		frames.filter((m) => m.resource === "stage/kitchen").length,
+		1,
+		"the queued write, once"
+	)
+	assert.deepEqual(
+		frames.filter((m) => m.resource === "stage").length,
+		1,
+		"and the read, once"
+	)
+})
+
+test("a reconnect asks each listening read once — a read asked while the redial is dialing is not queued on top", async (t) => {
+	const [db, socket] = makeDb(t)
+	socket.open()
+	db.timeout_ms = 5 // after open: on_open resets the backoff to 10000
+	const entered = () => db.subscribeTo("stage").subscribe(() => {})
+	let stop = entered()
+	t.after(() => stop())
+
+	socket.closed()
+	await sleep(15)
+	const next = FakeWebSocket.instances[1]
+	assert.equal(next.readyState, 0, "the redial is in flight")
+
+	// A view remounts while the socket is dialing: it asks now, and the wire
+	// is not up — the open is what must carry the ask, once.
+	stop()
+	stop = entered()
+	next.open()
+
+	assert.deepEqual(
+		next.sent.map((s) => JSON.parse(s).resource),
+		["stage"],
+		"asked once at the open, not once more from the queue"
+	)
+})
+
+test("a push-fed read still queues — no open will ever re-ask it", (t) => {
+	// The subtraction's one exception, kept honest: `request_on: false` is a
+	// view that only arrives by push (`History.svelte`'s steps), so a ping's
+	// re-ask is the only ask it gets — and if the wire is down when its retry
+	// fires, the queue is the only road it has. `on_open` never re-asks it, so
+	// nothing is doubled.
+	const [db, socket] = makeDb(t) // dialing
+	const stop = db.subscribeTo("chunks/1/history", { request_on: false }).subscribe(() => {})
+	t.after(stop)
+	db.request_sub(db.subs["chunks/1/history"])
+
+	assert.deepEqual(
+		db.messages.map((m) => JSON.parse(m.text).resource),
+		["chunks/1/history"],
+		"queued: waiting for the open is the only road this read has"
+	)
+
+	socket.open()
+
+	assert.deepEqual(
+		socket.sent.map((s) => JSON.parse(s).resource),
+		["chunks/1/history"],
+		"and it lands once at the open — `on_open` skipped it, the flush sent it"
+	)
+})
+
 test("an unanswered subscription is re-requested, a bounded number of times", (t) => {
 	// The invariant is a count, not a deadline: the request plus two retries,
 	// then quiet, however long the box takes to have them — each retry a reply's
@@ -816,7 +937,8 @@ test("a write sent while signed out is told at once and never queued; once a dia
 	await sleep(15)
 	assert.equal(db.signed_out, true)
 
-	// (the subscription's own request may sit in the queue; the write must not)
+	// (nothing of the subscription's is in the queue — a read is not queued at
+	// all — and this write must not be: the sign-in page load would discard it)
 	const queued = (resource) => db.messages.filter((m) => JSON.parse(m.text).resource === resource).length
 	let err
 	db.send({ resource: "chunks/a/value", value: "typed" }, undefined, (v) => (err = v))

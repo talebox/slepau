@@ -1456,6 +1456,16 @@ The row, in full — this is the whole of what a client may read:
   is the truth, and `common/stores/room.js` models the same rule;
   `room_roster.test.js`.) A sample inside a beat is a new row
   and the same list.
+- **A read is asked at the open, once** (`common/stores/socket.ts::request_sub`):
+  a subscription asks the moment somebody listens to it, but a read made while
+  the wire is still dialing **is not queued** — `on_open` re-asks every
+  listening read the instant the dial is up, and the queue is flushed right
+  after it, so a queued read was the same frame twice in one tick (the owner's
+  devtools: `{"resource":"stage"}` twice in a millisecond on a page load). A
+  **write** made before the open *is* queued, and lands once, because nothing
+  else would send it — and so is the one read no open re-asks (a push-fed view,
+  `request_on: false`). Every reconnect is the same rule: each listening read
+  is asked once per open, never twice.
 
 ### 7.2 An act is state, and the list is a reference
 

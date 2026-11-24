@@ -714,7 +714,7 @@ test("the sound slot's three presses are the store's, read by the one room compo
 		for (const fn of ["bar_toggle", "bar_seek", "bar_skip", "bar_prev"])
 			assert.doesNotMatch(src, new RegExp(`const ${fn} =`), `${name} declares \`${fn}\` again`);
 	}
-	const store = code("../../common/stores/screens.js");
+	const store = code("../../common/stores/hand.js");
 	for (const fn of ["bar_toggle", "bar_seek", "bar_skip", "bar_prev"])
 		assert.match(store, new RegExp(`export const ${fn} =`), `@stores/screens owns \`${fn}\``);
 	// …and the film's own transport is still the top channel's, in the one place
@@ -764,19 +764,21 @@ test("the room's clock is @utils/media's, floored at the call site, never a dash
  * The row is a screen's, and the pose is the page's own fact.
  */
 test("only a screen page subscribes to its own stage row", () => {
-	const store = code("../../common/stores/screens.js");
+	const store = code("../../common/stores/screen.js");
 	const watch = store.slice(
 		store.indexOf("export function watch()"),
 		store.indexOf("function heard(raw)"),
 	);
 	assert.ok(watch.length > 0, "watch() is still the one watcher");
 	assert.match(watch, /get\(pose\$\) === "screen"/, "the row subscription asks the pose");
+	// the door's own word for a read (`common/stores/wire.js::subscribeTo`): the
+	// device half says *what* it reads, and the app says which box answers
 	assert.equal(
-		watch.split("db.subscribeTo(CHUNK.stage(device)").length - 1,
+		watch.split("subscribeTo(CHUNK.stage(device)").length - 1,
 		1,
 		"watch() opens exactly one stage row — the guard has no second road around it",
 	);
-	const opened = watch.indexOf("db.subscribeTo(CHUNK.stage(device)");
+	const opened = watch.indexOf("subscribeTo(CHUNK.stage(device)");
 	assert.ok(
 		opened > watch.indexOf('get(pose$) === "screen"'),
 		"and it is opened inside the pose's guard",

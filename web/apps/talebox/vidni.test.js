@@ -9,6 +9,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
+import { room_source } from "../../common/stores/room_source.js"
 import { CHANNELS, FADE, LAYERED, gear_of, next_layers, top_of } from "./vidni.js"
 import { drawn } from "./stage.js"
 
@@ -18,7 +19,7 @@ const bed = (id, extra = {}) => ({
 const present = (mode, id, extra = {}) => ({ mode, item: { key: `${mode}:${id}`, id, ...extra } })
 const state = (b = null, p = null) => ({ bed: b, show: p })
 
-const SCREENS = readFileSync(new URL("../../common/stores/screens.js", import.meta.url), "utf8")
+const SCREENS = room_source()
 
 const keys = (layers) => layers.map((l) => `${l.key}:${l.leaving ? "leaving" : "top"}`)
 

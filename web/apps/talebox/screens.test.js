@@ -26,6 +26,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
+import { room_source } from "../../common/stores/room_source.js";
 import { parse as parse_js } from "acorn";
 import {
 	active_of,
@@ -328,7 +329,7 @@ test("the bar's reading is the attachment's, not the surface's", () => {
 	// screen's *nothing*). One reading per screen per document, and the
 	// **attachment** holds it — `attach` takes it, `detach` gives it back, and a
 	// surface's release only gives back its own reference.
-	const STORE = read("../../common/stores/screens.js");
+	const STORE = room_source();
 	assert.match(STORE, /const claims = new Map\(\)/, "one reading per screen, kept by device");
 	assert.match(STORE, /entry\.refs\+\+/);
 	assert.match(
@@ -375,7 +376,7 @@ test("a seek that names a second is a sample at once, not a wait for the beat", 
 	// playhead) never echoed, and the bar stood still on the last sample until the
 	// beat. The device echoes the intent it just applied, and that is what makes
 	// the clock resume: `draw_bed`'s intent branch ends in `echo()`.
-	const STORE = read("../../common/stores/screens.js");
+	const STORE = room_source();
 	const branch = STORE.slice(
 		STORE.indexOf("if (!mine && !bed.sampled_at) {"),
 		STORE.indexOf("sync_element()", STORE.indexOf("if (!mine && !bed.sampled_at) {")),
@@ -572,7 +573,7 @@ test("a screen that hears nothing is one press from the palm's own music", () =>
 	assert.match(ROOM, /on:click=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/);
 	assert.match(ROOM, /Let go and play here/);
 	assert.match(ROOM, /\$bar\.palm/, "a hand with no body of its own only lets go");
-	const STORE = read("../../common/stores/screens.js");
+	const STORE = room_source();
 	assert.match(STORE, /export function let_go_here\(\) \{\s*\n\s*detach\(\)\s*\n\s*if \(get\(sound\)\.src\) sound_resume\(\)/);
 	// …and a plain detach never resumes: the screen keeps playing, the hand may
 	// have paused on purpose
@@ -588,7 +589,7 @@ test("a screen's beat is never the write the throttle swallows", () => {
 	// `last_echo.at` is stamped a few ms after the interval fires. The hand then
 	// says *“the screen isn't answering”* about a screen that never stopped (the
 	// owner, 2026-11-28).
-	const STORE = read("../../common/stores/screens.js");
+	const STORE = room_source();
 	assert.match(STORE, /function echo\(beat = false\)/);
 	assert.match(STORE, /if \(!beat && key === last_echo\.key && at - last_echo\.at < STAGE_BEAT_MS\) return/);
 	assert.match(STORE, /setInterval\(\(\) => echo\(true\), STAGE_BEAT_MS\)/);
@@ -598,7 +599,7 @@ test("a hand is never offered itself, held by or not", () => {
 	// **the row of the device this page is** is the palm's own sound, and offering
 	// it as a screen made a press claim itself, attach, pause the palm and sit in
 	// `landing` for 45 s
-	const STORE = read("../../common/stores/screens.js");
+	const STORE = room_source();
 	assert.match(STORE, /\.filter\(\(row\) => row\?\.device && String\(row\.device\) !== mine\)/);
 	const DOOR = read("../../common/stores/screen_door.js");
 	assert.match(DOOR, /export function marks_of\(rows, attached = ""\)/);
@@ -610,7 +611,7 @@ test("a hand is never offered itself, held by or not", () => {
 });
 
 test("a press at a dead row is not written, and a fresh one is", () => {
-	const STORE = read("../../common/stores/screens.js");
+	const STORE = room_source();
 	// **a client-side write is refused at a screen whose row is not fresh**
 	// (`cue.js::claim_up`): a press must not resurrect a dead row on the box
 	assert.match(
@@ -622,7 +623,7 @@ test("a press at a dead row is not written, and a fresh one is", () => {
 });
 
 test("a finished list leaves the bed empty, and an empty screen goes to its gear", () => {
-	const STORE = read("../../common/stores/screens.js");
+	const STORE = room_source();
 	// **anything with a clock that runs out is cleared** (§7.3, §7.5): the last
 	// item's end (and a lone record's) writes `clear` — the bed group emptied by
 	// name — never a pause at the end, never a replay
@@ -661,7 +662,7 @@ test("one claim store, and every surface asks it about its own screen", () => {
 	assert.match(CAST, /dismissable_of\(claim\?\.stage\)/);
 	assert.doesNotMatch(CAST, /\$claimed\$\?\./, "the card reads its screen's claim and no other");
 	assert.doesNotMatch(CAST, /\$claimed\$\.(?!device)/, "…and every field of it comes from `claim`");
-	const STORE = read("../../common/stores/screens.js");
+	const STORE = room_source();
 	assert.match(
 		STORE,
 		/const device = String\(get\(attached\$\) \?\? ""\)[\s\S]{0,200}?const held = get\(claimed\$\)[\s\S]{0,300}?if \(!device \|\| String\(held\?\.device \?\? ""\) !== device\) return false/,

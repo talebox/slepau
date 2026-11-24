@@ -23,10 +23,12 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
+import { room_source } from "../../common/stores/room_source.js"
 
 import { act_of, row_of } from "./cue.js"
 
-const SCREENS = readFileSync(new URL("../../common/stores/screens.js", import.meta.url), "utf8")
+/** **The room's source as one text** (`room_source`). */
+const SCREENS = room_source()
 /** **The barrel and its four subjects, as one text** — this cell is about the
  *  *wire* (`VERBS`, a refusal), and the split moved which file says so. */
 const CUE = ["./cue.js", "./cue_acts.js", "./cue_read.js", "./cue_age.js", "./cue_said.js"]
@@ -44,7 +46,7 @@ test("there is no cue row and no refusal: nothing is answered, so nothing can an
 	assert.match(SCREENS, /const owes = owed\(prev, next\)/)
 	// the pose and the error are the only two "answers" a device has, and both
 	// ride acts of their own rather than replying into a hand's row
-	assert.match(SCREENS, /pose_sub = db\.subscribeTo\(CHUNK\.pose\(device\)/)
+	assert.match(SCREENS, /pose_sub = subscribeTo\(CHUNK\.pose\(device\)/)
 	assert.match(SCREENS, /error: stage_error,/)
 	// **a `refused` row is not even a row this build can read**: the parser takes
 	// state, and a cue's verb is not one of its fields

@@ -31,13 +31,14 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
+import { room_source } from "../../common/stores/room_source.js"
 import { rust_const } from "../../common/utils/rust_source.js"
 import { AUTHORITY_MS, CUE_STALE_MS, ERRORS, ERROR_WORDS, POSE_WORDS, STAGE_BEAT_MS, STAGE_FRESH_MS } from "./cue.js"
 import { ERROR_MS, REEL_MS, STRIP_MS } from "./stage.js"
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8")
 
-const SCREENS = read("../../common/stores/screens.js")
+const SCREENS = room_source()
 const CAST = read("./Cast.svelte")
 /** **The barrel and its four subjects, as one text** — the cells below hold a
  *  *rule* (`row_of`'s `error` line, `age_of`'s shape), and the split moved

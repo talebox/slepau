@@ -23,6 +23,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { existsSync, readFileSync } from "node:fs"
+import { room_source } from "../../common/stores/room_source.js"
 
 import { act_of, row_of } from "./cue.js"
 
@@ -39,7 +40,10 @@ const STAGE = read("./stage.js")
  *  *rule* (`cue.js::active_of`, `strip_of_bar`), and the split moved which file
  *  writes the rule, never what it says. */
 const CUE = ["./cue.js", "./cue_acts.js", "./cue_read.js", "./cue_age.js", "./cue_said.js"].map(read).join("\n")
-const SCREENS = read("../../common/stores/screens.js")
+/** **The room's source as one text** (`room_source`): a cell that reads
+ *  `screens.js` reads the device's half, the hand's, the wire's door and the
+ *  lists — the split moved which file writes a rule, never what it says. */
+const SCREENS = room_source()
 const BAR = read("../../common/stores/bar.js")
 /** **The one owner of attach/detach and its claim** — home, rilti's bar and this
  *  card all press through it (`@stores/screen_door`). */
@@ -304,7 +308,7 @@ test("the card reads the bar's facts, not a third copy of the echo", () => {
 	// **the holder is another hand, never the reader** (§7.4): the row's `by` is
 	// the hand's own device once it has pressed, and the card used to say "Held by
 	// <me> — a press takes it over."
-	assert.match(SCREENS, /const held_by = seen && contested\(seen\) && seen\.from !== me\(\)/)
+	assert.match(SCREENS, /const held_by = seen && contested\(seen\) && seen\.from !== mine_id/)
 	// **no second clock on the card** (§7.2 has no mirror): the drift counter and
 	// the corrections count are gone, and the act in flight is the claim's, derived
 	// from the row's own clocks (`cue.js::pending_of`)

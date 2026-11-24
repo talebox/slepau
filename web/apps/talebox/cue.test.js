@@ -11,6 +11,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
+import { room_source } from "../../common/stores/room_source.js"
 
 import {
 	AUTHORITY_MS,
@@ -75,7 +76,7 @@ const at = 1_700_000_000_000
 
 /** The store's source: one cell below is about the *reader* of `GROUPS`, which
  *  is the seam `screens.js::press` is and has no unit-test host of its own. */
-const SCREENS = readFileSync(new URL("../../common/stores/screens.js", import.meta.url), "utf8")
+const SCREENS = room_source()
 
 /** A bed the row can name: a list (`{kind, source}`), a lone record, or nothing.
  *  `at` is the **box's merge stamp** and `sampled_at` the **device's own clock**

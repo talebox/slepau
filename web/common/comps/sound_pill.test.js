@@ -14,6 +14,7 @@ import fs from "node:fs";
 import { strip_comments } from "../../lint_islands.js";
 
 const read = (path) => fs.readFileSync(new URL(path, import.meta.url), "utf8");
+import { room_source } from "../../common/stores/room_source.js";
 /** **The room under *you*** — the one component both pages mount, and the only
  *  place the pill is wired (`apps/talebox/Screens.svelte`). */
 const slot = () => read("../../apps/talebox/Screens.svelte");
@@ -130,7 +131,7 @@ test("the room draws one sound at a time: the screen's bar, or this hand's own",
 
 test("the pill's transport is one row for every medium, and the wave is its floor", () => {
 	const pill = read("./SoundPill.svelte");
-	const screens = read("../../common/stores/screens.js");
+	const screens = room_source();
 
 	// the two controls the owner asked for, and the words a caller hands them
 	assert.match(pill, /export let prev = false/);

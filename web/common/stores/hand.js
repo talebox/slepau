@@ -1,0 +1,1061 @@
+/**
+ * **The hand's hold on the room** (`docs/vidni.md` §7.1, §7.2, §7.4) — the hand
+ * half of the screen store: the screens this page can see, the one it is
+ * attached to, and the reading of that screen's row.
+ *
+ * **What lives here is everything a hand is**: the roster (`screens$` off the
+ * box's `stage` list), the attachment (`attach`/`detach` over `@stores/queue`'s
+ * `attached$`), one open reading per screen (`claims`, `open_claim`, `settle`,
+ * `claim`), the acts it writes (`press`, `cast`, the bar's own three presses),
+ * and the page memory a hold needs (`acts`, `answered`, `spoke`, `taken`,
+ * `holders$`). **What is not here**: any device's row, element, or drawing —
+ * that is `./screen.js`, the page that owns the body. A hand has no element.
+ *
+ * **One row, and it is state.** A hand's press is translated (`cue.js::act_of`)
+ * into the diff of the groups it changes and written as a value, so
+ * `Shell.svelte`, `Cast.svelte`, `Vidni*.svelte`, rilti's bar and the pixel walk
+ * keep saying a verb while the wire speaks state. The box answers with the row
+ * that stands, and that answer is the freshest reading of that screen this page
+ * will get — the presser's row is drawn from it at once (`cue.js::rows_with`),
+ * and "sending…" is derived from the row's own clocks (`cue.js::pending_of`),
+ * never from a request somebody has to remember to clear.
+ *
+ * **The attachment is the hand's and outlives every surface that draws it**
+ * (§7.2): one reading per screen per document, refused by nothing but the hand
+ * letting go. Surfaces hold references to it (`claim`), the attachment holds the
+ * one that matters, and a release gives back only what it took.
+ *
+ * **The wire is a door, not a socket** (`./wire.js`) — see `./screen.js`'s own
+ * note; the same door serves both halves.
+ */
+import { get, readable, writable } from "svelte/store"
+import { CHUNK } from "./resources/chunk.ts"
+import { device$ } from "./pose.js"
+import {
+	GROUPS,
+	act_of,
+	cast_door_of,
+	claim_up,
+	contested,
+	fresh_rows,
+	holder_of,
+	listed,
+	pending_of,
+	pressed_row,
+	row_of,
+	rows_with,
+	witness_of,
+} from "../../apps/talebox/cue.js"
+import { bar_at, item_of, place_of, queue_of, session_of } from "../../apps/talebox/session.js"
+import { exclusive_of } from "../../apps/talebox/stage.js"
+import { attach$, bar$, remote$ } from "./bar.js"
+import { attached$, route_music, take } from "./queue.js"
+import { door$ } from "../../apps/talebox/cast.js"
+import {
+	pause as sound_pause,
+	resume as sound_resume,
+	route_sound,
+	seek as sound_seek,
+	sound,
+	toggle as sound_toggle,
+} from "./sound.js"
+import { items_of } from "./lists.js"
+import { me, present_step_here, present_toggle_here } from "./screen.js"
+import { maybe_request_update, send, subscribeTo } from "./wire.js"
+
+/** **The box's list of the screens that are up** — every `stage/{device}` row
+ *  it sent (`Chunk::Stages`), with the screen's `device` folded in beside it.
+ *  Freshness is judged above (`fresh_rows`), because the wire only pings this
+ *  resource when the answer *changes*.
+ *
+ *  **Opened by the first reader, not by the import** (`./wire.js`): a module
+ *  gets its box from whoever backs the wire, and the app does that in the store
+ *  the socket lives in — so importing this file before that store would leave a
+ *  roster subscribed to nobody. `boot()` (the façade's) is what first reads it,
+ *  and the reading then outlives every picker that comes and goes. */
+let rows$ = null
+const roster = () => (rows$ ??= subscribeTo(CHUNK.stages, { init_with: [] }))
+
+/** **How often the picker re-judges its list on this page's clock**, ms. The box
+ *  pings `stage` only when the picker's answer *changes* (`db/cue.rs::StageWrite`),
+ *  so a screen that merely went quiet sends nothing: the row ages out here,
+ *  against `cue.js::up`'s `STAGE_FRESH_MS`, on a tick rather than a frame. */
+const FRESH_TICK_MS = 5_000
+
+/** **The last act this page wrote at each screen** — `{at, by, verb, groups,
+ *  title, patch}`. Not a list of requests (there is no request to answer any
+ *  more): it is the one fact "sending…" is derived from, by comparing its `at`
+ *  with the clock of the group it named (`cue.js::pending_of`) — and the one
+ *  fact a press's own **projection** is drawn from before the box answers
+ *  (`cue.js::pressed_row`), so the act's group values ride beside its clocks. */
+const acts = {}
+/** **The row the box answered each press with** — the write's reply is the one
+ *  standing row (`slepau/chunk/src/socket.rs`), and the presser never hears its
+ *  own `stage` ping, so this is the freshest reading of that screen the page
+ *  will get. `cue.js::rows_with` folds it over the roster until the roster has
+ *  caught up. */
+const answered = {}
+/** A counter a press bumps so every `screens$` reader repaints its own row now
+ *  (`answered` above); the value is never read. */
+const stamped$ = writable(0)
+
+/** **The screens that are up** — the hand's picker, off the box's `stage` rows
+ *  (`Chunk::Stages`) with the ones whose `at` is outside `STAGE_FRESH_MS`
+ *  dropped on *this* page's clock (`cue.js::fresh_rows`). Nothing else filters:
+ *  "up" is the box's window, and the page keeps the same window so a picker
+ *  left open still loses a screen that stopped echoing — the wire no longer
+ *  sends a ping to age it out. Each row carries the screen's `device` beside
+ *  its state.
+ *
+ *  **A hand is never offered itself** (`cue.js::cast_door_of`): the row of the
+ *  device this page *is* is the palm's own sound, and offering it as a screen
+ *  made a press claim itself, attach, pause the palm and sit in `landing` for
+ *  45 s.
+ *
+ *  **A press is drawn at the speed of the press** (§7.1): each row carries the
+ *  hand's own in-flight act (`cue.js::pressed_row`) and the box's answer to its
+ *  last write (`cue.js::rows_with`), so the presser's row — which never hears
+ *  its own ping (`common/src/socket.rs`) — is right in milliseconds. */
+export const screens$ = readable([], (set) => {
+	let rows = []
+	const push = () => {
+		const mine = get(device$)
+		const list = rows_with(rows, answered)
+			.map((row) => pressed_row(row, acts[String(row?.device ?? "")]))
+			.filter((row) => row?.device && String(row.device) !== mine)
+		set(fresh_rows(list, Date.now()))
+	}
+	const stop = roster().subscribe((next) => {
+		// **when this page heard each row**: the box serves its own `age_ms`
+		// (`db/cue.rs::Stage::json_at`), and the page carries that age forward on its
+		// own tick (`cue.js::age_of`) — the reader's clock is never subtracted from a
+		// writer's, so a screen whose clock is wrong is still a screen that is up
+		const heard = Date.now()
+		rows = (Array.isArray(next) ? next : []).map((row) =>
+			row && typeof row === "object" ? { ...row, heard_at: heard } : row,
+		)
+		push()
+	})
+	// **the press paints its own row now**: the box answers the write, and the
+	// answer is folded over the roster without waiting for a ping that will never
+	// come (`answered`)
+	const stop_stamp = stamped$.subscribe(push)
+	// **a hand is never offered itself** — and this page only knows its own name
+	// once the boot settled it, so the list is re-judged when it does
+	const stop_device = device$.subscribe(push)
+	const beat = setInterval(push, FRESH_TICK_MS)
+	return () => {
+		clearInterval(beat)
+		stop()
+		stop_stamp()
+		stop_device()
+	}
+})
+
+/** Ask the box again for the screens that are up — a picker opening is exactly
+ *  the moment a stale list would offer a screen that went away. */
+export const refresh_screens = () => maybe_request_update(CHUNK.stages)
+
+/** **Is there a cast door anywhere?** — the one word a press that cannot act
+ *  must not wear (`cue.js::cast_door_of`), kept in `@stores/talebox/cast.js`
+ *  so a record page can read it without this store's socket. Recomputed on the
+ *  two facts that decide it: the screens that are up, and this hand's
+ *  attachment. */
+const tell_door = (rows) =>
+	door$.set(cast_door_of(rows, { attached: String(get(attached$) ?? ""), me: get(device$) }))
+
+/**
+ * **Open the hand's room** — the two facts every page that draws a bar or a
+ * picker needs live whatever surface is mounted: **the cast door** (is there a
+ * screen at all, §7.12) and the roster behind it. Called once by the façade
+ * (`./screens.js`), which is also the module that backs `./wire.js` and
+ * `./lists.js` with the app's own stores; the release it hands back is for a
+ * test's room, which opens and closes one.
+ */
+export function boot() {
+	const stops = [
+		screens$.subscribe(tell_door),
+		attached$.subscribe(() => tell_door(get(screens$))),
+	]
+	return () => {
+		for (const stop of stops.splice(0)) stop()
+	}
+}
+
+/** The hand's view of a screen it cast to: `{device, stage, mine, taken,
+ *  held_by, pending}` — `stage` is the state row (the name every surface draws:
+ *  it was also spelled `row`, and a second name for one fact is a second thing
+ *  that can be stale), `taken` is "another hand wrote an act after mine" (§7.4),
+ *  and `pending` is the act on its way, derived from the row's own clocks
+ *  (`cue.js::pending_of`). `corrections` and `drift` are `null`: §7.2 has no
+ *  mirror any more, so there is no second clock to reconcile — and a surface
+ *  that still draws the field reads `null` rather than a number that would lie. */
+export const claimed$ = writable(null)
+
+/**
+ * **The record a hand nominated on that record's own surface** (`docs/vidni.md`
+ * §7.12) — `{record, kind, title, at}` or `null`, and the whole of what a
+ * *Present on…* means.
+ *
+ * **Why a store of its own, beside the queue and `attached$`.** A picture, a
+ * note or a document is not the shell's one element (§3: that element is the
+ * music, and a picture in it would stop the bed). So the act cannot be "hold
+ * it, then send the held record": it is a *nomination* — this record, this
+ * kind — that the picker reads, and the row is written from it when a screen is
+ * pressed. `queue$`/`attached$` are the two other half-facts a hand holds
+ * about what it might cast; this is the third, and it is the same kind of
+ * fact.
+ *
+ * **Page-session, like both of those** (§7.2): nothing about it replicates, it
+ * is not a wire field, and a reload loses it — a reloaded hand opens the
+ * record's surface and presses again. **Cleared** by the press that uses it (a
+ * nomination is an act, not a mode), by a different nomination (there is one),
+ * and by the record's surface leaving (`Present.svelte`'s teardown drops only
+ * its own). A screen dismissing the show does not clear it: it is already spent
+ * by then.
+ */
+export const nomination$ = writable(null)
+
+/** Nominate one record (or one real) for the picker. A record with no id and no
+ *  session nominates nothing: an album published as a reel is a session, and
+ *  the corner act nominates it when there is no screen to send it to yet. */
+export function nominate({ record = "", kind = "", title = "", session = null } = {}) {
+	if (!record && !session) return null
+	const nom = {
+		record: String(record),
+		kind: String(kind ?? ""),
+		title: String(title ?? ""),
+		session: session ?? null,
+		at: Date.now(),
+	}
+	nomination$.set(nom)
+	return nom
+}
+
+/** Drop the nomination — all of it, or only `record`'s (a surface leaving must
+ *  not take a newer surface's nomination with it). */
+export function drop_nomination(record = "") {
+	const nom = get(nomination$)
+	if (!nom) return
+	if (record && nom.record !== String(record)) return
+	nomination$.set(null)
+}
+
+/**
+ * **The hand is following a screen's row** (`docs/vidni.md` §7.2, §7.7 B) — the
+ * screen's state as the hand's bar draws it: the name, the item's title and
+ * artist, the list's place, and the screen's own clock. `null` when the watched
+ * screen has no bed, **or when the hand is detached**: a detached bar is the
+ * hand's own sound, and the screen is read through the quiet chip instead
+ * (§7.2's three states).
+ *
+ * It lives in `@stores/bar` (with the one bar derivation the pills and the ear
+ * read) so a common component can draw the bar without importing chunk's
+ * socket store; this file owns writing it.
+ */
+export { remote$ }
+
+/** Each live `claim`'s repaint by device, so an act shows its `pending` on the
+ *  next frame rather than after the write's round trip. */
+const publishers = {}
+/** **How often a claimed bar repaints between rows**, ms — the page's own
+ *  clock, never a wire cadence. One second is the strip's resolution (its words
+ *  are `m:ss`), and the arithmetic (`session.js::bar_at`) is a multiplication,
+ *  so a frame-per-second repaint costs nothing it did not already cost. */
+const CLOCK_TICK_MS = 1_000
+
+/** My own last write per screen, the **box's** stamp of it — what "another hand
+ *  took it" is later *than*. */
+const mine_at = {}
+/** When this page last saw itself on the row, in **this page's** clock — the hold's
+ *  own age, so authority is not a box stamp subtracted from a page clock. */
+const mine_seen = {}
+/** Screens another hand has taken from this one, sticky. */
+const taken = {}
+/** **Who last spoke at each screen that was not the screen** (§7.4) — the
+ *  author of the last hand-written act and its `at`, kept here because the row's
+ *  `by` is the *device's* on every clock beat: a hold must outlive the echo that
+ *  follows it. Page memory, never a wire field. */
+const spoke = {}
+
+/**
+ * **Who holds each screen a picker lists** (`docs/vidni.md` §7.4) — the author
+ * of the last act that was a hand's, while that hold is live ([`AUTHORITY_MS`]),
+ * and `""` when nobody is holding it. A hand choosing a screen needs to know
+ * whether it is taking a free screen or taking one from somebody.
+ */
+export const holders$ = writable({})
+const holder_subs = new Map()
+const holder_seen = {}
+
+/**
+ * **The hand's in-flight act at a screen**, or `null` — one narrow reader for
+ * the map `@stores/screens` keeps private (`acts`), because a surface that draws
+ * a row may need to know what its own press is still owed ("sending…" is
+ * `cue.js::pending_of`'s, and the projection `cue.js::pressed_row` is this
+ * module's). The act's group values ride beside its clocks for exactly that
+ * projection; nothing else about this page's presses is a surface's business.
+ */
+export const flight_of = (device) => acts[String(device ?? "")] ?? null
+
+/**
+ * **Watch the rows of the screens a picker is showing** — the list's own
+ * subscription, kept in step with the rows on screen: a device that drops out is
+ * released (and its entry dropped), a new one is asked, and the same device twice
+ * costs nothing. An empty list — a closed picker — releases everything.
+ */
+export function watch_holders(devices = []) {
+	const want = new Set((devices ?? []).filter(Boolean).map(String))
+	for (const [device, stop] of holder_subs)
+		if (!want.has(device)) {
+			stop()
+			holder_subs.delete(device)
+			delete holder_seen[device]
+			holders$.update((all) => {
+				const next = { ...all }
+				delete next[device]
+				return next
+			})
+		}
+	for (const device of want) {
+		if (holder_subs.has(device)) continue
+		const sub = subscribeTo(CHUNK.stage(device), { init_with: undefined })
+		const stop = sub.subscribe((raw) => {
+			const row = row_of(raw)
+			if (!row) return
+			const held = holder_of(row, device)
+			if (held.from) holder_seen[device] = { from: held.from, at: held.at }
+			const seen = holder_seen[device]
+			const from = seen && contested(seen) ? seen.from : ""
+			holders$.update((all) => (all[device] === from ? all : { ...all, [device]: from }))
+		})
+		holder_subs.set(device, stop)
+	}
+	if (!want.size) holders$.set({})
+}
+
+/** **Write a hand's press** — translated, stamped with this device and the
+ *  clock the press happened at, and remembered so the strip can say it is on
+ *  its way.
+ *
+ *  **`opts.row` is the state the press was made in, when the caller has it and
+ *  this page does not.** A card's list of screens offers a transport for a screen
+ *  no hand is attached to (`Cast.svelte`'s rows), and a `claim` is what usually
+ *  fills `rows_of[device]`. Without it a `pause` would name second zero —
+ *  `act_of`'s `pause` extrapolates the row's own sample — and a film's toggle
+ *  would find no `show` to flip at all.
+ *
+ *  **A press never resurrects a dead row** (§7.1): a screen whose last word is
+ *  outside `STAGE_FRESH_MS` is one that went quiet, and a write at it would put
+ *  a row back on the box for a device nobody is in front of (the claim would
+ *  then argue about a television that is off). The press is refused quietly — a
+ *  press that cannot act does not exist — and a screen with no reading at all
+ *  is `landing`, not dead: its act goes out.
+ *
+ *  **The press is remembered twice** (§7.1, §7.2): `acts` for the projection
+ *  (`pressed_row`) and the beat's deadline (`pending_of`), and the box's own
+ *  answer in `answered` — the reply is the standing row, and the roster will not
+ *  tell this presser anything until it catches up.
+ */
+function press(device, verb, opts = {}) {
+	const reading = opts.row ?? heard_of[device] ?? null
+	if (reading && !claim_up(reading)) return Promise.resolve(null)
+	const row = opts.row ?? pressed_row(rows_of[device] ?? null, flight_of(device)) ?? null
+	const act = act_of(verb, { ...opts, at: Date.now(), by: me(), row })
+	if (!act) return Promise.resolve(null)
+	// **a pose ask is its own row** (`cue.js::act_of` says `word`, the wire's
+	// `Pose` field): it is not a stage act, and it never joins the pending groups
+	let flight = null
+	if (!("word" in act)) {
+		const groups = GROUPS.filter((group) => group in act)
+		const patch = {}
+		for (const group of groups) patch[group] = act[group]
+		flight = {
+			at: act.at,
+			by: act.by,
+			verb: String(verb ?? ""),
+			groups,
+			title: String(opts.title ?? ""),
+			patch,
+			// **the box's stamp of this act, once it answers** (`cue.js::witness_of`):
+			// the one fact that turns the projection and "sending…" off when the row
+			// has caught up. `null` while the write is on the wire.
+			stamps: null,
+		}
+		acts[device] = flight
+		publishers[device]?.()
+		stamped$.update((n) => n + 1)
+	}
+	const resource = "word" in act ? CHUNK.pose(device) : CHUNK.stage(device)
+	return new Promise((resolve, reject) =>
+		send(
+			{ resource, value: JSON.stringify(act) },
+			(v) => {
+				const next = row_of(v)
+				// **the box's answer outranks the roster** (`cue.js::rows_with`): the
+				// reply carries no `device`, so this is where one is spliced in, and a
+				// stale answer (the row on the box is older than one this page has
+				// drawn) never walks a row backwards
+				if (next && !("word" in act)) {
+					const before = answered[device]
+					if (!before || next.at >= before.at) answered[device] = { ...next, device }
+					// **the act's own landing stamp**: this answer is the box's row when it
+					// accepted the act, so each group's witness here is the stamp that says
+					// "mine is drawn from here on". A second press may have replaced the
+					// flight already — its answer is its own.
+					if (flight && acts[device] === flight) {
+						flight.stamps = {}
+						for (const group of flight.groups) flight.stamps[group] = witness_of(next, group)
+					}
+					publishers[device]?.()
+					stamped$.update((n) => n + 1)
+				}
+				resolve(next)
+			},
+			(why) => reject(new Error(String(why))),
+		),
+	)
+}
+
+/** The row each claimed screen last published, so a press can be translated
+ *  against the state it was made in (`skip` names the *next* index) — projected
+ *  with the hand's own in-flight act, so two presses in one round trip step
+ *  twice (`cue.js::pressed_row`). */
+const rows_of = {}
+/** **The row the box last said**, unprojected — the only one a write may be
+ *  refused by (`cue.js::claim_up`): a row this page projected is fresh by its
+ *  own act, and a dead screen would look alive to its own press. */
+const heard_of = {}
+
+/**
+ * **A hand casts** (`docs/vidni.md` §2, §7.1, §7.2): translate the press and
+ * write the act, hand back the row that now stands. `verb` is a word the
+ * surfaces say (`cue.js::act_of`'s table) and nothing on the wire knows it.
+ *
+ * **A music act is an attachment** (§7.2): the hand's bar becomes the screen's
+ * and its own element goes quiet — there is no second player to mirror. A
+ * `stop` is the screen going home, so the hand lets go with it.
+ */
+export function cast(device, verb, opts = {}) {
+	const want = {
+		record: String(opts.record ?? ""),
+		kind: String(opts.kind ?? ""),
+		session: opts.session ?? null,
+		position: opts.position ?? null,
+		name: String(opts.name ?? ""),
+		present: String(opts.present ?? ""),
+		pose: String(opts.pose ?? ""),
+		home: opts.home ?? null,
+		title: String(opts.title ?? opts.session?.title ?? ""),
+		// **the press's own place, when it has one** (§7.3): a `skip` that names an
+		// index is a step *to* it, which is the only "back" the wire has
+		index: opts.index ?? null,
+		// the row the surface read, for a screen this hand is not attached to
+		row: opts.row ?? null,
+	}
+	// **the state the press was made in**: `skip` steps the index the hand read,
+	// and the row it read is the claim's own (the store keeps the last one it
+	// published, never a session of its own)
+	const pressed = press(device, verb, want)
+	if (verb === "load" || (verb === "play" && want.record)) {
+		if (device) attach(device)
+	} else if (verb === "stop") {
+		// the screen going home is this hand letting go of it
+		detach()
+	}
+	return pressed.catch((why) => {
+		// a write the box would not take is not in flight — the panel says why
+		delete acts[device]
+		publishers[device]?.()
+		stamped$.update((n) => n + 1)
+		throw why
+	})
+}
+
+/** **The attachment's own reference to a reading** — one open claim while the
+ *  hand is on a screen, so the bar's echo is not a surface's to lose. */
+let holding = null
+
+/**
+ * **Attach the hand's bar to a screen** (§7.2) — one press: the bar becomes the
+ * screen's and the hand's own element goes quiet. Its own music is not lost,
+ * only paused; detaching hands the bar back to it.
+ *
+ * **The attachment takes the reading** ([`claim`]'s lifetime rule): one open
+ * reading per screen, held here for as long as the hand is on it, so a surface
+ * that unmounts (crossing islands inside one document) cannot take the bar's
+ * echo with it. Surface claims stack on top of this one and release theirs
+ * freely; the last `detach` is what closes it.
+ */
+export function attach(device) {
+	if (!device) return
+	const key = String(device)
+	if (holding?.device !== key) {
+		holding?.release()
+		holding = { device: key, release: claim(key) }
+	}
+	// **attaching is a fresh hold** (§7.4): a takeover sentence or a hold from
+	// before this hand took the screen is not news about it now (the three maps
+	// are page memory and used to outlive their authority for a day)
+	delete taken[key]
+	delete spoke[key]
+	delete mine_at[key]
+	delete mine_seen[key]
+	const row = (get(screens$) ?? []).find((one) => String(one?.device) === key)
+	attach$.set({
+		attached: key,
+		// **the screen's name, not its device id** (§7.13): a landing bar prints
+		// the same word the room's strip will
+		name: String(row?.name || key),
+		quiet: false,
+		taken_at: 0,
+		held_by: "",
+		held_at: 0,
+	})
+	attached$.set(device)
+	sound_pause()
+}
+
+/**
+ * **Detach** (§7.2) — one press, and only ever explicit: the hand's bar is its
+ * own sound again, and the screen keeps playing what it was. Nothing is
+ * written to the wire: attachment is the hand's own state, and the screen is
+ * read through the quiet chip instead.
+ *
+ * **The takeover sentence outlives the attachment** (a screen another hand took
+ * is what made this hand let go, and a bar that silently fell back to the
+ * palm's queue said nothing about it): `taken_at` stays until a new attach or
+ * its authority expires (`@stores/bar` folds it with `cue.js::contested`).
+ *
+ * **The reading's own facts are not cleared here** — `attach$` is `@stores/bar`'s
+ * store, and it clears them on `attached$`'s own edge (the subscription below),
+ * the one write this function makes. Saying it in two places is how the two
+ * spellings drifted in the first place.
+ */
+export function detach() {
+	holding?.release()
+	holding = null
+	attached$.set(null)
+}
+
+/**
+ * **A bar cannot outlive the screen it is the bar of** (`docs/vidni.md` §7.2) —
+ * the reading closes on `attached$`'s own edge, **whoever wrote it**.
+ *
+ * The bug this exists for (the owner, 2026-11-28: the room and home said
+ * *detached* while rilti's bar still read the screen — pose `landing`
+ * (*"waiting for the screen…"*, the screen's name) and its door row *Attach*):
+ * `@stores/queue::take` (*take it with me*) is the **second writer** of
+ * `attached$`, and the one open reading used to be released only as a side
+ * effect of the `stop` it sent the screen (`cast`'s `if (verb === "stop")
+ * detach()`) — so a page with no cast installed, or a write the box refused,
+ * left the claim open behind a hand that had let go, and the two surfaces drew
+ * two different rooms. A local fact must not depend on a wire write: the close
+ * hangs on the truth's own edge, so a detach, a takeover in another hand
+ * (`open_claim`) and a `take` are one event here. (The facts themselves are
+ * `@stores/bar`'s and clear on the same edge there, which is what a page that
+ * never loaded this store still needs.)
+ *
+ * `detach`'s own `attached$.set(null)` is already `null` when this edge brought
+ * it here, and its claim is already given back: the guard is what makes this
+ * edge the *open reading's* and nothing else's.
+ */
+attached$.subscribe((on) => {
+	if (String(on ?? "") || !holding) return
+	detach()
+})
+
+/**
+ * **Let go and play here** — the one press a hand owes a screen that went quiet
+ * under it (§7.1, §7.4).
+ *
+ * The owner, with a screen switched off while attached: *"what happens when a
+ * device goes offline while you're attached to it"*. `attach` paused this
+ * hand's own element (the bar was the screen's), and `detach` never resumed it —
+ * so the person needed a second press, on a bar that had just changed shape, to
+ * hear the music that was theirs all along. A quiet screen is not a screen any
+ * more: letting go **and** playing here is one act, and the bar it leaves is the
+ * palm's own. A hand with no body of its own plays nothing and only lets go.
+ */
+export function let_go_here() {
+	detach()
+	if (get(sound).src) sound_resume()
+}
+
+/**
+ * **Take it with me** (§7.2) — detaching's useful sibling: the hand adopts the
+ * list at the row's position and carries on locally, and the screen goes back to
+ * its idle.
+ *
+ * The position is **the row's own sample extrapolated** (`session.js::bar_at`),
+ * not the raw second: a row is up to a beat old, and one two seconds behind
+ * would hand the music back two seconds behind itself.
+ */
+export async function take_with_me() {
+	const device = String(get(attached$) ?? "")
+	const held = get(claimed$)
+	// **the reading must be this screen's** (the claim store is one slot for `N`
+	// claims, so a card's other screen is not a fact about the attached one)
+	if (!device || String(held?.device ?? "") !== device) return false
+	const bed = held?.stage?.bed
+	if (!bed || !listed(bed)) return false
+	const list = await items_of(bed)
+	const queue = list && queue_of({ ...list, index: bed.index })
+	if (!queue) return false
+	return take(queue, bar_at(null, bed, Date.now()))
+}
+
+// **The queue's road to a screen** (§7.2): `@stores/queue` owns the hand's
+// music start and this store owns the row, so the queue is handed one cast at
+// boot — a `load` of the queue as the list the row names, or the transport act
+// (`skip`) that follows. A refused write leaves the hand's own sound alone.
+route_music((device, verb, queue) =>
+	cast(device, verb, queue ? { session: session_of(queue) } : {}).catch(() => {}),
+)
+
+/** **A lone record's play while attached is the screen's too** (§7.2):
+ *  `@stores/sound::play` asks this seam first, and a `true` means the palm's own
+ *  element is never pointed at the record — the intent is a `play` act at the
+ *  device, the same door a list's start takes through `route_music`. The record
+ *  keeps its own kind (`sound`, `voice`, `video`): the box draws what it is
+ *  told, and `"audio"` — the element's word — is not a record's kind. */
+route_sound((item) => {
+	const device = get(attached$)
+	if (!device || !item?.id) return false
+	cast(device, "play", {
+		record: String(item.id),
+		kind: String(item.kind ?? ""),
+		title: String(item.title ?? ""),
+	}).catch(() => {})
+	return true
+})
+
+/**
+ * **Watch the screen a hand cast to**: its row is the hand's line ("playing on
+ * …"), the witness of a supersede, and the strip's own source.
+ *
+ * **The bar's clock rides here** (§7.1): `publish` reads the row as a *sample*
+ * (`session.js::bar_at`) and `CLOCK_TICK_MS` repaints it between rows — the wire
+ * carries liveness, this page carries the clock. And **"sending…" is derived
+ * here** too: `cue.js::pending_of` compares this hand's last act with the clocks
+ * of the groups it named, so there is no request to clear and nothing to leak.
+ *
+ * **The reading is one per screen per document and it outlives the surface
+ * that asked for it** ([`settle`]): a call is a *reference*, and the release
+ * that comes back gives that reference up — the tick and the subscription end
+ * with the attachment (`attach`/`detach` hold the one that matters), never with
+ * the page that happened to draw the bar.
+ */
+export function claim(device) {
+	if (!device) return () => {}
+	const key = String(device)
+	let entry = claims.get(key)
+	if (!entry) {
+		entry = { refs: 0, stop: open_claim(key) }
+		claims.set(key, entry)
+	}
+	entry.refs++
+	let released = false
+	return () => {
+		if (released) return
+		released = true
+		entry.refs--
+		settle(key, entry)
+	}
+}
+
+/**
+ * **One reading per screen per document, and it is the attachment's**
+ * (`docs/vidni.md` §7.2) — the bug this exists for (the owner, 2026-11-28:
+ * *"it seems rilti's attach and the shell's are disconnected somehow?"*):
+ * rilti's bar and the shell's room are two surfaces in **one** document (an
+ * island is mounted into the shell's page), and every one of them spelled
+ * `claim`/release for itself. So crossing from rilti to the shell's pose
+ * released the only claim there was, and the release wiped `remote$` — the
+ * hand was still on the screen (`attached$`), the room then read the *echo* to
+ * decide whether it was attached, found none, and drew the room detached while
+ * rilti's bar fell back to `blank_remote`. Two truths, one press.
+ *
+ * The rule is §7.2's own: **the attachment is the hand's and outlives every
+ * surface that draws it**, so a reading stays open while `attached$` names its
+ * device and closes when the hand lets go. A surface's release is then only
+ * its own reference given back — nothing to wipe.
+ */
+const claims = new Map()
+
+/** Close one reading, unless a surface still holds it or the hand is still on
+ *  the screen. Idempotent, and safe to call while the map is being walked. */
+function settle(device, entry) {
+	if (claims.get(device) !== entry || entry.refs > 0) return
+	if (String(get(attached$) ?? "") === device) return
+	claims.delete(device)
+	entry.stop()
+}
+
+// **Letting go is what closes a reading** (§7.2): a detach, or a screen another
+// hand took (`attached$` set to `null`), settles every screen the hand left.
+attached$.subscribe((on) => {
+	for (const [device, entry] of claims) if (String(on ?? "") !== device) settle(device, entry)
+})
+
+/** Open the reading itself — the row's subscription, its clock, its act's
+ *  repaint — and hand back the one way to stop it. */
+function open_claim(device) {
+	let state = null
+	/** **Whose hand this reading is** — read once, when the reading opens, and
+	 *  never again. A browser's device id is constant, so this is the same word
+	 *  every row; a page that plays two of them (a test's room) has to pin it, or
+	 *  a row delivered while the other half is acting would be read as that
+	 *  half's own and a hand's press would look like another hand's takeover. */
+	const mine_id = me()
+	/** Set with the subscription: a repaint that lands after the claim closed
+	 *  (a row arriving in the same turn as the detach) must not resurrect it. */
+	let stopped = false
+	/** **Has the screen gone quiet?** — its row was deleted, or aged past
+	 *  `STAGE_FRESH_MS` on this page's clock (`cue.js::claim_up`). A quiet claim
+	 *  is not the bar's truth: `remote$` clears, the palm's own sound is the
+	 *  bar's again, nothing is "sending…", and the card says [`QUIET_SAID`]. */
+	let quiet = false
+	/** Did the subscription ever answer? The first `undefined` is "not yet",
+	 *  never "deleted" — only a `null` answer or an aged row fails the claim. */
+	let heard = false
+	const publish = () => {
+		if (stopped) return
+		// **the row the box holds, then the row this hand draws** (§7.1): the
+		// presser never hears its own `stage` ping, so the box's answer to its last
+		// write outranks the roster (`cue.js::rows_with`), and the act still in
+		// flight is projected over it (`cue.js::pressed_row`) — a press is on the
+		// glass at the speed of a press, and the projection is a no-op the moment
+		// the echo catches up.
+		const seen_row = quiet ? null : (rows_with(state ? [state] : [], answered)[0] ?? null)
+		const drawn = pressed_row(seen_row, acts[device])
+		heard_of[device] = quiet ? null : seen_row
+		rows_of[device] = quiet ? null : drawn
+		// **"sending…" is derived from the row the box holds**, never from the
+		// projection: a projected group would answer the act at once. An act
+		// nobody answered inside a beat is *lost*, said (`cue.js::LOST_SAID`) —
+		// deleting it here was what hid a dead screen's press.
+		const want = quiet ? null : pending_of(acts[device], seen_row, Date.now())
+		if (acts[device] && !want && !quiet) {
+			delete acts[device]
+			// **the picker's row stops projecting the moment it is answered**
+			stamped$.update((n) => n + 1)
+		}
+		const seen = spoke[device]
+		// **a hold expires with authority too** (§7.4) — the map is page memory, and
+		// a hand that stopped speaking half an hour ago holds nothing
+		if (seen && !contested(seen)) delete spoke[device]
+		// **a holder is another hand, never the reader** (§7.4): the row's `by` is
+		// whoever last wrote it, so once this hand has pressed anything the row
+		// names it — and the card would tell the hand to take the screen from
+		// itself. Filtered here, where `held_by` is derived.
+		const held_by = seen && contested(seen) && seen.from !== mine_id ? seen.from : ""
+		// **a take and a hold expire with authority** (§7.4): a sentence about a
+		// hand that stopped speaking half an hour ago is not news about this screen
+		if (taken[device] && !contested(taken[device])) delete taken[device]
+		if (mine_at[device] && !contested({ at: mine_seen[device] })) {
+			delete mine_at[device]
+			delete mine_seen[device]
+		}
+		claimed$.set({
+			device,
+			// the row, under the name every surface knows (`Cast.svelte` draws
+			// `$claimed$.stage`), as this hand draws it — never the stale echo
+			stage: quiet ? null : drawn,
+			mine: !quiet && !!drawn && drawn.by === mine_id,
+			taken: !!taken[device],
+			quiet,
+			held_by,
+			// §7.2 has no mirror: no expectation, no drift, no corrections
+			corrections: null,
+			drift: null,
+			expect: null,
+			// the list the bed is on, when the row names one
+			session: quiet ? "" : drawn?.bed?.source ?? "",
+			pending: want,
+		})
+		// **the attachment's own state, for the bars that cannot import this store**
+		// (`@stores/bar::attach$`): the word `room_pose` needs, and the name a
+		// landing bar prints instead of a device id
+		if (String(get(attached$) ?? "") === device)
+			attach$.update((all) => ({
+				...all,
+				name: String(drawn?.name || seen_row?.name || all.name || device),
+				quiet,
+				held_by,
+				held_at: held_by ? Number(seen?.at) || 0 : 0,
+			}))
+		// **Attached means the bar is the screen's, even before a row names a
+		// bed** (§7.2): a hand that cast to a screen still at its gear must show
+		// the screen's nothing — never fall back to its own queue. A quiet
+		// screen has no bar to lend: the palm's own sound stands.
+		if (quiet || get(attached$) !== device || !drawn) return remote$.set(null)
+		const bed = drawn.bed
+		const list = listed(bed) ? held_list(device, bed) : null
+		const item = list ? item_of(list, bed.index) : null
+		// **a bare bed still has a body** (the owner's report, *“Rilti's player
+		// still don't show cover for cast music”*): a single record has no list to
+		// name it with, and the row's own `record` is the id the bar wears.
+		const id = String(item?.id ?? bed.record ?? "")
+		// **the top channel's own clock** (§7.3): a film owns the screen and the
+		// bar's transport, so its `show` sample is carried beside the record —
+		// `@stores/bar` reads it only while `exclusive_of(kind)` says a film is up.
+		const show = drawn.show
+		const film = !!show && exclusive_of(show.kind)
+		remote$.set({
+			device,
+			name: drawn.name || device,
+			// **the list, in the one spelling a bar compares** (`rilti/Bar.svelte`'s
+			// `local_session`): `kind:key`, so a hand's own queue and the screen's list
+			// are the same word when they are the same album
+			session: list ? `${list.kind}:${list.key}` : "",
+			index: bed.index,
+			title: String(item?.title ?? ""),
+			artist: String(item?.artist ?? ""),
+			place: list ? place_of({ ...list, index: bed.index }) : "",
+			of: list?.items?.length ?? 0,
+			position: bar_at(null, bed, Date.now()),
+			duration: bed.duration,
+			playing: !!bed.playing,
+			// **the merge stamp and the sample anchor are two fields now** (`docs/vidni.md`
+			// §7.1): `at` is the box's order (never a second to extrapolate), and
+			// `sampled_at` is this device's clock beside `position`, the one a surface
+			// may reconstruct the clock from (`session.js::expected_at`)
+			at: bed.at,
+			sampled_at: bed.sampled_at,
+			pending: want,
+			id,
+			kind: String(item?.kind || (bed.record ? "audio" : "")),
+			present: show
+				? {
+						record: show.record,
+						kind: show.kind,
+						at: show.at,
+						sampled_at: show.sampled_at,
+						until: show.until,
+						// a film's own clock, extrapolated on this page's tick like the bed's
+						position: film ? bar_at(null, show, Date.now()) : 0,
+						duration: film ? Number(show.duration) || 0 : 0,
+						playing: film ? !!show.playing : false,
+					}
+				: null,
+			// **where a released screen lands, and why nothing played** (§7.5,
+			// §7.6): the row's own `idle` and `error`, so the card says them off
+			// the same derivation the slot draws (§7.13)
+			home: drawn.idle,
+			error: drawn.error,
+		})
+	}
+	const sub = subscribeTo(CHUNK.stage(device), { init_with: undefined })
+	const stop = sub.subscribe((raw) => {
+		const row = row_of(raw)
+		// **A screen that went quiet is not a screen a hand is on** (§7.1): a
+		// deleted row (`null`) or one past the freshness window fails the claim —
+		// it used to return here and keep counting up a television that was off.
+		if (!row) {
+			if (raw === null || (heard && !claim_up(state, Date.now()))) {
+				quiet = true
+				publish()
+			}
+			return
+		}
+		heard = true
+		if (!claim_up(row, Date.now())) {
+			quiet = true
+			publish()
+			return
+		}
+		quiet = false
+		// **a single-device read names no screen, and `rows_with` is a roster fold**
+		// (`cue.js::rows_with` drops a row with no `device`): the claim's own row is
+		// spliced in exactly where a press's answer is (`press`), or the one row
+		// this reading exists for would be folded away and the bar would draw
+		// `landing` — *waiting for the screen…* — on a screen it is reading fine.
+		state = { ...row, device }
+		const held = holder_of(row, device)
+		if (held.from) spoke[device] = { from: held.from, at: held.at }
+		if (mine_id && row.by === mine_id) {
+			mine_at[device] = Math.max(mine_at[device] ?? 0, row.at)
+			mine_seen[device] = Date.now()
+			delete taken[device]
+		} else if (held.from && row.at > (mine_at[device] ?? 0)) {
+			// **a lost screen is only news while the hold is live** (§7.4): authority
+			// expires `AUTHORITY_MS` after a hand's last act, and a hand that has said
+			// nothing since is not owed a fight — it is simply not driving the room
+			if (contested({ at: mine_seen[device] }, Date.now())) {
+				// **the sentence is the bar's too** (§7.4): it outlives the detach below
+				// (`@stores/bar::attach$` keeps the clock, and `contested` expires it)
+				taken[device] = { at: Date.now() }
+				attach$.update((all) => ({
+					...all,
+					taken_at: Date.now(),
+					name: String(row.name || all.name || device),
+				}))
+				// the screen is another hand's now: this hand stops pretending it is
+				// here, and its own bar is its own again — the subscription below
+				// republishes, so `remote$` goes null with it
+				detach()
+			}
+		}
+		publish()
+	})
+	// **Attach/detach is the bar's, and this claim draws it** (§7.2): a press
+	// changes which bar the hand has without a row moving, so the row is
+	// republished rather than waited for.
+	const stop_attached = attached$.subscribe(() => publish())
+	// **An act paints its own pending now** (§7.2): the round trip must not be what
+	// puts "sending…" on the bar — a slow or sleeping screen is exactly when a
+	// person needs to see the act went out.
+	publishers[device] = publish
+	// **A bar ticks between rows, on this page** (§7.1): the row's `position` is a
+	// sample, and a strip that only moved when a row landed would be as stale as
+	// the beat is slow. No frame is sent, and the tick is cleared with the claim.
+	const tick = setInterval(() => {
+		// **the claim's own liveness question**, on the same page tick as the
+		// clock: a row that aged out fails it now, not on the next wire ping that
+		// never comes because the screen is off.
+		if (!quiet && state && !claim_up(state, Date.now())) {
+			quiet = true
+			publish()
+			return
+		}
+		if (quiet) return
+		// the top channel ticks the bar: the bed while it plays, a film while it
+		// does (the bed is paused under one, so `bed.playing` alone would freeze it)
+		const film = !!state?.show && exclusive_of(state.show.kind) && state.show.playing
+		if (state?.bed?.playing || film) publish()
+	}, CLOCK_TICK_MS)
+	// **Coming back asks for the row again** (`docs/vidni.md` §6): a hidden page
+	// can miss a ping; the row is state, so a re-read is the repair — and it
+	// draws nothing, because nothing changed.
+	const reread = () => {
+		if (globalThis.document?.hidden) return
+		maybe_request_update(CHUNK.stage(device))
+	}
+	globalThis.document?.addEventListener?.("visibilitychange", reread)
+	globalThis.addEventListener?.("focus", reread)
+	return () => {
+		stopped = true
+		clearInterval(tick)
+		stop()
+		stop_attached()
+		globalThis.document?.removeEventListener?.("visibilitychange", reread)
+		globalThis.removeEventListener?.("focus", reread)
+		if (publishers[device] === publish) delete publishers[device]
+		delete rows_of[device]
+		delete heard_of[device]
+		// **the claim's own memory goes with it**: an act nobody answered is this
+		// reading's, and a screen this hand let go of owes it no sentence
+		delete acts[device]
+		claimed$.set(null)
+		remote$.set(null)
+	}
+}
+
+/** The bed's resolved list for a claim, asking once and republishing when it
+ *  lands: a strip's words arriving a beat late beats a store that waits. */
+const held_lists = {}
+function held_list(device, bed) {
+	const key = `${bed.kind}:${bed.source}`
+	const cache = held_lists[device]
+	if (cache?.key === key) return cache.list
+	if (cache?.key !== key) {
+		held_lists[device] = { key, list: null }
+		items_of(bed).then((list) => {
+			if (held_lists[device]?.key !== key) return
+			held_lists[device].list = list
+			publishers[device]?.()
+		})
+	}
+	return null
+}
+
+/**
+ * **The film's transport, pressed from a hand** (§7.3: a film's transport is
+ *  the film's) — a hand has no element: the film is on the television, so the
+ *  same two presses, given the screen's `device`, are acts at that screen
+ *  instead (`cue.js::act_of`'s `present_toggle`/`present_step`: the `show`
+ *  group's own clock as a patch), and the device obeys them through
+ *  `./screen.js::film_clock`. With no device (a press on the screen itself) the
+ *  element is this page's, and the device's own half takes it.
+ */
+export function present_toggle(device = "") {
+	if (device) return cast(device, "present_toggle")
+	return present_toggle_here()
+}
+
+export function present_step(seconds = 10, device = "") {
+	if (device) return cast(device, "present_step", { position: Number(seconds) || 0 })
+	return present_step_here(seconds)
+}
+
+/**
+ * **A transport press goes where the bar's truth is** (`docs/vidni.md` §7.2,
+ * §7.3): the screen's echo takes `play`/`pause` and `seek` as cues while
+ * attached, and only a detached hand's pill moves its own element. **The top
+ * channel wins** (the surface audit, 2026-11-27): while a **film** owns the
+ * screen its own clock is the bar's, so the pill's play/pause and the seek are
+ * the film's acts — the bed's `play`/`pause` cannot act under a film, which was
+ * the phone and the TV disagreeing. A still keeps the bed's transport: the
+ * music is still playing under it.
+ *
+ * The launcher's corner (`Shell.svelte`) and home's strip (`Home.svelte`) draw
+ * the same pill, so the three presses are spelled here — once, beside the acts
+ * they name. `@comps/SoundPill` only says a verb.
+ */
+export const bar_toggle = () => {
+	const bar = get(bar$)
+	// **a screen holding nothing has no transport to press** (`bar.js::blank`): the
+	// act would land on an empty bed and do nothing where the person is looking
+	if (bar.blank) return Promise.resolve()
+	if (bar.film) return Promise.resolve(present_toggle(bar.device)).catch(() => {})
+	return bar.remote
+		? cast(bar.device, bar.playing ? "pause" : "play").catch(() => {})
+		: sound_toggle()
+}
+
+export const bar_seek = (detail) => {
+	const bar = get(bar$)
+	if (bar.blank) return Promise.resolve()
+	if (bar.film) return Promise.resolve(present_step(Number(detail) - bar.position, bar.device)).catch(() => {})
+	return bar.remote
+		? cast(bar.device, "seek", { position: detail }).catch(() => {})
+		: sound_seek(detail, true)
+}
+
+/** **Skip is the session's next item, or a film's own +10 s** (§7.3) — a session
+ *  exists only while the hand is attached to one, and a **film** has no next item
+ *  but does have somewhere to go: its own `present_step`, the mirror of
+ *  [`bar_prev`]'s −10 s. Back and forward are then the same pair of glyphs on
+ *  every medium the bar can be, which is the owner's rule for the capsule (*the
+ *  same bar does the same job for every medium*) rather than a dead arrow on a
+ *  film. A detached palm's skip still asks for nothing: its own sound has no
+ *  next. */
+export const bar_skip = () => {
+	const bar = get(bar$)
+	if (bar.blank) return Promise.resolve()
+	if (bar.film) return Promise.resolve(present_step(10, bar.device)).catch(() => {})
+	return bar.remote ? cast(bar.device, "skip").catch(() => {}) : Promise.resolve()
+}
+
+/** **Back is the item before, or this one's start** (§7.3) — the mirror of
+ *  [`bar_skip`], and the reason the pill's back control is drawn for **every**
+ *  medium: a session steps back one item, a **film** steps its own −10 s, and a
+ *  detached hand puts its own sound back to the start.
+ *
+ *  **The first item's "before" is its own `0:00`** — a list is not a ring (§7.3),
+ *  the same rule the room's left arrow keeps (`stage.js::left_of`, [`rewind`]) —
+ *  and so is a bare record's, which has nothing before it at all.
+ *
+ *  **A session has no `previous` verb on the wire** (§7.2): the act is a `skip`
+ *  that *names* the index it means (`cue.js::act_of`'s `step_of` takes a press's
+ *  own place as the target), the same shape the room's own arrow writes. */
+export const bar_prev = () => {
+	const bar = get(bar$)
+	if (bar.blank) return Promise.resolve()
+	if (bar.film) return Promise.resolve(present_step(-10, bar.device)).catch(() => {})
+	if (!bar.remote) return Promise.resolve(sound_seek(0))
+	const at = Math.trunc(Number(get(remote$)?.index) || 0)
+	if (bar.place && at > 0) return cast(bar.device, "skip", { index: at - 1 }).catch(() => {})
+	return cast(bar.device, "seek", { position: 0 }).catch(() => {})
+}

@@ -1,0 +1,1385 @@
+/**
+ * **The room's row, performed** (`docs/vidni.md` §7.1, §7.3, §7.7) — the device
+ * half of the screen store: the one row this page *is*, the element it plays
+ * through, and the drawings a row asks for.
+ *
+ * **What lives here is everything the page that owns the body owns**: the row it
+ * last drew (`row`), the bed's intent (`want`), the two channels (`stage`, with
+ * `showing$` and `present$`), the idle, the drawings' identities
+ * (`bed_drawn`/`show_drawn`/`idle_drawn`), the lists they walk (`bed_now`), the
+ * one film element and its roost, and the beat that says the screen is up. So
+ * do the acts a person presses *on the room*: [`press_here`] and the arrows, a
+ * film that played out, a reel's next item and a failure's landing are acts
+ * like a hand's, written here because the person is standing at the screen.
+ *
+ * **What is not here**: any reading of *another* screen — no claims, no roster,
+ * no attachment. A device is one row and its own body; the hand's half
+ * (`./hand.js`) is the one that reads somebody else's row. The two meet at
+ * three functions (`me`, and the film's transport driven from a hand's press)
+ * and at the wire door (`./wire.js`), never through a shared cell.
+ *
+ * **The wire is a door, not a socket** (`./wire.js`): this file reads a row,
+ * writes an act and asks again, and knows nothing else about the box — which is
+ * what lets a test run a whole room with a plain object in place of the box.
+ *
+ * **Nothing is obeyed twice, because nothing is obeyed.** The device draws the
+ * row it has not drawn yet (`cue.js::owed`: `bed`/`show` by their clocks,
+ * `idle`/`name` by value), so a redelivered row is a no-op, a stale group loses
+ * alone, and there is no `refused` anywhere on the wire — a device that cannot
+ * draw what it is told leaves it unapplied and says why in `error` (§7.6).
+ */
+import { get, writable } from "svelte/store"
+import { CHUNK } from "./resources/chunk.ts"
+import { device$, pose$, turn as turn_pose } from "./pose.js"
+import { kind_of, PICTURE_STAGE_Q, VIDEO_STAGE_Q } from "../utils/media.js"
+import { fetchE } from "../utils/network.ts"
+import { media_url } from "../utils/origin.js"
+import {
+	act_of,
+	age_of,
+	bed_of,
+	home_key_of,
+	home_of,
+	listed,
+	NOTE,
+	obey_pose,
+	owed,
+	pose_word_of,
+	row_of,
+	shown_of,
+	stale,
+	STAGE_BEAT_MS,
+} from "../../apps/talebox/cue.js"
+import { item_of, next_of, prev_of } from "../../apps/talebox/session.js"
+import {
+	after_of,
+	channel_of,
+	ERROR_MS,
+	exclusive_of,
+	hold_of,
+	IMAGE_KINDS,
+	left_of,
+} from "../../apps/talebox/stage.js"
+import {
+	forward,
+	pause as sound_pause,
+	play as sound_play,
+	resume as sound_resume,
+	seek as sound_seek,
+	sound,
+	stop as sound_stop,
+} from "./sound.js"
+import { finished } from "./queue.js"
+import { items_of, note_of } from "./lists.js"
+import { send, subscribeTo } from "./wire.js"
+
+/** This device's name, or `""` before the boot settled it. */
+export const me = () => get(device$)
+
+/** **The two channels the stage draws** (`docs/vidni.md` §7.3), as
+ *  `cue.js::shown_of` and `stage.js` resolved them: `{bed, show}` — the bed is
+ *  `{mode: "sound", item}` (the music and its cover) and `null` when nothing is
+ *  playing, and the show is `{mode: "note" | "image" | "video" | "unknown",
+ *  item, record, kind, at, until}` or `null`. `Vidni.svelte` draws them as two
+ *  channels (`vidni.js::next_layers` reads `show` — the vocabulary is the
+ *  row's: `show`, not `present`). */
+export const showing$ = writable({ bed: null, show: null })
+
+/** **The show video's own clock** — `{playing, position, duration}` of the one
+ *  element the show channel draws a film in. On the wire it is `show`'s own
+ *  clock (`show.position`/`duration`/`playing`, written by this page and read
+ *  back off the row), so a film paused from a hand stays paused, at its second,
+ *  across a reload. It is *not* the bed's clock: while a film owns the screen the
+ *  bed's element is paused and keeps its own frozen position. */
+export const present$ = writable({ playing: false, position: 0, duration: 0 })
+
+
+// ── the screen's own half ────────────────────────────────────────────────
+/** The last clock written, so a slow beat writes once per window and a change is
+ *  never held back by one. */
+let last_echo = { key: "", at: 0 }
+/** **Why nothing plays** (§7.6): one word of `cue.js::ERRORS` (`media` — the
+ *  element refused the bytes; `unknown` — the box has no such record), written
+ *  onto the row by its one writer and cleared by the next thing that plays. A
+ *  refusal's name, never a stack: it is what a hand's strip draws. */
+let stage_error = ""
+/** The beat before a refusal's room fades to its idle (§7.6, [`ERROR_MS`]). */
+let error_timer = 0
+/** The `sound` store's last refusal, by identity — one element's error object is
+ *  news once, and a store that churns a position cannot re-report it. */
+let last_sound_error = null
+/** §7.6's quiet word: a stale row and a refusal are said where a person with a
+ *  console open can read them, and nowhere the wire has to carry them. */
+const debug = (...said) => console.debug?.("[vidni]", ...said)
+/** The drawing being resolved; a later row cancels an earlier fetch's answer. */
+let generation = 0
+let release = null
+/** **The row this page last drew from** — what `cue.js::owed` compares a new one
+ *  with, and the only place the device's state lives. */
+let row = null
+/** **The bed's intent**: what the row asked the element to do, never what the
+ *  element is doing. A film's exclusivity is derived from `stage.show` and not
+ *  remembered here (`stage.js::exclusive_of`), which is what lets the music come
+ *  back where it was when a film ends. */
+let want = { playing: false }
+/** **The two channels** (§7.3), as the stage draws them: the bed is the music
+ *  (and the cover), the show is a note, an image or a film over it. `showing$` is
+ *  this object, so `Vidni.svelte` and the row read one thing. */
+let stage = { bed: null, show: null }
+/** **The screen's idle** (§7.5): the gear, or a pin — `{kind, source}` or
+ *  `{record, kind}` (`cue.js::home_of`). It rides the row, so a rebooting screen
+ *  comes back on its pin with no `boot_read` of its own. */
+let idle = "gear"
+/** The last pose word this page obeyed, so a redelivered one is state (§7.2.1). */
+let applied_pose = ""
+/** **Is this page still reading the row it was born into?** A reload inherits the
+ *  state it finds — a film paused at its second, a bed on item 7 — while a cast
+ *  that lands *after* this page has drawn something is a new body, and a new body
+ *  starts at its own zero (§7.3). One flag, read by [`film_clock`] and
+ *  [`start_show`]. */
+let booting = true
+/** **How many drawings are still starting** — `echo()` is silent while one is
+ *  (`bed_start` plays the element from zero, so an echo in that window would
+ *  write second zero over the second this page reloaded at; the drawing's own
+ *  echo, after its seek, is the one that speaks). A counter, not a boolean: a
+ *  cancelled drawing and the one that replaced it overlap. */
+let starting = 0
+/** The identity of the bed and the show this page has drawn — a change is a new
+ *  body (`skip`, a cast, a reel's next item) and reconciles the element; the same
+ *  identity is only ever a clock. */
+let bed_drawn = ""
+let show_drawn = ""
+/** The idle this page has drawn, by identity — so "the room is on its idle" is one
+ *  drawing and not a redraw per beat. */
+let idle_drawn = ""
+/** The lists the two channels walk: the bed's (`{list, index}`) and the show's
+ *  resolved list (`{kind, key, title, items}`). */
+let bed_now = null
+let show_list = null
+/** One advance at a time, so a track's end is one skip. */
+let advancing = false
+/** **The reel's own clock** (§7.3): a slideshow advances every `REEL_MS`. Only a
+ *  reel has it — a cast of any kind lasts until it is replaced or dismissed, and
+ *  a film ends at its own end. The bed's clock never moves. */
+let reel_timer = 0
+/** **A shown note, kept live** (`docs/vidni.md` §7.12): its `chunks/{id}`
+ *  subscription, its debounce, and the record it belongs to — so a note edited
+ *  while it is on the wall changes on the wall. */
+let note_live = { record: "", stop: null, timer: 0 }
+/** **The show's one film element** (§7.3, §4): a film is drawn on its own
+ *  channel with the film's own transport, so it is not the bed's element — and it
+ *  is still one element, born once and never per cast. */
+let picture_el = null
+let picture_roost = null
+
+/**
+ * **Watch this device's own row when it is a screen**, and beat the screen's own
+ * clock. Called once by the shell; returns the release so a destroyed shell
+ * leaves nothing behind. A page acting as a hand holds no such subscription: it
+ * watches the screen it claims (`claim`), which is a different device's row.
+ *
+ * **The row is read, never obeyed** (§7.1): the box's first answer is the state
+ * this page inherits (a name a hand gave it, the idle it was pinned to, a film
+ * paused at its second), and every later row is a change of that state. What has
+ * not changed is not drawn (`cue.js::owed`), so a redelivered row is a no-op and
+ * a group whose stamp did not move owes nothing.
+ */
+export function watch() {
+	if (release) return release
+	const device = me()
+	if (!device) return () => {}
+	// **Only the claimed screen reads its own row** (§7.1, §7.4): a hand page
+	// watches the screen it claims (`claim`), never `stage/{own device}`. A
+	// browser that was a screen inside the freshness window still has that row,
+	// and drawing it would play that room's bed on the hand's own element — two
+	// sounds, one page. The pose is this page's own fact and is settled at boot.
+	let stop_row = () => {}
+	let row_open = false
+	const open_row = () => {
+		const wants = get(pose$) === "screen"
+		if (wants === row_open) return
+		row_open = wants
+		stop_row()
+		stop_row = () => {}
+		if (!wants) return
+		const sub = subscribeTo(CHUNK.stage(device), { init_with: undefined })
+		stop_row = sub.subscribe((raw) => heard(raw))
+	}
+	const stop_pose_watch = pose$.subscribe(open_row)
+	// **the pose is its own row** (`CHUNK.pose`, §7.10): a hand asks, and the
+	// device writes its own word when it hears it
+	const pose_sub = subscribeTo(CHUNK.pose(device), { init_with: undefined })
+	const stop_pose = pose_sub.subscribe((raw) => heard_pose(raw))
+	let was_playing = null
+	/** the element's own second, and the body it belongs to — a jump in one body
+	 *  is a seek, a change of body is a new sound (§7.1) */
+	let was_at = 0
+	let was_src = ""
+	const stop_sound = sound.subscribe((s) => {
+		if (get(pose$) !== "screen") return
+		// **the bytes will not play** (§7.6): the one element's own refusal, in the
+		// word `@stores/sound` already speaks for it (`media` — a `404` body, a
+		// codec, a truncated file). One error object is news once, so the store's
+		// own churn cannot re-report a room that is already going home.
+		if (s.error !== last_sound_error) {
+			last_sound_error = s.error
+			if (s.error?.code === "media" && stage_error !== "media") failed_element(s.error)
+		}
+		// **a seek is a sample too** (§7.1): `play`/`pause` moved `playing` and
+		// echoed; a seek moves only the second, and the row then waited for the
+		// beat — up to 15 s of a hand reading a clock the room had left (the
+		// owner: *"seek events aren't setting state"*, 2026-11-27). The element's
+		// own tick is a quarter of a second, so a jump of more than a stride in
+		// the *same* body is somebody putting the sound somewhere.
+		const at = Number(s.position) || 0
+		const jumped = s.src === was_src && Math.abs(at - was_at) > 1.5
+		was_at = at
+		was_src = s.src
+		if (was_playing === null) {
+			was_playing = s.playing
+			return
+		}
+		if (s.playing !== was_playing) {
+			was_playing = s.playing
+			echo()
+		} else if (jumped) echo()
+		advance_at_the_end(s)
+	})
+	// **One beat** — a playing screen and an idle one echo alike, every
+	// `STAGE_BEAT_MS` (15 s): the row is a *sample*, and a hand's bar carries its
+	// own clock between samples (`bar_at`), so the beat's one job is to keep a
+	// screen provably up (`STAGE_FRESH_MS`). **The tick is a clock, never the
+	// sync** (§6): every change writes its own act at once, so a throttled tick
+	// costs a hand a stale *sample*, never a stale item.
+	const beat = setInterval(() => echo(true), STAGE_BEAT_MS)
+	// **Coming back says where the screen really is** (`docs/vidni.md` §6): a
+	// hidden page's tick is throttled and its element may have been paused by
+	// the OS, so the row a hand last read can be minutes old. Writing the clock
+	// again on the visible edge is a *refresh* — it draws nothing and it cannot
+	// replay an act: it only tells hands the truth that already stands.
+	const refresh = () => {
+		if (globalThis.document?.hidden) return
+		if (get(pose$) !== "screen") return
+		echo()
+	}
+	globalThis.document?.addEventListener?.("visibilitychange", refresh)
+	globalThis.addEventListener?.("focus", refresh)
+	// **A reload is not a gesture** (§7.6): a browser that nobody has touched
+	// since the reload refuses to start the sound, while the row's intent is still
+	// `playing` and the room is frozen on a play glyph it will not obey (the
+	// owner: *"hitting play then reloading and nothing"*, 2026-11-27). The room
+	// does not ask for a second press on the transport: the first touch of
+	// anything — a remote's key, a finger on the glass — starts the sound the row
+	// already asked for. It only ever acts on *that* refusal, never on a `404` or
+	// a codec's (those are `error`, and no gesture fixes a missing body).
+	const resume_on_gesture = () => {
+		const s = get(sound)
+		if (!want.playing || s.playing || s.error?.code !== "autoplay") return
+		sound_resume()
+	}
+	globalThis.addEventListener?.("pointerdown", resume_on_gesture, { passive: true })
+	globalThis.addEventListener?.("keydown", resume_on_gesture)
+	release = () => {
+		stop_row()
+		stop_pose_watch()
+		stop_pose()
+		stop_sound()
+		clearInterval(beat)
+		globalThis.document?.removeEventListener?.("visibilitychange", refresh)
+		globalThis.removeEventListener?.("focus", refresh)
+		globalThis.removeEventListener?.("pointerdown", resume_on_gesture)
+		globalThis.removeEventListener?.("keydown", resume_on_gesture)
+		clearTimeout(reel_timer)
+		reel_timer = 0
+		stop_note()
+		clearTimeout(error_timer)
+		error_timer = 0
+		release = null
+	}
+	return release
+}
+
+/** **A row heard** (`docs/vidni.md` §7.1): the device's one reader. The groups
+ *  that moved are drawn and the ones that did not are left alone — which is the
+ *  whole of "an act is obeyed at most once", now that an act is state. */
+function heard(raw) {
+	// **`undefined` is "not yet", never "no row"** (§7.1): the subscription hands
+	// `undefined` until the box's first answer arrives, and a page that treated
+	// that as an empty room announced itself with `{position: 0, playing: false}`
+	// — writing second zero over the row it had not read yet, so a screen
+	// reloaded mid-song came back at the start, paused, no matter what it had
+	// saved (the owner's report and its socket log, 2026-11-27). A device cannot
+	// report a clock for a row it has not heard.
+	if (raw === undefined) return
+	const next = row_of(raw)
+	if (!next) {
+		// **no row at all**: this page is the room's first word, and saying so is
+		// the one act it owes — a screen that never wrote one is a screen a picker
+		// does not offer
+		if (!row) echo()
+		return
+	}
+	const prev = row
+	row = next
+	const owes = owed(prev, next)
+	// **one mark for the row's drawings** (§7.1): `draw_show` and `draw_bed` both
+	// really await (a list's items, a record's facts), so a mark each would have
+	// the second abort the first in the same tick — a picture cast over a playing
+	// bed was started, abandoned, and then remembered as drawn, which is why it
+	// could never be pressed again. The mark belongs to the row.
+	const gen = ++generation
+	if (next.error !== stage_error) stage_error = next.error
+	if (owes.idle) idle = next.idle
+	if (!prev && stale(next) && !empty(next)) {
+		// **a row older than two minutes is not content** (§7.6): a screen that
+		// wakes goes to its idle rather than starting a ten-minute-old film
+		debug(`a row ${age_of(next)} ms old — not drawn (§7.6)`)
+		draw_idle(gen)
+		return
+	}
+	// **the show is a hand's, the idle is the room's**: a row with anything cast
+	// empties neither, so what the show draws is what the row says
+	if (owes.show) draw_show(next.show, gen)
+	if (owes.bed) draw_bed(next.bed, gen)
+	// **the room on its idle** (§7.5): nothing cast and nothing up, and either the
+	// cast just came off or the idle itself moved
+	if (empty(next)) {
+		if (idle_drawn !== home_key_of(next.idle)) draw_idle(gen)
+	} else idle_drawn = ""
+	// the row this page was born into has been read: from here a new body is a
+	// cast, and a cast starts at its own zero
+	booting = false
+}
+
+/** **A pose row heard** (§7.10): the hand only asks, and the pose never stops
+ *  being this device's truth — so the one act here is this device's own turn,
+ *  and a row this page already obeyed is state (§7.2.1). **The row is
+ *  `pose/{device}`'s own shape** — `{word, at, by}` — so the word is read off
+ *  `word` (`cue.js::pose_word_of`), never the stage row's `pose` field. */
+function heard_pose(raw) {
+	const word = pose_word_of(raw)
+	if (!word || word === applied_pose) return
+	applied_pose = word
+	if (get(pose$) !== "screen") return
+	// **A pose is applied at a load** (§1): the app settles the answer in
+	// `device.json`, the browser keeps the word in `localStorage`, and both shells
+	// mount their half at boot — so the device's way back into the hand's shell is
+	// the load itself.
+	obey_pose(raw, turn_pose).then((word) => {
+		if (word && typeof location !== "undefined" && location.reload) location.reload()
+	})
+}
+
+/** **Nothing cast, nothing up** — the room is on its idle (§7.5). */
+const empty = (state) => !state?.bed?.record && !listed(state?.bed) && !state?.show
+
+/** The identity of a bed: the list it walks, or the one record it holds. */
+const bed_key = (bed) => (listed(bed) ? `${bed.kind}:${bed.source}#${bed.index}` : bed?.record ? `record:${bed.record}` : "")
+
+/**
+ * **The record the row's bed names** (`docs/vidni.md` §7.1) — the *body* a clock
+ *  stated now would be a clock of. `""` while this page cannot say: a list it
+ *  has not resolved, or a list that is not the one the row names (the row moved
+ *  and the drawing of its item has not happened yet).
+ *
+ *  A list's item is the owner's to name (`./lists.js`), so the answer comes from
+ *  `bed_now` — the list this page resolved — at the **row's** index, never at the
+ *  index this page happened to draw.
+ */
+function body_of(bed) {
+	if (!bed) return ""
+	if (!listed(bed)) return String(bed.record ?? "")
+	const now = bed_now
+	if (!now?.list) return ""
+	if (String(now.list.kind) !== String(bed.kind) || String(now.list.key) !== String(bed.source)) return ""
+	return String(item_of(now.list, bed.index)?.id ?? "")
+}
+
+/** The identity of a show: a cast record, or a list and the item it is on. */
+const show_key = (show) => (!show ? "" : show.list ? `list:${show.list.kind}:${show.list.source}#${show.index}` : `record:${show.record}`)
+
+/** **The last `playing` this page wrote**, so the beat can tell a clock tick from
+ *  a change of the element's own state (`echo`). `null` = never written. */
+let wrote_playing = null
+/** The same for a **film's** element — one word per element, so a beat cannot
+ *  restate a hand's toggle a moment after it landed (`echo`). */
+let wrote_film_playing = null
+
+/**
+ * **The screen's echo** (`docs/vidni.md` §7.1, §7.3, §7.7): the clocks this page
+ * owns, as one patch on its own `stage/{device}`.
+ *
+ * **A device writes only what it owns** — and this is the store's whole rule,
+ * because the box records the author of a group but cannot police it, so the
+ * client *is* the rule:
+ *
+ *   the device  `bed.position`/`duration`/`sampled_at`, `bed.playing` **when the
+ *               element's own state changed**, a film's `show.position`/
+ *               `sampled_at`/`playing` likewise, its own `pose` and its own
+ *               `error`;
+ *   a hand      `bed.kind`, `bed.source`, `bed.record`, `bed.index`, `show`
+ *               (what is up), `idle`, `name`.
+ *
+ * So **the 15 s beat touches nothing but the clock fields**: if a beat ever wrote
+ * `show` or `idle`, a hand's cast would be overwritten one beat later, and a
+ * screen playing a dead list is exactly the bug this rule exists for. And
+ * **`playing` is the element's own truth, said only when it changes**: a beat
+ * that restated the intent it read off the row would land after a hand's pause
+ * — the box's order is arrival now — and start the song again (the one-clock
+ * pass, `docs/vidni.md` §7.1: the device owns the clock, the hand owns intent).
+ *
+ * **The sample anchor is this page's own clock** (`sampled_at`): it is the only
+ * clock a hand may extrapolate from (`session.js::bar_at`), and the box's merge
+ * stamp beside it (`bed.at`) is never used for seconds. The one other way this
+ * page writes a hand's field is as a **presser**: the room's own arrows, a film
+ * that played out, a reel's next item and a failure's landing are acts like a
+ * hand's ([`press_here`], [`advance_reel`], [`beat_idle`]) — a person pressing
+ * the television is a hand pressing it.
+ *
+ * A **film's clock is this same patch**: `show.position`/`playing` are the
+ * element's own readings, so a film paused from a hand stays paused at its
+ * second, and survives a reload. The idle still rides the row untouched by this
+ * page: it is a hand's word, and a device that restated it would be the
+ * restatement hack §7.1 removes.
+ */
+function echo(beat = false) {
+	if (starting) return
+	const device = me()
+	if (!device || get(pose$) !== "screen") return
+	// **before a row exists this page still has a clock to state**: an empty bed,
+	// not playing — the one act that makes a screen a screen in the picker, and
+	// nothing a hand could have said
+	const bed = row?.bed ?? bed_of(null)
+	const on_bed = !!(bed.record || listed(bed))
+	const show = stage.show
+	const film = show?.mode === "video"
+	// the bed's own clock: the element's, **frozen while a film owns the room**
+	// (§7.3) — a film pauses the music and the music keeps its own position
+	const at = Date.now()
+	const clock = get(sound)
+	// **is the element on the body the row names?** — a clock sample states no
+	// body, so a sample taken of the old one lands on the item the screen just
+	// moved to, and the next drawing seeks there (the end-of-track jump). The row's
+	// own second **stands** until the element really holds what the row names: an
+	// item on the presentation channel (a still over a bed's list), a row whose
+	// drawing was cancelled, and a moved list all read as "not mine" here.
+	const row_record = body_of(bed)
+	const on_body = !on_bed || (!!row_record && String(clock.id ?? "") === row_record)
+	// the element's own play state — the one thing the beat may say about
+	// `playing`, and only when it has changed since this page last said it. A
+	// body that is not the row's says nothing about the row's `playing` either.
+	const element_playing = on_bed && on_body && !!clock.playing
+	// a film's own play state reads the same way (its element is `present$`'s)
+	const film_now = film ? get(present$) : null
+	const film_playing = film ? !!film_now.playing : null
+	const acted = {
+		at,
+		by: device,
+		bed: {
+			// the row's own clock while the film owns the bed, while nothing is on it,
+			// and while the element is not on the body the row names — `sampled_at` is
+			// this page's own liveness word either way, so the screen stays *up*
+			position: film || !on_bed || !on_body ? bed.position : clock.position,
+			duration: film || !on_bed || !on_body ? bed.duration : clock.duration,
+			sampled_at: at,
+		},
+		error: stage_error,
+	}
+	if (wrote_playing !== element_playing) {
+		acted.bed.playing = element_playing
+		wrote_playing = element_playing
+	}
+	if (film) {
+		acted.show = {
+			position: film_now.position,
+			duration: film_now.duration,
+			sampled_at: at,
+		}
+		// **a film's `playing` is the element's own state, said only when it
+		// changed** — the bed's rule above, for the same reason: a beat that
+		// restated it would land after a hand's toggle (arrival is the order) and
+		// undo it
+		if (wrote_film_playing !== film_playing) {
+			acted.show.playing = film_playing
+			wrote_film_playing = film_playing
+		}
+	}
+	const key = [
+		bed.record,
+		bed.source,
+		bed.index,
+		Math.round(acted.bed.position),
+		Math.round(acted.bed.duration),
+		element_playing,
+		show?.record ?? "",
+		show?.index ?? "",
+		Math.round(acted.show?.position ?? 0),
+		film_playing ?? "",
+		stage_error,
+	].join("|")
+	// **The throttle swallows a second road to the same words, never the beat**
+	// (`beat` above): a screen whose key does not move — a paused one, a still, a
+	// note — used to write only every *other* beat, because `last_echo.at` is
+	// stamped a few ms after the interval fires and the next beat then lands just
+	// inside the window. Thirty seconds between words is a screen a hand calls
+	// dead (`cue.js::age_said_of`): *“the screen isn't answering?”* while it sat
+	// there playing (the owner, 2026-11-28). The beat is the screen saying it is
+	// there, so it is never the write this skips.
+	if (!beat && key === last_echo.key && at - last_echo.at < STAGE_BEAT_MS) return
+	last_echo = { key, at }
+	send({ resource: CHUNK.stage(device), value: JSON.stringify(acted) })
+}
+
+/** **A hand's own act, written by the screen** — the room's own arrows and its
+ *  idle are presses like any other, so they take the same road: the act is
+ *  written, the box answers with the row, and the row is drawn. */
+function press_here(verb, opts = {}) {
+	const device = me()
+	if (!device) return Promise.resolve(null)
+	const act = act_of(verb, { ...opts, at: Date.now(), by: device, row })
+	if (!act) return Promise.resolve(null)
+	return new Promise((resolve) =>
+		send(
+			{ resource: CHUNK.stage(device), value: JSON.stringify(act) },
+			(v) => {
+				const next = row_of(v)
+				if (next) heard(next)
+				resolve(next)
+			},
+			() => resolve(null),
+		),
+	)
+}
+
+/** **The bed's element follows its intent, unless a film owns the room**
+ *  (§7.3): a video pauses it and takes the cover away, and the *intent* is
+ *  untouched — so the music comes back where the video left it with no flag to
+ *  remember it by. `stage.js::exclusive_of` decides, and nothing else does; the
+ *  bug where a second film erased the music's return was a flag like that. */
+function sync_element() {
+	const on = !!want.playing && !exclusive_of(stage.show?.kind)
+	const clock = get(sound)
+	if (on && !clock.playing) sound_resume()
+	else if (!on && clock.playing) sound_pause()
+}
+
+/** **The bed, drawn** — a list or a record, its identity reconciled to the row
+ *  and its clock to a hand's act. `gen` is the row's own mark, as in
+ *  [`draw_show`]. */
+async function draw_bed(bed, gen) {
+	const key = bed_key(bed)
+	if (!key) {
+		bed_drawn = ""
+		bed_now = null
+		want = { playing: false }
+		if (stage.bed) set_bed(null)
+		if (get(sound).src) sound_stop()
+		sync_element()
+		return
+	}
+	const mine = row?.by === me()
+	// **the intent follows the row only when the row is not this page's own echo**
+	// (the one-clock pass): a hand's play/pause is the room's intent, and this
+	// page's own beat is a *sample* — reading `want` off our own beat would let an
+	// autoplay refusal undo the hand's play (the row would come back paused and the
+	// gesture that resumes it would find nothing to resume)
+	if (key !== bed_drawn || !mine) want = { playing: !!bed.playing }
+	if (key !== bed_drawn) {
+		bed_drawn = key
+		idle_drawn = ""
+		const ok = await start_bed(bed, gen)
+		// **a cancelled drawing does not claim the channel, and is re-driven when
+		// the newer row still wants it** (see [`draw_show`])
+		if (gen !== generation) {
+			if (bed_drawn === key) bed_drawn = ""
+			if (row && bed_key(row.bed) === key) return draw_bed(row.bed, generation)
+			return false
+		}
+		return ok
+	}
+	// **the same body**: a hand's *intent* is applied to the element, and this
+	// page's own echo of its clock is not (§7.2 — the page carries the clock). A
+	// second with a **sample anchor** is this page's own history (it has already
+	// played past it, so seeking back would jump the song by the sample's age),
+	// while a second with **no anchor** is a hand's seek and the element follows it.
+	if (!mine && !bed.sampled_at) {
+		const clock = get(sound)
+		if (Math.abs(Number(clock.position) - Number(bed.position)) > 1.5) sound_seek(bed.position)
+		// **applying a seek is itself a sample** (§7.1): the row names a second and
+		// no anchor, and the element is now *at* that second — but the row's anchor
+		// is only restored by the element's own jump detection (`sound`'s 1.5 s
+		// stride), so a **small** seek (a slow scrub, a tap near the playhead, a step
+		// back inside the stride) never echoed at all, and the hand's clock then
+		// stood still on the last sample until the beat — up to 15 s (the owner,
+		// 2026-11-28: *"seeking … doesn't update that seek time … as if it's stuck
+		// … the old state"*). One echo here re-anchors the row to where the element
+		// really is, so the clock resumes on the hand's own tick.
+		echo()
+	}
+	sync_element()
+}
+
+/** Start the body a bed names: the list's item at its index (its owner says
+ *  which record that is), or the record the row carries. */
+async function start_bed(bed, gen) {
+	starting++
+	try {
+		return await start_bed_inner(bed, gen)
+	} finally {
+		starting--
+	}
+}
+
+async function start_bed_inner(bed, gen) {
+	// **the next thing that plays clears the word** (§7.6): an `error` is about
+	// the last thing a hand asked for, and a body that plays is a new answer — a
+	// `stop`, a `release` or a `pin` leaves it, because the sentence is *why* the
+	// room went quiet and the hand is owed it until it asks again
+	stage_error = ""
+	let record = bed.record
+	let kind = ""
+	if (listed(bed)) {
+		const list = await items_of(bed)
+		if (gen !== generation) return false
+		if (!list) return failed("unknown", { kind: "unknown", said: "That list isn't here — nothing is drawn." }, "", "")
+		bed_now = { list, index: bed.index }
+		const item = item_of(list, bed.index)
+		if (!item) return failed("unknown", { kind: "unknown", said: "That list has no such item." }, "", "")
+		record = item.id
+		kind = String(item.kind ?? "")
+	} else {
+		bed_now = null
+	}
+	if (!record) return true
+	const truth = await truth_of(record, kind)
+	if (gen !== generation) return false
+	if (truth.error) return failed(truth.error, truth, record, kind)
+	const ok = await bed_start(truth, record, kind, { clears: true })
+	if (!ok) return false
+	// **the row's second is where this page starts** (§7.1): a screen that reloaded
+	// mid-song carries on where it was, and a hand's `load` names 0
+	if (Number(bed.position) > 0.5) sound_seek(bed.position)
+	sync_element()
+	// **the drawing's own sample, after its seek** — the one echo of this start
+	// (`echo()` is silent while `starting` is up): the row keeps the position and
+	// play state this page reloaded on instead of the element's second zero.
+	echo()
+	return true
+}
+
+/** **A song is the bed** (§7.3): it replaces what the bed held. A **new bed**
+ *  replaces a note or an image with it — asking for a song is asking for the
+ *  song — while a **film** owns the screen until it ends or a hand stops it, so a
+ *  bed item arriving under one changes the bed and never the screen. */
+async function bed_start(truth, record, said_kind, { clears = false } = {}) {
+	const state = shown_of({ record, kind: said_kind }, truth)
+	if (state.mode !== "sound") {
+		// the hint disagreed with the bytes (§4): a sentence, not a sound
+		await present_truth(truth, record, said_kind, {})
+		return true
+	}
+	// **a new bed clears a note or an image — never a film** (§7.3): a film owns
+	// the screen until it ends
+	if (clears && stage.show && stage.show.mode !== "video") end_show("bed")
+	idle_drawn = ""
+	await sound_play({
+		src: `/kurji/kurji/${state.item.id}`,
+		id: state.item.id,
+		kind: "audio",
+		title: state.item.title,
+		poster: truth.poster,
+		artwork: state.item.cover,
+		preload: "auto",
+	})
+	set_bed({ mode: "sound", item: state.item })
+	// **no echo here** (§7.1): the element has just started at zero, and the row's
+	// own second is applied by the caller after this returns (`start_bed`) — one
+	// sample per start, at the right second, instead of two racing ones
+	return true
+}
+
+/** **A record drawn on the channel its own kind decides** (§7.3) — the one place
+ *  the two channels are chosen, for a hand's act and for the idle alike. */
+async function draw_truth(truth, record, said_kind, { reel = false, pin = false, clears = false } = {}) {
+	if (channel_of(truth.kind) === "bed") return bed_start(truth, record, said_kind, { clears })
+	await present_truth(truth, record, said_kind, { reel, pin })
+	return true
+}
+
+/** **The show, drawn** — what is up over the bed, from the row. `gen` is the
+ *  row's mark (`heard`): a later row cancels this drawing, and the key is the
+ *  drawing *in progress* — claimed before the fetch, given back and re-driven
+ *  when another row still wants the same body. */
+async function draw_show(show, gen) {
+	if (!show) {
+		show_drawn = ""
+		if (stage.show) end_show("row", gen)
+		sync_element()
+		return true
+	}
+	const key = show_key(show)
+	if (key !== show_drawn) {
+		show_drawn = key
+		idle_drawn = ""
+		const ok = await start_show(show, gen)
+		if (gen !== generation) {
+			// **the row that cancelled this drawing is the truth now** (§7.1): a
+			// drawing another row cancelled must not claim the channel (the key goes
+			// back, or the same body would never be pressed again), and it is
+			// **re-driven here** when the newer row still names it — the group's own
+			// clock has already moved, so no later `owed` will ever ask for this body
+			// again. Without the retry a picture pressed over a bed was cancelled by
+			// the very echo of its own cast and stayed undrawn for ever.
+			if (show_drawn === key) show_drawn = ""
+			if (row && show_key(row.show) === key) return draw_show(row.show, generation)
+			return false
+		}
+		return ok
+	}
+	// **the same body**: a film's clock is the row's (`show.position`), and a
+	// hand's pause or seek lands on the element — never this page's echo
+	if (show.kind === "video" && row?.by !== me()) await film_clock(show)
+	sync_element()
+	return true
+}
+
+/** Start the thing a show names: a record, or a list's item at its index. */
+async function start_show(show, gen) {
+	stage_error = ""
+	let record = show.record
+	let kind = show.kind
+	if (show.list) {
+		const list = await items_of(show.list)
+		if (gen !== generation) return false
+		if (!list) return failed("unknown", { kind: "unknown", said: "That slideshow isn't here — nothing is drawn." }, "", "")
+		show_list = list
+		const item = item_of(list, show.index)
+		if (!item) return true
+		record = item.id
+		kind = String(item.kind ?? "")
+	}
+	if (!record) return true
+	const truth = await truth_of(record, kind)
+	if (gen !== generation) return false
+	if (truth.error) return failed(truth.error, truth, record, kind)
+	await present_truth(truth, record, String(truth.kind ?? kind), {
+		reel: !!show.list,
+		pin: !!show.pinned,
+		// a device's own clock: **the sample anchor is the device's**, so the room's
+		// reel hold is armed on this page's clock, never on the box's merge stamp
+		at: Number(show.sampled_at) || 0,
+	})
+	if (truth.kind === "video")
+		// **a reload keeps the film's second; a cast starts at zero** (§7.1): the
+		// row's clock is the truth only for the row this page was born into
+		await film_clock(booting ? show : { ...show, position: 0, playing: true })
+	return true
+}
+
+/**
+ * **Draw a show** (§7.3) — and end the one it replaces. A **film** pauses the
+ * bed and takes the cover away (no cover behind it); a note, an image or a
+ * sentence leaves the music playing and the cover behind it.
+ */
+async function present_truth(truth, record, said_kind, { reel = false, pin = false, at = 0, until = 0, list = null, index = null } = {}) {
+	const state = shown_of({ record, kind: said_kind }, truth)
+	const kind = String(truth.kind ?? "unknown")
+	const hold = Number(until) > 0 ? { at: Number(at) || Date.now(), until: Number(until) } : hold_of(kind, Number(at) || Date.now(), { reel, pin })
+	return set_show({
+		mode: state.mode,
+		item: state.item,
+		record,
+		kind,
+		list: list ? { kind: String(list.kind ?? ""), source: String(list.source ?? "") } : null,
+		index: Number(index) || 0,
+		at: Number(at) || Date.now(),
+		until: hold ? hold.until : 0,
+		pinned: !!pin,
+	})
+}
+
+/** Set the show channel and its element, ending the one it replaces. */
+async function set_show(next) {
+	const was = stage.show
+	clearTimeout(reel_timer)
+	reel_timer = 0
+	stage = { ...stage, show: next }
+	publish_stage()
+	// a film's own clock, and the element's
+	if (next?.mode === "video") {
+		const el = picture_element()
+		el.poster = next.item.cover || ""
+		el.src = media_url(`/kurji/kurji/${next.item.id}`)
+		// **the row's second is where a film starts** (§7.1): a screen that reloaded
+		// mid-film carries on there, and a hand's `present` names 0
+		const at = Number(next.position) || 0
+		if (at > 0.5) {
+			const seek = () => {
+				try {
+					el.currentTime = at
+				} catch {
+					/* not loaded far enough yet */
+				}
+			}
+			if (el.readyState > 0) seek()
+			else el.addEventListener("loadedmetadata", seek, { once: true })
+		}
+		present$.set({ playing: false, position: at, duration: Number(next.duration) || 0 })
+		try {
+			if (next.playing !== false) await el.play()
+		} catch {
+			// the browser's play policy: the row still says a film is up, and the
+			// transport offers Play (§4's promise is about bytes, not gestures)
+		}
+	} else {
+		if (was?.mode === "video") empty_picture()
+		present$.set({ playing: false, position: 0, duration: 0 })
+	}
+	// **a note on the wall is kept live** (§7.12); any other show has no note to
+	// watch
+	if (next?.mode === "note") watch_note(next.record)
+	else stop_note()
+	// **the reel's own clock** (§7.3): a slideshow advances every `REEL_MS`
+	if (next?.until) {
+		reel_timer = setTimeout(
+			() => {
+				reel_timer = 0
+				advance_reel("held")
+			},
+			Math.max(0, next.until - Date.now()),
+		)
+	}
+	sync_element()
+	echo()
+	return true
+}
+
+/** Take the film's element out of the document's way, and let the bytes go. */
+function empty_picture() {
+	if (!picture_el) return
+	picture_el.pause()
+	picture_el.removeAttribute("src")
+	picture_el.removeAttribute("poster")
+	try {
+		picture_el.load()
+	} catch {
+		/* nothing loaded to unload */
+	}
+	present$.set({ playing: false, position: 0, duration: 0 })
+}
+
+/**
+ * **A show ends** (§7.3) — nothing is up, so the channel is emptied and the room
+ * lands on its idle (§7.5) if that is where it came from.
+ */
+function end_show(why = "", gen = generation) {
+	const was = stage.show
+	if (!was) return false
+	stage = { ...stage, show: null }
+	publish_stage()
+	clearTimeout(reel_timer)
+	reel_timer = 0
+	stop_note()
+	show_list = null
+	if (was.mode === "video") empty_picture()
+	// **the bed comes back where the film paused it** — the intent never moved,
+	// and `exclusive_of` no longer holds the element down
+	sync_element()
+	echo()
+	if (was.pinned && why !== "held") return true
+	if (why === "held" && was.reel) return advance_reel()
+	// **a cast's own end lands on the home, not on a blank gear** (§7.5): a
+	// fridge goes back to its list, and a frame back to its picture — even while
+	// a bed plays under it (`heard`'s idle branch only fires on a row with
+	// nothing at all, and a pinned screen over music is never that). A home of
+	// the gear needs nothing drawn: the cover that was under the note is still
+	// the room.
+	if (why !== "bed" && why !== "home" && home_of(idle) !== "gear") return draw_idle(gen)
+	return true
+}
+
+/** **A show moves on** (§7.3) — its own clock, the item's end, or a hand's
+ *  `skip`. The last item of a cast's reel is where it stops; a **pinned** reel
+ *  goes round again ([`after_of`], §7.5) and is the room's own drawing, so it
+ *  moves here and is never written to the row.
+ *
+ * **A film's own end is this same decision** (the owner's invariant: *anything
+ * with a clock that runs out is cleared*): a film that is an item of a list
+ * advances, a lone film — or a list's last item — is `dismiss`ed, and a pinned
+ * reel loops. One path, so a film cannot be ended by a second spelling. */
+function advance_reel() {
+	const now = show_now()
+	if (!now) return Promise.resolve(false)
+	// **the loop is the *show's* own pinned-ness**, never the idle's: a cast reel
+	// playing over a pinned-reel home is still a cast, and a cast ends (the owner's
+	// invariant: at the end of a list, clear). `on_idle()` answers a different
+	// question — whether the screen's *home* is a list this page draws.
+	const at = after_of(now, { pin: !!stage.show?.pinned })
+	if (at == null) return press_here("dismiss")
+	if (stage.show?.pinned) {
+		const next = { ...stage.show, index: at, at: Date.now(), until: 0 }
+		show_drawn = show_key(next)
+		return start_show(next, ++generation).then(() => true)
+	}
+	return press_here("skip").then((row) => !!row)
+}
+
+/** The show as the list it walks, on the item it is on — `null` for a cast of one
+ *  record, which has no next item. */
+function show_now() {
+	const show = stage.show
+	if (!show?.list || !show_list) return null
+	return { ...show_list, kind: "reel", key: show.list.source, index: show.index }
+}
+
+/** Is the bed the idle's own drawing? (§7.5: a pinned reel loops, a cast's does
+ *  not) */
+const on_idle = () => {
+	const pin = home_of(idle)
+	return pin !== "gear" && !!pin.source
+}
+
+/** **A film's clock, applied to its element** — where the row says it is, and
+ *  whether it is playing. */
+async function film_clock(show) {
+	const el = picture_el ?? picture_element()
+	present$.set({
+		playing: !!show.playing,
+		position: Number(show.position) || 0,
+		duration: Number(show.duration) || Number(el.duration) || 0,
+	})
+	const at = Number(show.position) || 0
+	// **a sample is this page's own history; only an intent is a seek** (the
+	// one-clock pass): a hand's pause says `playing:false` alone, so the film must
+	// pause where it is — seeking to the last sample the row carries would jump it
+	// by the sample's age. A hand's ±10 s clears the anchor and is followed.
+	if (!show.sampled_at && Number.isFinite(el.duration) && Math.abs(Number(el.currentTime) - at) > 1.5)
+		el.currentTime = at
+	if (show.playing && el.paused) await el.play?.().catch(() => {})
+	else if (!show.playing && !el.paused) el.pause()
+}
+
+/** **A shown note is live** (§7.12): while a note is on the wall, its
+ *  `chunks/{id}` row is watched, and a write re-reads the body and re-renders
+ *  it — debounced, because a save and its props block land as one view and a
+ *  long note would otherwise decode its markdown twice. */
+function watch_note(record) {
+	stop_note()
+	if (!record) return
+	note_live.record = String(record)
+	const sub = subscribeTo(CHUNK.note(record), { init_with: undefined })
+	note_live.stop = sub.subscribe((view) => {
+		if (view === undefined) return
+		clearTimeout(note_live.timer)
+		note_live.timer = setTimeout(() => {
+			note_live.timer = 0
+			const show = stage.show
+			if (!show || show.mode !== "note" || show.record !== note_live.record) return
+			const item = {
+				...show.item,
+				title: String(view.props?.title ?? ""),
+				body: String(view.body ?? ""),
+			}
+			stage = { ...stage, show: { ...show, item } }
+			publish_stage()
+		}, 120)
+	})
+}
+
+/** Stop watching the shown note — a new show, or none. */
+function stop_note() {
+	clearTimeout(note_live.timer)
+	note_live.timer = 0
+	note_live.stop?.()
+	note_live.stop = null
+	note_live.record = ""
+}
+
+/** **The show's film element**, born on first use and never a second.
+ *  `playsInline`, because a phone must not take it into its own player, and
+ *  `data-vidni-video`, which is how the pixel lane and the stylesheet find the
+ *  one that is drawn. Its events keep [`present$`] — the film's own clock, which
+ *  is what the film's transport draws and **not** the bed's — and the row's
+ *  `show` clock, which is what a reload reads. */
+function picture_element() {
+	if (picture_el) return picture_el
+	const el = document.createElement("video")
+	el.playsInline = true
+	el.setAttribute("playsinline", "")
+	el.setAttribute("webkit-playsinline", "")
+	el.setAttribute("data-vidni-video", "")
+	el.preload = "auto"
+	el.className = "present"
+	const tick = () =>
+		present$.set({
+			...get(present$),
+			position: el.currentTime,
+			duration: Number.isFinite(el.duration) ? el.duration : 0,
+		})
+	el.addEventListener("play", () => {
+		present$.set({ ...get(present$), playing: true })
+		echo()
+	})
+	el.addEventListener("pause", () => {
+		present$.set({ ...get(present$), playing: false, position: el.currentTime })
+		if (stage.show?.mode === "video") echo()
+	})
+	el.addEventListener("ended", () => {
+		present$.set({ ...get(present$), playing: false, position: el.duration || 0 })
+		// **anything with a clock that runs out is cleared** (§7.3, §7.5) — the
+		// owner's invariant, and the reason a finished film does not sit there as a
+		// paused frame with a ▶ that restarts it. A film that is an item of a list
+		// **advances** (a pinned reel loops, `advance_reel`'s own rule); a lone film
+		// — or the last item of a list — is **cleared**, and the bed comes back where
+		// the film paused it. A still or a note has no clock, so this path never
+		// sees one: it stays up until a hand replaces or dismisses it.
+		show_drawn = ""
+		if (stage.show?.mode !== "video") return
+		advance_reel()
+	})
+	el.addEventListener("timeupdate", () => {
+		tick()
+		// **the film's clock is the row's** (§7.1): a second of it is written, so a
+		// hand reads where the film is and a reloaded screen carries on there
+		if (stage.show?.mode === "video") echo()
+	})
+	// **the film's bytes will not play** (§7.6): the element's own refusal is the
+	// row's `media`, and the room fades to its idle after the beat. Only while a
+	// film is what is up: an emptied element's `load()` must not read as a refusal
+	el.addEventListener("error", () => {
+		if (stage.show?.mode !== "video") return
+		if (stage_error === "media") return
+		failed_element(el.error)
+	})
+	// The element outlives one show, so it must not be paused by being out of the
+	// document between two of them (`@stores/sound`'s roost, for the same reason:
+	// a detached element is a paused one).
+	picture_roost = document.createElement("div")
+	picture_roost.setAttribute("data-vidni-roost", "")
+	picture_roost.setAttribute("aria-hidden", "true")
+	picture_roost.style.cssText =
+		"position:fixed;left:-9999px;top:0;width:1px;height:1px;overflow:hidden;pointer-events:none"
+	;(document.body ?? document.documentElement)?.appendChild(picture_roost)
+	picture_roost.appendChild(el)
+	// **one element, born once** (§4): the next call answers this one — a second
+	// element per cast would be the shape the crash of 2026-11-16 came from
+	picture_el = el
+	return el
+}
+
+/** Put the show's film into a view's box (`Vidni.svelte`'s `use:`) and answer
+ *  it. Moving a playing element between hosts does not pause it. */
+export function adopt_picture(node) {
+	const el = picture_element()
+	if (node && el.parentNode !== node) node.appendChild(el)
+	return el
+}
+
+/** Take it back out of a view's box without ending the show: it goes to the
+ *  roost, never out of the document. */
+export function release_picture(node) {
+	if (!picture_el) return
+	if (node && picture_el.parentNode === node) picture_roost?.appendChild(picture_el)
+}
+
+/** **The film's own transport, driven at the room** (§7.3: "a film's transport
+ *  is the film's") — the room's three controls press this while one owns the
+ *  screen, and the bed's element is not touched. The act is an element event, so
+ *  the row follows it through [`picture_element`]'s listeners. The hand's own
+ *  press of the same two controls is an act at the screen instead
+ *  (`./hand.js::present_toggle`), which is where a device is not.
+ */
+export function present_toggle_here() {
+	if (!picture_el) return
+	if (picture_el.paused) picture_el.play?.().catch(() => {})
+	else picture_el.pause()
+}
+
+export function present_step_here(seconds = 10) {
+	if (!picture_el) return
+	const top = Number.isFinite(picture_el.duration) ? picture_el.duration : 0
+	const to = Math.max(0, picture_el.currentTime + (Number(seconds) || 0))
+	picture_el.currentTime = top > 0 ? Math.min(to, top) : to
+}
+
+/**
+ * **The room's own play/pause** (§7.3) — the screen's button, pressed on the
+ * screen itself.
+ *
+ * **A press on the room is the room's new intent.** The element is this page's,
+ * so pressing it must move `want` (what the row says the bed is asked to do) and
+ * tell the wire at once — the sound subscription's `echo()` reads `want`, and a
+ * pause that only touched the element was restated as `playing:true` by the very
+ * echo it triggered, then undone by the next `sync_element()`: the pause worked
+ * "sometimes", depending on whether the beat got there first (the owner's
+ * report, 2026-11-27). One press, one intent, one act.
+ */
+export function bed_toggle() {
+	const next = !get(sound).playing
+	want = { playing: next }
+	const acted = next ? sound_resume() : sound_pause()
+	echo()
+	return acted
+}
+
+/** Set the bed half of the stage and publish it — the cover's layer. */
+function set_bed(bed) {
+	stage = { ...stage, bed }
+	publish_stage()
+}
+
+/**
+ * **Publish the stage, with the one fact a room's buttons need about it**
+ * (`docs/vidni.md` §7.9): is the bed on a **list** — an album or a playlist — or
+ * a single record? The room's two skips mean the list's items when it is, and
+ * the only two things left when it is not (+10 s, the start), so the strip's own
+ * ⏮/⏭ can name the press they will make without asking the box
+ * (`Vidni.svelte`'s `songs`). It rides the published object rather than a store
+ * of its own: one stage, one publication.
+ */
+function publish_stage() {
+	showing$.set({
+		...stage,
+		// the list **as the screen stands on it**, never a copy: its fields may
+		// live on a prototype, and a spread would drop them. `track` is the one
+		// item `bed_now.index` names, so a room can say what is playing.
+		session: bed_now?.list ?? null,
+		track: bed_now ? item_of(bed_now.list, bed_now.index) : null,
+	})
+}
+
+/** **The bed's list as it stands** — the resolved list with the item the screen
+ *  is on. The hand cast the list it started on and every move since is the
+ *  screen's, so `next_of` must be asked about `bed_now.index`. */
+function list_now() {
+	if (!bed_now?.list) return null
+	return { ...bed_now.list, index: bed_now.index }
+}
+
+/**
+ * **The screen's idle is drawn** (`docs/vidni.md` §7.5) — what a screen does when
+ * nobody is casting, and what a released or stopped screen lands on. It is a pin
+ * drawn by **the same kind table as a cast** ([`draw_truth`]): a note over the
+ * bed, a picture full-bleed, a film in its own element, or a list played item by
+ * item. The gear is the absence of an idle, which is the same drawing with
+ * nothing in it.
+ */
+async function draw_idle(gen = generation) {
+	const key = home_key_of(idle)
+	const pin = home_of(idle)
+	if (pin === "gear") {
+		idle_drawn = key
+		if (stage.show) end_show("home", gen)
+		if (stage.bed) set_bed(null)
+		want = { playing: false }
+		bed_now = null
+		bed_drawn = ""
+		if (get(sound).src) sound_stop()
+		sync_element()
+		return true
+	}
+	// **the idle is claimed before the fetch and given back on abort** (§7.1): a
+	// pin another row's drawing interrupted must be drawn again, not taken for
+	// drawn — and it **is** drawn again here while the row still wants it
+	// (`draw_show`'s abort branch says why)
+	idle_drawn = key
+	const again = () => {
+		if (idle_drawn === key) idle_drawn = ""
+		if (home_key_of(idle) !== key) return false
+		return draw_idle(generation)
+	}
+	if (pin.source) {
+		// a pinned **reel** (§7.5): a list like any other, from its first picture
+		const list = await items_of(pin)
+		if (gen !== generation) return again()
+		if (!list) return true
+		show_list = list
+		bed_now = null
+		const item = item_of(list, 0)
+		if (!item) return true
+		const truth = await truth_of(item.id, String(item.kind ?? ""))
+		if (gen !== generation) return again()
+		await present_truth(truth, item.id, String(truth.kind ?? item.kind ?? ""), {
+			reel: true,
+			pin: true,
+			list: { kind: "reel", source: pin.source },
+			index: 0,
+		})
+		if (gen !== generation) return again()
+		return true
+	}
+	const truth = await truth_of(pin.record, pin.kind)
+	if (gen !== generation) return again()
+	bed_now = null
+	const ok = await draw_truth(truth, pin.record, pin.kind, { pin: true, clears: true })
+	if (gen !== generation) return again()
+	return ok
+}
+
+/** **The room's own left arrow, on the bed** (§7.3): this song's beginning — or,
+ *  inside the song's first ten seconds, the item before it. The rule is
+ *  `stage.js::left_of` (one comparison, pinned at both ends by its own cell);
+ *  this is the act, beside [`skip`]'s.
+ *
+ *  A list with no predecessor — its first item — lands at `0:00`: there is
+ *  nothing before the first song, and its beginning is the one true thing left
+ *  (never a wrap: a list is not a ring, §7.3). A screen with no list at all is a
+ *  single record, whose "previous" is nowhere, so it seeks to 0 too.
+ */
+export function rewind() {
+	if (left_of(get(sound).position) === "start") return sound_seek(0)
+	const now = list_now()
+	const before = now ? prev_of(now) : null
+	if (!before) return sound_seek(0)
+	return press_here("skip", { index: before.index })
+}
+
+/**
+ * **A `skip` is the list's next item** (§7.9) — and for a **reel** it moves the
+ * show too, because the reel *is* the show (§7.3). Under an album's skip a note
+ * stays where it is: a bed action never dismisses one.
+ *
+ * **Exported since the room's own arrows became the timeline** (§7.3): the
+ * screen's `ArrowRight` is this act (`Vidni.svelte::timeline_key`), which is the
+ * same one a hand's `skip` sends, and a screen with no list steps +10 s — the
+ * only thing left to mean.
+ */
+export function skip() {
+	const now = list_now()
+	if (!now) return forward(10)
+	const at = after_of(now, { pin: on_idle() })
+	if (at == null) return echo()
+	return press_here("skip")
+}
+
+/** **A track that plays out moves the screen's list on** — the hand cast an
+ *  album, and an album follows itself when nobody is pressing anything. A list
+ *  with no next item stays where it stopped.
+ *
+ *  **"Played out" is one answer, and it is the element's**: `@stores/queue::finished`
+ *  reads `ended`, which `@stores/sound` sets from the element's own event and
+ *  clears on `play`/`seek`/`stop`. The screen used to decide it from the clock
+ *  (`s.position < s.duration - 0.25`, the old tolerance copied from the queue),
+ *  which cannot tell a track that ran out from a body somebody put at its end —
+ *  `End` on a paused track's wave advanced the room's list by itself. */
+function advance_at_the_end(s) {
+	if (advancing || !finished(s)) return
+	// **which body finished**: the list's item when the bed is on a list, else the
+	// row's own record — a lone sheet has no list to name its body with
+	const item = bed_now ? item_of(bed_now.list, bed_now.index) : null
+	const mine = item ? s.id === item.id : !!s.id && s.id === String(row?.bed?.record ?? "")
+	if (!mine) return
+	const next = next_of(list_now())
+	if (next) {
+		advancing = true
+		press_here("skip")
+			.catch(() => false)
+			.finally(() => (advancing = false))
+		return
+	}
+	// **A list is not a ring** (§7.3): the last item's end is the end of the list,
+	// and a lone record's end is the end of the record — **anything with a clock
+	// that runs out is cleared** (the owner: *"if something is playing when it
+	// finishes playing, its cleared"*). The act is `clear`'s: the bed group is
+	// emptied by name and the show is not touched, so a still or a film that is up
+	// stays up over a bed that is gone — and the room's own home logic takes an
+	// empty screen to its gear (`heard`'s `empty` branch). **Never a pause at the
+	// end**: this page's *intent* (`want.playing`) used to survive an `ended`
+	// element, and the intent is what `sync_element` obeys — so the finished body
+	// played again from `0:00`, and again (the owner, 2026-11-27: *"the screen
+	// just reached its last song and it started replaying it"*).
+	want = { playing: false }
+	// **one clear per end**: the element's `ended` flag is still set until the
+	// clear lands and the element is stopped, and a second act would be a second
+	// write for one finished body
+	advancing = true
+	press_here("clear").finally(() => (advancing = false))
+}
+
+/** **The room fades to its idle after a beat** (§7.6, [`ERROR_MS`]): the
+ *  refusal's own sentence is on the row for exactly that long — long enough for
+ *  the hand's strip to have said why (two rows, so even a throttled screen's
+ *  first write is read before the room changes) — and then the screen lands on
+ *  its idle. The `error` word **stays** on the row: it is why the room is home,
+ *  and the next thing that plays is what clears it. */
+function beat_idle() {
+	clearTimeout(error_timer)
+	error_timer = setTimeout(() => {
+		error_timer = 0
+		press_here("release")
+	}, ERROR_MS)
+}
+
+/** **A record that will not play** (§7.6), known before anything was drawn: one
+ *  word on the row, §4's drawer (the record's id and one sentence, and **no
+ *  element**), and the room fades to its idle after the beat. This is the shape
+ *  a hand gets for an act at a record the box has not got — the sentence draws
+ *  the *why*, and the strip draws the word. */
+async function failed(word, truth, record, said_kind) {
+	stage_error = word
+	debug(`nothing plays ${record}: ${word}`)
+	await present_truth(truth, record, said_kind, {})
+	beat_idle()
+	return true
+}
+
+/** **The element refused the bytes** (§7.6): the bed's own one element or the
+ *  show's film said it cannot play what it was handed, so the room is nobody's
+ *  in a beat — the word is the row's, and the hand's strip says why. */
+function failed_element(error) {
+	stage_error = "media"
+	debug(`the element would not play it: ${error?.message ?? error?.code ?? "no reason given"}`)
+	echo()
+	beat_idle()
+}
+
+/**
+ * **What the record is, fetched** — never what the row said. A note is chunk's
+ * own view (`props.title` and `body`; the block is never text); every other
+ * record is kurji's facts door, whose probe is read through the one kind check
+ * (`kind_of`). A record that cannot be read is `unknown`, and `shown_of` draws it
+ * as words.
+ */
+async function truth_of(record, kind) {
+	if (!record)
+		return {
+			kind: "unknown",
+			error: "unknown",
+			said: "The act names no record, so nothing is drawn.",
+		}
+	if (kind === NOTE) {
+		const view = await note_of(record)
+		if (!view)
+			return { kind: "unknown", error: "unknown", said: "That note isn't here — nothing is drawn." }
+		return { kind: NOTE, title: view.props?.title ?? "", body: view.body ?? "" }
+	}
+	try {
+		const facts = await fetchE(`/kurji/kurji/${record}/facts`).then((r) => r.json())
+		// the one check: the record's own probe row first, the mime second
+		const truth = kind_of({ meta: { type: facts.mime, probe: { kind: facts.kind } } })
+		// **a full-bleed thing is asked at the rung of the box it paints in**
+		// (`docs/vidni.md` §3): a film's stage wears its own `ss=1` rung, a
+		// picture the ladder's 2000 — a room is not a 170px gallery cell, and
+		// handing a shown picture the facts door's own `POSTER_Q` is exactly
+		// the soft, upscaled 500 the owner reported (2026-11-25). Everything
+		// else keeps the facts door's key: a sound's cover is blurred behind the
+		// room and its 500 rung is deliberate.
+		const poster =
+			truth === "video"
+				? VIDEO_STAGE_Q
+				: IMAGE_KINDS.includes(truth)
+					? PICTURE_STAGE_Q
+					: facts.poster
+		return { kind: truth, title: facts.name ?? "", poster }
+	} catch {
+		// **the box has no such record** (§7.6): an HTTP refusal is a record that
+		// will not play — `unknown`, the word `kind_of` already has for it — and
+		// not the same fact as a record the box knows and this screen cannot draw
+		// (a `document`: a sentence, and the music plays on, §4)
+		return {
+			kind: "unknown",
+			error: "unknown",
+			said: "The box doesn't know that record — nothing is drawn.",
+		}
+	}
+}

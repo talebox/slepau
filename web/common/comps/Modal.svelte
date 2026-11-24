@@ -37,6 +37,12 @@
 	 */
 	let modal;
 	export let on_close;
+	/** **The dialog's own name** (`aria-label`): a `role="dialog"` with no name is a
+	 *  shape a screen reader announces as *dialog* and nothing more. A caller
+	 *  that knows what the question is says it (`apps/rilti/Menu.svelte` names the
+	 *  picker `Add “Bell Buoy” to…`); the plates and `Confirm`s that are already
+	 *  self-evident leave it empty. */
+	export let label = "";
 	/** **A phone gets the screen** (the owner's standard; `@apps/tavla/lib/env.js`
 	 *  works the same axis): a centred plate is a *desk's* pose, and a coarse
 	 *  pointer — a thumb, whatever the width says — makes this surface the
@@ -112,14 +118,18 @@
 
 <!-- `open` is in the markup on purpose — see the `onMount` above. `.modal` is
      the plate itself (one box, one element: every caller's styles inside the
-     slot stand on it), and its level is the top layer's, not the ladder's. -->
+     slot stand on it), and its level is the top layer's, not the ladder's.
+
+     **No `role="dialog"`**: a `<dialog>` already has that role, and a second
+     spelling is an a11y warning (`a11y-no-redundant-roles`) rather than a name. -->
+<!-- svelte-ignore a11y-click-events-have-key-events a11y-no-noninteractive-element-interactions -->
 <dialog
 	class="modal"
 	class:full
 	class:left
 	open
-	role="dialog"
 	aria-modal="true"
+	aria-label={label || undefined}
 	bind:this={modal}
 	on:cancel={cancel}
 	on:click={away}

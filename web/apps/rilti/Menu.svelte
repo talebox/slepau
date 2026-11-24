@@ -22,7 +22,7 @@
 	 * Escape closes the top step only, a press outside closes the surface, and
 	 * nothing here plays: the picker and the menu are inert (`§2.4`).
 	 */
-	import { onMount, tick } from "svelte";
+	import { onDestroy, onMount, tick } from "svelte";
 	import Modal from "@comps/Modal.svelte";
 	import { DISC_HOLE, DISC_OUT, PLUS } from "@comps/marks.js";
 	import Picker from "./Picker.svelte";
@@ -33,6 +33,16 @@
 	/** the page's playlist store (`lists.js`) — the picker's rows and its one
 	 *  write */
 	export let store;
+	/** the shelf's rows — the picker resolves a list's ids against them, so its
+	 *  rows can say how long a list runs (`Picker.svelte`, §3.8) */
+	export let rows = [];
+	/** **A caller's own rows** — a list row's `⋯` is this same surface with
+	 *  *Rename…* and nothing that asks a second question (`Lists.svelte`), so the
+	 *  menu's grammar is one component's at every press, not a second copy of
+	 *  the ladder's plane. */
+	export let acts = null;
+	/** the rows this surface is drawing — the subject's, or the caller's */
+	let menu_rows = [];
 	/** the `⋯` that was pressed, in viewport coords — the desk's pose is
 	 *  anchored at the press (`§3.7`); a hand's ignores it */
 	export let anchor = null;
@@ -59,6 +69,42 @@
 	 *  and never off the screen (`§3.7`'s anchored menu). */
 	let where = { left: 8, top: 8 };
 	let surface = null;
+	/** **What had the focus before the surface opened** — a `⋯` on a row, which
+	 *  is where the focus goes back when the surface closes (`§3.7`/§3.10: a
+	 *  keyboard traversal that ends on `<body>` is a hand that has to find its
+	 *  place again). */
+	let was_focused = typeof document === "undefined" ? null : document.activeElement;
+
+	/** **The surface takes the focus, and Tab stays inside it** (`§3.7`, §3.10):
+	 *  a menu that leaves the focus on the page behind is a dialog that does not
+	 *  exist to a keyboard. The first focusable is the first row, or the field
+	 *  the picker opened (`Picker.svelte` focuses that itself — this only steps in
+	 *  when the focus is not already in the surface). */
+	async function hold_focus() {
+		await tick();
+		if (!surface || surface.contains(document.activeElement)) return;
+		surface.querySelector("button, input, [href]")?.focus();
+	}
+	const focusables = () =>
+		surface
+			? [...surface.querySelectorAll("button:not(:disabled), input, [href], [tabindex]:not([tabindex='-1'])")]
+					.filter((el) => el.offsetParent !== null)
+			: [];
+	function trap(e) {
+		if (e.key !== "Tab") return;
+		const items = focusables();
+		if (!items.length) return;
+		const [first, last] = [items[0], items[items.length - 1]];
+		const here = document.activeElement;
+		if (e.shiftKey && (here === first || !surface.contains(here))) {
+			e.preventDefault();
+			last.focus();
+		} else if (!e.shiftKey && here === last) {
+			e.preventDefault();
+			first.focus();
+		}
+	}
+
 	onMount(async () => {
 		if (pose !== "menu" || !anchor?.getBoundingClientRect) return;
 		const press = anchor.getBoundingClientRect();
@@ -71,10 +117,20 @@
 			top: Math.max(8, Math.min(press.bottom + 6, innerHeight - tall - 8)),
 		};
 	});
+	/** …and the same when the surface changes step: *Add to a list…* takes the
+	 *  rows away and the question takes their place, so the focus follows the
+	 *  surface instead of falling to `<body>` with the pressed row. */
+	$: if (surface && step) hold_focus();
+
+	/** …and the open press gets the focus back, if it is still a place. */
+	onDestroy(() => {
+		if (was_focused?.isConnected) was_focused.focus?.();
+	});
 
 	/** The rows this subject earns, in `§3.7`'s order — *Add to a list…* is
-	 *  the component's own step; the way to the album is the caller's. */
-	$: rows = [
+	 *  the component's own step; the way to the album is the caller's. A caller
+	 *  that brought its own `acts` (a list's *Rename…*) draws those instead. */
+	$: menu_rows = acts ?? [
 		{ id: "add", word: "Add to a list…", run: () => (step = "picker") },
 		...(subject.go ? [{ id: "go", word: "Go to the album", run: subject.go }] : []),
 	];
@@ -99,13 +155,16 @@
 	}
 </script>
 
-<svelte:window on:keydown={esc} />
+<svelte:window on:keydown={(e) => {
+	esc(e);
+	trap(e);
+}} />
 
 {#if step === "picker" && pose === "menu"}
 	<!-- A desk's second decision is the top layer's (`--z-modal`): a menu cannot
 	     nest a picker, and the family already has the one surface that can. -->
-	<Modal on_close={back}>
-		<Picker {subject} {store} on_close={on_close} />
+	<Modal on_close={back} label={picker_said(subject)}>
+		<Picker {subject} {store} {rows} on_close={on_close} />
 	</Modal>
 {:else}
 	<div class="layer" class:sheet={pose === "sheet"}>
@@ -119,6 +178,7 @@
 			class:sheet={pose === "sheet"}
 			class:menu={pose === "menu"}
 			role="dialog"
+			aria-modal="true"
 			aria-label={step === "picker" ? picker_said(subject) : subject_said(subject)}
 			style={pose === "menu" ? `left: ${where.left}px; top: ${where.top}px` : ""}
 		>
@@ -127,13 +187,13 @@
 			{/if}
 			{#if step === "actions"}
 				<p class="subject">{subject_said(subject)}</p>
-				{#each rows as row (row.id)}
+				{#each menu_rows as row (row.id)}
 					<button class="row" on:click={() => run(row)}>
 						<span class="mark" aria-hidden="true">
 							<svg viewBox="0 0 16 16" fill="currentColor">
 								{#if row.id === "add"}
 									<path d={PLUS} />
-								{:else}
+								{:else if row.id === "go"}
 									<path d={DISC_OUT} /><path d={DISC_HOLE} />
 								{/if}
 							</svg>
@@ -147,7 +207,7 @@
 					</div>
 				{/if}
 			{:else}
-				<Picker {subject} {store} on_close={on_close} />
+				<Picker {subject} {store} {rows} on_close={on_close} />
 			{/if}
 		</div>
 	</div>
@@ -306,5 +366,8 @@
 	}
 	.cancel:hover {
 		background: color-mix(in srgb, var(--text-muted) 10%, transparent);
+	}
+	.cancel:active {
+		background: color-mix(in srgb, var(--text-muted) 18%, transparent);
 	}
 </style>

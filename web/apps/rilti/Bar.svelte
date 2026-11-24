@@ -97,6 +97,12 @@
 	 *  already carries the same door (`.attach` below), and *"when rilti doesn't
 	 *  have its player out"* is the owner's condition, not a second rule. */
 	export let on_air = false;
+	/** **The bar's own door row** (`cue.js::attach_row`), bound up to the page
+	 *  (audit row 3): the bar draws `.attach` only when exactly one screen is
+	 *  *active*, so a passive screen — or two playing ones, the card's question —
+	 *  has no door here at all. The page keeps the corner's pill while this is
+	 *  `null` or `act: "card"`; the bar's own screen list is a later slice. */
+	export let door = null;
 	/** the page's hold on a screen (`@stores/screen_door`) — the same one the
 	 *  corner's pills take, so there is never a second claim */
 	export let hold;
@@ -335,7 +341,7 @@
 		// C18): a body the box would not answer leaves `$sound.error` set, and the
 		// ▶ at that line asks again (`resume` re-points the element first) — the
 		// alternative is a transport that looks alive and does nothing.
-		if (own && $sound.error) return resume();
+		if ($sound.error) return resume();
 		return bar_toggle();
 	}
 
@@ -369,6 +375,9 @@
 	 *  one bar, one door: the floating pill is drawn only while the bar is not
 	 *  (`§3.9`, §7 C6). */
 	$: on_air = !!on_bar;
+	/** …and the same reading the corner needs to know whether the door it stands
+	 *  in for exists (audit row 3). */
+	$: door = door_row;
 	/** The queue's own item, in the family player's shape (`@stores/queue::
 	 *  item_of` is the one place a track becomes a URL). */
 	$: queue_item = own && current ? item_of($queue$, current) : null;
@@ -431,6 +440,10 @@
 	}
 
 	const shut = () => (open = false);
+	/** **The sound's failure line, whole** (`docs/ui/rilti.md` §5.3, §7 C18): the
+	 *  bar's faint line, in the tone the refusal wears, never a suffix inside the
+	 *  album line. */
+	const STOPPED_SAID = "The sound stopped — the box isn't answering.";
 </script>
 
 <svelte:window on:keydown={(e) => e.key === "Escape" && shut()} />
@@ -500,12 +513,21 @@
 				     own refusal (`strip.error_said`). A bar over a screen that hears
 				     nothing says its last word and offers no transport (`live`). -->
 				<span>
-					{album_line}{#if sending}<span class="sending"> · {sending}</span>{/if}{#if screen_said}<span
-							class="sending"> · {screen_said}</span
-						>{/if}{#if refused_said}<span class="refused"> · {refused_said}</span>{/if}{#if own && $sound.error}<span
-								class="stopped"> · The sound stopped — the box isn't answering.</span
-							>{/if}
-				</span>
+					{#if $sound.error}
+						<!-- **The sound stopped is the whole line** (`docs/ui/rilti.md` §5.3,
+						     C18; audit row 11): it used to nest at the end of the album line —
+						     a second ellipsis inside an ellipsis, clipped on a phone — and was
+						     drawn only for this hand's own queue (`own`), so a record
+						     streamed on its own failed silently. It replaces the line now, for
+						     every bar, and the ▶ retries the body (`bar_press`). -->
+						<span class="stopped">{STOPPED_SAID}</span>
+					{:else}
+						<span>
+							{album_line}{#if sending}<span class="sending"> · {sending}</span>{/if}{#if screen_said}<span
+									class="sending"> · {screen_said}</span
+								>{/if}{#if refused_said}<span class="refused"> · {refused_said}</span>{/if}
+						</span>
+					{/if}
 			</svelte:element>
 			<!-- **Two numbers, and they are not the same number.** The clock is where
 			     the element is in the song (`0:07 / 0:44`); the place is which song of
@@ -620,7 +642,7 @@
 				     checkpoint pins. -->
 				<div class="panel">
 					<div class="half on">
-						<h3 class="section">What's on</h3>
+						<h2 class="section">What's on</h2>
 						<ol class="queue" aria-label="The album's records">
 							{#each $queue$?.tracks ?? [] as track, i (track.id)}
 								<li class:on={i === $queue$.index} class:past={i < $queue$.index}>
@@ -645,7 +667,7 @@
 						</ol>
 					</div>
 					<div class="half off">
-						<h3 class="section">After this</h3>
+						<h2 class="section">After this</h2>
 						<p class="nothing">Then it ends — the album runs out.</p>
 					</div>
 				</div>
@@ -898,8 +920,12 @@
 	.acts button {
 		display: grid;
 		place-items: center;
-		width: 2.1em;
-		height: 2.1em;
+		/* **the bar's five acts are 44px** (`docs/ui/rilti.md` §6, §7 C16; audit row
+		   15): 2.1em was ≈35.7px at 390 — the smallest press in the room was the
+		   one a thumb needs most. The number is in rem so it is the floor at both
+		   sizes (2.6rem ≈ 44px at 390, ≈49px at 1600), never a size in a font. */
+		width: 2.6rem;
+		height: 2.6rem;
 		padding: 0;
 		border: 0;
 		border-radius: 999px;

@@ -31,6 +31,8 @@ const LISTS = read("./Lists.svelte");
 const BAR = read("./Bar.svelte");
 const MENU = read("./Menu.svelte");
 const PICKER = read("./Picker.svelte");
+const LISTS_JS = read("./lists.js");
+const MODAL = read("../../common/comps/Modal.svelte");
 
 const has = (src, shown) => assert.ok(src.includes(shown), `lost ${shown}`);
 const has_all = (src, list) => list.forEach((one) => has(src, one));
@@ -85,9 +87,16 @@ test("a row's ⋯ opens the album menu, and the card is heard whole (C2, C17)", 
 
 test("the album page has a face and its own two verbs (C5)", () => {
 	// **F6**: the sleeve, `▶ Play`, `＋ Add to a list`, then the records — the
-	// page the design says did not exist.
-	has_all(TRACKS, ['class="album"', 'class="portrait"', 'class="verbs"', 'class="play"', "Add to a list"]);
+	// page the design says did not exist. The face (the sleeve and the facts it
+	// belongs to) is the page header's own grid (`Index.svelte`), so at the desk
+	// the sleeve stands beside the facts instead of under them (audit row 6);
+	// the verbs stay the album block's.
+	has_all(INDEX, ['class="face"', 'class="portrait"', 'class="say"']);
+	has_all(TRACKS, ['class="album"', 'class="verbs"', 'class="play"', "Add to a list"]);
 	has(TRACKS, "on_picker(album_subject(opened))");
+	// …and the portrait wears the `li.on` ring the cards' sleeves wear when it
+	// is the queue's (audit row 6).
+	assert.match(INDEX, /\.portrait\.on :global\(\.cover\)/, "the portrait rings when it is on");
 	// the records keep the lane's `ol.songs`, and a row's `⋯` is its sibling
 	has_all(TRACKS, ['class="songs"', 'class="song"', 'class="more"', "More for “${track.title}”"]);
 	assert.match(TRACKS, /<\/button>\s*<button\s+class="more"/, "never a button in a button");
@@ -105,11 +114,17 @@ test("one menu, two poses, two steps (C2, C3)", () => {
 		"Add to a list…",
 		"Go to the album",
 		"Cancel",
-		'svelte:window on:keydown={esc}',
+		"svelte:window on:keydown",
 	]);
+	// **a dialog that takes and holds the focus** (audit row 7): the first row on
+	// mount, Tab stays inside, the press that opened it gets the focus back, and
+	// the surface says it is modal. Only the desk's picker had the house `Modal`.
+	has_all(MENU, ['aria-modal="true"', "was_focused", "last.focus()", "first.focus()", "trap(e)"]);
 	// the desk's second decision is the top layer's, never a nested menu
 	has(MENU, 'import Modal from "@comps/Modal.svelte"');
-	has(MENU, "<Modal on_close={back}>");
+	assert.match(MENU, /<Modal on_close=\{back\} label=\{picker_said\(subject\)\}>/);
+	// …and the dialog it opens has a name a screen reader can say
+	has_all(MODAL, ['export let label = ""', "aria-label={label || undefined}"]);
 	// rows are 44px on a desk and 52px on a hand (§3.7)
 	has_all(MENU, ["2.6rem", "3.05rem"]);
 	// Escape (and a modal's cancel) goes one step, never two — and a question
@@ -123,7 +138,10 @@ test("the picker writes one Change and names its states (C3, C4)", () => {
 	has_all(PICKER, [
 		"store.add(list, subject.ids)",
 		"store.take(list, subject.ids)",
-		"store.create(name)",
+		// **the create carries the subject** (`docs/ui/rilti.md` §2.2 #16): the
+		// sheet's own sentence is *Name one and this track starts it*, so the
+		// list is made with the ids, and the tick derives from the fold
+		"store.create(name, subject.ids)",
 		"New list…",
 		"Done",
 		'placeholder="Name this list"',
@@ -138,10 +156,16 @@ test("the picker writes one Change and names its states (C3, C4)", () => {
 });
 
 test("the corner door joins the bar (C6)", () => {
-	// the pill only while the bar is not on screen — the owner's own condition
-	has(INDEX, "{#if !player_open && !on_air}");
+	// the pill only while the bar is not on screen — the owner's own condition —
+	// **and while the bar has no door of its own** (audit row 3): `.attach` is
+	// drawn only for exactly one active screen, so a passive screen or a
+	// multi-screen set keeps the corner's press until the bar's screen list is
+	// its own slice.
+	has(INDEX, '{#if !player_open && (!on_air || !door || door.act === "card")}');
 	has(INDEX, "bind:on_air");
+	has(INDEX, "bind:door");
 	has(BAR, '$: on_air = !!on_bar');
+	has(BAR, '$: door = door_row');
 });
 
 test("the panel says what is after the album (C7)", () => {
@@ -181,7 +205,7 @@ test("the states have shapes, and the empty library has a door (C15)", () => {
 		'class="plates"', // waiting, in the level's own shape
 		"Reading the library…",
 		"The library has no music in it yet.",
-		"Nothing tagged as an album yet. Untagged music is a later slice.",
+		"Nothing tagged as an album yet. This box files music by its album tag; untagged files aren't shown here yet.",
 		"Open kurji",
 		'app_href("kurji", "/app")',
 		"This isn't the whole library", // the partial shelf, one muted line
@@ -208,14 +232,157 @@ test("the sound's failure line (C18)", () => {
 	has(BAR, "color: var(--tone-bad");
 });
 
+test("an empty list is not drawn with a play press that cannot act (C4)", () => {
+	// **Audit row 2**: the whole head was a play button, and `begin(album_of(empty))`
+	// sets a queue with no tracks that `start` halts — no bar, no sentence,
+	// nothing moves. The first thing a hand does with the list it just named is
+	// press that head. A control that cannot act is broken, not quiet (§8), so
+	// the play press is drawn only where the list has something to play, and the
+	// empty row's own sentence is its word.
+	assert.match(
+		LISTS,
+		/\{:else if list\.tracks\.length\}[\s\S]{0,120}?class="open"/,
+		"the play press is only where a list can play",
+	);
+	assert.match(LISTS, /\{:else\}[\s\S]{0,700}?class="still"/, "an empty list's head is not a press");
+	has(LISTS, "Nothing here yet.");
+});
+
+test("the forms and the places take a press, not only a hover (C14, §3.0)", () => {
+	// **Audit row 19's `:active`**: the places lens, the new-list press, and the
+	// surface's *Done* / *Cancel* answered a hover and nothing else — a press on
+	// glass with no give reads as a dead control.
+	assert.match(INDEX, /\.lens:active[^{]*\{/, "the places lens gives under the finger");
+	assert.match(INDEX, /\.new:active[^{]*\{/, "…and the header's ＋");
+	assert.match(PICKER, /\.done:active[^{]*\{/, "…and the picker's Done");
+	assert.match(MENU, /\.cancel:active[^{]*\{/, "…and the sheet's Cancel");
+});
+
 test("the tab's one create, and the empty list's one sentence (C4)", () => {
 	has_all(INDEX, [
 		'aria-label="New list"',
 		"No lists yet.",
-		"A list can start from an album",
+		"Open an album and press Add to a list",
 		'placeholder="Name this list"',
 	]);
 	// the list that exists with nothing in it says so where it is drawn — the
-	// page it will open onto is §7's C11, a later slice
-	has_all(LISTS, ["Nothing here yet.", "from its row's menu"]);
+	// page it will open onto is §7's C11, a later slice — and its words name the
+	// press a hand finds, not a menu's mark (audit row 18)
+	has_all(LISTS, ["Nothing here yet.", "every track on it lands here"]);
+});
+
+test("a list row's ⋯ is the third object C2 promises (C2, C4, §4.4)", () => {
+	// **Audit row 5**: the Playlists tab had no `⋯` — no rename anywhere, and a
+	// family list's delete one thumb-width from its play press with no words.
+	// The row's `⋯` is the same surface the rail and the album open, with a
+	// list's one act, *Rename…*; the ✕ stays the delete it always was.
+	has_all(LISTS, ['class="more"', 'aria-label={`More for “${list.name}”`}', "Rename…"]);
+	has(LISTS, "<Menu");
+	has(LISTS, "store.rename(list, rename_name)");
+	// …and the rename is the box's one change shape (`playlists.js::renamed`)
+	has(LISTS, "acts={rename_acts(menu.list)}");
+});
+
+test("Escape in the picker's name field closes the field, and only the field (C4)", () => {
+	// **Audit row 8**: `stopPropagation` does not cancel a native modal
+	// `<dialog>`'s Escape, so on the desk the field's Escape closed the whole
+	// picker through `Modal`'s `cancel`. The field cancels the event too.
+	assert.match(
+		PICKER,
+		/function field_esc\(e\) \{[\s\S]{0,220}?e\.preventDefault\(\)/,
+		"the field's Escape is prevented, not only stopped",
+	);
+});
+
+test("the picker's rows say how long the list runs (C3, §3.8)", () => {
+	// **Audit row 12**: `alice · 9 tracks` where §3.8's drawing and §5.1's facts
+	// say `alice · 9 tracks · 34 min`. The rows are the page's own (the tab
+	// resolves a list's ids against them), so the picker is handed them.
+	has_all(PICKER, ["export let rows = []", "time_said(run_of(list, rows))"]);
+	has(INDEX, "{rows}");
+});
+
+test("the bar's failure line is the whole line, and a streamed record gets it (C18)", () => {
+	// **Audit row 11**: the sentence was a suffix inside the one ellipsized album
+	// line (a second ellipsis inside an ellipsis, clipped on a phone) and was
+	// drawn only for `own` — a queue — so a record streamed on its own failed
+	// silently. It replaces the line, and `$sound.error` alone gates it.
+	assert.match(
+		BAR,
+		/\{#if \$sound\.error\}[\s\S]{0,1000}?class="stopped"/,
+		"the failure line stands where the album line stood",
+	);
+	assert.doesNotMatch(BAR, /own && \$sound\.error/, "a streamed record's failure is said too");
+});
+
+test("the bar's five acts clear the thumb floor (C16, §6)", () => {
+	// **Audit row 15**: 2.1em ≈ 35.7px at 390 — the smallest press in the room
+	// was the one a thumb needs most.
+	assert.match(BAR, /\.acts button \{[\s\S]*?width: 2\.6rem;[\s\S]*?height: 2\.6rem;/);
+});
+
+test("a refused list write is a sentence, and its Try again is the write (C15)", () => {
+	// **Audit row 9**: the tab printed the box's status line (`400 A playlist
+	// needs a name (…)`) and its *Try again* re-read the fold instead of retrying
+	// the press. The store keeps the refused body and re-posts it; the tab wraps
+	// the cleaned reason in §5.3's sentence and presses that retry.
+	has(INDEX, "lists.retry()");
+	has(INDEX, "The box didn't take that — {$lists.said}.");
+	assert.match(LISTS_JS, /const retry = \(\) => \(refused_write \? save\(refused_write\) : load\(\)\)/);
+	assert.match(LISTS_JS, /refused_write = body/);
+	has(LISTS_JS, "said: reason_of(why(e) || \"The playlist didn't save.\")");
+});
+
+test("the loading plates keep the level's count (C15, §6)", () => {
+	// **Audit row 13**: three row-plates everywhere, and two card-plates on the
+	// artists' root with the third hidden — §6 asks for four plate boxes at the
+	// cards' places at the desk, the count the shelf's own grid draws.
+	assert.match(
+		INDEX,
+		/plates === "cards"\}[\s\S]{0,300}?<span><\/span><span><\/span><span><\/span><span><\/span>/,
+		"four card plates at the cards' places",
+	);
+	assert.doesNotMatch(INDEX, /span:nth-child\(3\)[\s\S]{0,40}?display: none/, "none is hidden");
+});
+
+test("the album card's press says ＋ list (C1, §3.3)", () => {
+	// **Audit row 14**: `playlist` is a word the 168px foot at 390 has no room for,
+	// and §3.3/§4.1 say `list`.
+	has(DRILL, "<span>list</span>");
+	assert.doesNotMatch(DRILL, /<span>playlist<\/span>/, "the card is not a playlist shortcut");
+});
+
+test("who made it is the fold's creator, not the last hand on it (C1, §4.4)", () => {
+	// **Audit row 16**: `author` is the winning change's hand, so one reorder by
+	// bob turned anna's list into `bob · 10 tracks`. The box carries the creator
+	// on the read shape (`playlist.rs::Listed::creator`) and the screen says it;
+	// the same field is what the picker's row names.
+	has_all(LISTS, ["who_of(list)"]);
+	has_all(PICKER, ["who_of(list)"]);
+});
+
+test("the artist page is the header §3.3 draws (C1)", () => {
+	// **Audit row 17**: the one screen the design draws and nobody built — a
+	// borrowed sleeve, the name and `8 albums · 44 tracks · 5 h 12 min`.
+	has(INDEX, "class:artist={face.artist}");
+	// the artist's face is the band's borrowed sleeve (`browse.js::artists_of`'s
+	// cover), lit while one of its albums is on the bar
+	has(INDEX, "artist: true, cover: band.cover");
+	// …and its fact line is `drill.js::artist_facts` (§5.1's *the artist page's
+	// facts*), pinned driven in `drill.test.js`
+	has(INDEX, "$: blurb = blurb_of(place.tab, level, opened, band, cold);");
+});
+
+test("the small inconsistencies are taken one at a time (row 19)", () => {
+	// **the places count's accessible name**: a drawn `0` that the name omits is a
+	// number a screen reader never hears (`Artists, 0 artists`).
+	assert.match(INDEX, /Artists, \$\{artists_said\(artists\.length\)\}/);
+	assert.match(INDEX, /Playlists, \$\{lists_said\(\$lists\.lists\.length\)\}/);
+	// **the panel's section lines are an `h2`** under the page's `h1`: a panel
+	// with `h3`s and no `h2` is a heading level with nothing above it.
+	assert.doesNotMatch(BAR, /<h3 class="section"/);
+	assert.equal((BAR.match(/<h2 class="section">/g) ?? []).length, 2, "two section lines, both h2");
+	// **the field the picker opens is focused** — it opens through the same
+	// `open_field()` the *New list…* row uses, so the caret is in it.
+	assert.match(PICKER, /offered = true;\s*open_field\(\);/);
 });

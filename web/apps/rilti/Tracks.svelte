@@ -30,7 +30,6 @@
 	import { tracks_of } from "./browse.js";
 	import { TRACKS_NOTE } from "./drill.js";
 	import { album_subject, track_subject } from "./menu.js";
-	import Cover from "./Cover.svelte";
 
 	/** the album the drill opened */
 	export let opened;
@@ -44,9 +43,6 @@
 </script>
 
 <div class="album">
-	<span class="portrait">
-		<Cover src={opened.cover} lit={$queue$?.key === opened.key} lazy={false} />
-	</span>
 	<div class="verbs">
 		<!-- **The album's own two verbs** (§3.4): a filled pill for the play, a
 		     quiet one for the question. No `⋯` on the album: a menu with one row
@@ -99,18 +95,14 @@
 </ol>
 
 <style>
-	/* ── the album's face and its two verbs ──────────────────────────────── */
+	/* ── the album's two verbs ────────────────────────────────────────────── */
 
-	/* At 390 the sleeve is 9.5em and centred in the column, the verbs under
-	   it; at the desk it is 12em with the verbs beside it (§3.4's drawing). */
+	/* The face (the sleeve and the facts it belongs to) is the page header's
+	   (`Index.svelte`'s `.face`), so at the desk the sleeve stands beside the
+	   facts instead of under them, and the verbs are the page's first line of
+	   doing (`docs/ui/rilti.md` §3.4, audit row 6). */
 	.album {
-		display: grid;
-		gap: 0.8em;
-		justify-items: center;
-	}
-	.portrait {
-		display: block;
-		width: 9.5em;
+		display: flex;
 	}
 	.verbs {
 		display: flex;
@@ -118,6 +110,11 @@
 		align-items: center;
 		justify-content: center;
 		gap: 0.6em;
+	}
+	@media (min-width: 42rem) {
+		.verbs {
+			justify-content: flex-start;
+		}
 	}
 	.verbs button {
 		display: inline-flex;
@@ -164,20 +161,6 @@
 	}
 	.verbs button:active {
 		transform: scale(0.97);
-	}
-	@media (min-width: 42rem) {
-		.album {
-			grid-template-columns: 12em minmax(0, 1fr);
-			align-items: end;
-			gap: 1.6em;
-			justify-items: start;
-		}
-		.portrait {
-			width: 12em;
-		}
-		.verbs {
-			justify-content: flex-start;
-		}
 	}
 
 	/* ── the drill's track list: number, title, length ───────────────────── */

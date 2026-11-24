@@ -300,8 +300,8 @@ async fn a_playlist_lands_and_the_playlists_door_folds_it_back() {
 		serde_json::from_str::<serde_json::Value>(&text).expect(&text),
 		serde_json::json!({
 			"playlists": [
-				{ "id": "bob/commute", "name": "Commute", "tracks": ["z"], "at": 1_700_000_100u64, "rev": 1, "author": "bob" },
-				{ "id": "rubend/sunday", "name": "Sunday", "tracks": ["a", "b", "c"], "at": 1_700_000_000u64, "rev": 1, "author": "rubend" },
+				{ "id": "bob/commute", "name": "Commute", "tracks": ["z"], "at": 1_700_000_100u64, "rev": 1, "author": "bob", "creator": "bob" },
+				{ "id": "rubend/sunday", "name": "Sunday", "tracks": ["a", "b", "c"], "at": 1_700_000_000u64, "rev": 1, "author": "rubend", "creator": "rubend" },
 			]
 		}),
 		"the folded lists, newest write first"
@@ -329,6 +329,12 @@ async fn a_playlist_lands_and_the_playlists_door_folds_it_back() {
 		serde_json::json!(["b", "a", "c"])
 	);
 	assert_eq!(body["playlists"][0]["rev"], 3);
+	// **who made it** (audit row 16): the last hand is still rubend's here, and
+	// the creator is the same hand because nobody else touched it; bob's list
+	// is bob's.
+	assert_eq!(body["playlists"][0]["author"], "rubend");
+	assert_eq!(body["playlists"][0]["creator"], "rubend");
+	assert_eq!(body["playlists"][1]["creator"], "bob");
 
 	// Delete: `deleted: true`, the list gone from the fold, bob's untouched.
 	let (status, text) = send(
@@ -348,7 +354,7 @@ async fn a_playlist_lands_and_the_playlists_door_folds_it_back() {
 	assert_eq!(
 		body["playlists"],
 		serde_json::json!([
-			{ "id": "bob/commute", "name": "Commute", "tracks": ["z"], "at": 1_700_000_100u64, "rev": 1, "author": "bob" }
+			{ "id": "bob/commute", "name": "Commute", "tracks": ["z"], "at": 1_700_000_100u64, "rev": 1, "author": "bob", "creator": "bob" }
 		]),
 		"the tombstone wins and leaves no row; a delete is never an absence"
 	);

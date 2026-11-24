@@ -43,7 +43,7 @@
 //! [`STAGE_FRESH_MS`]), and a write pings the **roster** only when that list's
 //! answer moved ([`StageWrite`]): the device set, a `name`, `playing` or `idle`.
 //! **Neither map is an archive** ([`Cues::apply`]'s prune): a row nothing could
-//! list, and a pose nothing could obey or hold by, are dropped by the next write
+//! list, and a pose nothing could obey, are dropped by the next write
 //! — a private-mode browser minting a device id a load cannot grow the box
 //! forever. Both windows carry the skew a write arm allows ([`clock_skew`]),
 //! so pruning never takes a row a reader could still want.
@@ -88,8 +88,8 @@ pub const STAGE_BEAT_MS: u64 = 15_000;
 /// judges at adopt-time (`Stage::stale`, `web/apps/talebox/cue.js::stale`),
 /// because that is the only moment the room is drawn; the box carries the same
 /// number and the same edge ([`Cues::fresh`]), so a window is never spelled
-/// twice. The box keeps a row past it while the hand that wrote it still holds
-/// the screen (§7.4, [`AUTHORITY_MS`]), and prunes it once nothing can read it.
+/// twice. The box keeps a row for a while past it ([`STAGE_FRESH_MS`] +
+/// [`CUE_STALE_MS`] after its last act), and prunes it once nothing can read it.
 pub const CUE_STALE_MS: u64 = 2 * 60 * 1000;
 
 /// **The closed set of words a row's `error` may carry** (`docs/vidni.md` §7.6) —
@@ -111,17 +111,17 @@ pub const CUE_STALE_MS: u64 = 2 * 60 * 1000;
 pub const ERRORS: [&str; 2] = ["media", "unknown"];
 
 /// **How long a hand's authority lasts**, ms (`docs/vidni.md` §7.4): 30 minutes
-/// after the last act, any hand may take the screen without a fight. It is the
-/// box's own judgement of the `at` on the row it already holds, not a clock a
-/// hand keeps — a row outlives the page session a hand's timer dies with. The
-/// box's use of the number is [`Cues::apply`]'s prune: a row is kept while it
-/// can still be obeyed ([`CUE_STALE_MS`]) or held by ([`AUTHORITY_MS`]), and
-/// dropped after both.
+/// after the last act, any hand may take the screen without a fight. **Authority
+/// is the client's**, judged on the last row a hand wrote that the hand's own
+/// page remembers (`web/common/stores/screens.js::claim`'s `spoke`), because a
+/// row outlives the page session a timer dies with. The box's own use of the
+/// number is [`Cues::apply`]'s pose prune: a pose ask nothing could obey is
+/// dropped once [`CUE_STALE_MS`] + [`AUTHORITY_MS`] have passed.
 pub const AUTHORITY_MS: u64 = 30 * 60 * 1000;
 
 /// **A clock more than [`CUE_STALE_MS`] away from the box's is a refusal, and the
 /// guard is symmetric** — the box's own end of the skew both readers already
-/// clamp (`Stage::stale`, `Stage::held_at`). A group's merge clock only ever
+/// clamp (`Stage::stale`, the reader's own clock). A group's merge clock only ever
 /// moves forward, so a row from the future could never be superseded and one
 /// device an hour fast would freeze its own row while every later act answered
 /// `Ok` with the row that stood — silently, because a losing act is not a
@@ -694,21 +694,6 @@ pub struct Act {
 }
 
 impl Act {
-	/// Does this act carry `group`? An act names only the groups it changes
-	/// (`docs/vidni.md` §7.1), so these are the only groups a landing can speak
-	/// for — the hand label in [`Cues::apply`] must not name a group an earlier
-	/// act wrote in the same millisecond.
-	fn names(&self, group: Group) -> bool {
-		match group {
-			Group::Name => self.name.is_some(),
-			Group::Idle => self.idle.is_some(),
-			Group::Bed => self.bed.is_some(),
-			Group::Show => self.show.is_some(),
-			Group::Pose => self.pose.is_some(),
-			Group::Error => self.error.is_some(),
-		}
-	}
-
 	/// The act a `value` claims to be — **refused in a sentence** when it is not
 	/// one, and normalised as it is read: a group's own `at` that a writer left
 	/// off is the act's `at` (a clock is never zero), and an `idle` is stored as
@@ -787,12 +772,13 @@ impl Act {
 /// page's own arithmetic.
 ///
 /// **The row's own `at`/`by` are the last act's, and they are not authority.**
-/// Each group's writer is the box's own record ([`Cues::writ`], [`Cues::hand`]),
-/// because a device's beat is an act too and would otherwise sign every row it
-/// keeps alive. **Who may write what is a client rule, not this box's**: the box
-/// merges what it is told and remembers who told it, so a device that echoes a
-/// group it does not own (`show`, `idle`) will overwrite a hand's act with its
-/// own older idea of it — a beat names the bed it is playing and no more.
+/// The box merges each group by its own `{at, by}`, but only the row's one `by`
+/// is published: a device's beat is an act too and would otherwise sign every
+/// row it keeps alive. **Who may write what is a client rule, not this box's**:
+/// the box merges what it is told and remembers who told it, so a device that
+/// echoes a group it does not own (`show`, `idle`) will overwrite a hand's act
+/// with its own older idea of it — a beat names the bed it is playing and no
+/// more.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stage {
 	/// The last act's own clock, ms since the epoch — what freshness is judged by.
@@ -843,7 +829,7 @@ impl Stage {
 	/// box's when it is asked ([`Cues::fresh`]). The boundary is exact and is a
 	/// cell: at [`CUE_STALE_MS`] old it is stale, one millisecond short is not.
 	/// `saturating_sub` because a row whose clock is *ahead* of the reader's is
-	/// skew, and skew is not age — the same clamp [`Cues::held_at`] uses.
+	/// skew, and skew is not age — the same `saturating_sub`.
 	pub fn stale(&self, now: u64) -> bool { now.saturating_sub(self.at) >= CUE_STALE_MS }
 
 	/// Is anything on this screen playing — the bed, or a film up over it? The
@@ -924,45 +910,17 @@ pub struct StageWrite {
 pub type ListedRow = (String, Option<String>, bool, Value);
 
 /// **The merge clock of one group** (`docs/vidni.md` §7.2) — the `at` of the last
-/// act that landed on it, **and the author who wrote it**. Both are stored per
-/// group and neither is on the wire: the row carries one `at`/`by`, and a row's
-/// `by` is whoever wrote last, which after one beat is the device itself.
+/// act that landed on it, **and the author who wrote it**. A group's `at` is also
+/// on the wire (`bed.at`, `show.at`); its `by` is the box's own record, because
+/// the row carries only one `by` — the last act's — and after one beat that is
+/// the device itself.
 ///
 /// `at == 0` is "nothing has ever been said about this group", and an act's `at`
 /// is never zero, so the first act about a group always lands.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Writ {
-	pub at: u64,
-	pub by: String,
-}
-
-impl Writ {
-	/// Is this a group nobody has written?
-	pub fn quiet(&self) -> bool { self.at == 0 }
-}
-
-/// **Which group a reader is asking about** (`docs/vidni.md` §7.1) — the four an
-/// act names, and the device's own two words.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Group {
-	Name,
-	Idle,
-	Bed,
-	Show,
-	Pose,
-	Error,
-}
-
-impl Group {
-	/// Every group, for a reader that has to ask about all of them ([`Cues::hand`]).
-	pub const ALL: [Group; 6] = [
-		Group::Name,
-		Group::Idle,
-		Group::Bed,
-		Group::Show,
-		Group::Pose,
-		Group::Error,
-	];
+struct Writ {
+	at: u64,
+	by: String,
 }
 
 /// **The six groups' merge clocks**, one [`Writ`] each — the box's own record of
@@ -977,28 +935,12 @@ struct Writes {
 	error: Writ,
 }
 
-impl Writes {
-	fn of(&self, group: Group) -> &Writ {
-		match group {
-			Group::Name => &self.name,
-			Group::Idle => &self.idle,
-			Group::Bed => &self.bed,
-			Group::Show => &self.show,
-			Group::Pose => &self.pose,
-			Group::Error => &self.error,
-		}
-	}
-}
-
-/// **One screen as the box holds it**: the row a reader is handed, the merge
-/// clocks beside it, and **the last act a hand wrote** — the newest act whose
-/// author is not the device itself, with the group it named (§7.4). Only the row
-/// is the wire.
+/// **One screen as the box holds it**: the row a reader is handed and the merge
+/// clocks beside it. Only the row is the wire.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Held {
 	stage: Stage,
 	writes: Writes,
-	hand: Option<(Group, Writ)>,
 }
 
 impl DB {
@@ -1013,20 +955,6 @@ impl DB {
 	pub fn stage_act(&mut self, device: &str, act: Act) -> Result<StageWrite, String> {
 		self.cues.apply(device, act)
 	}
-
-	/// **Who last wrote one group, and when** (§7.2) — the box's own per-group
-	/// record, which is where a picker's `held by` is read from now that the row's
-	/// `by` is the last act's (a device's beat signs itself).
-	pub fn writ(&self, device: &str, group: Group) -> Option<&Writ> {
-		self.cues.writ(device, group)
-	}
-
-	/// **The group a hand last wrote at this device** (§7.4).
-	pub fn hand(&self, device: &str) -> Option<(Group, &Writ)> { self.cues.hand(device) }
-
-	/// **Does a hand still hold this screen at `now`?** (§7.4) — judged on the
-	/// group the hand last wrote, not on the row's last act.
-	pub fn held_at(&self, device: &str, now: u64) -> bool { self.cues.held_at(device, now) }
 
 	/// **One pose ask** — the row a device reads to learn it should become a hand.
 	pub fn pose(&self, device: &str) -> Option<&Pose> { self.cues.pose(device) }
@@ -1088,39 +1016,6 @@ impl Cues {
 	/// The row this device last wrote.
 	pub fn stage(&self, device: &str) -> Option<&Stage> {
 		self.stages.get(device).map(|held| &held.stage)
-	}
-
-	/// **Who last wrote one group, and when** (`docs/vidni.md` §7.2) — the box's own
-	/// record, kept per group because a row's `by` is whoever wrote last and after
-	/// one beat that is the device itself. `None` for a group nobody has written.
-	pub fn writ(&self, device: &str, group: Group) -> Option<&Writ> {
-		self
-			.stages
-			.get(device)
-			.map(|held| held.writes.of(group))
-			.filter(|writ| !writ.quiet())
-	}
-
-	/// **The group a hand last wrote at this device** (§7.4): the last act whose
-	/// author was *not* the device itself, and the group it named (the last of
-	/// them, when it named several). `None` when only the device has spoken — a
-	/// beat is not a hand's act, and the row's own `by` cannot tell the two apart.
-	pub fn hand(&self, device: &str) -> Option<(Group, &Writ)> {
-		self
-			.stages
-			.get(device)
-			.and_then(|held| held.hand.as_ref())
-			.map(|(group, writ)| (*group, writ))
-	}
-
-	/// **Does a hand still hold this screen at `now`?** (§7.4) — judged on the group
-	/// the hand last wrote, [`AUTHORITY_MS`] after it was written; from then on any
-	/// hand may take the screen without a fight. `saturating_sub` because a row
-	/// whose clock is ahead of the box's is skew, and skew is not a takeover.
-	pub fn held_at(&self, device: &str, now: u64) -> bool {
-		self
-			.hand(device)
-			.is_some_and(|(_, writ)| now.saturating_sub(writ.at) < AUTHORITY_MS)
 	}
 
 	/// **Fold one act in** — the merge rule, in one place.
@@ -1230,25 +1125,6 @@ impl Cues {
 		if applied {
 			held.stage.at = at;
 			held.stage.by = act.by.clone();
-		}
-		// **The hand's own last act** (§7.4): the groups that landed are the ones
-		// whose clock is this act's, and an act by anyone but the device is what a
-		// picker's `held by` and its thirty minutes are about.
-		if by != device {
-			// **Only the groups this act carried** — not the whole set: two
-			// hand acts in one millisecond leave several groups stamped with
-			// the same `(at, by)`, and a search over all of them labels the
-			// newest act with a group an earlier one wrote.
-			let named = Group::ALL.iter().copied().rfind(|group| {
-				let writ = held.writes.of(*group);
-				act.names(*group) && writ.at == at && writ.by == by
-			});
-			if let Some(group) = named {
-				held.hand = Some((group, Writ {
-					at,
-					by: by.to_owned(),
-				}));
-			}
 		}
 		self.stages.insert(device.to_owned(), held);
 		Ok(StageWrite {
@@ -1780,45 +1656,6 @@ mod tests {
 		assert!(!again.applied, "a redelivery changes nothing");
 	}
 
-	/// **The hand label names a group its own act wrote.** Two hand acts in one
-	/// millisecond are two writes: when the second names the `idle` alone, the
-	/// label must say `Idle` — a search over every group carrying the same
-	/// `(at, by)` would pick the highest-ordered one the *first* act wrote
-	/// (`Bed`), and the picker's `held by` would name the wrong group. Authority
-	/// is still by `at`; this is only the label.
-	#[test]
-	fn the_hand_label_names_the_group_its_own_act_wrote() {
-		let mut cues = Cues::default();
-		let t = 7_000;
-		cues
-			.apply("tv", Act {
-				name: Some(Some("Kitchen".into())),
-				bed: Some(bed(t, 0.0, true)),
-				..act(t, "phone")
-			})
-			.unwrap();
-		assert_eq!(
-			cues.hand("tv").map(|(group, _)| group),
-			Some(Group::Bed),
-			"the first act named two groups; the label is the last of them"
-		);
-
-		// The same hand, the same millisecond, names the idle alone.
-		cues
-			.apply("tv", Act {
-				idle: Some(json!("gear")),
-				..act(t, "phone")
-			})
-			.unwrap();
-		assert_eq!(
-			cues
-				.hand("tv")
-				.map(|(group, writ)| (group, writ.at, writ.by.clone())),
-			Some((Group::Idle, t, "phone".to_string())),
-			"the label is the group this act wrote, not an older one's stamp"
-		);
-	}
-
 	/// **An act naming two groups lands whole** (`docs/vidni.md` §7.1): a `load`
 	/// is `{bed, show: null}` in one act, so a reader never sees a new song under
 	/// a dead picture — and a half-landed act is impossible by construction.
@@ -2078,13 +1915,6 @@ mod tests {
 			(15.0, true),
 			"the music kept playing under it"
 		);
-
-		// **and the box remembers who wrote each group** (§7.2), which the row's own
-		// `by` cannot say: the last act was the hand's, but the beat before it was the
-		// device's, and the bed is the device's group.
-		assert_eq!(cues.writ("tv", Group::Show).unwrap().by, "phone");
-		assert_eq!(cues.writ("tv", Group::Bed).unwrap().by, "tv");
-		assert_eq!(cues.writ("tv", Group::Name), None, "a group nobody wrote");
 	}
 
 	/// **The picker's answer is the device and the facts a tick cannot change**
@@ -2222,11 +2052,11 @@ mod tests {
 		);
 	}
 
-	/// **A stale row drops out of the picker and hands the room to its idle** —
-	/// the screen went quiet, so nothing says what it is doing; the row is still
-	/// held while a hand may hold it by (§7.4, §7.6).
+	/// **A stale row drops out of the picker but is still there for a while** —
+	/// the screen went quiet, so nothing says what it is doing; the box keeps the
+	/// row until its prune window (§7.6), so a reader may still re-read it.
 	#[test]
-	fn a_stale_row_drops_out_and_is_held_while_it_is_authority() {
+	fn a_stale_row_drops_out_but_is_still_there() {
 		let mut cues = Cues::default();
 		cues
 			.apply("tv", Act {
@@ -2241,7 +2071,7 @@ mod tests {
 		);
 		assert!(
 			cues.stage("tv").is_some(),
-			"…and the row is still there to be held by"
+			"…and the row is still there to be re-read"
 		);
 		assert!(
 			cues.fresh("tv", 1_000 + CUE_STALE_MS - 1).is_some(),
@@ -2763,85 +2593,6 @@ mod tests {
 			None,
 			"`error: null` clears it too"
 		);
-	}
-
-	/// **Authority is the group a hand last wrote** (`docs/vidni.md` §7.4), and it
-	/// expires thirty minutes after *that*, not after the row's last act — a
-	/// device's beat is an act too and must not keep a screen held by nobody. The
-	/// box records the author per group (§7.2); the row's own `by` cannot answer
-	/// this, and the cell says so.
-	#[test]
-	fn authority_is_the_group_a_hand_last_wrote() {
-		assert_eq!(
-			AUTHORITY_MS, 1_800_000,
-			"thirty minutes, in the file's own ms"
-		);
-		let mut cues = Cues::default();
-		cues
-			.apply("tv", Act {
-				bed: Some(bed(1_000, 0.0, true)),
-				..act(1_000, "phone")
-			})
-			.unwrap();
-		// the device keeps beating, and its own clock is the newest act in the row
-		for beat in [1_015, 1_030, 1_045] {
-			cues
-				.apply("tv", Act {
-					bed: Some(bed(beat, 1.0, true)),
-					..act(beat, "tv")
-				})
-				.unwrap();
-		}
-		let held = cues.stage("tv").unwrap();
-		assert_eq!(held.at, 1_045, "the row's own clock is the device's");
-		assert_eq!(
-			held.by, "tv",
-			"…and its `by`, which is why it cannot say `held by`"
-		);
-		assert_eq!(
-			cues
-				.hand("tv")
-				.map(|(group, writ)| (group, writ.at, writ.by.as_str())),
-			Some((Group::Bed, 1_000, "phone")),
-			"the box remembers the hand's own group"
-		);
-
-		// the edge is the hand's act, not the beat's
-		assert!(
-			cues.held_at("tv", 1_000),
-			"the hand that just acted holds the screen"
-		);
-		assert!(
-			cues.held_at("tv", 1_000 + AUTHORITY_MS - 1),
-			"…and right up to the edge"
-		);
-		assert!(
-			!cues.held_at("tv", 1_000 + AUTHORITY_MS),
-			"at thirty minutes it is any hand's"
-		);
-		assert!(
-			!cues.held_at("tv", 1_000 + AUTHORITY_MS * 2),
-			"and after it, nobody's by right"
-		);
-		assert!(
-			cues.held_at("tv", 995),
-			"a box clock behind the row hands nobody the screen"
-		);
-		assert!(
-			!cues.held_at("nobody", 1_000),
-			"a device nobody has written is nobody's"
-		);
-
-		// a device that has only ever spoken for itself holds nothing by right
-		let mut alone = Cues::default();
-		alone
-			.apply("tv", Act {
-				bed: Some(bed(1_000, 0.0, true)),
-				..act(1_000, "tv")
-			})
-			.unwrap();
-		assert_eq!(alone.hand("tv"), None, "a beat is not a hand's act");
-		assert!(!alone.held_at("tv", 1_000));
 	}
 
 	/// **A row older than two minutes is not state a woken screen adopts**

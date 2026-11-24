@@ -151,6 +151,19 @@ test("the shell sends the page's record — to the screen this hand is on, else 
 	assert.match(CAST, /data-cast-nomination/)
 })
 
+test("the card's Skip names the list's length, the way the bar's own arrow does", () => {
+	// **a list is not a ring** (§7.2's act table, §7.9): `skip` is the next index,
+	// and at the last item there is no next — the act named a place no item holds
+	// and the room drew `unknown` where a track was playing. `cue.js::act_of`
+	// refuses the step when the presser says how long the list is (and only then:
+	// a press that has not resolved the list still names the step it always did);
+	// the one presser that can say it holds the bar, and `$bar.of` is *2 of 9*.
+	// The card's Skip is the bar's own next control, so it passes the same bound.
+	assert.match(CAST, /on:click=\{\(\) => send\("skip", \{ of: \$bar\.of \}\)\}/)
+	assert.match(SCREENS, /cast\(bar\.device, "skip", \{ of: bar\.of \}\)/, "the bar's own arrow resolves it too")
+	assert.doesNotMatch(CAST, /send\("skip"\)/, "no Skip that leaves the list's bound at home")
+})
+
 test("the card lives in the machine's corner, and the sound slot is its door", () => {
 	// **in `Shell.svelte`'s `.corner-stack`**, under the identity card
 	const stack = SHELL.slice(
@@ -186,9 +199,11 @@ test("the card lives in the machine's corner, and the sound slot is its door", (
 	// an icon inside the bar pushed the let-go out of the row (the owner, 2026-11-27)
 	assert.match(SLOT, /class="strip"[\s\S]{0,400}?\{on_name\}/)
 	// the place in a session rides the bar's own second line (`bar_sub`), and a
-	// **film's next is its own +10 s** (`@stores/screens::bar_skip`)
+	// **film's next is its own +10 s** (`@stores/screens::bar_skip`); a list's
+	// next is drawn only where there is one (§7.9 — a list is not a ring, and the
+	// last item's arrow was a press that asked for nothing)
 	assert.match(SLOT, /said=\{bar_sub\}/)
-	assert.match(SLOT, /skip=\{\$bar\.film \|\| !!\$bar\.place\}/)
+	assert.match(SLOT, /skip=\{\$bar\.film \|\| \$bar\.index \+ 1 < \$bar\.of\}/)
 	// **no cast mark bolted onto it**: the pill grows no second control of its own
 	assert.doesNotMatch(PILL, /data-cast/, "the slot names no cast witness")
 })
@@ -275,7 +290,7 @@ test("a screen's row carries its own transport, and attaching is not the way to 
 	// finds a `show` to flip at all
 	assert.match(
 		SCREENS,
-		/const row = opts\.row \?\? pressed_row\(rows_of\[device\] \?\? null, flight_of\(device\)\) \?\? null/,
+		/const row = opts\.row \?\? drawn_row\(rows_of\[device\] \?\? null, null, flight_of\(device\)\) \?\? null/,
 		"the press is translated against the row as this hand draws it — its own act projected",
 	)
 	assert.match(SCREENS, /row: opts\.row \?\? null,/)

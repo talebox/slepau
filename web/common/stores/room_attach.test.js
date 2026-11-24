@@ -6,7 +6,7 @@
  *
  * The bug this pins: a claim drew `landing` for a screen it was attached to and
  * reading fine, because the one row its reading exists for was folded away as
- * "not a screen" (`cue.js::rows_with` is a *roster* fold, and a `stage/{device}`
+ * "not a screen" (`cue.js::drawn_rows` is a *roster* fold, and a `stage/{device}`
  * answer names no device of its own). It was invisible in the common flow — a
  * hand usually presses something right after attaching, and a press's answer is
  * spliced with its device — so only the attach-then-read path showed it.

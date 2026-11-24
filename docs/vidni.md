@@ -1444,7 +1444,12 @@ The row, in full — this is the whole of what a client may read:
   at once rather than one beat later, **and once per beat** (`STAGE_BEAT_MS`) so
   a screen nobody pressed for stays listed: the beat's bucket is **the device's
   own sample** (`bed.sampled_at / STAGE_BEAT_MS`), so a hand's seek cannot
-  re-list the room and a playing screen can. A sample inside a beat is a new row
+  re-list the room and a playing screen can. **The box's own rule is `applied &&
+  (chose || before != listed(now))`**: a press that chose something, or any
+  write that moved a fact a picker draws — a screen **appearing** with its first
+  word, a `playing` that changed — re-lists the room. (`db/cue.rs::Cues::apply`
+  is the truth, and `common/stores/room.js` models the same rule;
+  `room_roster.test.js`.) A sample inside a beat is a new row
   and the same list.
 
 ### 7.2 An act is state, and the list is a reference
@@ -1465,7 +1470,7 @@ list and a lone record at once:
 | `skip` | `{bed: {index: i+1, position: 0, duration: 0, playing: true}}` — and **nothing at the last item**: a list is not a ring, so a skip at the end asks for nothing (the act is `null`, and the caller does not press) |
 | `pause` | `{bed: {playing: false}}` |
 | `seek` | `{bed: {position: s}}` |
-| `present` | `{show: {record, kind}}` |
+| `present` | `{show: {record, kind, list: null, until: null, position: 0, duration: 0, sampled_at: 0}}` — a body is a new clock: the old film's seconds and their anchor must not stand on the new one |
 | `dismiss` | `{show: null}` |
 | `load` | `{bed: {kind, source, record: null, index: 0, position: 0, playing: true}, show: null}` |
 | `name` | `{name: "Kitchen"}` (`null` or `""` un-names it) |
@@ -1761,6 +1766,7 @@ to a certain note (example a tablet on a fridge)"*.
   no input.
 - A cast **takes** the screen (2 s fade) and, when it releases or ends, the screen
   fades back to its **home**, not to a blank gear: the fridge returns to the list.
+- A **pinned film** is the `idle` group, never the `show` group: the device draws it on the presentation channel, but it states **no `show` clock** for it — a show with neither a record nor a list is a show the box refuses (`Show::validate`), and a refusal drops the whole act, the screen's own liveness with it (§7.1's body guard; `common/stores/room_pin.test.js`).
 - `release` puts a screen back to its home on demand; `stop` lands there too
   (7.6), because a stop is a release with the intent "nothing more".
 
@@ -2944,6 +2950,71 @@ The cells behind the table are `apps/talebox/screens.test.js` (each pose and eac
 row reachable in the source), `apps/talebox/cue.test.js` (the folds),
 `common/stores/bar.test.js` (the bar's three questions) and
 `common/comps/sound_pill.test.js` (the two shapes).
+
+### 7.15 The row this page draws — one fold
+
+**A hand's page holds three readings of one row**, and they used to be three
+spellings of one idea: the act still on the glass (`cue_read.js::pressed_row`),
+the box's answer to this page's own write (`rows_with`), and that answer's own
+comparison in `@stores/screens` (`!before || next.at >= before.at`, written on
+every reply). They are **one function** now — `cue.js::drawn_row(row, heard,
+drawn)`: a row, what this page has **heard** back about it, and what it has
+**drawn** over it, answered as the row a surface shows.
+
+- **`heard`** is the box's answer to this page's last write — the reply is the
+  standing row (`slepau/chunk/src/socket.rs`), the freshest reading of that
+  screen the page will get, because the presser never hears its own `stage`
+  ping. It outranks the row until **the row's own stamp reaches it**, and a
+  stale answer never walks a newer row backwards.
+- **`drawn`** is the hand's in-flight act (`{at, by, groups, patch, stamps?}`):
+  its group values are projected over the row until the row's group carries the
+  box's stamp of the act (`stamps`, from the answer). The moment it does, the
+  projection is a **no-op** — a press is on the glass at the speed of a press,
+  and never newer than the truth for longer than one round trip.
+- **one comparison, spelled once**: `cue.js::outranks(at, than)` is `at >=
+  than`, and it is both questions — the answer outranking the row, and the row's
+  witness reaching the act's stamp. Both sides are **the box's** clock (§7.2),
+  so it is one clock comparing with itself, never a page's.
+- **nothing to draw answers the row itself** — the same object, never a copy,
+  because a caller that republishes a row it did not change must not make every
+  reader redraw. The roster is the same function over a list
+  (`cue.js::drawn_rows`): every screen the box lists, plus the write-answers of
+  screens a press reached before the roster named them.
+
+**The cells.** `common/stores/room_draw.test.js` is the one that needed the
+room: a projection exists only *between* a press and its answer, and the
+answer's rank only *between* the answer and the roster's catch-up — two arrival
+orders a cell has to walk (`box.step`), which is exactly what the fake box
+(`common/stores/room.js`) is for. `apps/talebox/cue.test.js` holds the folds
+that are pure: a **redelivered answer** (the same stamp is heard — `>=` — and
+the projection over it is a no-op), a stale answer that loses to a newer row,
+and an answer for a screen the roster has not named (no room cell: the fake
+answers a read when it is *delivered*, so a roster frame there cannot be staler
+than the answer that named a screen).
+
+**What is not folded**: `answered` is still a map keyed by device in
+`@stores/screens` (a page keeps one answer per screen, and `acts` one act), and
+`drawn_row` normalizes nothing — the returned row is the row that won, wire
+shape and `device` included, because a surface draws it whole.
+
+**The same pass's five cuts**, each with its cell:
+
+- the cast card's **Skip** names the list's length (`{of: $bar.of}`), as the
+  bar's own arrow does: a skip at the last item asks for nothing (§7.2's act
+  table; `cast.test.js`, and `cue.test.js`'s `act_of` cell for the act a press
+  with no bound would have named);
+- the room's **next control is drawn only where there is a next**
+  (`$bar.index + 1 < $bar.of`): a list is not a ring, and the last item's arrow
+  was a press that asked for nothing (`screens.test.js`);
+- a **`present` names the clock zero** — a body is a new clock, and without it a
+  new film's row carried the old film's seconds until its first sample (§7.2's
+  act table; `cue.test.js`);
+- a device states a **`show` clock only for the body the row names**: a pinned
+  film is the idle, and a show clock over a `show: null` is refused by the box
+  with the screen's own liveness (§7.5; `common/stores/room_pin.test.js`);
+- the **fake box's roster rule is the box's** (`applied && (chose || before !=
+  listed(now))`): a screen appearing re-lists the room, which the fake did not
+  model (`common/stores/room_roster.test.js`).
 
 ## 8. Unverified, and not built
 

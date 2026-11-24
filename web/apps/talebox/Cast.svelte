@@ -564,7 +564,16 @@
 							<button data-cast-toggle on:click={toggle_remote} disabled={busy}>
 								{strip?.playing ? "Pause" : "Play"}
 							</button>
-							<button data-cast-skip on:click={() => send("skip")} disabled={busy}>Skip</button>
+							<!-- **the next item, and the list's own length with it** (§7.9): the card
+							     wears the same bar as the room, so it knows `$bar.of` — a Skip that
+							     does not say how long the list is names an index nobody holds at the
+							     last item, and the room blanks where a track was playing. -->
+							<button
+								data-cast-skip
+								title="Next item"
+								on:click={() => send("skip", { of: $bar.of })}
+								disabled={busy}>Skip</button
+							>
 							<button on:click={stop} disabled={busy}>Stop</button>
 						</div>
 					{/if}

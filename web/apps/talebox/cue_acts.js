@@ -16,7 +16,7 @@
  * [`patched`] is the box's own merge rule (`db/cue.rs::BedPatch::onto`) in the
  * page's hand — a field the act names is set, one it names `null` is cleared,
  * one it leaves alone keeps what it had — and it is a **drawing**, never a wire
- * value: `cue.js::pressed_row` is the only caller, and the act it folds is the
+ * value: `cue.js::drawn_row` is the only caller, and the act it folds is the
  * one the hand already sent.
  */
 import { exclusive_of } from "./stage.js"
@@ -193,7 +193,7 @@ export function act_of(verb, { at = Date.now(), by = "", row = null, record = ""
 		// sample says where that was. A hand *used* to write the second it had
 		// extrapolated on its own clock, and a device three seconds slower sought
 		// there — the song jumped by the skew. The hand's own bar freezes where it
-		// saw the song (`pressed_row`), and nothing about that drawing is sent.
+		// saw the song (`drawn_row`), and nothing about that drawing is sent.
 		case "pause":
 			return { ...act, bed: { playing: false } }
 		case "seek":
@@ -243,8 +243,18 @@ export function act_of(verb, { at = Date.now(), by = "", row = null, record = ""
 			// and the item before this one's `until` is not this one's. **`list: null`**
 			// steps back from a reel: a show is a record *or* a list, so the side this
 			// act does not name is cleared by name — the box merges patches, and would
-			// otherwise refuse a merged show that is both
-			return { ...act, show: { record: what, kind: String(kind ?? ""), list: null, until: null } }
+			// otherwise refuse a merged show that is both.
+			//
+			// **A body is a new clock** (the owner's report: a new film drew the last
+			// film's seconds until its first sample): a `show` patch leaves every field
+			// it does not name standing, so the seconds and their anchor are named
+			// `0` here — the same rule a `skip` keeps for the bed (`duration: 0`), and
+			// `sampled_at: 0` is the wire's own "an intent, not a sample". The device's
+			// first sample of the new film is what puts a real second on the row.
+			return {
+				...act,
+				show: { record: what, kind: String(kind ?? ""), list: null, until: null, position: 0, duration: 0, sampled_at: 0 },
+			}
 		}
 		case "dismiss":
 			return { ...act, show: null }
@@ -268,7 +278,7 @@ export function act_of(verb, { at = Date.now(), by = "", row = null, record = ""
 			// says pause/play and the device pauses where its own element is, echoing
 			// its own sample — a hand's extrapolated second here would seek a skewed
 			// screen by the skew. The hand's own drawing freezes where it saw it
-			// (`pressed_row`), and that drawing never reaches the wire.
+			// (`drawn_row`), and that drawing never reaches the wire.
 			return { ...act, show: { playing: !show.playing } }
 		}
 		case "present_step": {
@@ -310,7 +320,7 @@ export function act_of(verb, { at = Date.now(), by = "", row = null, record = ""
  *  carries only `{playing: false}` (`cue.js::act_of`).
  *
  *  The group's `at` is **not** touched: it is the box's merge stamp, and a
- *  drawing must not invent one — `pressed_row` decides "already drawn" from the
+ *  drawing must not invent one — `drawn_row` decides "already drawn" from the
  *  box's own stamp of the act (`last.stamps`), never from a clock this page
  *  made up. */
 export function patched(before, patch, at) {

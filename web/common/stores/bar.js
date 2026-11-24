@@ -34,17 +34,22 @@
  * chunk page asked `/kurji/kurji/tadok_lifap/peaks` and `/facts` every echo —
  * the note's id, at a door that never had it.
  *
- * **This module imports `@stores/sound` and one pure table** — `stage.js`, which
- * holds no store and no socket, so a login page still does not pull chunk's
- * socket in. `remote$` lives here rather than in `@stores/screens` so a common
- * component (the serration) can read the bar without pulling that store;
- * `@stores/screens` sets it and re-exports it, so every existing import is
- * unchanged.
+ * **This module imports `@stores/sound`, `@stores/queue` and one pure table** —
+ * `stage.js`, which holds no store and no socket, so a login page still does not
+ * pull chunk's socket in (`@stores/queue` and its graph hold no socket either;
+ * that is the rule this module keeps). `remote$` lives here rather than in
+ * `@stores/screens` so a common component (the serration) can read the bar
+ * without pulling that store; `@stores/screens` sets it and re-exports it, so
+ * every existing import is unchanged. `attached$` is the other store this file
+ * may not spell for itself (§7.2: *one truth for which screen*), so it is read
+ * from the store that owns the hand's music rather than copied here — see the
+ * two stores below.
  */
 import { derived, writable } from "svelte/store"
 import { chunk_owned, exclusive_of, word_of } from "../../apps/talebox/stage.js"
 import { contested, room_pose } from "../../apps/talebox/cue.js"
 import { sound } from "./sound.js"
+import { attached$ } from "./queue.js"
 import { poster_url } from "../utils/media.js"
 
 /** **The attached screen's echo, as a bar draws it** — `null` when no cast
@@ -53,19 +58,65 @@ import { poster_url } from "../utils/media.js"
 export const remote$ = writable(null)
 
 /**
- * **The attachment itself, beside the reading** — `{attached, name, quiet,
- * taken_at, held_by, held_at}`.
+ * **The reading's own facts** — `{attached, name, quiet, taken_at, held_by,
+ * held_at}`: the screen this reading *is of*, its name, whether it went quiet
+ * under the hand, and the two clocks that outlive the attachment (§7.4).
  *
  * `@stores/bar` is a common store (a login page may draw the serration), so it
- * cannot import `@stores/screens` (chunk's socket). The two facts it needs
- * about the *attachment* — which screen this hand is on, and whether that
- * screen went quiet, was taken, or is held by somebody — are published here by
- * `@stores/screens` as they happen, and this file folds them with the echo.
- * `taken_at`/`held_at` are clocks, not booleans: a takeover and a hold both
- * expire with `AUTHORITY_MS` (§7.4) and the bar says the sentence while the
- * authority is live, with no timer of its own (`cue.js::contested`).
+ * cannot import `@stores/screens` (chunk's socket). The facts a bar needs *about
+ * the reading* — the screen's name, whether it went quiet, whether another hand
+ * is driving it — are published here by `@stores/screens` as they happen, and
+ * this file folds them with the echo. `taken_at`/`held_at` are clocks, not
+ * booleans: a takeover and a hold both expire with `AUTHORITY_MS` (§7.4) and the
+ * bar says the sentence while the authority is live, with no timer of its own
+ * (`cue.js::contested`).
+ *
+ * **This store is not the truth for *which screen*** (§7.2). `attached$`
+ * (`@stores/queue`) is, because the hand's own music and the hand's own
+ * attachment both name it, and a bar that read a *reading's* opinion of which
+ * screen it is on would be a second vote on a relationship one store owns. The
+ * `attached` word is carried here so a fact can be read beside the reading it is
+ * about — the derivation below guards every use of it (`mine`), and the clear on
+ * the empty edge ([`clear_facts`]) is what keeps the stale pair from existing
+ * at all.
  */
 export const attach$ = writable({ attached: "", name: "", quiet: false, taken_at: 0, held_by: "", held_at: 0 })
+
+/**
+ * **A bar cannot outlive the screen it is the bar of** (`docs/vidni.md` §7.2) —
+ * one truth for *which screen*, and the reading's facts are cleared on its own
+ * edge, whoever wrote it.
+ *
+ * The bug this exists for (the owner, 2026-11-28: the room and home said
+ * *detached* while rilti's bar still read a screen — pose `landing` (*"waiting
+ * for the screen…"*, the screen's name) and its door row *Attach*): `take it
+ * with me` is a **second writer** of `attached$` (`@stores/queue::take`), and it
+ * wrote `attached$.set(null)` itself. The facts used to be cleared only by
+ * `@stores/screens::detach`, which `take` reached only as a *side effect* of the
+ * `stop` it sent the screen (`cast`'s `if (verb === "stop") detach()`) — so with
+ * no cast installed (a page that never loaded the screens, a test) or a write
+ * the box refused, the local let-go left `attach$` naming a screen no
+ * `attached$` agreed with, and a bar that outlived its screen. A local fact must
+ * not depend on a wire write, so the clear hangs on the store's own edge, here,
+ * where the facts live.
+ *
+ * The clock that outlives a detach is kept, and it is `taken_at`'s alone (§7.4:
+ * a takeover sentence stands after the attachment it emptied); `name` is kept as
+ * `detach` has always kept it, and lends nothing while `attached$` is empty —
+ * the derivation's guard answers the same question for a pair that names
+ * *another* screen, which no edge can see.
+ *
+ * **Only an empty attachment clears them**, and that is not an oversight:
+ * `@stores/screens::attach` writes the facts *before* the truth, so a named
+ * screen whose facts name another one is the shape of a press still in flight —
+ * an eager clear there would wipe the attachment it is making. A bar that
+ * outlived its screen is the empty case, and only the empty case.
+ */
+const clear_facts = () =>
+	attach$.update((all) => ({ ...all, attached: "", quiet: false, held_by: "", held_at: 0 }))
+attached$.subscribe((on) => {
+	if (!String(on ?? "")) clear_facts()
+})
 
 /** The bar with nothing on it — a store with no sound and no screen. */
 export const empty_bar = () => ({
@@ -127,13 +178,25 @@ export const empty_bar = () => ({
  * what is playing. A **note** is not kurji's (`stage.js::chunk_owned`), so it
  * names nothing here and the bar keeps the bed.
  */
-export const bar$ = derived([remote$, sound, attach$], ([$remote, $sound, $attach]) => {
+export const bar$ = derived([remote$, sound, attach$, attached$], ([$remote, $sound, $attach, $on]) => {
 	// **the attachment's own state** (§7.2, §7.4, §7.14): which screen this hand
 	// is on, whether it went quiet, and the two sentences that expire with
 	// authority. The pose is `cue.js::room_pose`'s, so the room's head, the card
 	// and rilti's bar cannot say four different things about one attachment.
-	const attached = String($attach?.attached ?? "")
-	const quiet = !!attached && !!$attach?.quiet
+	//
+	// **Which screen is `attached$`'s word, never the reading's** (§7.2: one
+	// truth, so *take it with me*'s let-go and a detach cannot be two answers);
+	// the facts are the bar's only while the reading is *this* screen's, which is
+	// what `mine` asks. A pair that names another screen lends no `name` and no
+	// `quiet` — a landing bar falls back to the device id, which is what
+	// `cue.js::room_pose`'s `landing` names when nothing has landed.
+	const attached = String($on ?? "")
+	const mine = String($attach?.attached ?? "") === attached
+	const quiet = !!attached && mine && !!$attach?.quiet
+	// **the two sentences that outlive the attachment** (§7.4) — deliberately not
+	// guarded by `mine`: a takeover is what made this hand let go, and the bar owes
+	// the sentence about the screen it has just left (`@stores/screens` clears the
+	// hold on the next attach; both expire with authority, `cue.js::contested`)
 	const taken = !!$attach?.taken_at && contested({ at: $attach.taken_at })
 	const held_by = $attach?.held_by && contested({ at: $attach.held_at }) ? String($attach.held_by) : ""
 	const pose = room_pose(attached, { echo: !quiet && !!$remote, quiet })
@@ -240,7 +303,7 @@ export const bar$ = derived([remote$, sound, attach$], ([$remote, $sound, $attac
 				...empty_bar(),
 				...attachment,
 				device: attached,
-				name: String($attach?.name || attached),
+				name: mine ? String($attach?.name || attached) : attached,
 				blank: true,
 				transport: false,
 				palm: !!$sound.src,

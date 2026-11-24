@@ -1,31 +1,54 @@
 <script>
 	/**
-	 * **The bar** — the room's one player strip, at both sizes (`docs/rilti.md`
-	 * §5). It owns the presses, the sleeve and the album panel; **what it says
-	 * about a screen it says through the room's own bar** (`@stores/bar::bar$`
-	 * folded by `cue.js::strip_of_bar`), because two derivations of one screen
-	 * are two ways to disagree about it — which is exactly what the owner saw:
-	 * *"why is the Rilti player still not agreeing with what our player is
-	 * showing"*.
+	 * **The bar** — the room's one player strip, and the panel it opens into
+	 * (`docs/rilti.md` §5). The owner's rule for both, and the whole of the
+	 * redesign: *"the sheet **is** the bar, expanded."*
+	 *
+	 * **One row, at both sizes.** Collapsed, the strip is the sleeve, the name over
+	 * one faint line, the clock and the place as one quiet column, the door to a
+	 * screen, and the transport — one glyph per act, every one of them able to act.
+	 * Opened, **that same row is the panel's head**: the sleeve, the name, the
+	 * column and the transport are not drawn a second time, and the wave and the
+	 * album's own records hang under it. The panel this replaces drew every one of
+	 * those things twice (the owner, 2026-11-28, looking at it: *"that last design
+	 * agent implemented this ugliness (shake my head)"*) — two players, two
+	 * transports, the name three times, the clock and the place twice, a dead band,
+	 * and the corner's fixed door pill floating over the album's last row.
+	 *
+	 * So `open` is **one state of one element**, never a second surface to keep in
+	 * step. It swaps two things inside the row and adds the body:
+	 *
+	 *   - the column trades its clock for the place: the wave's two ends carry the
+	 *     clock while the panel is up (`0:01 … 2:38`), so each of the two numbers is
+	 *     drawn exactly once in either state (`docs/rilti.md` §5, the owner's *"the
+	 *     clock and the place are drawn twice"*);
+	 *   - the transport loses the door glyph, which the sheet says in words at its
+	 *     foot (`▭ jokik_tajas`) — where the corner's pill used to float, and the
+	 *     pill itself is hidden while the panel is up (`Index.svelte` binds `open`
+	 *     for exactly that: a fixed pill over a list must not be reachable again);
+	 *   - the body is the wave (the peaks seeker, `@comps/Waveform` at `strip`
+	 *     pose — the same drawing a note or a chat draws, and the sheet's own seek)
+	 *     and then the album's records: number, name, length, the one playing
+	 *     marked.
 	 *
 	 * **Three truths, in this order** (§7.2, §7.3), and the first two are the
 	 * room's:
 	 *
-	 * - **a screen's reading** while this hand is attached — its record (a
-	 *   film's own clock included: the bed is paused under it), its place, its
-	 *   clock, the screen's `landing` (the first echo has not landed) and its
-	 *   `quiet` (the screen went under the hand). One fold, `strip_of_bar`, so a
-	 *   bare cast's second line, a still over a stopped room, the sleeve, the
-	 *   name a landing shows, the sentence a takeover owes and a refusal all read
-	 *   the same here as in the corner. A screen that hears nothing has **no
-	 *   transport** (`live`): the bar draws its last word, not a live one.
+	 * - **a screen's reading** while this hand is attached — its record (a film's
+	 *   own clock included: the bed is paused under it), its place, its clock, the
+	 *   screen's `landing` (the first echo has not landed) and its `quiet` (the
+	 *   screen went under the hand). One fold, `strip_of_bar`, so a bare cast's
+	 *   second line, a still over a stopped room, the sleeve, the name a landing
+	 *   shows, the sentence a takeover owes and a refusal all read the same here as
+	 *   in the corner. A screen that hears nothing has **no transport** (`live`):
+	 *   the bar draws its last word, not a live one.
 	 * - **the hand's own element** (`@stores/sound`), and only while the queue
 	 *   really is what the element holds (`on_queue`): a queue is what this hand
-	 *   *loaded*, `$sound.id` is the record the one element is *holding*, and
-	 *   they are two the moment something else owns the element.
+	 *   *loaded*, `$sound.id` is the record the one element is *holding*, and they
+	 *   are two the moment something else owns the element.
 	 * - **what is rilti's alone**: the queue's track, its album and artist, the
 	 *   sleeve the queue lends the screen when the two sessions are the same
-	 *   picture, the opened player, and the refusal of this bar's own writes.
+	 *   picture, the opened panel, and its own list.
 	 *
 	 * It is the page's own `$queue$`, `$sound` and the room's `$bar`, and its own
 	 * `photo` of the door (`@stores/screen_door`): the attach press here and the
@@ -33,13 +56,8 @@
 	 */
 	import { sound, seek, stop as sound_stop } from "@stores/sound";
 	import { as_named, facts_of } from "@stores/facts";
-	import {
-		bar_prev,
-		bar_skip,
-		bar_toggle,
-		cast as cast_at,
-		screens$,
-	} from "@stores/screens";
+	import { peaks_of } from "@stores/peaks";
+	import { bar_prev, bar_skip, bar_toggle, let_go_here, screens$ } from "@stores/screens";
 	import {
 		attached$,
 		begin_at,
@@ -63,27 +81,20 @@
 		QUIET_SAID,
 		strip_of_bar,
 	} from "../talebox/cue.js";
-	import { BACK, CROSS, FORWARD, PAUSE, PLAY, SCREEN, STOP } from "@comps/marks.js";
-	import Player from "@comps/Player.svelte";
+	import { BACK, FORWARD, HEARD, PAUSE, PLAY, SCREEN, STOP } from "@comps/marks.js";
+	import Waveform from "@comps/Waveform.svelte";
 	import Cover from "./Cover.svelte";
 
 	/** the bar's own height, in px — the corner door (`ScreenDoor`) sits above it */
 	export let bar_h = 0;
+	/** **the panel is up.** Bound by the page (`Index.svelte`), which draws the
+	 *  corner door only while it is down: the pill is `position: fixed`, and a fixed
+	 *  thing over a list is a pill over a row nobody can press (the owner's report,
+	 *  the 2026-11-28 screenshot). The sheet names the screen itself instead. */
+	export let open = false;
 	/** the page's hold on a screen (`@stores/screen_door`) — the same one the
 	 *  corner's pills take, so there is never a second claim */
 	export let hold;
-
-	/** **A transport the screen refused**, said here rather than in the page's
-	 *  shelf slot: a press that failed is the bar's news, and the tab behind it
-	 *  is not what broke. */
-	let refused = "";
-
-	/** **The bar, opened** — the player's own panel (`docs/rilti.md` §5), and
-	 *  the answer to "what is playing / what is next" without leaving the tab.
-	 *  A strip can say the track and its clock; it cannot say the album's other
-	 *  eight records, and that is the question a person has while a record plays.
-	 *  */
-	let open = false;
 
 	$: current = $queue$ ? track_of($queue$) : undefined;
 
@@ -252,15 +263,42 @@
 	 *  guessing. Nothing is cast either way — the screen keeps what it was
 	 *  playing (§7.2: attaching joins, casting asks). */
 	$: door_row = attach_row($screens$ ?? [], $attached$ ?? "");
+	/** What the sheet's own door says: **the screen's name**, never its device
+	 *  id (§7.13) — the collapsed bar has room for one glyph, and a glyph cannot
+	 *  name a room. */
+	$: door_name = door_row
+		? String(
+				($screens$ ?? []).find((one) => String(one?.device) === door_row.device)?.name ||
+					$bar.name ||
+					door_row.device,
+			)
+		: "";
 	function door_press() {
 		if (!door_row || door_row.act === "card") return;
+		// **a quiet screen is one press from the music that was always this hand's**
+		// (§7.1): `attach` paused the palm's element, so the room's let-go at a dead
+		// screen is *let go and play here* — one act, not two. The same press here,
+		// or a hand that let go on this bar would have to find the music again.
+		if (door_row.act === "detach" && pose === "quiet" && $bar.palm) {
+			hold.leave();
+			let_go_here();
+			return;
+		}
 		hold.press(door_row.act, door_row.device);
 	}
+	/** What the door says to a screen reader — the room's own two words (§7.1):
+	 *  a detach, or the let-go that also hands the music back. */
+	$: door_say =
+		door_row?.act === "detach" && pose === "quiet" && $bar.palm
+			? "Let go and play here"
+			: String(door_row?.say ?? "");
 
-	/** What the ✕ stops: an album or a playlist while the bar is a queue's, and
+	/** What the ■ stops: an album or a playlist while the bar is a queue's, and
 	 *  one sound when it is a record's — the button says which, to a screen
-	 *  reader first. */
-	$: stop_label = strip || on_queue ? "Stop the album" : "Stop the sound";
+	 *  reader first. **A screen's ■ is gone** (§7.3): a screen keeps playing when
+	 *  this hand lets go, so the screen's row ends with the let-go, exactly as the
+	 *  room's own bar does. */
+	$: stop_label = on_queue ? "Stop the album" : "Stop the sound";
 
 	/** **Next/previous when there is nowhere to go** — the room's own answer, for
 	 *  every medium (`cue.js::bar_prev`/`bar_skip`): a **film** steps its own ±10 s,
@@ -282,23 +320,11 @@
 	 *  three presses (`@stores/screens::bar_toggle`/`bar_prev`/`bar_skip`), which
 	 *  already decide by medium — a film's own clock, a screen's session, or this
 	 *  hand's element — so this bar says no verb of its own and cannot disagree
-	 *  with the corner. `remote_act` is only the ✕ (a cast's stop, which is an act
-	 *  at the screen and not a local stop). */
-	async function remote_act(verb) {
-		if (!strip) return;
-		refused = "";
-		try {
-			await cast_at($bar.device, verb);
-		} catch (e) {
-			refused = e?.message ?? "The box wouldn't take that.";
-		}
-	}
-
+	 *  with the corner. */
 	/** **The bar's one play/pause**, whatever it is on: a film's own clock, the
 	 *  screen's bed while following one, the hand's own element otherwise — and
 	 *  nothing at a screen that went quiet (§7.1: `live` is false there). */
 	function bar_press() {
-		refused = "";
 		if (!live) return;
 		return bar_toggle();
 	}
@@ -332,7 +358,31 @@
 	/** The queue's own item, in the family player's shape (`@stores/queue::
 	 *  item_of` is the one place a track becomes a URL). */
 	$: queue_item = own && current ? item_of($queue$, current) : null;
-	const shut = () => (open = false);
+	/** **The wave's numbers** — `@stores/peaks` answers one ask per record for the
+	 *  whole page session, so the panel and a note's strip cost the same ask. `null`
+	 *  is an answer, not a wait: the drawing falls back to a hairline and the panel
+	 *  still seeks (§7.3).
+	 *
+	 *  The clock the wave measures *is* the payload's length when it has one
+	 *  (`face.secs`), the element's otherwise — the family pill's own rule — so the
+	 *  head and the ends of the wave agree before the element has measured
+	 *  anything. */
+	let face = null;
+	let face_for = "";
+	$: {
+		const want = queue_item?.id ?? "";
+		if (want && want !== face_for) {
+			face_for = want;
+			face = null;
+			peaks_of(want).then((v) => {
+				if (face_for === want) face = v;
+			});
+		} else if (!want && face_for) {
+			face_for = "";
+			face = null;
+		}
+	}
+	$: wave_secs = face?.secs > 0 ? face.secs : shown_at.duration;
 
 	/** **Scrubbing the strip's edge.** The top hairline already *is* the track's
 	 *  position, so that is where a hand grabs it — the family pill's own idea
@@ -365,6 +415,8 @@
 		gripping = null;
 		e.currentTarget.releasePointerCapture?.(e.pointerId);
 	}
+
+	const shut = () => (open = false);
 </script>
 
 <svelte:window on:keydown={(e) => e.key === "Escape" && shut()} />
@@ -393,96 +445,13 @@
 		data-duration={Math.round(shown_at.duration)}
 		data-place={place}
 	>
-		<!-- **The player, opened** — the strip is what a bar can say; this is the
-		     record. The family player (`@comps/Player`, the same one every other screen
-		     plays a sound with) is the wave, its seeker and the clock; the cover, the
-		     album, the ⏮/⏭ the strip does not have room for, and the album's own
-		     records are rilti's, because a queue is the one thing this screen knows
-		     that a single sound does not. Every other screen keeps play/pause and a
-		     wave; the extra transports are here and nowhere else. -->
-		{#if open && own && queue_item}
-			<div class="shade" on:click={shut} role="presentation" />
-			<section class="sheet" aria-label="What's playing">
-				<div class="sheet-in">
-					<div class="sheet-head">
-						<span class="sheet-art"><Cover src={cover} lazy={false} /></span>
-						<span class="sheet-what">
-							<strong>{on_bar.title}</strong>
-							<span class="sheet-line">{album_line}</span>
-							<span class="sheet-facts">{place ? `${place} · ` : ""}{clock}</span>
-						</span>
-						<button class="shut" on:click={shut} aria-label="Close the player"
-							><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-								><path d={CROSS} /></svg
-							></button
-						>
-					</div>
-					<!-- The family player: one sound, its own face, its own seeker. -->
-					<div class="sheet-player">
-						<Player
-							src={queue_item.src}
-							id={queue_item.id}
-							kind={queue_item.kind}
-							title={queue_item.title}
-							artist={$queue$?.artist ?? ""}
-							album={$queue$?.title ?? ""}
-							pose="strip"
-							scale={1.6}
-						/>
-					</div>
-					<!-- …and the transports the queue has and a single sound does not. -->
-					<div class="sheet-acts">
-						<button
-							on:click={() => go(-1)}
-							disabled={no_prev}
-							aria-label="Previous track"
-							title="Previous track"
-						>
-							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-								><path d={BACK} /></svg
-							>
-						</button>
-						<button
-							on:click={() => go(1)}
-							disabled={no_next}
-							aria-label="Next track"
-							title="Next track"
-						>
-							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-								><path d={FORWARD} /></svg
-							>
-						</button>
-						<button on:click={stop_bar} aria-label="Stop the album" title="Stop the album">
-							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-								><path d={STOP} /></svg
-							>
-						</button>
-					</div>
-					<!-- **What is next**: the album's own records, the one playing marked,
-					     the ones behind it quiet. A tap is the queue moved there — the same
-					     album, so the bar keeps saying `3 of 9`. -->
-					<ol class="queue" aria-label="The album's records">
-						{#each $queue$?.tracks ?? [] as track, i (track.id)}
-							<li class:on={i === $queue$.index} class:past={i < $queue$.index}>
-								<button
-									on:click={() => begin_at($queue$, i)}
-									title={`Play from “${track.title}”`}
-								>
-									<span class="no">{i + 1}</span>
-									<span class="title">{track.title}</span>
-									<span class="time">{duration_pretty(track.duration) ?? ""}</span>
-								</button>
-							</li>
-						{/each}
-					</ol>
-				</div>
-			</section>
-		{/if}
 		<!-- The strip's own top edge is **this track's** clock: a hairline that fills
 		     from the left as the song plays, so where you are in the song is the
 		     bar's edge. It used to be the album's place — nine songs' worth of
 		     progress instead of one song's, which told a reader nothing they could
-		     act on (the owner's report). -->
+		     act on (the owner's report). **It is the panel's top edge too**: the
+		     panel is this bar grown upward, so its edge keeps meaning the same
+		     thing. -->
 		<span
 			class="progress"
 			class:grip={own}
@@ -493,15 +462,20 @@
 			on:pointercancel={scrub_up}
 			><i style:width={`${played}%`} /></span
 		>
+		<!-- **The strip** — the whole of the collapsed bar, and the panel's head when
+		     it is open. Written once, here, because a head drawn twice is exactly what
+		     the owner had to look at. -->
 		<div class="strip">
 			<Cover src={cover} kind={cover_kind} lazy={false} />
 			<svelte:element
 				this={own ? "button" : "span"}
 				class="what"
 				class:peek={own}
+				class:up={own && open}
 				role={own ? "button" : undefined}
 				on:click={own ? () => (open = !open) : undefined}
 				aria-label={own ? (open ? "Close the player" : "Open the player") : undefined}
+				aria-expanded={own ? open : undefined}
 			>
 				<strong>{on_bar.title}</strong>
 				<!-- **one line, and every sentence on it is the room's own** (§7.13):
@@ -513,31 +487,33 @@
 				<span>
 					{album_line}{#if sending}<span class="sending"> · {sending}</span>{/if}{#if screen_said}<span
 							class="sending"> · {screen_said}</span
-						>{/if}{#if refused_said}<span class="refused"> · {refused_said}</span>{/if}{#if refused}<span
-							class="refused"
-							> · {refused}</span
-						>{/if}
+						>{/if}{#if refused_said}<span class="refused"> · {refused_said}</span>{/if}
 				</span>
 			</svelte:element>
 			<!-- **Two numbers, and they are not the same number.** The clock is where
 			     the element is in the song (`0:07 / 0:44`); the place is which song of
 			     the album (`2 of 9`), quieter and its own line, because a hand looking
 			     for "how long is this" and a hand looking for "how far in the album"
-			     are asking two questions. -->
+			     are asking two questions.
+
+			     **One drawing each, at both sizes.** Open, the wave's two ends carry the
+			     clock (`0:01 … 2:38`) and this column keeps the place, so the panel does
+			     not say a number twice (the owner: *"the clock and the place are drawn
+			     twice"*). -->
 			<span class="at">
-				<!-- **a still is words, not seconds** (§7.3): the clock is drawn only
-				     where there is something a playhead could act on — the room's own
-				     rule (`bar.js::transport`) -->
-				{#if live && (strip ? strip.transport : true)}<span class="clock">{clock}</span>{/if}
+				{#if !open && live && (strip ? strip.transport : true)}<span class="clock">{clock}</span>{/if}
 				<span class="place">{place}</span>
 			</span>
 			<span class="acts">
-				{#if door_row && door_row.act !== "card"}
+				<!-- **the door to a screen**: one glyph while the bar is collapsed, and
+				     the sheet's own named line (`▭ <screen>`) while it is open — never
+				     both, so one act is drawn once. -->
+				{#if door_row && door_row.act !== "card" && !open}
 					<button
 						class="attach"
 						on:click={door_press}
-						aria-label={door_row.say}
-						title={door_row.say}
+						aria-label={door_say}
+						title={door_say}
 					>
 						<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
 							><path d={SCREEN} /></svg
@@ -579,18 +555,91 @@
 							><path d={FORWARD} /></svg
 						>
 					</button>
-					<button
-						on:click={() => (strip ? remote_act("stop") : stop_bar())}
-						aria-label={stop_label}
-						title={stop_label}
-					>
-						<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-							><path d={STOP} /></svg
-						>
-					</button>
+					<!-- **The hand's own album, and only its own** (§7.3): ■ is a queue's
+					     stop. A screen keeps playing when this hand lets go, so a screen's
+					     row ends with the let-go and grows no dead stop. -->
+					{#if !strip}
+						<button on:click={stop_bar} aria-label={stop_label} title={stop_label}>
+							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+								><path d={STOP} /></svg
+							>
+						</button>
+					{/if}
 				{/if}
 			</span>
 		</div>
+		<!-- **The panel's body** — the bar grown upward: the wave, then the album's
+		     own records. It is one state of the strip above, not a second surface,
+		     and it sits in the page's own flow (the column above shrinks), so there
+		     is no shade and no floating sheet. -->
+		{#if open && own && queue_item}
+			<div class="body">
+				<!-- **The sound's face, and its own seeker** — the family's drawing
+				     (`@comps/Waveform`), not a player: the head already says what this is
+				     and the transport is in the strip, so the wave is only the shape and
+				     the seconds, with the clock at its two ends. -->
+				<div class="wave">
+					<span class="end">{duration_pretty(shown_at.position) ?? "0:00"}</span>
+					<span class="floor">
+						<Waveform
+							pose="strip"
+							peaks={face?.peaks ?? null}
+							secs={wave_secs}
+							position={shown_at.position}
+							playing={playing}
+							on:seek={(e) => seek(e.detail)}
+						/>
+					</span>
+					<span class="end">{duration_pretty(shown_at.duration) ?? "—:—"}</span>
+				</div>
+				<!-- **What is next**: the album's own records in its own order, number,
+				     name and length, the one playing marked — the meter where its
+				     number was, the ink of a row that is on (`Tracks.svelte`'s rule, one
+				     page, one mark). No hairlines: the panel has two edges of its own
+				     and a list of nine rules between them is a grid drawn twice. -->
+				<ol class="queue" aria-label="The album's records">
+					{#each $queue$?.tracks ?? [] as track, i (track.id)}
+						<li class:on={i === $queue$.index} class:past={i < $queue$.index}>
+							<button
+								on:click={() => begin_at($queue$, i)}
+								title={`Play from “${track.title}”`}
+							>
+								<span class="no">
+									{#if i === $queue$.index}
+										<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+											><path d={HEARD} /></svg
+										>
+									{:else}
+										{i + 1}
+									{/if}
+								</span>
+								<span class="title">{track.title}</span>
+								<span class="time">{duration_pretty(track.duration) ?? ""}</span>
+							</button>
+						</li>
+					{/each}
+				</ol>
+				<!-- **The corner's door, said in words where it used to float.** The pill
+				     is hidden while the panel is up (a fixed thing over a list is a row
+				     nobody can press); the panel owes the same press, and a name a hand
+				     gave the screen — which a glyph cannot say. -->
+				{#if door_row && door_row.act !== "card"}
+					<div class="foot">
+						<button
+							class="toward"
+							on:click={door_press}
+							aria-label={door_say}
+							title={door_say}
+						>
+							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+								><path d={SCREEN} /></svg
+							>
+							<span>{door_name}</span>
+						</button>
+					</div>
+				{/if}
+			</div>
+		{/if}
 	</div>
 {/if}
 
@@ -602,10 +651,19 @@
 	   **this track's** progress, so the strip's edge is the one place the
 	   position in the *song* is drawn; the bottom pays the home indicator
 	   (`env(safe-area-inset-bottom)`, the house's bottom discipline — `.doc`'s
-	   mirror of the notch's top). */
+	   mirror of the notch's top).
+
+	   **The panel is this box, taller.** `open` adds the body under the strip and
+	   the box grows upward — the column above it gives way, the page keeps
+	   scrolling, and there is nothing floating over anything. */
 	.now {
 		position: relative;
+		display: flex;
 		flex: none;
+		flex-direction: column;
+		box-sizing: border-box;
+		max-height: min(78%, 44em);
+		padding-bottom: env(safe-area-inset-bottom, 0px);
 		background: var(--background);
 		box-shadow: 0 -1px 0 0 var(--border);
 	}
@@ -633,55 +691,62 @@
 		background: var(--serration);
 		transition: width 0.25s ease;
 	}
+	/* The row the owner approved in the room (`Screens.svelte`'s bar, the pill's
+	   `bar` pose): a real sleeve, the title over one faint line, the reading as a
+	   quiet column on the right, one glyph per act. The hand has no room for one
+	   row, so the transport takes its own under the words; the desk has. */
 	.strip {
 		display: grid;
+		flex: none;
 		grid-template-columns: auto minmax(0, 1fr) auto;
 		grid-template-areas:
 			"cover what at"
 			"acts acts acts";
 		align-items: center;
-		gap: 0.5em 0.7em;
+		gap: 0.4em 0.75em;
 		/* the same measure and padding the page's column wears (`Index.svelte`'s
 		   `.page`): the strip's facts sit under the column they belong to, while
 		   its hairline still runs the screen's whole width */
+		box-sizing: border-box;
+		width: 100%;
 		max-width: 68em;
 		margin: 0 auto;
-		padding: 0.5em 1.15em calc(0.5em + env(safe-area-inset-bottom, 0px));
+		padding: 0.55em 1.15em;
 	}
-	/* The desk has the room for one row; the hand does not — four thumb-sized
-	   transports on their own line is what makes them a target instead of four
-	   glyphs in a corner. */
-	@media (min-width: 42rem) {
+	@media (min-width: 40rem) {
 		.strip {
 			grid-template-columns: auto minmax(0, 1fr) auto auto;
 			grid-template-areas: "cover what at acts";
-			padding-inline: 1.15em;
 		}
 	}
-	/* the bar's sleeve is `Cover.svelte`'s box, smaller and on the strip's ground */
+	/* the bar's sleeve is `Cover.svelte`'s box, smaller and on the strip's ground.
+	   **It has a size of its own** (2.35em): an `<img>` with none is drawn at the
+	   picture's pixels, which is a bar eaten by its sleeve. */
 	.now :global(.cover) {
 		grid-area: cover;
-		width: 2.6em;
+		width: 2.35em;
 		border-radius: 6px;
 		background: var(--background-alt);
 		box-shadow: inset 0 0 0 1px var(--border);
 	}
 	.now :global(.blank svg) {
-		width: 1.2em;
-		height: 1.2em;
+		width: 1.15em;
+		height: 1.15em;
 	}
 	.now .what {
 		grid-area: what;
 		position: relative;
 		display: grid;
+		gap: 0.08em;
 		min-width: 0;
 	}
-	/* **The title area is the door to the player.** A press there opens the panel
-	   above the strip and closes it again — a hand that has just found the
-	   record's name finds the rest of the album — and it is a button only while
-	   there is a queue to lay out (`own`), because a record played on its own has
-	   nothing to open. The chevron is drawn in `currentColor` (`@comps/marks.js`
-	   has no up-chevron; the corner is the mark). */
+	/* **The title area is the door to the panel.** A press there opens the panel
+	   and closes it again — a hand that has just found the record's name finds the
+	   rest of the album — and it is a button only while there is a queue to lay
+	   out (`own`), because a record played on its own has nothing to open and a
+	   screen's row is the screen's. The chevron is drawn (`@comps/marks.js` has no
+	   chevron; the corner is the mark) and it turns over when the panel is up, so
+	   the same press reads the same way both times. */
 	.now button.what {
 		padding: 0 0.95em 0 0;
 		border: 0;
@@ -699,15 +764,22 @@
 	.now .what.peek::after {
 		content: "";
 		position: absolute;
-		right: 0.2em;
+		right: 0.25em;
 		top: 50%;
 		width: 0.42em;
 		height: 0.42em;
-		margin-top: -0.12em;
+		margin-top: -0.32em;
 		border-top: 1.5px solid var(--text-muted);
 		border-right: 1.5px solid var(--text-muted);
+		/* `┐` turned −45° is `^`: the panel is above, and it is where this goes */
 		transform: rotate(-45deg);
+		transition: transform 0.16s ease;
 		pointer-events: none;
+	}
+	/* open, the same corner points down: the press puts it back */
+	.now .what.peek.up::after {
+		transform: rotate(135deg);
+		margin-top: -0.1em;
 	}
 	.now button.what:hover::after {
 		border-color: var(--text-bright);
@@ -716,6 +788,8 @@
 		overflow: hidden;
 		color: var(--text-bright);
 		font-size: 0.95em;
+		font-weight: 600;
+		line-height: 1.25;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
@@ -723,6 +797,7 @@
 		overflow: hidden;
 		color: var(--text-muted);
 		font-size: 0.82em;
+		line-height: 1.25;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
@@ -732,8 +807,8 @@
 		color: var(--accent, var(--text-main));
 		font-style: italic;
 	}
-	/* …and a press the screen refused: the bar's own news, said where the press
-	   was (it used to replace the whole shelf with an error line). */
+	/* …and a press the screen refused: the screen's own sentence (§7.6), said
+	   where the press was (it used to replace the whole shelf with an error line). */
 	.now .what .refused {
 		color: var(--tone-bad, var(--text-main));
 		font-style: italic;
@@ -766,20 +841,22 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		gap: 0.3em;
+		gap: 0.15em;
 	}
-	@media (min-width: 42rem) {
+	@media (min-width: 40rem) {
 		.acts {
 			justify-content: flex-end;
 		}
 	}
 	/* Quiet at rest, ink under the finger: the transport's own weight is the
-	   hand's, never a row of coloured buttons. */
+	   hand's, never a row of coloured buttons. One box for every glyph, and a
+	   glyph at the room's size rather than four tiles competing with the sleeve
+	   (the owner: *"one glyph per act"*). */
 	.acts button {
 		display: grid;
 		place-items: center;
-		width: 2.4em;
-		height: 2.4em;
+		width: 2.1em;
+		height: 2.1em;
 		padding: 0;
 		border: 0;
 		border-radius: 999px;
@@ -792,8 +869,8 @@
 			transform 0.12s ease;
 	}
 	.acts button svg {
-		width: 1.4em;
-		height: 1.4em;
+		width: 1.2em;
+		height: 1.2em;
 	}
 	.acts button:hover:not(:disabled) {
 		color: var(--text-bright);
@@ -813,172 +890,90 @@
 		color: var(--text-main);
 	}
 	.acts .main svg {
-		width: 1.55em;
-		height: 1.55em;
+		width: 1.4em;
+		height: 1.4em;
 	}
 
-	/* ── the player, opened: the strip is a bar, this is the record ──────── */
+	/* ── the panel's body: the wave, then the album ───────────────────────── */
 
-	/* A shade over the page while the panel is up — a press outside is the way
-	   back to what was behind it, which is the one thing every sheet on this
-	   machine does. */
-	.shade {
-		position: fixed;
-		inset: 0;
-		z-index: 2;
-		background: oklch(0 0 0 / 0.4);
-	}
-	/* The panel sits *above* the strip it belongs to (`bottom: 100%`), so the bar
-	   keeps saying what is on while the record opens over the page. It scrolls
-	   inside itself and never past the island's edge. */
-	.sheet {
-		position: absolute;
-		inset: auto 0 100% 0;
-		z-index: 3;
+	/* It scrolls only where it has to: the wave is the record's face and stays
+	   put, the album is the list and it is the part that scrolls. `min-height: 0`
+	   is what lets that happen inside a flex column. */
+	.body {
 		display: flex;
+		flex: 1 1 auto;
 		flex-direction: column;
-		max-height: min(74vh, 42em);
-		overflow: hidden;
-		background: var(--background);
-		box-shadow:
-			0 -1px 0 0 var(--border),
-			0 -26px 40px -30px oklch(0 0 0 / 0.6);
-	}
-	/* `min-height: 0` is what lets the album's list be the part that scrolls
-	   while the record above it stays put. */
-	.sheet-in {
-		display: flex;
-		flex: 1;
-		flex-direction: column;
-		gap: 0.6em;
 		min-height: 0;
+		animation: unfold 160ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+	}
+	/* A panel that arrives from nothing is a door slamming: the body rises into
+	   its own box, one gesture, and reduced motion is told to do nothing. */
+	@keyframes unfold {
+		from {
+			opacity: 0;
+			transform: translateY(0.4em);
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.body {
+			animation: none;
+		}
+	}
+	.wave {
+		display: grid;
+		flex: none;
+		grid-template-columns: auto minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 0.7em;
+		box-sizing: border-box;
+		width: 100%;
 		max-width: 68em;
 		margin: 0 auto;
-		padding: 0.9em 1.15em 0;
-		width: 100%;
-		box-sizing: border-box;
+		padding: 0.15em 1.15em 0.4em;
 	}
-	.sheet-head {
-		display: grid;
-		grid-template-columns: 3.6em minmax(0, 1fr) auto;
-		align-items: center;
-		gap: 0.8em;
-	}
-	.sheet-art {
-		display: block;
+	/* **The wave's thickness is the panel's own measure** (`3.2em`): a seeker at
+	   strip size (`SoundPill`'s 1.1em floor) is a line a hand cannot aim at, and
+	   a tile's height would make the panel a picture with a list under it. This
+	   is the size at which the shape reads and the finger still lands. */
+	.floor {
+		display: flex;
+		height: 3.2em;
 		min-width: 0;
 	}
-	.sheet .sheet-art :global(.cover) {
-		border-radius: 8px;
-	}
-	.sheet-what {
-		display: grid;
-		gap: 0.08em;
-		min-width: 0;
-	}
-	.sheet-what strong {
-		overflow: hidden;
-		color: var(--text-bright);
-		font-size: 1.02em;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	.sheet-line,
-	.sheet-facts {
-		overflow: hidden;
+	.wave .end {
 		color: var(--text-muted);
-		font-size: 0.82em;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	.sheet-facts {
-		color: color-mix(in srgb, var(--text-muted) 80%, transparent);
+		font-size: 0.76em;
 		font-variant-numeric: tabular-nums;
-	}
-	.shut {
-		display: grid;
-		place-items: center;
-		width: 2.2em;
-		height: 2.2em;
-		padding: 0;
-		border: 0;
-		border-radius: 999px;
-		background: none;
-		color: var(--text-muted);
-		cursor: pointer;
-	}
-	.shut svg {
-		width: 0.95em;
-		height: 0.95em;
-	}
-	.shut:hover {
-		color: var(--text-bright);
-		background: color-mix(in srgb, var(--text-muted) 12%, transparent);
-	}
-	/* The family player (`@comps/Player`'s pill) is the wave and its seeker;
-	   the panel only gives it the room a strip has not. */
-	.sheet-player {
-		display: flex;
-		min-width: 0;
-	}
-	.sheet-player :global(.player) {
-		width: 100%;
-	}
-	/* …and the transports a queue has that one sound does not: ⏮ ⏭ ⏹, in the
-	   same weight as the strip's, so a hand that learned the bar reads this. */
-	.sheet-acts {
-		display: flex;
-		align-items: center;
-		gap: 0.3em;
-	}
-	.sheet-acts button {
-		display: grid;
-		place-items: center;
-		width: 2.4em;
-		height: 2.4em;
-		padding: 0;
-		border: 0;
-		border-radius: 999px;
-		background: none;
-		color: var(--text-muted);
-		cursor: pointer;
-	}
-	.sheet-acts button svg {
-		width: 1.25em;
-		height: 1.25em;
-	}
-	.sheet-acts button:hover:not(:disabled) {
-		color: var(--text-bright);
-		background: color-mix(in srgb, var(--text-muted) 12%, transparent);
-	}
-	.sheet-acts button:disabled {
-		opacity: 0.28;
-		cursor: default;
+		line-height: 1;
 	}
 	/* **What is next**: number, name, length — the album's own order down the
-	   panel, the record on marked and the ones behind it quiet. */
+	   panel, the row that is on marked, the ones behind it quiet. **No hairlines**
+	   (the owner: *"no hairlines fighting the panel's edges"*): the list is rows
+	   of air, and the playing row's own ink is the one rule on it. The first row
+	   sits flush under the wave — no band between the transport and the list. */
 	.queue {
-		flex: 1;
+		flex: 1 1 auto;
 		min-height: 0;
 		overflow-y: auto;
 		overscroll-behavior: contain;
-		margin: 0;
-		padding: 0 0 calc(0.6em + env(safe-area-inset-bottom, 0px));
+		box-sizing: border-box;
+		width: 100%;
+		max-width: 68em;
+		margin: 0 auto;
+		/* the row's own padding plus this makes **one left edge** with the sleeve
+		   above it (`1.15em`, the strip's padding): a list that starts a hair right
+		   of the head it belongs to is the sort of thing the eye catches and cannot
+		   name */
+		padding: 0 0.7em;
 		list-style: none;
-	}
-	.queue li {
-		border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-	}
-	.queue li:first-child {
-		border-top: 0;
 	}
 	.queue button {
 		display: grid;
-		grid-template-columns: 1.9em minmax(0, 1fr) auto;
+		grid-template-columns: 1.7em minmax(0, 1fr) auto;
 		align-items: center;
 		gap: 0.7em;
 		width: 100%;
-		padding: 0.45em 0.3em;
+		padding: 0.5em 0.45em;
 		border: 0;
 		border-radius: 8px;
 		background: none;
@@ -990,11 +985,19 @@
 	.queue button:hover {
 		background: color-mix(in srgb, var(--text-muted) 9%, transparent);
 	}
+	.queue button:active {
+		background: color-mix(in srgb, var(--text-muted) 16%, transparent);
+	}
 	.queue .no {
+		display: grid;
+		place-items: center;
 		color: var(--text-muted);
-		font-size: 0.8em;
+		font-size: 0.82em;
 		font-variant-numeric: tabular-nums;
-		text-align: right;
+	}
+	.queue .no svg {
+		width: 0.95em;
+		height: 0.95em;
 	}
 	.queue .title {
 		overflow: hidden;
@@ -1006,14 +1009,67 @@
 		font-size: 0.8em;
 		font-variant-numeric: tabular-nums;
 	}
+	/* the row that is on: the meter in the accent where its number was
+	   (`Tracks.svelte`'s mark, one page, one convention), its title in the ink */
+	.queue li.on .no {
+		color: var(--serration);
+	}
 	.queue li.on .title {
 		color: var(--text-bright);
 		font-weight: 600;
 	}
-	.queue li.on .no {
-		color: var(--serration);
+	.queue li.on {
+		background: color-mix(in srgb, var(--serration) 7%, transparent);
+		border-radius: 8px;
 	}
 	.queue li.past .title {
 		color: var(--text-muted);
+	}
+	/* **The door, at the foot of the sheet** — where the corner's floating pill
+	   used to be, and part of the panel rather than over it. Wide and quiet: a
+	   screen's name is a word, and the glyph is the mark the corner wears. */
+	.foot {
+		display: flex;
+		flex: none;
+		justify-content: flex-end;
+		box-sizing: border-box;
+		width: 100%;
+		max-width: 68em;
+		margin: 0 auto;
+		padding: 0.1em 1.15em 0.5em;
+	}
+	.toward {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.45em;
+		max-width: 100%;
+		padding: 0.3em 0.6em;
+		border: 0;
+		border-radius: 999px;
+		background: none;
+		color: var(--text-muted);
+		font: inherit;
+		font-size: 0.82em;
+		line-height: 1.1;
+		cursor: pointer;
+		transition:
+			color 0.12s ease,
+			background 0.12s ease;
+	}
+	.toward svg {
+		width: 1em;
+		height: 1em;
+		flex: none;
+	}
+	.toward span {
+		overflow: hidden;
+		color: var(--text-main);
+		font-weight: 600;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.toward:hover,
+	.toward:focus-visible {
+		background: color-mix(in srgb, var(--text-muted) 12%, transparent);
 	}
 </style>

@@ -569,13 +569,44 @@ export function attach(device) {
  * is what made this hand let go, and a bar that silently fell back to the
  * palm's queue said nothing about it): `taken_at` stays until a new attach or
  * its authority expires (`@stores/bar` folds it with `cue.js::contested`).
+ *
+ * **The reading's own facts are not cleared here** — `attach$` is `@stores/bar`'s
+ * store, and it clears them on `attached$`'s own edge (the subscription below),
+ * the one write this function makes. Saying it in two places is how the two
+ * spellings drifted in the first place.
  */
 export function detach() {
 	holding?.release()
 	holding = null
 	attached$.set(null)
-	attach$.update((all) => ({ ...all, attached: "", quiet: false, held_by: "", held_at: 0 }))
 }
+
+/**
+ * **A bar cannot outlive the screen it is the bar of** (`docs/vidni.md` §7.2) —
+ * the reading closes on `attached$`'s own edge, **whoever wrote it**.
+ *
+ * The bug this exists for (the owner, 2026-11-28: the room and home said
+ * *detached* while rilti's bar still read the screen — pose `landing`
+ * (*"waiting for the screen…"*, the screen's name) and its door row *Attach*):
+ * `@stores/queue::take` (*take it with me*) is the **second writer** of
+ * `attached$`, and the one open reading used to be released only as a side
+ * effect of the `stop` it sent the screen (`cast`'s `if (verb === "stop")
+ * detach()`) — so a page with no cast installed, or a write the box refused,
+ * left the claim open behind a hand that had let go, and the two surfaces drew
+ * two different rooms. A local fact must not depend on a wire write: the close
+ * hangs on the truth's own edge, so a detach, a takeover in another hand
+ * (`open_claim`) and a `take` are one event here. (The facts themselves are
+ * `@stores/bar`'s and clear on the same edge there, which is what a page that
+ * never loaded this store still needs.)
+ *
+ * `detach`'s own `attached$.set(null)` is already `null` when this edge brought
+ * it here, and its claim is already given back: the guard is what makes this
+ * edge the *open reading's* and nothing else's.
+ */
+attached$.subscribe((on) => {
+	if (String(on ?? "") || !holding) return
+	detach()
+})
 
 /**
  * **Let go and play here** — the one press a hand owes a screen that went quiet

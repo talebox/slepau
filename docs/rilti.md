@@ -380,21 +380,29 @@ stops it. The album's sleeve, its `2 of 9` and its ⏮/⏭ belong to a queue **t
 they are drawn only while the element holds the queue's track: a bar never claims a place in an
 album it is not on.
 
-**The bar opens into the player** (2026-11-28) — *"try to reuse as much as possible the sound
-player, peaks seeker… only use the added controls in rilti"* (the owner). The strip is what a bar
-can say: what is on, its clock, its place. What it cannot say is the album's other eight records,
-which is the question a person has while a record plays. So the title area is the door: one press
-opens a panel above the strip with the record big — its sleeve, its album · artist, its place and
-clock — and **the family player is the wave** (`@comps/Player`'s pill: the peaks seeker, the
-play/pause, the clock, adopted out of `@stores/sound` exactly as every other screen plays a sound).
-rilti adds only what a *queue* has and a single sound does not: ⏮, ⏭, ⏹, and the album's own
-records as a list, the one playing marked and the ones behind it quiet, a tap moving the queue
-there (`@stores/queue::begin_at`). Every other screen keeps play/pause and the wave; the extra
-transports exist here and nowhere else, and none of them is a second player. The strip's top
+**The panel is the bar, expanded** (2026-11-28) — the owner's rule, taken after he saw the first
+attempt at a sheet: *"that last design agent implemented this ugliness (shake my head)"*, with a
+screenshot that had the record's name written three times, two transports, the clock and the place
+drawn twice, a dead band between the transport and the list, and the corner's fixed door pill
+floating over the album's last row. Collapsed, the strip is **one row**: the sleeve, the name over
+one faint line, the clock and the place as one quiet column, the door to a screen, and the
+transport — one glyph per act, and no control that cannot act (⏮ ▶ ⏭ ■ for this hand's queue;
+⏮ ▶ ⏭ and the let-go for a screen, which keeps playing when the hand lets go, so its row grows no
+dead stop and no ■). Opened, **that row is the panel's head**: the sleeve, the name, the column and
+the transport are written once in the markup and are never drawn a second time, and the body hangs
+under it — the sound's own face (`@comps/Waveform` at `strip` pose, the peaks seeker the rest of the
+machine draws, with the clock at its two ends) and then the album's records: number, name, length,
+the row that is on wearing the meter in the accent where its number was (`Tracks.svelte`'s mark,
+because one page has one convention) with no hairlines fighting the panel's edges. **The column
+trades its clock for the place while the panel is up**, so each of the two numbers is drawn exactly
+once in either state. The corner door is **not** drawn while the panel is up (`Index.svelte` binds
+`open`): a fixed pill over a list is a row nobody can press, and the sheet says the same press in
+words at its foot (`▭ jokik_tajas`) instead. The panel grows out of the bar into the page's own flow
+— the column above gives way, nothing floats over anything and there is no shade — and
+<kbd>Escape</kbd>, or a press on the title area (the chevron turns over), closes it. The strip's top
 hairline is also grabbable — it already *is* the track's position, so that is where the hand lands
 (the family pill's own idea at the size a bar has room for), and only while the element is this
-hand's: a screen's clock is the screen's to move (§7.2). A shade under the panel closes it, a press
-on the title area closes it, and <kbd>Escape</kbd> does.
+hand's: a screen's clock is the screen's to move (§7.2).
 
 **One gate on the panel, and it is the trunk's rule read from here.** The panel above opens only
 while the bar is this hand's own queue *and no screen owns it* (`own`): while a cast stands the
@@ -402,9 +410,9 @@ echo — even a blank one — is the bar's truth, so nothing of this hand's own 
 an attached screen. That is `@stores/bar`'s `blank` rule (§7.2, the attached screen that names
 nothing lends the bar nothing) said once more as a gate rather than restated: the bar's "what is on"
 fold, its channels and its press words are `@stores/bar::bar$` and `cue.js::holds_of` /
-`channel_of` / `press_of` / `rest_of` in the trunk, and this screen still folds them locally (it did
-at `53d38ba0`). The merge is a swap of that fold for the shared one; the panel's gate is written so
-the swap moves no pixel.
+`channel_of` / `press_of` / `rest_of`, and this screen folds them there — the local fold the merge
+replaced is gone (`bar.test.js` holds that it stays gone), so the gate is one condition on one
+reading.
 
 **A cast record is the same bar, on the screen's side** (2026-11-27). The strip while a hand follows a
 screen is the *screen's*: its clock, and — when the screen is on a single record, with no session to

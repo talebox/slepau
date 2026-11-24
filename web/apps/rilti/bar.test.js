@@ -17,27 +17,39 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { get } from "svelte/store";
 
 import { attach$, bar$, remote$ } from "../../common/stores/bar.js";
+import { attached$ } from "../../common/stores/queue.js";
 import { sound } from "../../common/stores/sound.js";
 import {
 	LANDING_SAID,
 	QUIET_SAID,
 	TAKEN_SAID,
+	attach_row,
 	claim_said,
 	strip_of_bar,
 } from "../talebox/cue.js";
 
 const BAR = readFileSync(new URL("./Bar.svelte", import.meta.url), "utf8");
 
-/** the bar, once, for one echo and one attachment */
-const bar_of = (echo, attach = {}) => {
-	attach$.set({ attached: "", name: "", quiet: false, taken_at: 0, held_by: "", held_at: 0, ...attach });
-	remote$.set(echo);
+/** the bar as it stands, without touching what stands — `attached$` is *which
+ *  screen* and `attach$` the reading's facts, so a case about the pair sets both */
+const bar_now = () => {
 	let seen = null;
 	const stop = bar$.subscribe((v) => (seen = v));
 	stop();
 	return seen;
+};
+
+/** the bar, once, for one echo, one attachment and one truth for which screen */
+const bar_of = (echo, attach = {}) => {
+	// **two writes, the way life makes them** (`@stores/screens::attach`): the
+	// screen first (`bar.js` clears the facts when it empties), then the facts
+	attached$.set(attach.attached || null);
+	attach$.set({ attached: "", name: "", quiet: false, taken_at: 0, held_by: "", held_at: 0, ...attach });
+	remote$.set(echo);
+	return bar_now();
 };
 
 /** a screen's echo, with only what a case cares about */
@@ -85,7 +97,13 @@ test("the second bar is gone: rilti reads the room's fold", () => {
 	assert.match(BAR, /\$: own = on_queue && pose === "own"/);
 	assert.match(BAR, /\$: same_session = /);
 	assert.match(BAR, /\$queue\$\?\.cover/);
-	assert.match(BAR, /let refused = ""/);
+	// **a refusal is drawn here too, and it is the room's** (§7.6): the screen's own
+	// sentence, said on the line where the press was. The bar's *own* write
+	// refusals went with the panel's second transport — rilti presses screens
+	// through the room's three presses now, which report by echo — so the one
+	// refusal left is the reading's, and this holds it where the owner can see it
+	assert.match(BAR, /\$: refused_said = strip\?\.error_said/);
+	assert.match(BAR, /\{refused_said\}/);
 });
 
 test("a bare cast: the record at the record's name, and no second line to disagree about", () => {
@@ -183,4 +201,45 @@ test("a refusal is the room's sentence, drawn here too", () => {
 	// `won't play:` was never drawn in rilti: the screen's error rides the bar now
 	const bar = room(echo({ error: "media" }), { attached: "tv", name: "TV" });
 	assert.equal(bar.error_said, "won't play: the element refused it");
+});
+
+test("one truth for which screen: the bar and its door row cannot disagree", () => {
+	// **the owner's report, 2026-11-28**: *take it with me* let go of the screen and
+	// the room and home drew *detached* while this bar still read it — the pose
+	// `landing` (*"waiting for the screen…"* under the screen's name) and the door
+	// row saying *Attach*. One truth for which screen (`attached$`); `attach$` is
+	// the reading's facts, and rilti reads the same fold the room does.
+	const row = {
+		device: "kitchen",
+		name: "Kitchen",
+		at: Date.now(),
+		bed: { kind: "album", source: "k", index: 0, playing: true, at: Date.now() },
+	};
+	// attached, the way `@stores/screens::attach` leaves it
+	attach$.set({ attached: "kitchen", name: "Kitchen", quiet: false, taken_at: 0, held_by: "", held_at: 0 });
+	attached$.set("kitchen");
+	remote$.set(null);
+	assert.equal(bar_now().pose, "landing");
+	assert.equal(bar_now().name, "Kitchen", "a landing bar prints the screen's name, never a device id");
+	assert.equal(attach_row([row], String(get(attached$) ?? "")).act, "detach");
+
+	// **the let-go** — `attached$` alone, with no wire write in the path
+	attached$.set(null);
+	const gone = bar_now();
+	assert.equal(gone.pose, "own", "the bar is the hand's own again, never a screen it left");
+	assert.equal(gone.name, "", "…and no screen's name is left on it");
+	assert.equal(strip_of_bar(gone), null, "a detached bar has no reading to fold");
+	assert.equal(get(attach$).attached, "", "the reading's facts name no screen either");
+	assert.equal(attach_row([row], String(get(attached$) ?? "")).act, "attach", "the row and the pose agree");
+
+	// **the reverse**: another screen's stale facts lend nothing
+	attached$.set("kitchen");
+	attach$.set({ attached: "tv", name: "Tv", quiet: false, taken_at: 0, held_by: "", held_at: 0 });
+	assert.equal(bar_now().pose, "landing");
+	assert.notEqual(bar_now().name, "Tv", "a stale name from another screen is not this attachment's");
+	remote$.set(echo({ device: "kitchen", name: "Kitchen" }));
+	assert.equal(bar_now().pose, "bar");
+	assert.equal(bar_now().name, "Kitchen");
+	remote$.set(null);
+	attached$.set(null);
 });

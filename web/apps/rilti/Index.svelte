@@ -114,6 +114,11 @@
 	/** The bar's own height, in px — measured by the bar, worn by the corner
 	 *  door above it (`ScreenDoor`). */
 	let bar_h = 0;
+	/** **The player's panel is up** — bound from the bar (`Bar.svelte`), and the
+	 *  reason the corner door goes away: the pill is fixed, and a fixed pill over
+	 *  the album's list is a row nobody can press. The sheet carries the same
+	 *  press, named, at its foot instead (the owner, 2026-11-28). */
+	let player_open = false;
 	/** The family's lists (`lists.js`): the fold, and the acts that change it. */
 	const lists = make_lists({ refresh: () => refresh() });
 	/** **The one hold on a screen** (`@stores/screen_door`): the corner's pills
@@ -351,10 +356,19 @@
 
 		<!-- **The screens out there, in the corner** — the door the owner asked
 		     for while the page is scrolling, or when nothing is playing here at
-		     all. It reads the picker's own list and presses the page's one hold. -->
-		<ScreenDoor {bar_h} {hold} />
+		     all. It reads the picker's own list and presses the page's one hold.
 
-		<Bar bind:bar_h {hold} />
+		     **And never over the player's panel.** The corner is `position:
+		     fixed`, so it floats above whatever the list is doing — and a fixed
+		     pill over the album's last row is a row nobody can press (the owner,
+		     2026-11-28, with the screenshot). While the panel is up the sheet
+		     says which screen it would play on, in words, at its own foot: one
+		     door, drawn once. -->
+		{#if !player_open}
+			<ScreenDoor {bar_h} {hold} />
+		{/if}
+
+		<Bar bind:bar_h bind:open={player_open} {hold} />
 	</main>
 </Gate>
 

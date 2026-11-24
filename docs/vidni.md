@@ -1517,6 +1517,26 @@ The session shape that used to ride the wire (`{id, kind, key, title, items,
 index}`) is gone with the verbs, and with it the box's item bound: there is
 nothing left to bound.
 
+**Which screen a hand is on is the hand's own, and it has one truth.** What the
+box holds is a *reading* (`stage/{device}`); what a hand is *on* is page state,
+and it is `attached$` (`@stores/queue`) alone — the store a start reads and *take
+it with me* writes when it carries the room's music out of the room. **One truth
+for which screen: `attached$` alone; a bar cannot outlive it; `attach$` is the
+reading's facts.** `@stores/bar`'s `attach$` (`{attached, name, quiet,
+taken_at, held_by, held_at}`) is those facts and never a second vote on which
+screen: the pose, the name and the door row all come off `attached$`, and a fact
+is the bar's only while `attach$.attached` names that same screen — so a stale
+reading lends no name and no quiet to another. And when `attached$` empties — a
+detach, a takeover, a take — the one open reading closes and the facts stop
+naming a screen, **on that store's own edge**, never as the side effect of a
+write that may not be sent. The owner, 2026-11-28: *"it seems rilti's attach and
+the shell's are disconnected somehow?"* — the room and home said *detached*
+while rilti's bar still read the screen (pose `landing`, `waiting for the
+screen…` under the screen's name, and a door row that said *Attach*), because
+the second writer of `attached$` (a take) let go locally and reached the only
+closer there was through the `stop` it sent that screen. Two truths, one press,
+and the second one drawn from the wire.
+
 ### 7.3 The stage has two channels
 
 The owner: a screen following a hand *"should probably keep playing music while

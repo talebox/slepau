@@ -32,6 +32,19 @@
  * dies and a new one is drawn, which is the one road that proves both the TTL
  * and the re-mint a person's living room depends on.
  *
+ * **The two doors, and why there is no third.** The screen's door is the pose
+ * itself: a page with `talebox:pose = "screen"` and no session draws
+ * `Pair.svelte`'s six characters and QR (`[data-pair]`, `[data-pair-code]`,
+ * `[data-pair-qr]`). The hand's door is **`/app/auth/fed`, `Federation.svelte`'s
+ * family page** — the six-character field (`[data-fed-pair-input]`), its
+ * `Approve` (`[data-fed-pair-approve]`), the sentence under them
+ * (`[data-fed-pair-said]`), and the roster of screens this hand admitted
+ * (`[data-fed-screen]`, `[data-fed-forget]`). That is the only hand door that
+ * carries any of them: pairing left the cast card for this page
+ * (`cast.test.js`, *"pairing left the card for the family page"*), so the card
+ * has no `data-cast-pair` to press — the family page is not one of two ways in,
+ * it is the way in.
+ *
  * The hand is a second page and a real member (`ctx.token`, the lane's own
  * login); it signs with an Ed25519 key the page mints and enrols through the
  * existing `/auth/user/device` door. Nothing here writes a pending row or a

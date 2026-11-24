@@ -476,7 +476,9 @@ fn score_of(
 		// points rather than in days — so the sentence dates it from the
 		// artist's first play, which is exactly true and checkable. The
 		// designer's *this month* (`docs/ui/rilti.md` §10 Q3) would be a claim
-		// this arithmetic does not make.
+		// this arithmetic does not make. And *since* takes a point in time, so
+		// the when arrives bare: *since October*, not *since in October*
+		// ([`since_of`], audit row 4).
 		let first = artist_plays
 			.iter()
 			.filter(|p| p.ended == Ended::Done)
@@ -487,7 +489,7 @@ fn score_of(
 				affinity,
 				format!(
 					"you've played {who} {times} since {}",
-					when_of(first, now, tz_offset)
+					since_of(first, now, tz_offset)
 				),
 			));
 		}
@@ -829,6 +831,24 @@ fn when_of(at: u64, now: u64, tz_offset: i32) -> String {
 		format!("in {name}")
 	} else {
 		format!("in {name} {year}")
+	}
+}
+
+/// **The when said as a starting point** — the bucket [`when_of`] decides,
+/// said so *since* can stand in front of it. *Since* takes a point in time, not
+/// a phrase: *since October*, never *since in October*; every nearer bucket is
+/// already a point (*last night*, *3 days ago*) and so is untouched.
+///
+/// **The composition is [`when_of`] with a leading *in* taken off**, one bucket
+/// table and one clock, so the two sentences cannot drift apart. The year is
+/// still named whenever the month is not the ask's own — *since October 2022* —
+/// because the affinity count this serves is all-time, and a bare *October*
+/// would be a claim about this one.
+fn since_of(at: u64, now: u64, tz_offset: i32) -> String {
+	let when = when_of(at, now, tz_offset);
+	match when.strip_prefix("in ") {
+		Some(month) => month.to_string(),
+		None => when,
 	}
 }
 
@@ -1691,6 +1711,16 @@ mod tests {
 		// …and the year only when the month is not the ask's own.
 		assert_eq!(when_of(NOW - 400 * DAY, NOW, 0), "in October 2022");
 
+		// **The month is the path a sentence breaks on**: *since* takes a point
+		// in time, not a prepositional phrase, so the affinity term's when
+		// arrives bare — *since October*, and *since October 2022* for a month
+		// outside this year — while every nearer bucket is unchanged.
+		assert_eq!(since_of(NOW - 20 * HOUR, NOW, 0), "last night");
+		assert_eq!(since_of(NOW - 3 * DAY, NOW, 0), "3 days ago");
+		assert_eq!(since_of(NOW - 2 * WEEK, NOW, 0), "2 weeks ago");
+		assert_eq!(since_of(NOW - 40 * DAY, NOW, 0), "October");
+		assert_eq!(since_of(NOW - 400 * DAY, NOW, 0), "October 2022");
+
 		// The sentences themselves: a play that ran out twenty hours ago reads
 		// *last night*, three days back the day count.
 		let pool = vec![album("a", "Mira Vane", "Night Ferry", &["a1"])];
@@ -1700,6 +1730,27 @@ mod tests {
 		let days = history(vec![play("a1", NOW - 3 * DAY, 210_000, Ended::Done)]);
 		let ranked = rank(NOW, 0, &days, &pool, Seed::default(), 5);
 		assert_eq!(ranked[0].why, "you finished it 3 days ago", "{ranked:?}");
+
+		// **The composition, not only its halves** (audit row 4): five plays of
+		// another of the artist's albums, forty days back, and nothing of this
+		// one — the affinity (5 × 6, capped at 30) beats the returning nudge
+		// (20), so the affinity's sentence is the one that wins, and it says
+		// *since October*, never *since in October*.
+		let pool = vec![
+			album("a", "Mira Vane", "Night Ferry", &["a1"]),
+			album("b", "Mira Vane", "Paper Sun", &["b1"]),
+		];
+		let five = vec![play("a1", NOW - 40 * DAY, 210_000, Ended::Done); 5];
+		let heard = history(five);
+		let ranked = rank(NOW, 0, &heard, &pool, Seed::default(), 5);
+		let b = ranked
+			.iter()
+			.find(|r| r.id == "b")
+			.expect("an unheard album");
+		assert_eq!(
+			b.why, "you've played Mira Vane 5 times since October",
+			"{ranked:?}"
+		);
 
 		// A skip says the bar's own position and then the when.
 		assert_eq!(

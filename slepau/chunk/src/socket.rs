@@ -153,8 +153,12 @@ common::resources! {
 		/// it changes}` — `bed`, `show`, `idle`, `name` (plus the device's own
 		/// `pose` and `error`), each patched in and **stamped with the box's own
 		/// clock** on arrival: the row's and a group's `at` are the box's order, a
-		/// sample's `sampled_at` the device's own. The write answers with the row
-		/// that now stands, `age_ms` included.
+		/// sample's `sampled_at` the device's own. A device's clock also names the
+		/// body it was read from (`bed.body`, `show.body`, a guard and never a
+		/// stored value): a sample about a body the row no longer holds has its
+		/// clock fields left aside, because arrival is the order and the standing
+		/// row is the answer. The write answers with the row that now stands,
+		/// `age_ms` included.
 		Stage = "stage/{device}" (ReadWrite),
 		/// **A hand asking a device to become a hand** — `{word, at, by}`
 		/// (`docs/vidni.md` §7.10), the one intent left on the wire. Later wins by
@@ -5307,6 +5311,87 @@ mod tests {
 			"hand",
 			"an ask from a fast hand is still an ask"
 		);
+	}
+
+	/// **A clock sample names the body it was read from** (`docs/vidni.md` §7.1) —
+	/// the wire's half of `db/cue.rs::Body`. A beat composed before a `skip`'s
+	/// answer and delivered after it names item 0, so the box leaves its clock
+	/// fields aside and **answers with the row that stands** (the skip's own
+	/// second). It is not an error — a stale sample is not the writer's fault — and
+	/// a writer that does not send `body` (every client before the field) still
+	/// lands its clock exactly as before.
+	#[test]
+	fn a_sample_about_another_body_is_answered_with_the_row_that_stands() {
+		let (db, ctx, _rx) = test_setup();
+		let now = common::utils::get_ms();
+
+		// a hand casts item 0 of a list, then skips to item 1: the box stands on 1
+		let mut load = msg("stage/nunup_batum");
+		load.value = Some(
+			json!({"at": now, "by": "hahad_bodok", "bed": {
+				"kind": "playlist", "source": "playlist:night", "record": null, "index": 0,
+				"position": 0.0, "duration": 190.0, "playing": true
+			}})
+			.to_string(),
+		);
+		dispatch(load, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		let mut skip = msg("stage/nunup_batum");
+		skip.value = Some(
+			json!({"at": now + 1, "by": "hahad_bodok", "bed": {
+				"index": 1, "position": 0.0, "duration": 0.0, "playing": true
+			}})
+			.to_string(),
+		);
+		dispatch(skip, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+
+		// the device's beat, composed before that answer and delivered after it
+		let mut stale = msg("stage/nunup_batum");
+		stale.value = Some(
+			json!({"at": now + 2, "by": "nunup_batum", "bed": {
+				"body": {"kind": "playlist", "source": "playlist:night", "index": 0},
+				"position": 185.0, "duration": 190.0, "playing": false, "sampled_at": now + 2
+			}})
+			.to_string(),
+		);
+		let reply = dispatch(stale, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.expect("a stale sample is no error: the standing row is the answer");
+		let row = value_json(&reply);
+		assert_eq!(row["bed"]["index"], json!(1), "the skip's item stands");
+		assert_eq!(
+			row["bed"]["position"].as_f64(),
+			Some(0.0),
+			"…and its own second, not the old body's: {row}"
+		);
+		assert_eq!(row["bed"]["playing"], json!(true), "…and its play state");
+		assert_eq!(row["bed"]["duration"].as_f64(), Some(0.0));
+
+		// **the same sample about the body that stands is applied**
+		let mut fresh = msg("stage/nunup_batum");
+		fresh.value = Some(
+			json!({"at": now + 3, "by": "nunup_batum", "bed": {
+				"body": {"kind": "playlist", "source": "playlist:night", "index": 1},
+				"position": 3.0, "duration": 200.0, "playing": true, "sampled_at": now + 3
+			}})
+			.to_string(),
+		);
+		let reply = dispatch(fresh, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&reply)["bed"]["position"].as_f64(), Some(3.0));
+
+		// **a client that does not know the field keeps working**: a beat with no
+		// `body` is the one this tree wrote before the field existed
+		let mut old = msg("stage/nunup_batum");
+		old.value = Some(stage_sample(now + 4, now + 4, 9.0, true));
+		let reply = dispatch(old, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&reply)["bed"]["position"].as_f64(), Some(9.0));
 	}
 
 	/// **§7.10's way out is the one intent left on the wire** (`docs/vidni.md`

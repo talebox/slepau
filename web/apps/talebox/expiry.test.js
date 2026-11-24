@@ -168,12 +168,23 @@ test("the device writes only what it owns, so a beat cannot overwrite a hand's c
 		SCREENS.indexOf("if (!beat && key === last_echo.key"),
 	)
 	assert.ok(echo.length > 0, "the store still spells one echo's act")
+	// **the body guard is the one place the row's own four words appear** (§7.1):
+	// `body` names the body the clock was read from — the list and its index, or a
+	// lone record — so a sample composed before a `skip`'s answer cannot become
+	// the new item's second (`room_race.test.js`). It is the *row's* identity,
+	// never a bed field the element owns: carved out here, the rest of the act is
+	// the clock and nothing else
+	const guard = echo.slice(echo.indexOf("body: wire_body("), echo.indexOf("position:"))
+	assert.match(guard, /body: wire_body\(bed\)/)
+	const show_guard = echo.slice(echo.indexOf("body: wire_body({"), echo.indexOf("position: film_now.position"))
+	assert.match(show_guard, /record: row\.show\?\.record/)
+	const clock = echo.replace(/body: wire_body\([\s\S]*?\),/g, "")
 	// a device's own fields are the bed's clock, a film's clock, its error — and
 	// nothing else: no `record`/`kind`/`source`/`index`, no `idle`, no `name`
 	for (const field of ["record:", "kind:", "source:", "index:", "idle:", "name:"])
-		assert.ok(!echo.includes(field), `the echo does not write \`${field.slice(0, -1)}\``)
+		assert.ok(!clock.includes(field), `the echo does not write \`${field.slice(0, -1)}\``)
 	for (const field of ["position:", "duration:", "sampled_at:", "error:"])
-		assert.ok(echo.includes(field), `the echo writes \`${field.slice(0, -1)}\``)
+		assert.ok(clock.includes(field), `the echo writes \`${field.slice(0, -1)}\``)
 	// **`playing` only when the element's own state changed** (the one-clock pass):
 	// a beat that restated it would land *after* a hand's pause — arrival is the
 	// order — and start the song again. One guard per element, bed and film.

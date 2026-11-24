@@ -590,7 +590,9 @@ test("a screen's beat is never the write the throttle swallows", () => {
 	// says *“the screen isn't answering”* about a screen that never stopped (the
 	// owner, 2026-11-28).
 	const STORE = room_source();
-	assert.match(STORE, /function echo\(beat = false\)/);
+	// one echo, two words: the beat, and `after_start` — the drawing's own sample,
+	// which the `starting` counter must not silence (`screen.js::echo`)
+	assert.match(STORE, /function echo\(beat = false, after_start = false\)/);
 	assert.match(STORE, /if \(!beat && key === last_echo\.key && at - last_echo\.at < STAGE_BEAT_MS\) return/);
 	assert.match(STORE, /setInterval\(\(\) => echo\(true\), STAGE_BEAT_MS\)/);
 });
@@ -634,8 +636,10 @@ test("a finished list leaves the bed empty, and an empty screen goes to its gear
 	assert.doesNotMatch(end, /\becho\(\)/, "a finished list is not left as a paused sample at its end");
 	assert.doesNotMatch(end, /stage_error|failed\(/, "a finished list is not a refusal");
 	// the intent is off before the act, so `sync_element` cannot resume the finished
-	// body while the clear is on its way (the replay the owner reported)
-	assert.match(STORE, /const on = !!want\.playing && !exclusive_of\(stage\.show\?\.kind\)/);
+	// body while the clear is on its way (the replay the owner reported) — and it
+	// only ever resumes the element for **the row's own body** (a still in a bed's
+	// list is nobody's sound)
+	assert.match(STORE, /const on = !!want\.playing && on_body && !exclusive_of\(stage\.show\?\.kind\)/);
 	// **a film that plays out is a clock too** (§7.3): a list's next item takes the
 	// screen, a lone film is cleared — one path, `advance_reel`'s own (`dismiss` at
 	// the end, `skip` inside a list, the pinned reel's loop)

@@ -450,6 +450,10 @@ export function cast(device, verb, opts = {}) {
 		// **the press's own place, when it has one** (§7.3): a `skip` that names an
 		// index is a step *to* it, which is the only "back" the wire has
 		index: opts.index ?? null,
+		// **the list's length, when the presser has it** (§7.9): a `skip` at the
+		// last item asks for nothing — `act_of` refuses the step past the end rather
+		// than naming an item nobody holds
+		of: Number(opts.of) || 0,
 		// the row the surface read, for a screen this hand is not attached to
 		row: opts.row ?? null,
 	}
@@ -1035,7 +1039,14 @@ export const bar_skip = () => {
 	const bar = get(bar$)
 	if (bar.blank) return Promise.resolve()
 	if (bar.film) return Promise.resolve(present_step(10, bar.device)).catch(() => {})
-	return bar.remote ? cast(bar.device, "skip").catch(() => {}) : Promise.resolve()
+	if (!bar.remote) return Promise.resolve()
+	// **a list is not a ring** (§7.9): the last item's next asks for nothing, so
+	// the press is not made — an index no item holds blanks the room (`unknown`),
+	// and the act refuses the same step behind this (`cue.js::act_of`). `of` is
+	// only known once this page has resolved the list, which is when the bar can
+	// say *2 of 9*; until then the press stands, as it always did.
+	if (bar.of > 0 && bar.index + 1 >= bar.of) return Promise.resolve()
+	return cast(bar.device, "skip", { of: bar.of }).catch(() => {})
 }
 
 /** **Back is the item before, or this one's start** (§7.3) — the mirror of

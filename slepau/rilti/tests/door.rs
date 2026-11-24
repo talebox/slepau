@@ -495,16 +495,16 @@ async fn the_suggest_door_ranks_the_askers_own_listening() {
 		body["picks"][0]["key"], "fame",
 		"the album heard whole is first"
 	);
-	assert_eq!(body["picks"][0]["why"], "you finish this one");
+	assert_eq!(body["picks"][0]["why"], "you finished it tonight");
 	assert_eq!(
 		body["cold"],
 		serde_json::json!(false),
 		"three plays is a history, not a thin one"
 	);
 	// **A brake is not an offer** (the owner, 2026-11-28): the album whose
-	// only play is a skip is not on the rail at all, so its *you skip it after
-	// 3 s* is nowhere in the answer — the door never recommends the least-hated
-	// record.
+	// only play is a skip is not on the rail at all, so its *you skipped it
+	// after 3 s* is nowhere in the answer — the door never recommends the
+	// least-hated record.
 	assert!(
 		!body["picks"]
 			.as_array()
@@ -513,7 +513,7 @@ async fn the_suggest_door_ranks_the_askers_own_listening() {
 			.any(|pick| pick["key"] == "born"),
 		"a skipped album is a brake, not a pick: {text}"
 	);
-	assert!(!text.contains("you skip it after 3 s"), "{text}");
+	assert!(!text.contains("you skipped it after 3 s"), "{text}");
 
 	// **A reload asks again and hears the same pick**: the same history in the
 	// same hour is the same answer, and nothing about it was stored.
@@ -535,7 +535,7 @@ async fn the_suggest_door_ranks_the_askers_own_listening() {
 	);
 	assert_eq!(bob["cold"], serde_json::json!(true));
 	assert!(
-		!text.contains("you finish this one"),
+		!text.contains("you finished it"),
 		"rubend's plays are not bob's: {text}"
 	);
 

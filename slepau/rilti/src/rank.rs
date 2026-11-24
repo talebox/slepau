@@ -19,17 +19,22 @@
 //!
 //! | term | read from | the sentence |
 //! |---|---|---|
-//! | a play, and how far it got | `ended: done` | *you finish this one* |
-//! | a skip, and where on the bar | `ended: skip` + `heard_ms` | *you skip it after 12 s* / *at 2:10* |
+//! | a play, and how far it got | `ended: done` | *you finished it last night* |
+//! | a skip, and where on the bar | `ended: skip` + `heard_ms` | *you skipped it after 12 s, last night* / *at 2:10, …* |
 //! | **recency** — every play above, aged | each play's `at` against the ask's `now` | (it scales the points, not the sentence) |
-//! | **repetition** — the album itself, lately | its latest `at` | *you just heard this* / *you've played it twice today* |
-//! | album/artist affinity | the same plays, summed across the artist's albums | *you've played Mira Vane 12 times* |
-//! | **the run** — the artist on the deck in the last 90 minutes | each play's `at`, and the candidate's own | *you were just playing Mira Vane* |
-//! | an artist you've left alone | the artist's latest `at` | *nothing from Mira Vane in a week* |
-//! | time of day | each play's `at` against the ask's hour of day, in the member's own hour | *you play it around this hour* |
+//! | **repetition** — the album itself, lately | its latest `at` | *you heard this last night* / *you've played it twice this morning* |
+//! | album/artist affinity | the same plays, summed across the artist's albums | *you've played Mira Vane 12 times since March* |
+//! | **the run** — the artist on the deck in the last 90 minutes | each play's `at`, and the candidate's own | *you were playing Mira Vane an hour ago* |
+//! | an artist you've left alone | the artist's latest `at` | *nothing from Mira Vane in 3 weeks* |
+//! | time of day | each play's `at` against the ask's hour of day, in the member's own hour | *you play it around this hour, tonight* |
 //! | playlist membership | the `playlist` facts, folded and handed in | *it's on your Sunday list* |
 //! | **the collection's shape** — how deep the library is on the artist, for a record with no play of its own | the pool itself | *your library keeps 8 of Mira Vane's albums* |
-//! | what is playing, what just ended | the asker's [`Seed`] | *it's on now* / *it just played* |
+//! | what is playing, what just ended | the asker's [`Seed`] | *it's on the bar* / *it just ended* |
+//!
+//! Every sentence that is about a play also says **when** it happened, because
+//! `at` and `now` are already in the arithmetic ([`when_of`] decides it once for
+//! every term). The list's, the shape's and the seed's sentences are about no
+//! play, so they carry no when.
 //!
 //! **Why the four bold ones are the upgrade.** v1 counted a play once and
 //! forever: an album heard to its end three years ago outranked one heard to
@@ -50,17 +55,26 @@
 //! same pick — the claim this slice's proof rests on. **The day and the hour
 //! are the person's, not UTC's**: the ask carries the device's own
 //! `tz_offset` in minutes (`Date.getTimezoneOffset()`'s sign) and both ends of
-//! every comparison are shifted into local time first. Without it, *you play
-//! it around this hour* and *you heard it today* were habits of the meridian
-//! the box happens to keep, not of the member.
+//! every comparison are shifted into local time first. Without it, *around
+//! this hour* and *this morning* were habits of the meridian the box happens
+//! to keep, not of the member.
+//!
+//! **Every sentence that is about a play carries its when** (`docs/ui/rilti.md`
+//! §7 C8, §10 Q3 — *the reasons carry when*): `at` and `now` were already in
+//! the arithmetic above, so the sentence spends them — *you finished it last
+//! night*, *you skipped it after 12 s, last night*, *you've played Mira Vane 12
+//! times since March*, *you were playing Mira Vane an hour ago*, *you heard
+//! this last night*. [`when_of`] is the one place the when is decided, so every
+//! term says it the same way; `a_reason_carries_when` pins its buckets.
 //!
 //! **A skip is only worth ranking because it carries its position**: a skip at
 //! 12 s says the album never got a chance, and one at 2:10 says something
 //! else. The rungs are read *relative to the album* when its length is known —
 //! the shelf's tracks each carry kurji's own duration and `suggest::candidate`
 //! sums them — so 30 s into a single is a different hand from 30 s into a
-//! double album. The printed sentence stays absolute (*you skip it at 2:10*),
-//! because a person's bar is in seconds.
+//! double album. The bar's half of the sentence stays absolute (*after 12 s*,
+//! *at 2:10*), because a person's bar is in seconds; the when follows it
+//! (*you skipped it at 2:10, last night*).
 //!
 //! **A stop counts for nothing** (the owner, 2026-11-28): `ended: "stop"` is
 //! *I chose it and left it* — neither a like nor a skip, and only the skip
@@ -259,9 +273,10 @@ pub struct Ranked {
 ///
 /// **Only a positive score is an offer** (the owner, 2026-11-28). A pool the
 /// member skipped from top to bottom has nothing to recommend it — the
-/// least-hated album wearing *you skip it after 12 s* as its reason is the
-/// least-hated, not the next — so the rail is as long as there are positive
-/// candidates: possibly shorter than `limit`, possibly empty. `suggest::
+/// least-hated album wearing *you skipped it after 12 s, last night* as its
+/// reason is the least-hated, not the next — so the rail is as long as there
+/// are positive candidates: possibly shorter than `limit`, possibly empty.
+/// `suggest::
 /// Answer::quiet` is the screen's word for the empty one; nothing out here
 /// fabricates a zero into a pick.
 ///
@@ -414,15 +429,26 @@ fn score_of(
 	if done > 0 {
 		// **Recency**: a play is worth what it says, halved, quartered, and
 		// floored by its age — an album you finish every week is not the same
-		// album you finished once, three winters ago.
-		let points: i64 = mine
+		// album you finished once, three winters ago. The sentence dates the
+		// latest play that ran out, because `at` and `now` are already here
+		// (the designer's C8; `a_reason_carries_when` pins the words).
+		let finished: Vec<&Play> = mine
 			.iter()
+			.copied()
 			.filter(|p| p.ended == Ended::Done)
+			.collect();
+		let points: i64 = finished
+			.iter()
 			.map(|p| aged(W.done, age(p.at)))
 			.sum::<i64>()
 			.min(W.cap);
 		if points > 0 {
-			terms.push((points, "you finish this one".into()));
+			if let Some(last) = finished.iter().max_by_key(|p| p.at) {
+				terms.push((
+					points,
+					format!("you finished it {}", when_of(last.at, now, tz_offset)),
+				));
+			}
 		}
 	}
 	if let Some(last) = skips.iter().max_by_key(|p| p.at) {
@@ -431,7 +457,7 @@ fn score_of(
 			.map(|p| aged(skip_points(p.heard_ms, candidate.duration), age(p.at)))
 			.sum::<i64>()
 			.max(-W.cap);
-		terms.push((points, skip_said(last.heard_ms)));
+		terms.push((points, skip_said(last.heard_ms, last.at, now, tz_offset)));
 	}
 
 	// Album/artist affinity: what the artist's albums have earned together.
@@ -446,59 +472,113 @@ fn score_of(
 		} else {
 			format!("{artist_done} times")
 		};
-		terms.push((affinity, format!("you've played {who} {times}")));
+		// The count is **all-time** — every play the artist has, capped in
+		// points rather than in days — so the sentence dates it from the
+		// artist's first play, which is exactly true and checkable. The
+		// designer's *this month* (`docs/ui/rilti.md` §10 Q3) would be a claim
+		// this arithmetic does not make.
+		let first = artist_plays
+			.iter()
+			.filter(|p| p.ended == Ended::Done)
+			.map(|p| p.at)
+			.min();
+		if let Some(first) = first {
+			terms.push((
+				affinity,
+				format!(
+					"you've played {who} {times} since {}",
+					when_of(first, now, tz_offset)
+				),
+			));
+		}
 	}
 
 	// **The run** (§3's session momentum): an artist on the deck in the last
 	// ninety minutes is a session in progress, and the honest next offer is
 	// another of their records — never the one already in the run, which the
-	// repetition term below is about.
+	// repetition term below is about. The run is at most ninety minutes old,
+	// so its sentence is relative — *a moment ago*, *n minutes ago*, *an hour
+	// ago* — never a date (`a_session_in_progress_bends_what_comes_next`).
+	let artist_last = artist_plays.iter().map(|p| p.at).max();
 	let run = |p: &&Play| age(p.at) < RUN;
 	let artist_in_run = artist_plays.iter().any(run);
 	let album_in_run = mine.iter().any(run);
-	if artist_in_run && !album_in_run {
-		terms.push((W.momentum, format!("you were just playing {who}")));
+	if let Some(last) = artist_last.filter(|_| artist_in_run && !album_in_run) {
+		let age = age(last);
+		let ago = if age < 5 * 60 {
+			"a moment ago".to_string()
+		} else if age < HOUR {
+			format!("{} minutes ago", age / 60)
+		} else {
+			"an hour ago".to_string()
+		};
+		terms.push((W.momentum, format!("you were playing {who} {ago}")));
 	}
 
 	// Time of day: plays at the hour being asked about, a small habit signal.
-	let habit = mine
+	// *Most days* (the designer, `docs/ui/rilti.md` §10 Q3) is not something
+	// this term knows — it counts plays, not days — so the honest when is the
+	// latest play the window holds.
+	let hours: Vec<&Play> = mine
 		.iter()
+		.copied()
 		.filter(|p| near_hour(p.at, now, tz_offset))
-		.count() as i64;
-	let habit = (habit * W.habit).min(W.habit_cap);
-	if habit > 0 {
-		terms.push((habit, "you play it around this hour".into()));
+		.collect();
+	let habit = (hours.len() as i64 * W.habit).min(W.habit_cap);
+	if let Some(last) = hours.iter().max_by_key(|p| p.at) {
+		terms.push((
+			habit,
+			format!(
+				"you play it around this hour, {}",
+				when_of(last.at, now, tz_offset)
+			),
+		));
 	}
 
 	// **Repetition suppression**: the album itself, lately. Two rungs, because
 	// "the record that just ended" and "the record from this morning" are two
-	// different reasons to leave something alone.
-	if let Some(last) = mine.iter().map(|p| p.at).max() {
-		if age(last) < FRESH {
-			terms.push((W.fresh, "you just heard this".into()));
-		} else if mine
-			.iter()
-			.filter(|p| day_of(p.at, tz_offset) == day_of(now, tz_offset))
-			.count()
-			> 0
-		{
-			let today = mine
-				.iter()
-				.filter(|p| day_of(p.at, tz_offset) == day_of(now, tz_offset))
-				.count();
-			let said = match today {
-				1 => "you heard it today".to_string(),
-				2 => "you've played it twice today".to_string(),
-				n => format!("you've played it {n} times today"),
+	// different reasons to leave something alone — and each rung says when its
+	// latest play was (*you heard this last night* / *you've played it twice
+	// this morning*), which `an_album_just_heard_steps_aside` pins in points.
+	let today: Vec<&Play> = mine
+		.iter()
+		.copied()
+		.filter(|p| day_of(p.at, tz_offset) == day_of(now, tz_offset))
+		.collect();
+	if let Some(last) = mine.iter().max_by_key(|p| p.at) {
+		if age(last.at) < FRESH {
+			terms.push((
+				W.fresh,
+				format!("you heard this {}", when_of(last.at, now, tz_offset)),
+			));
+		} else if let Some(latest) = today.iter().max_by_key(|p| p.at) {
+			let when = when_of(latest.at, now, tz_offset);
+			let said = match today.len() {
+				1 => format!("you heard it {when}"),
+				2 => format!("you've played it twice {when}"),
+				n => format!("you've played it {n} times {when}"),
 			};
 			terms.push((W.repeat_today, said));
 		}
 	}
 
-	// An artist left alone for a week is worth a nudge back.
-	let artist_last = artist_plays.iter().map(|p| p.at).max();
-	if artist_last.is_some_and(|at| age(at) >= WEEK) {
-		terms.push((W.returning, format!("nothing from {who} in a week")));
+	// An artist left alone for a week is worth a nudge back; the span grows
+	// with the age of their latest play, because *in a week* is a lie once it
+	// is two months. The artist's name is in the sentence
+	// (`the_reason_names_the_artist`).
+	if let Some(last) = artist_last.filter(|at| age(*at) >= WEEK) {
+		let weeks = age(last) / WEEK;
+		let months = age(last) / MONTH;
+		let span = if weeks < 2 {
+			"a week".to_string()
+		} else if weeks < 5 {
+			format!("{weeks} weeks")
+		} else if months < 2 {
+			"a month".to_string()
+		} else {
+			format!("{months} months")
+		};
+		terms.push((W.returning, format!("nothing from {who} in {span}")));
 	}
 
 	// A track on a list a hand made: the one signal that is not arithmetic
@@ -533,13 +613,13 @@ fn score_of(
 		.as_deref()
 		.is_some_and(|id| candidate.tracks.iter().any(|t| t == id))
 	{
-		terms.push((W.playing, "it's on now".into()));
+		terms.push((W.playing, "it's on the bar".into()));
 	} else if seed
 		.ended
 		.as_deref()
 		.is_some_and(|id| candidate.tracks.iter().any(|t| t == id))
 	{
-		terms.push((W.ended, "it just played".into()));
+		terms.push((W.ended, "it just ended".into()));
 	}
 
 	let score = terms.iter().map(|(points, _)| points).sum();
@@ -637,6 +717,22 @@ const HOUR: u64 = 3_600;
 const DAY: u64 = 24 * HOUR;
 const WEEK: u64 = 7 * DAY;
 const MONTH: u64 = 30 * DAY;
+/// The month names [`when_of`] prints — English, the one language the box's
+/// sentences are in.
+const MONTHS: [&str; 12] = [
+	"January",
+	"February",
+	"March",
+	"April",
+	"May",
+	"June",
+	"July",
+	"August",
+	"September",
+	"October",
+	"November",
+	"December",
+];
 /// **The run**: how long a session's own momentum lasts. Ninety minutes is
 /// about two albums long, which is the span a person really listens in.
 const RUN: u64 = 90 * 60;
@@ -668,6 +764,69 @@ fn near_hour(at: u64, now: u64, tz_offset: i32) -> bool {
 	apart <= 1 || apart >= 23
 }
 
+/// **When a play happened, in the person's own words** — the one place a
+/// sentence's *when* is decided, so every reason says it the same way (the
+/// designer's `docs/ui/rilti.md` §7 C8, §10 Q3: *the reasons carry when*).
+/// `at` and `now` are already in the arithmetic; this spends them.
+///
+/// Read in the member's own day and hour (`local`, never UTC's): today by its
+/// part — the small hours are still *last night* — *yesterday* while it is
+/// under two days back, then whole days and whole weeks, and the month's name
+/// beyond, with the year only when that month is not in the ask's own year
+/// (*in March* is honest for this year, *in March 2022* for an older play).
+/// Nothing here reads a clock but `at` and `now`, so a sentence stays as
+/// deterministic as the score; `a_reason_carries_when` pins the buckets.
+fn when_of(at: u64, now: u64, tz_offset: i32) -> String {
+	let age = now.saturating_sub(at);
+	let (at_day, now_day) = (day_of(at, tz_offset), day_of(now, tz_offset));
+	if at_day == now_day {
+		let hour = hour_of(at, tz_offset);
+		let part = if hour < 5 {
+			"last night"
+		} else if hour < 12 {
+			"this morning"
+		} else if hour < 18 {
+			"this afternoon"
+		} else {
+			"tonight"
+		};
+		return part.to_string();
+	}
+	if age < 2 * DAY {
+		return "yesterday".to_string();
+	}
+	if age < WEEK {
+		return format!("{} days ago", age / DAY);
+	}
+	if age < MONTH {
+		// Floored at one: a week old is never *0 weeks ago*.
+		return format!("{} weeks ago", (age / WEEK).max(1));
+	}
+	// The month, from the day number alone: Howard Hinnant's `civil_from_days`
+	// (era/doe/yoe/doy arithmetic), exact for the proleptic Gregorian calendar
+	// and integer throughout — a dependency (`chrono`) is not worth fifteen
+	// lines.
+	fn civil(day: i64) -> (i64, i64) {
+		let z = day + 719_468;
+		let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+		let doe = z - era * 146_097;
+		let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+		let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+		let mp = (5 * doy + 2) / 153;
+		let month = if mp < 10 { mp + 3 } else { mp - 9 };
+		let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
+		(year, month)
+	}
+	let (year, month) = civil(at_day);
+	let (now_year, _) = civil(now_day);
+	let name = MONTHS[(month - 1) as usize];
+	if year == now_year {
+		format!("in {name}")
+	} else {
+		format!("in {name} {year}")
+	}
+}
+
 /// `20 s`, `2:10` — how long a hand stayed, in the words the screen prints.
 fn held(heard_ms: u64) -> String {
 	let seconds = heard_ms / 1000;
@@ -678,14 +837,17 @@ fn held(heard_ms: u64) -> String {
 	}
 }
 
-/// **The skip's sentence is absolute** — *at 2:10*, *after 12 s* — even though
-/// the rung it earns is a fraction of the album: a person's bar is in seconds,
-/// and the shelf's `4:21` lengths are the only ones that divide.
-fn skip_said(heard_ms: u64) -> String {
+/// **The skip's sentence keeps the bar's own words and then says when** —
+/// *after 12 s*, *at 2:10* — because a person's bar is in seconds and the
+/// shelf's `4:21` lengths are the only ones that divide; the when follows the
+/// comma in [`when_of`]'s words (*you skipped it at 2:10, last night*).
+/// `a_reason_carries_when` pins both halves.
+fn skip_said(heard_ms: u64, at: u64, now: u64, tz_offset: i32) -> String {
+	let when = when_of(at, now, tz_offset);
 	if heard_ms < 20_000 {
-		format!("you skip it after {}", held(heard_ms))
+		format!("you skipped it after {}, {when}", held(heard_ms))
 	} else {
-		format!("you skip it at {}", held(heard_ms))
+		format!("you skipped it at {}, {when}", held(heard_ms))
 	}
 }
 
@@ -786,7 +948,7 @@ mod tests {
 			vec![
 				// the album the artist's other record is playing: the run, and
 				// a small affinity — never a play of its own
-				("b", 41, "you were just playing Mira Vane"),
+				("b", 41, "you were playing Mira Vane a moment ago"),
 			],
 			"the exact scores the whole-history scan gave"
 		);
@@ -822,7 +984,7 @@ mod tests {
 
 		let forward = rank(NOW, 0, &heard, &pool(), Seed::default(), 5);
 		assert_eq!(forward[0].id, "a", "the album heard whole ranks first");
-		assert_eq!(forward[0].why, "you finish this one");
+		assert_eq!(forward[0].why, "you finished it tonight");
 
 		let mut reversed = pool();
 		reversed.reverse();
@@ -851,12 +1013,22 @@ mod tests {
 			"the skip's arithmetic is a brake, so it is no offer: {ranked:?}"
 		);
 
-		// The words are the hand's own bar, in seconds: the skip's sentence
-		// can never dress a pick because it is a brake, not because it moved
-		// (`a_rail_never_opens_on_a_brake`).
-		assert_eq!(skip_said(5_000), "you skip it after 5 s");
-		assert_eq!(skip_said(30_000), "you skip it at 30 s");
-		assert_eq!(skip_said(130_000), "you skip it at 2:10");
+		// The words are the hand's own bar, in seconds, and then when: the
+		// skip's sentence can never dress a pick because it is a brake, not
+		// because it moved (`a_rail_never_opens_on_a_brake`), but the words
+		// themselves name the bar and the when (`a_reason_carries_when`).
+		assert_eq!(
+			skip_said(5_000, NOW - 200, NOW, 0),
+			"you skipped it after 5 s, tonight"
+		);
+		assert_eq!(
+			skip_said(30_000, NOW - 200, NOW, 0),
+			"you skipped it at 30 s, tonight"
+		);
+		assert_eq!(
+			skip_said(130_000, NOW - 200, NOW, 0),
+			"you skipped it at 2:10, tonight"
+		);
 	}
 
 	/// **Recency**: the same skip, a month apart, is a different fact. An album
@@ -971,7 +1143,7 @@ mod tests {
 			"the record in the run gives way to another of theirs: {ranked:?}"
 		);
 		assert_eq!(
-			ranked[0].why, "you were just playing Mira Vane",
+			ranked[0].why, "you were playing Mira Vane 10 minutes ago",
 			"and the reason names the run: {ranked:?}"
 		);
 		assert_eq!(
@@ -990,7 +1162,7 @@ mod tests {
 		assert!(
 			!ranked
 				.iter()
-				.any(|r| r.why == "you were just playing Mira Vane"),
+				.any(|r| r.why.starts_with("you were playing Mira Vane")),
 			"no run, no sentence: {ranked:?}"
 		);
 	}
@@ -1092,7 +1264,7 @@ mod tests {
 		let heard = history(vec![play("x1", NOW - 30 * HOUR, 210_000, Ended::Done)]);
 		let ranked = rank(NOW, 0, &heard, &pool, Seed::default(), 5);
 		let said = |id: &str| ranked.iter().find(|r| r.id == id).unwrap();
-		assert_eq!(said("a1").why, "you finish this one");
+		assert_eq!(said("a1").why, "you finished it yesterday");
 		assert_eq!(
 			said("a2").why,
 			"your library keeps 4 of Mira Vane's albums",
@@ -1288,8 +1460,9 @@ mod tests {
 
 	/// **A rail never opens on a brake** (the owner, 2026-11-28). A pool where
 	/// everything was skipped would lead with the least-hated album and print
-	/// *you skip it after 12 s* as if that were a recommendation. A pick must
-	/// have a positive score, so the rail is as long as the positive candidates
+	/// *you skipped it after 12 s, last night* as if that were a
+	/// recommendation. A pick must have a positive score, so the rail is as
+	/// long as the positive candidates
 	/// — possibly shorter than `limit`, possibly empty, and then the screen says
 	/// *nothing stands out* (`suggest::Answer::quiet`).
 	#[test]
@@ -1408,10 +1581,16 @@ mod tests {
 		assert_eq!(skip_points(20_000, 0), W.skip);
 		assert_eq!(skip_points(120_000, 0), W.skip_far);
 
-		// …and the sentence stays the hand's own bar in seconds, whichever
-		// rung the length earned.
-		assert_eq!(skip_said(30_000), "you skip it at 30 s");
-		assert_eq!(skip_said(130_000), "you skip it at 2:10");
+		// …and the sentence keeps the hand's own bar in seconds, whichever
+		// rung the length earned, and then says when.
+		assert_eq!(
+			skip_said(30_000, NOW - 200, NOW, 0),
+			"you skipped it at 30 s, tonight"
+		);
+		assert_eq!(
+			skip_said(130_000, NOW - 200, NOW, 0),
+			"you skipped it at 2:10, tonight"
+		);
 	}
 
 	/// **The reason names its subject** (the owner, 2026-11-28): several of the
@@ -1432,7 +1611,10 @@ mod tests {
 			.iter()
 			.find(|r| r.id == "b")
 			.expect("an unheard album");
-		assert_eq!(b.why, "you've played Mira Vane once", "{ranked:?}");
+		assert_eq!(
+			b.why, "you've played Mira Vane once since 3 days ago",
+			"{ranked:?}"
+		);
 
 		// **The run**: an artist on the deck a few minutes ago, and this album
 		// is another of their records.
@@ -1444,7 +1626,7 @@ mod tests {
 		]);
 		let ranked = rank(NOW, 0, &heard, &pool, Seed::default(), 5);
 		assert_eq!(
-			ranked[0].why, "you were just playing Mira Vane",
+			ranked[0].why, "you were playing Mira Vane 10 minutes ago",
 			"{ranked:?}"
 		);
 
@@ -1468,6 +1650,60 @@ mod tests {
 		assert_eq!(
 			ranked[0].why, "your library keeps 3 of Mira Vane's albums",
 			"{ranked:?}"
+		);
+	}
+
+	/// **The reasons carry their when** (the designer, `docs/ui/rilti.md` §7
+	/// C8, §10 Q3): `at` and `now` are already in the arithmetic, so a sentence
+	/// about a play says when it happened, in the member's own clock — and every
+	/// term says it the same way, because [`when_of`] is the one place it is
+	/// decided. The old sentences carried no when at all, so this witness fails
+	/// on them: it pins the buckets, the play that ran out and the skip.
+	#[test]
+	fn a_reason_carries_when() {
+		// NOW is 22:30 UTC. Twenty hours back is 02:30 the same person's day —
+		// the small hours are still *last night*; twelve is *this morning*, six
+		// *this afternoon*, one *tonight*.
+		assert_eq!(when_of(NOW - 20 * HOUR, NOW, 0), "last night");
+		// …and the clock the sentence speaks in is the person's: the same
+		// instant is 07:30 for a member five hours east of UTC, so the same ask
+		// reads *this morning* there where UTC reads *last night*.
+		assert_eq!(when_of(NOW - 20 * HOUR, NOW - 10 * HOUR, 0), "last night");
+		assert_eq!(
+			when_of(NOW - 20 * HOUR, NOW - 10 * HOUR, -300),
+			"this morning"
+		);
+		assert_eq!(when_of(NOW - 12 * HOUR, NOW, 0), "this morning");
+		assert_eq!(when_of(NOW - 6 * HOUR, NOW, 0), "this afternoon");
+		assert_eq!(when_of(NOW - HOUR, NOW, 0), "tonight");
+		// Under two days back is yesterday, whatever the hour; then whole days,
+		// whole weeks (floored at one), and the month's name.
+		assert_eq!(when_of(NOW - 30 * HOUR, NOW, 0), "yesterday");
+		assert_eq!(when_of(NOW - 3 * DAY, NOW, 0), "3 days ago");
+		assert_eq!(when_of(NOW - 8 * DAY, NOW, 0), "1 weeks ago");
+		assert_eq!(when_of(NOW - 2 * WEEK, NOW, 0), "2 weeks ago");
+		assert_eq!(when_of(NOW - 40 * DAY, NOW, 0), "in October");
+		// …and the year only when the month is not the ask's own.
+		assert_eq!(when_of(NOW - 400 * DAY, NOW, 0), "in October 2022");
+
+		// The sentences themselves: a play that ran out twenty hours ago reads
+		// *last night*, three days back the day count.
+		let pool = vec![album("a", "Mira Vane", "Night Ferry", &["a1"])];
+		let night = history(vec![play("a1", NOW - 20 * HOUR, 210_000, Ended::Done)]);
+		let ranked = rank(NOW, 0, &night, &pool, Seed::default(), 5);
+		assert_eq!(ranked[0].why, "you finished it last night", "{ranked:?}");
+		let days = history(vec![play("a1", NOW - 3 * DAY, 210_000, Ended::Done)]);
+		let ranked = rank(NOW, 0, &days, &pool, Seed::default(), 5);
+		assert_eq!(ranked[0].why, "you finished it 3 days ago", "{ranked:?}");
+
+		// A skip says the bar's own position and then the when.
+		assert_eq!(
+			skip_said(12_000, NOW - 20 * HOUR, NOW, 0),
+			"you skipped it after 12 s, last night"
+		);
+		assert_eq!(
+			skip_said(130_000, NOW - 3 * DAY, NOW, 0),
+			"you skipped it at 2:10, 3 days ago"
 		);
 	}
 }

@@ -100,9 +100,10 @@
 				     with the two doors that exist — an album's `＋ Add to a list` and a
 				     track's `⋯` (§3.8). The design's *＋ Add tracks* is the library
 				     sheet, C19, and a sentence may not name a control that is not
-				     drawn. -->
+				     drawn; its `＋`/`⋯` glyphs are not typed in prose either (a glyph
+				     belongs to the reader's font). -->
 				<p class="nothing">
-					Nothing here yet. Press ＋ Add to a list on any album, or use a track's ⋯.
+					Nothing here yet. Add a whole album from its page, or one track from its row's menu.
 				</p>
 			{/if}
 		</li>

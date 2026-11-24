@@ -183,7 +183,7 @@ test("the states have shapes, and the empty library has a door (C15)", () => {
 		"The library has no music in it yet.",
 		"Nothing tagged as an album yet. Untagged music is a later slice.",
 		"Open kurji",
-		'app_href("kurji", "/app/kurji")',
+		'app_href("kurji", "/app")',
 		"This isn't the whole library", // the partial shelf, one muted line
 	]);
 });
@@ -217,5 +217,5 @@ test("the tab's one create, and the empty list's one sentence (C4)", () => {
 	]);
 	// the list that exists with nothing in it says so where it is drawn — the
 	// page it will open onto is §7's C11, a later slice
-	has_all(LISTS, ["Nothing here yet.", "Add to a list"]);
+	has_all(LISTS, ["Nothing here yet.", "from its row's menu"]);
 });

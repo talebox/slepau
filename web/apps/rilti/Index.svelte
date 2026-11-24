@@ -229,16 +229,20 @@
 		{
 			tab: "artists",
 			name: "Artists",
-			count: artists.length,
-			said: artists.length ? `Artists, ${artists_said(artists.length)}` : "Artists",
+			/* **a count is a fact about what is held** — while the shelf is being
+			   read it is not `0`, it is not known yet (§6's loading state) */
+			count: loading ? null : artists.length,
+			said:
+				!loading && artists.length ? `Artists, ${artists_said(artists.length)}` : "Artists",
 		},
 		{
 			tab: "playlists",
 			name: "Playlists",
-			count: $lists.lists.length,
-			said: $lists.lists.length
-				? `Playlists, ${lists_said($lists.lists.length)}`
-				: "Playlists",
+			count: loading ? null : $lists.lists.length,
+			said:
+				!loading && $lists.lists.length
+					? `Playlists, ${lists_said($lists.lists.length)}`
+					: "Playlists",
 		},
 	];
 
@@ -471,7 +475,7 @@
 					{#if empty}
 						<p class="said">
 							{empty.said}{#if empty.door}
-								<a class="try" href={app_href("kurji", "/app/kurji")}>Open kurji</a>{/if}
+								<a class="try" href={app_href("kurji", "/app")}>Open kurji</a>{/if}
 						</p>
 					{:else if picks.length || quiet}
 						<Play {picks} {quiet} on_more={open_more} on_album={on_go_album} />
@@ -482,7 +486,7 @@
 					{#if empty}
 						<p class="said">
 							{empty.said}{#if empty.door}
-								<a class="try" href={app_href("kurji", "/app/kurji")}>Open kurji</a>{/if}
+								<a class="try" href={app_href("kurji", "/app")}>Open kurji</a>{/if}
 						</p>
 					{:else}
 						{#if level === "artists" && !complete}
@@ -556,7 +560,11 @@
 		     While the bar is up it carries the same door (`Bar.svelte`'s
 		     `.attach`): one press, one home. -->
 		{#if !player_open && !on_air}
-			<ScreenDoor {bar_h} {hold} />
+			<!-- **The pill stands on the page, not on a bar that is not there** (§7
+			     C6): it is drawn only while `on_air` is false, so the height it would
+			     have cleared is zero — a remembered `bar_h` would float it over a list
+			     the bar has already left. -->
+			<ScreenDoor bar_h={on_air ? bar_h : 0} {hold} />
 		{/if}
 
 		<Bar bind:bar_h bind:open={player_open} bind:on_air {hold} />
@@ -788,6 +796,7 @@
 	.lens-box {
 		position: relative;
 		display: flex;
+		flex: none;
 	}
 	.lens {
 		display: grid;

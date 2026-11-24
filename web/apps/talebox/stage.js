@@ -130,6 +130,19 @@ export const IMAGE_KINDS = ["raster", "raw", "vector"]
  *  `unknown` draws the id and one sentence, and no element). */
 export const PRESENT_KINDS = ["note", "raster", "raw", "vector", "video", "document", "unknown"]
 
+/** **The kinds that are chunk's, not kurji's**: a note is a chunk record
+ *  (`cue.js::NOTE`), so kurji's record doors — `/{id}/facts`, `/{id}/peaks` —
+ *  can only answer "no such record" to its id. Every other kind in the tables
+ *  above is media, and media lives in kurji. An empty kind is not evidence of
+ *  a note, so [`chunk_owned`] calls it kurji's and a caller may ask. */
+export const CHUNK_KINDS = ["note"]
+
+/** **Does this kind's home live in chunk rather than kurji?** The predicate a
+ *  bar reads before handing a record's id to a kurji door (`@stores/bar`); the
+ *  tables above already say which kinds are what, so this adds no fourth
+ *  answer — only the door split the tables imply. */
+export const chunk_owned = (kind) => CHUNK_KINDS.includes(String(kind))
+
 /**
  * **Which channel a record's kind is drawn on** (§7.3): `"bed"` for music,
  * `"present"` for everything else — a note, an image, a video, and a record the

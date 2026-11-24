@@ -28,10 +28,14 @@
  * door: all of them are "no facts", and every reader here has a fallback that
  * is *today's* behaviour. Nothing waits on this store.
  *
- * Failures are **not** remembered — the same discipline as `@stores/peaks`: the
- * answer is cached, the absence is not. A record published a moment ago answers
- * `404` to the guest who asked before that, and the next mount asks again
- * instead of wearing the id for the session.
+ * Failures are **not** remembered, but a **refusal is an answer** — the same
+ * discipline as `@stores/peaks`: a `404` (a record nobody holds, or one a guest
+ * may not read) is the session's memory of "no such record", so a screen that
+ * echoes every couple of seconds asks once and not once per beat. An
+ * unreachable door or a payload this client cannot read is not a verdict, and
+ * the next mount asks again — a record published a moment ago answers the guest
+ * who asked before that on the next mount instead of wearing the id for the
+ * session.
  *
  * **The `HEAD`s are the next deletion.** Three readers still probe the record
  * door's headers for facts this store now answers — tavla's `lib/kinds.js`,
@@ -66,10 +70,14 @@ export const facts_url = (id) => `${FACTS_DOOR}/${encodeURIComponent(id)}/facts`
  *  (`@utils/record`). */
 export { record_id as id_of };
 
-/** answered records: id → the facts */
+/** answered records: id → the facts, or [`MISS`] */
 const cache = new Map();
 /** records being asked: id → the one promise (two strips never both ask) */
 const flight = new Map();
+
+/** **The door's refusal, remembered** — a sentinel rather than `null`, because
+ *  `null` is also "this ask failed on our side, ask again". */
+const MISS = Symbol("no such record");
 
 /** The payload, or `null` for one this client will not trust: a body that is
  *  not an object, a name that is not a string, a family it cannot name. The
@@ -97,7 +105,8 @@ function read(body) {
 	};
 }
 
-/** One record: the facts, or `null`. */
+/** One record: the facts, `MISS` for a record the door refused, `null` for an
+ *  ask that did not get an answer (offline, a payload we cannot read). */
 async function ask(id) {
 	let r;
 	try {
@@ -106,6 +115,9 @@ async function ask(id) {
 		// Offline, a CORS wall, a bridge that threw: not this record's verdict
 		return null;
 	}
+	// **A refusal is the record's own answer** — no such record, an id this
+	// door cannot parse, one nobody may read.
+	if (r.status === 400 || r.status === 404) return MISS;
 	if (!r.ok) return null;
 	try {
 		return read(await r.json());
@@ -117,7 +129,8 @@ async function ask(id) {
 /**
  * A record's facts — `{name, kind, mime, bytes, duration, width, height, pages,
  * poster, peaks, transcript, public}` — or `null`. Always a promise; never
- * throws; one ask per id in flight, one answer per id remembered.
+ * throws; one ask per id in flight, one answer per id remembered — a refusal
+ * included.
  *
  * `poster` is the **URL** the record's cover lives at: the door answers the
  * *key* (a fact about where it is built), and this store joins it to the record
@@ -127,13 +140,20 @@ async function ask(id) {
 export function facts_of(id) {
 	const key = String(id ?? "");
 	if (!key) return Promise.resolve(null);
-	if (cache.has(key)) return Promise.resolve(cache.get(key));
+	if (cache.has(key)) {
+		const v = cache.get(key);
+		return Promise.resolve(v === MISS ? null : v);
+	}
 	if (flight.has(key)) return flight.get(key);
 	const p = ask(key)
 		// never: a door that throws where we did not look is still "no facts"
 		.catch(() => null)
 		.then((v) => {
 			flight.delete(key);
+			if (v === MISS) {
+				cache.set(key, MISS);
+				return null;
+			}
 			if (!v) return null;
 			// **The door names the key; a player wears a URL** (`poster_at`). A
 			// reader that hands this answer's `poster` on uncomposed is handing an

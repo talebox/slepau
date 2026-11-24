@@ -3,7 +3,7 @@
  * remembered, everything else a `null` the caller falls back from.
  *
  * No server: `globalThis.fetch` is a stub whose answers are written by hand, so
- * the in-flight promise, the cache-as-answer-only rule and the name's own
+ * the in-flight promise, the one-ask-per-refused-record rule and the name's own
  * "an id is not a name" can all be exercised without a network. Each test uses
  * its own record id — the store's cache is the page session's, exactly as it is
  * in a browser.
@@ -80,16 +80,32 @@ test("an answer is the record's facts, and two callers make one ask", async () =
 	assert.equal(asked.length, 1, "the page session's map answers the next mount");
 });
 
-test("a 404 is an absence, not a fact — and it is not remembered", async () => {
-	let n = 0;
-	const asked = door({ "*": () => (++n === 1 ? answer(404, null) : answer(200, facts())) });
+// **A refusal is an answer** (`@stores/peaks`'s discipline too): a `404` — a
+// record nobody holds, or one a guest may not read — and a `400` (an id this
+// door cannot parse) are the record's own verdict, remembered for the page
+// session, so a screen echoing every couple of seconds asks once.
+test("a 404 is the record's answer, and it is remembered", async () => {
+	const asked = door({ "*": answer(404, null) });
 	assert.equal(await facts_of("private"), null, "a guest's refusal is `null`, never a throw");
+	assert.equal(await facts_of("private"), null, "the session knows it now");
+	assert.equal(asked.length, 1, "a refused record is one ask, not one per tick");
+
+	const malformed = door({ "*": answer(400, null) });
+	assert.equal(await facts_of("tadok_lifap"), null);
+	assert.equal(await facts_of("tadok_lifap"), null);
+	assert.equal(malformed.length, 1, "a malformed id is a record that is gone");
+});
+
+test("what is not a verdict is not remembered: the next mount asks again", async () => {
+	let n = 0;
+	const asked = door({ "*": () => (++n === 1 ? new Error("offline") : answer(200, facts())) });
+	assert.equal(await facts_of("cold"), null, "an unreachable door is not a verdict");
 	assert.equal(
-		(await facts_of("private")).name,
+		(await facts_of("cold")).name,
 		"morning_song.wav",
-		"the record is readable now, so it answers now"
+		"the door answered now, so the record has a name now"
 	);
-	assert.equal(asked.length, 2, "absence is not cached — only the answer is");
+	assert.equal(asked.length, 2, "a failure is left to be asked again");
 });
 
 test("an unreachable door and a payload we cannot read are the same null", async () => {

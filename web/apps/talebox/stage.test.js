@@ -12,6 +12,7 @@ import assert from "node:assert/strict"
 
 import {
 	BED_KINDS,
+	CHUNK_KINDS,
 	IMAGE_KINDS,
 	LEFT_MS,
 	MODES,
@@ -22,6 +23,7 @@ import {
 	bed_under,
 	cast_of,
 	channel_of,
+	chunk_owned,
 	clears_presentation,
 	drawn,
 	exclusive_of,
@@ -34,6 +36,18 @@ import {
 	transport_shown,
 	word_of,
 } from "./stage.js"
+import { NOTE } from "./cue.js"
+
+test("a note is chunk's record, and every other kind is kurji's", () => {
+	// **Which door has a record's face** (`@stores/bar` reads this): a note is a
+	// chunk record (`cue.js::NOTE`), so kurji's `/{id}/facts` and `/{id}/peaks`
+	// can only refuse its id. Every other kind in the tables above is media.
+	assert.deepEqual(CHUNK_KINDS, [NOTE], "the one chunk kind is the stage's note word")
+	assert.equal(chunk_owned(NOTE), true)
+	for (const kind of ["audio", "video", "raster", "raw", "vector", "document", "unknown", ""]) {
+		assert.equal(chunk_owned(kind), false, `${kind || "(no kind)"} is not chunk's`)
+	}
+})
 
 test("the record's own kind decides the channel", () => {
 	// §7.3's table, as a function: music is the bed, everything a screen can draw

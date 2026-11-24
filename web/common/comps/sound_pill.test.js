@@ -60,7 +60,25 @@ test("the pill is one component: the player's strip pose is it, and both launche
 	assert.match(pill, /class="under"/);
 	assert.match(pill, /class="door"/);
 	// one clock, one rule: the length while paused, the head while playing
-	assert.match(pill, /playing \|\| scrubbing\s*\?\s*mss\(position\)/);
+	assert.match(pill, /playing \|\| scrubbing\s*\?\s*duration_pretty\(Math\.floor\(position\)\)/);
+});
+
+/**
+ * **One clock in the family, and it is `@utils/media`'s.** The pill and the
+ * player behind it draw the same second twice; two local `m:ss` spellings is how
+ * they came to draw two. `duration_pretty` is the owner, and a face that
+ * starts dividing by sixty again says so here instead of drifting a second from
+ * the row above it.
+ */
+test("the clock is the house's, never a spelling of its own", () => {
+	for (const [name, src] of [
+		["Player.svelte", read("./Player.svelte")],
+		["SoundPill.svelte", read("./SoundPill.svelte")],
+	]) {
+		assert.match(src, /import \{[^}]*duration_pretty[^}]*\} from "@utils\/media"/, `${name} does not read the house's clock`);
+		assert.doesNotMatch(src, /padStart\(2, "0"\)/, `${name} spells an m:ss of its own again — @utils/media::duration_pretty is the spelling`);
+		assert.doesNotMatch(src, /\bconst mss\b/, `${name} has grown a local clock again`);
+	}
 });
 
 test("the capsule's fill is the band's, and home gives it up inside its card", () => {

@@ -46,6 +46,7 @@
 	import Download from "./Download.svelte";
 	import { id_of, peaks_of } from "@stores/peaks";
 	import { as_named, facts_of } from "@stores/facts";
+	import { duration_pretty } from "@utils/media";
 
 	/** the whole body — the download's href, and the record the face is asked of */
 	export let src = "";
@@ -130,20 +131,19 @@
 	 *  would save `ganud_navuv_nohok_fosug` over a real name. */
 	$: filed = as_named(name, rid) || as_named(facts?.name, rid);
 	/** **Total while paused, current while playing or scrubbing** (the owner's
-	 *  sketch): an idle strip is a thing's length, a live one is where you are. */
+	 *  sketch): an idle strip is a thing's length, a live one is where you are.
+	 *
+	 *  **The spelling is `@utils/media::duration_pretty`'s** — the same clock
+	 *  `Player.svelte` draws, so the pill and the player behind it cannot say two
+	 *  seconds for one sound. The second shown stays **floored** here too
+	 *  (`Player.svelte`'s note says why): `duration_pretty` rounds, and this face
+	 *  has always played the second it is in. A length nobody knows is `—:—`,
+	 *  never a `0:00` that reads as "nothing". */
 	$: clock = refused
 		? "unavailable"
 		: playing || scrubbing
-			? mss(position)
-			: total > 0
-				? mss(total)
-				: "—:—";
-
-	const mss = (s) => {
-		const n = Number(s);
-		if (!Number.isFinite(n) || n < 0) return "0:00";
-		return `${Math.floor(n / 60)}:${String(Math.floor(n % 60)).padStart(2, "0")}`;
-	};
+			? duration_pretty(Math.floor(position)) ?? "0:00"
+			: duration_pretty(Math.floor(total)) ?? "—:—";
 </script>
 
 <div class="pill" bind:this={root} style={`--strip-scale:${scale}`} data-play="pill" aria-label={on_wall || titled || "audio"}>

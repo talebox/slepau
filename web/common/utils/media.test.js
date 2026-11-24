@@ -1,5 +1,7 @@
 import test from "node:test"
 import assert from "node:assert"
+import { readFileSync } from "node:fs"
+import { rust_const } from "./rust_source.js"
 import {
 	AR_MAX,
 	AR_MIN,
@@ -70,6 +72,9 @@ test("durations read like a player, not like a number", () => {
 	assert.equal(duration_pretty(3723), "1:02:03")
 	assert.equal(duration_pretty(0), undefined)
 	assert.equal(duration_pretty(undefined), undefined)
+	// a length nobody knows is no length at all — the same `undefined` says so
+	assert.equal(duration_pretty(Infinity), undefined, "a live body has no length to draw, and `NaN:NaN` is not a clock")
+	assert.equal(duration_pretty(NaN), undefined)
 })
 
 test("an area bound is not a width", () => {
@@ -257,11 +262,23 @@ test("a dense cell's poster asks the rung its own box lands on", () => {
 	assert.ok(set.startsWith("/kurji/kurji/babab-babab?type=image/webp&max=125_2 144w, "))
 	assert.ok(set.includes("max=2000_2 2309w"))
 	assert.ok(set.endsWith("max=4000_2 4000w"))
+})
 
-	// The client's rungs are the planner's own (`plan::DIM_LADDER`): a subset,
-	// never a second ladder
-	const planner = [125, 250, 500, 1000, 2000, 4000]
-	IMAGE_LADDER.forEach((r) => assert.ok(planner.includes(r)))
+/**
+ * **One ladder, and the planner's** (`slepau/kurji/src/db/plan.rs::DIM_LADDER`).
+ * A poster ask may only name a rung the box builds, so `IMAGE_LADDER` is a
+ * *subset* of the planner's ladder (the poster rungs carry no `250`). The rungs
+ * are parsed out of the Rust planner rather than re-spelled beside it: a rung
+ * either file changes alone is red here, with both ladders in the sentence.
+ */
+test("the client's rungs are the planner's own, and never a second ladder", () => {
+	const plan = readFileSync(new URL("../../../slepau/kurji/src/db/plan.rs", import.meta.url), "utf8")
+	const planner = rust_const(plan, "DIM_LADDER", "slepau/kurji/src/db/plan.rs")
+	for (const rung of IMAGE_LADDER)
+		assert.ok(
+			planner.includes(rung),
+			`media.js asks for \`max=${rung}_2\`; plan::DIM_LADDER is ${planner.join(", ")} — a rung the box never builds`,
+		)
 })
 
 test("poster_q asks each kind for a key the box pre-warms", () => {

@@ -289,6 +289,11 @@ globalThis.fetch = async (url, init = {}) => {
 };
 
 const { attached$, begin, begin_at, last$, queue$, route_music, step, stop, take } = await import("./queue.js")
+// **the reading's own facts**, imported for their subscription: `@stores/bar` is
+// what clears them on `attached$`'s empty edge, and it is the only closer this
+// file's world has (`@stores/screens` is not loaded here — `route_music` is the
+// one seam this test installs for itself)
+const { attach$ } = await import("./bar.js")
 const { queue_of: queue_of_session, session_of } = await import("../../apps/talebox/session.js");
 const { play: sound_play, pause: sound_pause, seek: sound_seek, sound } = await import("./sound.js");
 
@@ -504,6 +509,10 @@ test("take it with me adopts at the echo's position and sends exactly one stop",
 	// the hand's own bar is on the album; the screen is on a session of its own
 	begin(album);
 	attached$.set("nunup");
+	// **the reading's facts, as `@stores/screens::attach` writes them**: this
+	// world has no screens store, so the pair is written here — the take below is
+	// what has to leave neither of them naming a screen
+	attach$.set({ attached: "nunup", name: "Nunup", quiet: false, taken_at: 0, held_by: "", held_at: 0 });
 	const casts = road();
 
 	const carried = {
@@ -522,11 +531,47 @@ test("take it with me adopts at the echo's position and sends exactly one stop",
 	assert.equal(await take(queue_of_session(session), 42.5), true);
 
 	assert.equal(get(attached$), null, "the hand let go of the screen");
+	// **the local let-go needs no wire** (`docs/vidni.md` §7.2): the reading's
+	// facts stop naming the screen on `attached$`'s own edge, so a page with no
+	// cast installed (this one) is not left drawing a bar for a screen the road
+	// says it left
+	assert.equal(get(attach$).attached, "", "the reading's facts name no screen either");
 	assert.deepEqual(casts, [{ device: "nunup", verb: "stop", queue: undefined }], "exactly one stop");
 	assert.equal(get(queue$).key, carried.key, "the hand's bar is the screen's session");
 	assert.equal(track_of(get(queue$)).title, "Carried", "…on the item the screen was on");
 	assert.equal(state().id, "babab_daccc");
 	assert.equal(state().playing, true, "its own element is playing it");
 	assert.equal(fake.currentTime, 42.5, "at the echo's position");
+	await new Promise((r) => setTimeout(r, 0));
+});
+
+test("take it with me lets go of the screen with no cast installed at all", async () => {
+	// **the Requirement's own shape** (`docs/vidni.md` §7.2): the `stop` is best
+	// effort and here there is nowhere to send it — the queue's seat is empty, the
+	// way it is on a page that never loaded `@stores/screens`. The hand still lets
+	// go, because *which screen* is `attached$`, and the local let-go is one write.
+	attached$.set(null);
+	stop();
+	route_music(null);
+	begin(album);
+	attached$.set("nunup");
+	attach$.set({ attached: "nunup", name: "Nunup", quiet: false, taken_at: 0, held_by: "", held_at: 0 });
+	const session = session_of({
+		key: "playlist:no-cast",
+		kind: "playlist",
+		title: "No Cast",
+		artist: "Mira Vane",
+		cover: null,
+		tracks: [{ id: "babab_daccd", title: "No Cast" }],
+		index: 0,
+	});
+	fake.duration = NaN;
+	assert.equal(await take(queue_of_session(session), 3), true);
+
+	assert.equal(get(attached$), null, "the hand let go, wire or no wire");
+	assert.equal(get(attach$).attached, "", "…and the reading's facts name no screen");
+	assert.equal(get(attach$).quiet, false);
+	assert.equal(track_of(get(queue$)).title, "No Cast");
+	assert.equal(fake.currentTime, 3);
 	await new Promise((r) => setTimeout(r, 0));
 });

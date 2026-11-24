@@ -152,6 +152,7 @@ import { tmpdir } from "node:os"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { wrap_wav } from "../../apps/play/speech.js"
+import { wait_for } from "./cdp.mjs"
 
 export { start_stage } from "./stage.mjs"
 
@@ -284,21 +285,6 @@ export const PLAY_NAMED = [
  * A wait whose failure says what the page was saying — and what it threw
  * (`cdp.mjs` collects the page's own exceptions on `window.__errors`).
  */
-async function wait_for(page, expression, what, timeout = 30000) {
-	try {
-		return await page.waitFor(expression, what, timeout)
-	} catch (e) {
-		const seen = await page.eval(`document.body.innerText.slice(0, 700)`).catch(() => "(no body)")
-		const errs = await page
-			.eval(`(window.__errors || []).slice(0, 5).join("\\n  ")`)
-			.catch(() => "")
-		throw new Error(
-			`${e.message}\n--- what the page said:\n${seen}` +
-				(errs ? `\n--- the page's own errors:\n  ${errs}` : "")
-		)
-	}
-}
-
 /** One box in the page's own pixels, to a tenth — the same rounding the
  *  harness's `measure_js` uses, so a walk's number and a picture's agree. */
 const BOX_IN_PAGE = `	const px = (n) => Math.round(n * 10) / 10

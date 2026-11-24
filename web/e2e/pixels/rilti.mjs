@@ -200,7 +200,7 @@ import { spawnSync } from "node:child_process"
 import { mkdirSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { brotliDecompressSync } from "node:zlib"
-import { open_page } from "./cdp.mjs"
+import { open_page, wait_for } from "./cdp.mjs"
 import { be_virtual } from "./pair.mjs"
 import { json_at, upload } from "./seed.mjs"
 
@@ -328,15 +328,6 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 /** A wait whose failure says what the page was saying — a flow that did not
  *  reach its state is otherwise a bare "false" and a stack of frames. */
-async function wait_for(page, expression, what, timeout = 30000) {
-	try {
-		return await page.waitFor(expression, what, timeout)
-	} catch (e) {
-		const seen = await page.eval(`document.body.innerText.slice(0, 700)`).catch(() => "(no body)")
-		throw new Error(`${e.message}\n--- what the page said:\n${seen}`)
-	}
-}
-
 // ── the corpus: real FLACs, tagged by ffmpeg ────────────────────────────
 
 /** The filename a track wears — the owner's shape (`01. Windward.flac`), the

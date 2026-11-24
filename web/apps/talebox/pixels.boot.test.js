@@ -2,12 +2,13 @@
  * **The pixel lane's one boot** — a cheap source cell for an untested lane.
  *
  * `web/e2e/pixels/*.mjs` are walks, not units: nothing in `npm test` runs them,
- * so a refactor that leaves a second copy of "boot a page as a device" (or
- * breaks an export out of `pair.mjs`) would only show up forty minutes into a
- * lane that needs a box and a browser. The walks' own sources are the seam this
- * tree already reads for that (`vidni.contract.test.js`, `tavla/voices.test.js`),
- * so this asks the lane directory, not a list of names: every `.mjs` in it, and
- * the boot's spellings must live in `pair.mjs` only.
+ * so a refactor that leaves a second copy of "boot a page as a device" (or of
+ * the lane's poll, `wait_for`) or breaks an export out of `pair.mjs` would only
+ * show up forty minutes into a lane that needs a box and a browser. The walks'
+ * own sources are the seam this tree already reads for that (`vidni.contract.test.js`,
+ * `tavla/voices.test.js`), so this asks the lane directory, not a list of names:
+ * every `.mjs` in it, and the boot's spellings must live in `pair.mjs` only —
+ * the poll's in `cdp.mjs`, where the page plumbing is.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
@@ -56,5 +57,29 @@ test("every walk that boots a page takes it from pair.mjs", () => {
 				new RegExp(`(?:^|[\\s,])${name}(?:[\\s,]|$)`).test(imported),
 				`${f} calls \`${name}\` without importing it from ./pair.mjs`
 			)
+	}
+})
+
+/** Nine walks grew a copy of the poll before it lived in one place: the body
+ *  that reads the page's console errors on a timeout is what makes a red lane
+ *  diagnosable, and a copy that drifts quietly loses it. Comments are blanked,
+ *  so prose may still name it. */
+test("the lane's poll is defined once, in cdp.mjs", () => {
+	const cdp = code("cdp.mjs")
+	assert.match(cdp, /export async function wait_for\(/, "cdp.mjs no longer exports `wait_for`")
+	// a declaration in either spelling — not a call, and not `wait_for_sweep`
+	const DEFINES = /(?:async\s+)?function\s+wait_for\s*\(|const\s+wait_for\s*=/
+	const defines = [...sources].filter(([, src]) => DEFINES.test(src)).map(([f]) => f)
+	assert.deepEqual(defines, ["cdp.mjs"], `\`wait_for\` is defined in ${defines.join(", ")}`)
+	// and every walk that polls takes it from there. `wait_for_sweep` (seed.mjs)
+	// and `wait_for_cell` (zoom.mjs) are other helpers; `page.waitFor` is the
+	// CDP call underneath.
+	for (const [f, src] of sources) {
+		if (f === "cdp.mjs" || !/(?<![\w$])wait_for\(/.test(src)) continue
+		const imported = /import\s*\{([^}]*)\}\s*from\s*"\.\/cdp\.mjs"/.exec(src)?.[1] ?? ""
+		assert.ok(
+			/(?:^|[\s,])wait_for(?:[\s,]|$)/.test(imported),
+			`${f} calls \`wait_for\` without importing it from ./cdp.mjs`
+		)
 	}
 })

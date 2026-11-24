@@ -81,7 +81,7 @@
 		QUIET_SAID,
 		strip_of_bar,
 	} from "../talebox/cue.js";
-	import { BACK, CROSS, FORWARD, HEARD, PAUSE, PLAY, SCREEN, STOP } from "@comps/marks.js";
+	import { BACK, FORWARD, HEARD, PAUSE, PLAY, SCREEN, STOP } from "@comps/marks.js";
 	import Waveform from "@comps/Waveform.svelte";
 	import Cover from "./Cover.svelte";
 

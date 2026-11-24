@@ -31,6 +31,7 @@
  * Every failure is collected and thrown at the end of the size's walk, so a
  * red run still has the pictures.
  */
+import { wait_for } from "./cdp.mjs"
 import { TAVLA } from "./tavla.mjs"
 import { upload } from "./seed.mjs"
 import { wrap_wav } from "../../apps/play/speech.js"
@@ -64,22 +65,6 @@ export const AUDIO_NAMED = [
 ]
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-
-/** A wait whose failure says what the page was saying — and what it threw. */
-async function wait_for(page, expression, what, timeout = 30000) {
-	try {
-		return await page.waitFor(expression, what, timeout)
-	} catch (e) {
-		const seen = await page.eval(`document.body.innerText.slice(0, 700)`).catch(() => "(no body)")
-		const errs = await page
-			.eval(`(window.__errors || []).slice(0, 5).join("\\n  ")`)
-			.catch(() => "")
-		throw new Error(
-			`${e.message}\n--- what the page said:\n${seen}` +
-				(errs ? `\n--- the page's own errors:\n  ${errs}` : "")
-		)
-	}
-}
 
 /**
  * A real WAV body, four seconds of a quiet 220 Hz tone — the record the kurji

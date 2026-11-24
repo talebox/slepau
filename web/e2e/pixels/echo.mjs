@@ -34,7 +34,7 @@
  * two-minute tones with covers) through kurji's real upload door, because the
  * clock has to have somewhere to move to.
  */
-import { open_page } from "./cdp.mjs"
+import { open_page, wait_for } from "./cdp.mjs"
 import { be_virtual } from "./pair.mjs"
 import { corpus } from "./vidni.mjs"
 
@@ -46,16 +46,6 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
  *  slice is about, and short enough that the corpus' two-minute tone is still
  *  the screen's record when the clock is read. */
 const WATCH_MS = 100_000
-
-/** A wait whose failure says what the page was saying. */
-async function wait_for(page, expression, what, timeout = 30_000) {
-	try {
-		return await page.waitFor(expression, what, timeout)
-	} catch (e) {
-		const seen = await page.eval(`document.body.innerText.slice(0, 500)`).catch(() => "(no body)")
-		throw new Error(`${e.message}\n--- what the page said:\n${seen}`)
-	}
-}
 
 /** The sound store, reached the way the vidni walk reaches it: a marker from
  *  the bundle that draws the roost, then the registration before it. The hand

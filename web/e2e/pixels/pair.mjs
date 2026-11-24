@@ -53,7 +53,7 @@
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { CODE_RE } from "../../apps/talebox/pair.js"
-import { open_page } from "./cdp.mjs"
+import { open_page, wait_for } from "./cdp.mjs"
 
 /** The flow this module drives; `shoot.mjs` dispatches on the name. */
 export const PAIR_FLOWS = ["vidni-pair"]
@@ -74,15 +74,6 @@ export const PAIR_NAMED = [
 ]
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-
-async function wait_for(page, expression, what, timeout = 30000) {
-	try {
-		return await page.waitFor(expression, what, timeout)
-	} catch (e) {
-		const seen = await page.eval(`document.body.innerText.slice(0, 700)`).catch(() => "(no body)")
-		throw new Error(`${e.message}\n--- what the page said:\n${seen}`)
-	}
-}
 
 /** **The lane's one boot**: a page as a device of its own — the pose word (a
  *  screen, or explicitly a hand) and the name a cue is addressed to, before

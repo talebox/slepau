@@ -70,6 +70,7 @@
  * phone is a second walk over the same picture, not a second upload.
  */
 import { MAX_SCALE, fit_scale, pan_view } from "../../apps/kurji/zoom.js"
+import { wait_for } from "./cdp.mjs"
 import { sample_png, upload } from "./seed.mjs"
 
 /** The shell's own route for the kurji island (`island_prefix`, @utils/base),
@@ -161,18 +162,6 @@ const STAGE = `(() => {
 const CELL = `[...document.querySelectorAll(".main .flow .element")].find(
 	(el) => (el.title || "").includes(${JSON.stringify(PICTURE.replace(/\.png$/, ""))})
 )`
-
-/** A checkpoint's wait, with the page's own words on a timeout — the shape
- *  `shoot.mjs`'s lanes use, copied so this file needs nothing from the
- *  harness but its `page` and its `shoot`. */
-async function wait_for(page, expression, what) {
-	try {
-		await page.waitFor(expression, what)
-	} catch (e) {
-		const seen = await page.eval(`document.body.innerText.slice(0, 600)`).catch(() => "(no body)")
-		throw new Error(`${e.message}\n--- what the page said:\n${seen}`)
-	}
-}
 
 // ── the assertion, and the red proof that keeps it honest ───────────────
 

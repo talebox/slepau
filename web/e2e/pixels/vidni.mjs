@@ -151,7 +151,7 @@ import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { inflateSync } from "node:zlib"
-import { open_page } from "./cdp.mjs"
+import { open_page, wait_for } from "./cdp.mjs"
 import { be, be_virtual } from "./pair.mjs"
 import { upload } from "./seed.mjs"
 import { audio_rows } from "./rilti.mjs"
@@ -188,21 +188,6 @@ export const VIDNI_NAMED = [
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 /** A wait whose failure says what the page was saying — and what it threw. */
-async function wait_for(page, expression, what, timeout = 30000) {
-	try {
-		return await page.waitFor(expression, what, timeout)
-	} catch (e) {
-		const seen = await page.eval(`document.body.innerText.slice(0, 700)`).catch(() => "(no body)")
-		const errs = await page
-			.eval(`(window.__errors || []).slice(0, 5).join("\\n  ")`)
-			.catch(() => "")
-		throw new Error(
-			`${e.message}\n--- what the page said:\n${seen}` +
-				(errs ? `\n--- the page's own errors:\n  ${errs}` : ""),
-		)
-	}
-}
-
 // ── the corpus: real files, through the door a person's drop takes ───────
 
 /**

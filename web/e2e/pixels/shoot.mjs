@@ -244,7 +244,7 @@ import {
 } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { launch, open_page, png_size } from "./cdp.mjs"
+import { launch, open_page, png_size, wait_for } from "./cdp.mjs"
 import { WORD, login, seed } from "./seed.mjs"
 import { start_model } from "./model.mjs"
 import { PLAY_FLOWS, PLAY_NAMED, drive_play, start_stage } from "./play.mjs"
@@ -1079,15 +1079,6 @@ async function drive_refused(page, size, shoot) {
 
 /** A checkpoint's wait, with the page's own words on a timeout — a flow that
  * didn't reach its state is otherwise a bare "false" and a stack of frames. */
-async function wait_for(page, expression, what) {
-	try {
-		await page.waitFor(expression, what)
-	} catch (e) {
-		const seen = await page.eval(`document.body.innerText.slice(0, 600)`).catch(() => "(no body)")
-		throw new Error(`${e.message}\n--- what the page said:\n${seen}`)
-	}
-}
-
 // ── the stack, and the login ────────────────────────────────────────────
 
 /**

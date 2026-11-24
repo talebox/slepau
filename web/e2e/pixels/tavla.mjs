@@ -145,6 +145,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { quint } from "../../apps/tavla/lib/ids.js"
+import { wait_for } from "./cdp.mjs"
 import { login, many_pngs, sample_png, upload } from "./seed.mjs"
 
 /** The island's route in the shell (`island_prefix`, @utils/base). */
@@ -1402,21 +1403,6 @@ async function escape(page) {
 const alive = `!!document.querySelector("footer textarea")`
 
 /** A wait whose failure says what the page was saying — and what it threw. */
-async function wait_for(page, expression, what, timeout = 30000) {
-	try {
-		return await page.waitFor(expression, what, timeout)
-	} catch (e) {
-		const seen = await page.eval(`document.body.innerText.slice(0, 700)`).catch(() => "(no body)")
-		const errs = await page
-			.eval(`(window.__errors || []).slice(0, 5).join("\\n  ")`)
-			.catch(() => "")
-		throw new Error(
-			`${e.message}\n--- what the page said:\n${seen}` +
-				(errs ? `\n--- the page's own errors:\n  ${errs}` : "")
-		)
-	}
-}
-
 /** The drawer stands only when it is open — on a desk the `☰` asks for it,
  *  on a phone the list is the other screen and the `←` comes back to it. */
 async function drawer(page) {

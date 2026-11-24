@@ -491,6 +491,36 @@ export class Page {
 	}
 }
 
+/**
+ * **The lane's one poll** — `page.waitFor`, plus the page's own evidence when
+ * it gives up: the body's first 700 characters, then the errors the page threw
+ * (`window.__errors`, which `open_page` collects for exactly this). A red run's
+ * one line is the sentence a call site wrote; this is what explains it.
+ *
+ * Nine walks grew a copy of this before it lived here (`shoot`, `zoom`, `tavla`,
+ * `play`, `rilti`, `pair`, `vidni`, `audio`, `echo`) — the four that carried the
+ * errors tail were the diagnosable ones, so this is that body and every copy is
+ * gone (`apps/talebox/pixels.boot.test.js` keeps it defined once).
+ *
+ * `timeout` is last, in ms, and the predicate's own value is returned: the call
+ * sites that wait on a page expression for its answer (`rilti.mjs`'s resumed
+ * task, `pair.mjs`'s second page) read it.
+ */
+export async function wait_for(page, expression, what, timeout = 30000) {
+	try {
+		return await page.waitFor(expression, what, timeout)
+	} catch (e) {
+		const seen = await page.eval(`document.body.innerText.slice(0, 700)`).catch(() => "(no body)")
+		const errs = await page
+			.eval(`(window.__errors || []).slice(0, 5).join("\\n  ")`)
+			.catch(() => "")
+		throw new Error(
+			`${e.message}\n--- what the page said:\n${seen}` +
+				(errs ? `\n--- the page's own errors:\n  ${errs}` : "")
+		)
+	}
+}
+
 /** A header's value, whatever case the server spelled it in. */
 const header_of = (headers, name) => {
 	for (const [k, v] of Object.entries(headers ?? {})) if (k.toLowerCase() === name) return v
@@ -526,8 +556,8 @@ export async function open_page(browser, { context = false } = {}) {
 	// **The page's own exceptions, kept where a failure can read them.** A mount
 	// that threw explains a control that never appeared far better than "last:
 	// false"; nothing else is listening to the console, so they are collected on
-	// the page itself (`tavla.mjs`'s `wait_for` reads `window.__errors` on a
-	// timeout, and a quiet page leaves the array empty).
+	// the page itself (`wait_for` above reads `window.__errors` on a timeout, and
+	// a quiet page leaves the array empty).
 	await page.cmd("Page.addScriptToEvaluateOnNewDocument", {
 		source: `
 			window.__errors = [];

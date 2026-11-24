@@ -1452,6 +1452,18 @@ impl Drop for TempGuard {
 	}
 }
 
+/// **The upload door's own ceiling** — one number with the plane's: must match
+/// `config/routes.toml`'s `max_body = "200M"` (nginx's M is MiB). On a
+/// no-nginx door (the app `--bundled`, a family box) this mid-stream check is
+/// the only ceiling — the raw `Body` extractor bypasses axum's
+/// `DefaultBodyLimit` — and progra's bundle echo rides this door too, so
+/// bundles up to the plane's cap land natively.
+///
+/// **Exactly the cap is admitted**: nginx's `max_body` admits a body of this
+/// size, and a check of `>=` here made the raw door stricter than the proxy —
+/// a 200 MB body answered `413 Body > 200 MB` for a body that was not over it.
+pub(crate) const MAX_ALLOWED_MEDIA_SIZE: u64 = 200 * 1024 * 1024;
+
 /// Body arrives, we write to disk and return id
 ///
 /// A browser's own drop announces its batch's plan on every file it sends
@@ -1506,13 +1518,6 @@ pub async fn media_post(
 	}
 
 	const MB: u64 = 1024 * 1024;
-	// One number with the plane's: must match `config/routes.toml`'s
-	// `max_body = "200M"` (nginx's M is MiB). On a no-nginx door (the app
-	// `--bundled`, a family box) this mid-stream check is the only ceiling
-	// — the raw `Body` extractor bypasses axum's `DefaultBodyLimit` — and
-	// progra's bundle echo rides this door too, so bundles up to the
-	// plane's cap land natively.
-	const MAX_ALLOWED_MEDIA_SIZE: u64 = 200 * MB;
 
 	let stats = db.rlock().user_stats(&user_claims.user);
 	// info!(
@@ -1572,7 +1577,10 @@ pub async fn media_post(
 				chunk.map_err(|e| (StatusCode::BAD_REQUEST, format!("Body error: {e}")))?;
 			// info!("write chunk {}", chunk.len());
 			size += chunk.len() as u64;
-			if size >= MAX_ALLOWED_MEDIA_SIZE {
+			// Exactly the cap is admitted: nginx's `max_body = "200M"`
+			// admits it too, and refusing it here made the raw door stricter
+			// than the proxy and answered a body that is not over the limit.
+			if size > MAX_ALLOWED_MEDIA_SIZE {
 				return Err((
 					StatusCode::PAYLOAD_TOO_LARGE,
 					format!("Body > {} MB", MAX_ALLOWED_MEDIA_SIZE / MB),
@@ -3539,6 +3547,50 @@ mod tests {
 			db.rlock().get_all("aborter").is_empty(),
 			"and no record either"
 		);
+	}
+
+	/// **A body exactly at the cap is admitted** — the door's mid-stream check is
+	/// the same number nginx's `max_body = "200M"` admits. It used to refuse a
+	/// body exactly at it with `413 Body > 200 MB` for a body that was *not* over
+	/// the limit; `>` is the fix, and this upload is the cell.
+	#[tokio::test]
+	async fn an_upload_at_exactly_the_cap_is_admitted() {
+		crate::test_env::init();
+		crate::test_env::own_home();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let (tx_resource, _rx) =
+			tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
+
+		// A stream, not one 200 MiB Vec: the door reads it the way nginx would.
+		const MB: usize = 1024 * 1024;
+		let chunks = MAX_ALLOWED_MEDIA_SIZE as usize / MB;
+		let body = Body::from_stream(futures::stream::iter(
+			(0..chunks).map(|_| Ok::<_, std::io::Error>(vec![0u8; MB])),
+		));
+		let posted = media_post(
+			State(db.clone()),
+			State(tx_resource),
+			State(None),
+			Extension(user("capped")),
+			test_ip(),
+			HeaderMap::new(),
+			body,
+		)
+		.await;
+		assert!(posted.is_ok(), "a body exactly at the cap is not over it");
+		let response = posted.ok().unwrap().into_response();
+		let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		let media: serde_json::Value = serde_json::from_slice(&body).unwrap();
+
+		// The 200 MiB original is this test's, not the suite's to keep.
+		let b3: BlobHash = media["meta"]["b3"]
+			.as_str()
+			.expect("the record names its bytes")
+			.parse()
+			.expect("a blake3 hex");
+		fs::remove_file(blobs::path(&b3)).ok();
 	}
 
 	/// D2: the bytes a dedup join is holding are the ones that heal a

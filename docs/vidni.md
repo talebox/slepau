@@ -9,8 +9,8 @@
 > cue from a hand) is built; E is not.** §5 is the owner's done-list and has not
 > moved a word; §1–§4 are the decisions, each with the alternative it rejected;
 > §6 says how a screen is proved and carries the ledger.
-> The built wire is **two rows per screen** — `stage/{device}`, the screen's echo,
-> and `cue/{device}`, a hand's intent — on chunk
+> The built wire is **one row per screen** — `stage/{device}`, the room's state,
+> written by **acts** — with `pose/{device}` beside it, the one intent left, on chunk
 > (`slepau/chunk/src/db/cue.rs`, `web/common/stores/screens.js`, §2). What is
 > still unverified is §8. The pixel lane's `vidni` walk proves the pose through
 > `idle`, `sound`, `morph`, `dpad`, `echo`, `fade`, `cut`, `note` and `video`, the hand's
@@ -154,7 +154,7 @@ land on in a strip nobody can see is a ring with no control under it. An arrow
 brings the strip back (and, on a video, seeks ±10 s — §7.3); a paused picture
 keeps it up. `stage.js::transport_shown` is the rule, `Vidni.svelte` the timer.
 
-## 2. The transport: two rows on chunk
+## 2. The transport: the room's state on chunk
 
 **`common::push` stays exactly as it is: a wake carries nothing** — "there is no
 body parameter anywhere in this file" (`common/src/push.rs`'s header, promise 16,
@@ -168,181 +168,147 @@ the screen does not need it, because **while a screen shows it holds the family'
 socket**, and a socket ping is the same body-less "something moved". A screen
 whose app is dark is out of scope (§8).
 
-**What runs today is the redesign's backbone, §7.1: two rows per screen, one
-writer each** — `slepau/chunk/src/db/cue.rs`, `web/common/stores/screens.js`.
-The one-row cue this section used to describe (a screen's `here` heartbeat and a
-hand's intent on the same last-writer-wins row) is gone: every fifteen seconds
-the heartbeat overwrote "play X", so the row stopped saying what was playing and
-a hand had nothing to read. §7 is the design of record; this section says what
-is built.
+**What runs today is the wire of §7.1: one row per screen, and that row is the
+room's state** — `slepau/chunk/src/db/cue.rs`, `web/common/stores/screens.js`.
+Two earlier shapes are gone: the one-row cue this section first described (a
+screen's `here` heartbeat and a hand's intent on the same last-writer-wins row,
+so every fifteen seconds the heartbeat overwrote "play X"), and the two-row verb
+wire that briefly replaced it (a `cue/{device}` row of verbs, which meant a
+redelivered verb could skip a song nobody pressed). §7 is the design of record;
+this section says what crosses the wire.
 
-| row | written by | shape | law |
+| resource | written by | shape | law |
 |---|---|---|---|
-| `stage/{device}` | **the screen**, and nothing else | `{at, name?, home, record?, kind?, session?, index, position, duration, playing, present?, error?}` — `record`/`kind` are the **bed's own body** (a screen on a single record has no session to name it with, and its id is the one fact a hand cannot reconstruct), `session` is the session **id** the screen is on, and `present` is C's `Present` (`{record, kind, at, until?}`) | newest `at` wins; the hand never writes it |
-| `cue/{device}` | **a hand**, and nothing else | `{at, from, verb, record?, kind?, session?, index?, position?, present?, name?, home?, pose?}` — `session` is the whole **session** (below), and `pose` is §7.10's word the device should become | LWW by `(at, from)`; the screen never writes it |
+| `stage/{device}` | **anyone in the family**: a hand's **act**, or the device's own beat — the device is the one writer of the bed's and the show's clocks | `{at, by, name?, idle, bed, show, pose?, error?}` | **per group** — `bed`, `show`, `idle`, `name`, and the device's own `pose`/`error` — each **patched** (a field it does not name stands, `null` clears one) and each judged by its own `{at, by}` (§7.2) |
+| `pose/{device}` | **a hand** | `{word, at, by}` | LWW by `(at, by)`; the device answers by writing its own `pose` word onto its row (§7.10) |
 
 Both ride chunk's resource table — the one service every hand and every screen
-already holds a socket to, and the one place in the tree where "a value, an
-author, a second" is already the shape (`Chunk::Stages = stage`,
-`Chunk::Stage = stage/{device}`, `Chunk::Cue = cue/{device}`). **Neither is a
-record**: no graph, no journal, no backup, no replication — the two maps live in
+already holds a socket to (`Chunk::Stages = stage`, `Chunk::Stage =
+stage/{device}`, `Chunk::Pose = pose/{device}`). **Neither is a record**: no
+graph, no journal, no backup, no replication — the two maps live in
 `db/cue.rs::Cues` and are deliberately absent from `DBData`, so a box that
-restarted owes nobody a replay (a screen re-echoes on boot and a hand re-casts).
+restarted owes nobody a replay (a screen re-echoes its row on boot and a hand
+re-casts).
 
-- **`stage` is the screen's echo**, and it is what makes a screen pickable: the
-  picker is the `stage` rows whose `at` is fresh (45 s, `STAGE_FRESH_MS`), and
-  there is no other device directory here. A screen echoes every **15 s**
-  (`STAGE_BEAT_MS`) — the old `here`, now a field — with the element's *real*
-  `position`, `duration` and `playing`, which is why "what's it playing,
-  where's it at?" has an answer a hand can read.
-- **The wire carries samples for liveness, the page carries the clock.** The
-  echo's `position` is where the element was at the row's own `at`; a bar
-  between echoes is `session.js::bar_at`'s arithmetic, repainted by the hand's
-  own one-second tick (`@stores/screens::claim`) with no frame sent. So the
-  beat only has to keep a screen provably up, and a position tick no longer
-  rides the wire at all.
-- **`cue` is a hand's intent**: `play` names a record by id (`record`, plus the
-  `kind` the sender believed — a hint, §4), `pause`, `skip` and `stop` are the
-  built acts, and `refused` is the screen's one answer in a hand's row. **Slice
-  B's three verbs are built too**: `load` carries a **session** (below), `seek`
-  the position a drifting hand corrects to, and `name` the name a hand gives the
-  screen (§7.4's first half). So are **C's two** (§7.3): `present` names the
-  record to put *over* the bed — its `kind` is the same hint — and `dismiss`
-  takes it down; a `present` with no record is refused, `dismiss` carries none,
-  and both leave the bed's `session`, `index` and clock alone. **§7.10's
-  `pose`** carries the word a device should become (`pose` = `auto` · `screen` ·
-  `hand`) and nothing else: the hand only asks, and **the named device writes
-  its own word when it hears it** (§7.10). Later wins by `(at, from)`; no queue
-  and no merge.
-- **`load`: the hand's queue becomes the session** (§7.2, B). A hand with a
-  queue (rilti playing an album or a playlist) casts it as
-  `session = {id, kind: "album" | "playlist" | "reel", key, title, items, index}`,
-  where an item is `{id, title, artist, duration?, kind?}` — **display fields
-  included**, so a screen (or a second hand) draws a bar of `2 of 9 · Night
-  Ferry` without re-resolving a catalogue — and `kind` is the sender's **hint**
-  (§4): it is how a **reel** draws each item on the channel its own record
-  belongs to (§7.3), never a decision the box makes for the bytes. The box
-  bounds it: at most **100
-  items** (`db/cue.rs::SESSION_ITEMS_MAX`), a non-empty `id`/`kind` and an
-  `index` that is one of the items' own. **A later `load` replaces the session
-  whole** — no merging of items — and every later intent (`play`, `pause`,
-  `skip`, `seek`, `name`, `present`, `dismiss`) carries the session it is acting
-  on, because one row is LWW and a `pause` that left the session off would erase
-  what is playing.
-- **C's `present` is a field of the echo, never a session** (§7.3): the stage row
-  gains `present = {record, kind, at, until?}` (`db/cue.rs::Present`), where
-  `until` is a **reel's own clock** — the item a slideshow shows next is held
-  `REEL_MS` — and `0`/absent on a **cast**, which only a hand (or a new bed)
-  takes down. The bed's own `session`, `index`
-  and clock are untouched by a note being up, which is what makes "the music kept
-  playing under the words" a thing a hand can *read* and not only hear.
-- **§7.10's way out is the device's own write**: `pose` carries the word
-  (`auto` · `screen` · `hand`) a hand asks the named device to become, and the
-  device answers by writing its own pose word (`@stores/pose::turn`) — the hand
-  never writes a pose. A row that names any other word is refused where it is
-  parsed (`db/cue.rs::POSE_WORDS`), so the vocabulary is closed on both sides.
-  The sheet's hold and the picker's row are the two roads to it (§7.10);
-  *Forget this screen* is **G's** revocation (§7.9), not this verb.
-- **Declared, not obeyed yet** (D–E, §7.7): the cue's `home`, and the stage's
-  `home` and `error`. The wire carries them when a writer sends them; nothing
-  acts on one until its slice lands (the verbs `pin` and `release` are D's too —
-  a cue naming one is refused, which is what the closed verb list is for: the
-  eleven words are `load`, `play`, `pause`, `skip`, `stop`, `seek`, `present`,
-  `dismiss`, `name`, `refused`, `pose`).
+- **`stage` is the room.** Its groups are §7.1's shape and nothing else: `idle`
+  (what the screen shows at rest — the gear, a list, or a record, §7.5), `bed`
+  (what is playing through it), `show` (what is up over the bed: a record or a
+  reel, or `null`), `name` (a hand's word for the screen, §7.4), and the device's
+  own `pose` and `error`. **The bed's `position`, `duration` and `playing` are
+  the element's real clock**, and the device is their one writer: the beat every
+  **15 s** (`STAGE_BEAT_MS`) says where the element is at the row's own `at`.
+- **The wire carries samples for liveness, the page carries the clock.** A bar
+  between beats is `session.js::bar_at`'s arithmetic, repainted by the hand's own
+  one-second tick (`@stores/screens::claim`) with no frame sent, so a throttled
+  timer costs a hand a stale *sample*, never a stale second.
+- **A write is an act, not a verb**: `{at, by, …only the groups it changes}`.
+  `skip` is a bed naming its index, `pause` a bed naming `playing: false`,
+  `present` a `show`, `dismiss` a `show: null`, `load` one act naming both groups
+  — and a row naming no group is refused, because there is no verb list left to
+  fall back on. §7.2 is the merge rule (each group **patched**, each by its own
+  `{at, by}`, a stale act losing alone, `null` clearing a field) and the reason
+  the verbs could go.
+- **A list is a reference, never a copy.** The bed names its album's or
+  playlist's **key** (`{kind, source}`) and a `show` or an `idle` names a reel's;
+  the items and their display words stay with the service that owns them
+  (kurji's album key, rilti's playlist key). The box holds no catalogue, so it
+  cannot say what track 3 is — and no bar is ever drawn from a copy it kept.
+- **The picker is the fresh rows** (`STAGE_FRESH_MS` = 45 s) **and nothing
+  else**: there is no other device directory here. **A `pose` row is a hand's
+  ask**, never a screen saying it is up.
+- **The one intent left**: `pose/{device}` = `{word, at, by}`, a hand asking a
+  device to become a hand (§7.10). The device answers by writing its own word
+  onto its row, which is where the rest of the room reads it — the hand never
+  writes a pose.
+- **`error` is the device's own word** (§7.6): a closed set (`media`, `unknown`,
+  or `""` for nothing), written by the device on the row a hand is already
+  drawing. A device that cannot draw what it is told does not apply it and says
+  why.
 
-**Who may send**: any member of the family — a cue is family state and the hand
-that wrote it is in `from`. **How a hand is refused.** The pose replicates to
-nobody, so the box cannot promise the roster holds only screens: a `stage` row
-left by a television since made a hand is still there. The named device is
-therefore the one that refuses — it reads its own cue, sees its own pose is
-`hand`, and answers `refused` with "this device is a hand". The alternative, the
-box checking a pose it does not hold, is the wrong owner of the fact.
+**Who may send**: any member of the family — a row is family state, and its `by`
+says who wrote the last act. **Who may write *what* is the client's rule**: the
+box records each group's author and merges what it is told, so a device's beat
+names the bed it is playing and nothing else. **How a hand is refused**: it is
+not, by a word.
+The device is the one that refuses, and it refuses by *not applying* the act and
+putting the reason in `error` on its own row. There is no `refused` verb, no
+`request_of`, and no `obeyed` any more: a screen answering a hand was a word in
+the hand's own row, and the row is now the room.
 
-**What the sending hand sees**: the cue row it wrote — the picker's line is read
-off the row, not off an ack — and, because the screen now echoes separately, the
+**What the sending hand sees**: the row it wrote — the picker's line is read off
+the row, not off an ack — and, because a device's beat keeps it fresh, the
 screen's own clock: a live strip on the hand's cast panel with the name (when a
-hand has given one, §7.4) or the device id, the session's place and the item's
+hand has given one, §7.4) or the device id, the bed's place and the record's
 title, `m:ss / m:ss`, and playing or paused (§7.7's `echo`). When a **second
-hand** writes the same cue, the first reads `from` move off it and is told in
-the place it asked: "Another hand took the screen." Not a notification —
-`docs/notifications.md` is the machine talking to a pocket, and this is a hand's
-own act being answered.
+hand** writes the same row, the first reads `by` and `at` move off its own act
+and is told in the place it asked: "Another hand took the screen." Not a
+notification — `docs/notifications.md` is the machine talking to a pocket, and
+this is a hand's own act being answered.
 
-**Every transport action follows the cast** (§7.2, B). Once a session stands the
-hand writes **intents**, never a local move: `play` (resume), `pause`, `skip`
-(the session's **next item**, §7.9's answered question), `seek` (a position in
-seconds) and `stop`; the screen obeys and echoes, and the hand's own bar becomes
-the screen's bar — the item, the place and the **echo's** clock, not its paused
-element's. **Casting moves the sound, and the hand is a remote while it is
-attached**: the hand's element pauses on a `load`, and starting something else
-in rilti while attached is another `load` — not a local play, because there is
-one player, not two. **There is no mirror** (the owner's correction, 2026-11-21):
-an **explicit detach** hands the bar back to the hand's own sound while the
-screen plays on — the cast card (§7.13), opened from the sound slot, is where
-`Attach` is — and **take it
-with me** adopts the session at the echo's position and sends the screen home.
-The relationship is the hand's own state, never a wire field (`attached$`, one
-store value, page-session: a reload loses it and a hand re-attaches with one
-press). A sound that is **not a session** — a chunk voice note, a chat clip, a
-sound from any other island — plays in the hand and leaves the bed alone: a
-different medium, not a change of what the room is watching. `take`'s `stop` is
-the seam D replaces with `release`/home (§7.5).
+**Every transport action follows the cast** (§7.2, B). Once a bed stands the hand
+writes **acts**, never a local move: play (resume), pause, skip (the list's next
+item), seek (a position in seconds) and stop; the screen obeys and echoes, and
+the hand's own bar becomes the screen's bar — the item, the place and the row's
+**own** clock, not its paused element's. **Casting moves the sound, and the hand
+is a remote while it is attached**: the hand's element pauses on a cast, and
+starting something else in rilti while attached is another cast — not a local
+play, because there is one player, not two. **There is no mirror** (the owner's
+correction, 2026-11-21): an **explicit detach** hands the bar back to the hand's
+own sound while the screen plays on — the cast card (§7.13), opened from the
+sound slot, is where `Attach` is — and **take it with me** adopts the bed at the
+row's position and sends the screen back to its idle. The relationship is the
+hand's own state, never a wire field (`attached$`, one store value,
+page-session: a reload loses it and a hand re-attaches with one press). A sound
+that is **not a list's item** — a chunk voice note, a chat clip, a sound from any
+other island — plays in the hand and leaves the bed alone: a different medium,
+not a change of what the room is watching.
 
 **Drift correction is built** (B): the hand is authoritative for *what* and the
-screen for *where*. Each echo is compared with the hand's expectation at the
-echo's own `at`, and past **~1.5 s** — and never more than once per **5 s**, so a
-buffering screen cannot cause a storm — the hand writes exactly one `seek` to
-where it believes the screen should be. A screen that plays a session's track
-out moves on to the next item itself; an album is not a ring, so its last track
-stops there.
+device for *where*. Each beat is compared with the hand's expectation at the
+row's own `at`, and past **~1.5 s** — and never more than once per **5 s**, so a
+buffering screen cannot cause a storm — the hand writes exactly one bed act with
+the position it believes the screen should be at. A screen that plays a list's
+track out moves on to the next item itself; an album is not a ring, so its last
+track stops there.
 
-**Every change is a ping; every intent is executed once.** Nothing polls either
-row. A `stage` write pings `stage/{device}`; the **roster** (`stage`, the
+**Every change is a ping; nothing is ever executed twice.** Nothing polls either
+row. A write to `stage/{device}` pings that row; the **roster** (`stage`, the
 picker's list) is pinged only when its answer changes — a device appearing, or
-its `name`, `playing` or `home` — because a position tick is a new row and the
-same list. A `cue` write pings `cue/{device}` (all are `ChunkDB::quiet_resources`
-— a room's two rows never turn the machine's gear); the reader re-reads the row
-the ping names. The 15 s beat is only the row's **liveness** — the sample a
-hand's bar extrapolates from (`session.js::bar_at`) — and every actual change
-(`load`, `play`, `pause`, `skip`, `stop`, `seek`, `present`, `dismiss`, `name`, a
-track that played out) writes its own row at once. **The wire carries samples for
-liveness, the page carries the clock**: a throttled timer costs a hand a stale
-*sample*, never a stale *second* and never a stale *item*.
+its `name`, `playing` or `idle` — because a position tick is a new row and the
+same list. A `pose/{device}` write pings that row and never the roster. Both are
+`ChunkDB::quiet_resources` — a room's rows never turn the machine's gear — and
+the reader re-reads the row the ping names. A change is written at once, so the
+beat is only the row's **liveness**. **A redelivered act changes nothing**
+(§7.2): the same `at` and the same words are the same row, so a resubscribed
+read, a reconnecting socket and the app's focused-window edge (`wake() →
+refresh()`) are updates to *state*, never a second act — which is why the
+`skip` that skipped again on focus (the owner's report, 2026-11-21) cannot come
+back: there is no verb to replay.
 
-**The screen remembers the `(at, from)` of the last cue it *obeyed***
-(`cue.js::obeyed`, §6's `background-resume`). A row that comes back — a
-resubscribed read, a reconnecting socket, and in particular the app's
-focused-window edge, where a **carried** socket's `wake() → refresh()` asks every
-open read again — is an update to *state*, never a second act. Without that
-guard, focusing a GTK screen replayed the last cue: a `skip` skipped again (the
-owner's report, 2026-11-21). What a focus/visibility edge *does* do is
-**refresh**: the screen re-writes its echo and a hand re-reads the `stage` row it
-follows. Neither re-reads a `cue` row on purpose — the screen's cue is only ever
-re-read by the socket that lost it, and it executes once.
-
-**The bar draws the echo and, beside it, the request in flight** (`pending`).
-Until a `stage` row reflects the load/skip/pause a hand wrote, the bar keeps the
-*screen's* item — the old one, still authoritative — and says `sending …`. An
-echo **older** than the request that does not reflect it is dropped as evidence;
-an echo **newer** than it that ignores it ends the request (the screen, or
-another hand, answered). The hand's own queue is never the bar while attached:
-its selection is a request, and a person who taps track 7 sees the screen's
-track 3 with `sending track 7…` beside it, not a stale local queue.
+**The bar draws the row and, beside it, the request in flight** (`pending`).
+Until a row reflects the cast, skip or pause a hand wrote, the bar keeps the
+*screen's* item — the old one, still authoritative — and says `sending …`. A
+row **older** than the act that does not reflect it is dropped as evidence; a
+row **newer** than it that ignores it ends the request (the device, or another
+hand, answered). The hand's own queue is never the bar while attached: its
+selection is a request, and a person who taps track 7 sees the screen's track 3
+with `sending track 7…` beside it, not a stale local queue.
 
 **One bar, three surfaces.** rilti's bar, home's pill, the launcher's pill and
 the serration's ear all read one derivation, `@stores/bar::bar$`: **attached,
-the echo** — its item, place, clock and `playing` — and **detached, `$sound`**,
+the row** — its item, place, clock and `playing` — and **detached, `$sound`**,
 exactly as before. The bug that made it one derivation (the owner, 2026-11-21:
-*the older song is shown for anything that only shows the store values*) is
-that a hand's own element keeps the last song it played locally for the whole
-cast (`begin_at` writes a `load` and touches nothing in the palm), so a surface
-reading `$sound` named the older song while the room was on another. The pill's
-transport goes where the bar's truth is: attached, its play/pause and seek are
-**cues at the screen** (the rilti bar's `remote_act` pattern), never the palm's
-element; detached, they are the element's, as they always were.
+*the older song is shown for anything that only shows the store values*) is that
+a hand's own element keeps the last song it played locally for the whole cast
+(`begin_at` writes a cast and touches nothing in the palm), so a surface reading
+`$sound` named the older song while the room was on another. The pill's transport
+goes where the bar's truth is: attached, its play/pause and seek are **acts at
+the screen** (the rilti bar's `remote_act` pattern), never the palm's element;
+detached, they are the element's, as they always were.
 
-A note and a video arrive over **this same verb**: one verb carries a record, and
-what the record *is* is the record's kind (§4), never a verb of its own.
+A note and a video arrive on **this same row**: `show` carries a record, and what
+the record *is* is the record's kind (§4), never a verb of its own.
+
 
 ## 3. The pose
 
@@ -1344,7 +1310,7 @@ The four slices, §5's list cut into shippable pieces:
 | 3 | one verb end to end: the cue row on chunk's table with its generated JS copy (the redesign later split it into `stage/{device}` and `cue/{device}`, §7.1), the picker on the hand, the screen's reader | two hands fold to the later (`superseded`); a hand addressed answers `refused`; a chunk test that the row is no record and never enters the journal; the `sound` checkpoint | Q2 — whether the box keeps a cue at all |
 | 4 | a note and a video over the same verb, `kind_of` as the one check, `unknown` drawing no element | the `note` and `video` checkpoints; a unit test that a cue claiming `raster` for a probed video draws nothing; `agent test` on the web suite | none |
 
-## 7. The redesign (2026-11-21) — one session, two rows, two channels
+## 7. The redesign (2026-11-21) — the room is state, and one intent is left
 
 **What was wrong, in one sentence.** The screen's `here` heartbeat and the hand's
 intent are *the same last-writer-wins row*, so every heartbeat overwrites the
@@ -1354,88 +1320,145 @@ keeps local state. The owner's report on the built slices names the same thing a
 the sore thumb: *"what's it playing, where's it at? that should be made available
 to the hands"*.
 
-### 7.1 Two rows, one law each
+### 7.1 One row: the stage is the room
 
 | row | written by | shape | law |
 |---|---|---|---|
-| `stage/{device}` | **the screen** — every ~15 s (`STAGE_BEAT_MS`); every change at once | `{at, name?, home, session?, index, position, duration, playing, present?, error?}` | newest wins; the hand never writes it; a tick pings the row only, a picker-visible change also pings `stage` |
-| `cue/{device}` | **a hand** | `{at, from, verb, session?, index?, position?, present?, name?, home?}` | LWW by `(at, from)`; the screen never writes it |
+| `stage/{device}` | **a hand's act, or the device's own beat** — the device is the one writer of the bed's and the show's clocks | `{at, by, name?, idle, bed, show, pose?, error?}` | **per group**: `bed`, `show`, `idle`, `name` — and the device's own `pose` and `error` — are each **patched** — a field the act does not name stands, `null` clears one — and each judged by its own `{at, by}`; a stale act loses for the group it names and touches nothing else (§7.2) |
+| `pose/{device}` | **a hand** | `{word, at, by}` | LWW by `(at, by)`; the device answers by writing its own `pose` word onto its row (§7.10) |
 
 Both stay on chunk's memory-only table (`db/cue.rs`): never in the graph, the
-journal or a backup, never replicated as facts. The picker reads the set of
-`stage` rows; the screen obeys `cue`; a hand draws `stage`.
+journal or a backup, never replicated as facts. **Neither is a record**: the two
+maps live in `db/cue.rs::Cues` and are deliberately absent from `DBData`, so a
+box that restarted owes nobody a replay — a screen re-echoes its row on boot and
+a hand re-casts. The resources are `Chunk::Stages = stage`, `Chunk::Stage =
+stage/{device}` and `Chunk::Pose = pose/{device}`; there is no `cue` row.
 
-Verbs: `load` (a session), `play`, `pause`, `skip`, `seek`, `present`,
-`dismiss`, `name`, `pose` (§7.10), `pin`, `release`.
-
-### 7.2 The session
+The row, in full — this is the whole of what a client may read:
 
 ```
-session = { id, kind: "album" | "playlist" | "reel", key, title,
-            items: [{id, title, artist, duration?}…], index }
+{
+  at, by,                   // the last act's own clock (ms) and author (who wrote it)
+  name?,                    // the screen's name, a hand's word (§7.4)
+  idle: "gear" | {kind, source} | {record, kind},   // what it shows at rest (§7.5)
+  bed: {                    // what is PLAYING through
+    kind?: "album" | "playlist",   // the list's kind; absent = a lone record
+    source?: string,               // the list's key, resolved by its OWNER
+    record?: string,               // a lone record's id (no list)
+    index: number,                 // which item of the list
+    position, duration, playing,   // the DEVICE's clock — the device writes these
+    at                             // the clock act's own time
+  },
+  show: null | {            // what is SHOWN over the bed
+    record?: string, kind?: string,          // a single record (a note, a picture, a film)
+    list?: {kind: "reel", source}, index?,   // a slideshow: its list, its own index
+    position?, duration?, playing?,          // a film's clock — the device writes it (§7.3)
+    at, until?                               // `until` only while a stepped list's item is up
+  },
+  pose?: "auto" | "screen" | "hand",   // the word the device holds (§7.10)
+  error?: "" | "media" | …             // a refusal's name (§7.6, a closed set)
+}
 ```
 
-An item is a **record id** plus the words a bar needs, because the screen must
-not re-resolve a catalogue to draw one (`web/apps/talebox/session.js`; the box
-bounds the list at 100 items and refuses an `index` that is not one of them).
-The record's own kind decides the channel (7.3). The hand owns **intent** (one
-write per action, never per tick); the screen owns the **clock** and echoes
-`{index, position, duration, playing}`; a hand that drifts past ~1.5 s corrects
-with one `seek` (no more than one per 5 s). That is the whole sync: an action,
-and an echo.
+- **`bed` is what is playing through it.** `position`, `duration` and `playing`
+  are the element's *real* clock, and the **device** is their one writer: the
+  beat every 15 s (`STAGE_BEAT_MS`) says where the element is at the row's own
+  `at`. A bar between beats is the page's own arithmetic
+  (`session.js::bar_at`), so a throttled timer costs a hand a stale *sample*,
+  never a stale second.
+- **A write is a patch at the groups it names** (§7.2): `bed` and `show` carry
+  only the fields an act changes, and each group keeps its own `{at, by}` — the
+  clock it is judged by and the author who wrote it. The row's own `at`/`by` are
+  the last act's, and are **not** authority: a device's beat is an act too, so
+  `held by` is read off the group a hand last wrote (§7.4).
+- **`show` is what is up over it** (§7.3): a note, a picture or a film, or a
+  **reel** stepping through a list it names. `null` is nothing up, and it is
+  said by the field being there — a reader never tells absence from silence.
+- **`idle` is where a screen goes when nobody is casting** (§7.5): the gear, a
+  list it plays through (a photo frame's reel) or one record (a fridge's list).
+- **`pose` and `error` are the device's own two words**: the pose it took
+  (§7.10) and the name of what it last refused (§7.6). A hand asks for a pose on
+  `pose/{device}`; it never writes either of these onto a screen's row.
+- **The picker is the fresh rows and nothing else** (`STAGE_FRESH_MS`): there is
+  no other device directory here. A write pings its own row, and pings the
+  **roster** (`stage`) only when the picker's answer moved — a device appearing,
+  or its `name`, `playing` or `idle` changing. A position tick, a new item and a
+  `show` are none of those, and a hand that re-read the roster every beat was
+  reading for the clock.
 
-**Casting moves the sound, and the hand is a remote while it is cast.** The
-hand's bar becomes *the screen's* bar and the hand's own element goes quiet —
-the owner's answer, 2026-11-21. There is **no mirror**: playing the same thing
-in your palm and on the wall has two clocks and two decoders and reads as a
-mistake (the owner's second thought, same day, and he is right).
+### 7.2 An act is state, and the list is a reference
 
-What exists instead is **one relationship, two states** — *attached* and
-*detached*, and it is the hand's own fact, not a wire field:
+**A write is an act, not a verb**: `{at, by, …only the groups it changes}`,
+where the groups are `bed`, `show`, `idle` and `name`. There is no verb list on
+the wire, and nothing is *executed* — so nothing can be executed twice.
 
-| state | the hand's bar | the screen |
-|---|---|---|
-| **attached** (a cast starts here) | the screen's bar: its item, place, clock, transport → intents. **Its music does not play in the palm** — starting one is a `load`, not a local act. A request the echo has not answered yet is drawn beside it as `sending …` | obeys the hand |
-| **detached** (explicit) | its own sound again; the cast card says `Detached — the screen keeps playing.` and one press on `Attach` takes it back | keeps playing what it was; nothing changes |
+**`bed` and `show` are patches.** An act names only the fields it changes, and
+the stored group keeps every field it did not name: a `skip` that moves the index
+does not forget the album it is skipping inside of, and a film's clock can tick
+without the record under it being restated. **A field named as `null` is
+cleared** — which is also how a group changes shape, since a bed cannot be a
+list and a lone record at once:
 
-Re-attaching is one press: the hand's bar becomes the screen's again and its own
-sound goes quiet. **Detaching is explicit only** — and it has a sibling worth
-having, **"take it with me"**: the hand adopts the session at the echo's
-position and carries on locally while the screen goes back to its home. That is
-walking out of the room with the music, which is what people do.
+| press | the act |
+|---|---|
+| `skip` | `{bed: {index: i+1, position: 0, playing: true}}` |
+| `pause` | `{bed: {playing: false, position: p}}` |
+| `seek` | `{bed: {position: s}}` |
+| `present` | `{show: {record, kind}}` |
+| `dismiss` | `{show: null}` |
+| `load` | `{bed: {kind, source, record: null, index: 0, position: 0, playing: true}, show: null}` |
+| `name` | `{name: "Kitchen"}` (`null` or `""` un-names it) |
+| `pin` | `{idle: {record, kind}}`, `{idle: {kind, source}}`, or `{idle: "gear"}` |
 
-**What stays the hand's own while attached**: a sound that is *not* a session —
-a voice note in a chunk, a clip in a chat. It plays in the hand and leaves the
-bed alone: a different medium, not a change of what the room is watching.
+`record: null` is "a lone record becomes a list" and `source: null` its inverse;
+`list: null` steps a show back from a reel to one record; `idle` and `name` are
+whole values, so there is nothing to patch field by field — `{idle: "gear"}` is
+the un-pin and `{name: null}` the un-naming. **A patch that merges into a group
+nobody could draw is refused** (a show with neither a record nor a list, a bed
+that is a list and a lone record at once), and the box keeps the row it had; a
+patch that names every field is an ordinary patch, which is what a device's beat
+and a `load` are.
 
-**"Play on every screen"** (music that follows the person through the house) is
-not this: it is a rooms/all-screens feature and would need D's fan-out, so it is
-parked rather than faked with a mirror.
+**The merge rule, and it is the whole of the law.** For each group an act names,
+the box merges the patch into the group that stands and remembers **that group's
+`{at, by}`** — its own clock and the author who wrote it:
 
-### 7.2.1 An intent is executed at most once
+1. An act whose `at` is **older than the group's stored `at` loses — for that
+   group only** — and touches nothing else. A stale `skip` cannot half-apply, and
+   a late sample of an old bed cannot move the note that is up.
+2. An act may name **two groups at once**, and then it lands whole: a `load` is
+   `{bed, show: null}` in one act, so a reader never sees a new song under a dead
+   picture.
+3. A **redelivered act is idempotent** — same `at`, same words, the same row — so
+   a resubscribe, a focus re-read or a reconnect cannot move the room. That is
+   the whole of what replaced §7.2.1's "an intent is executed at most once":
+   there is no execution to key, and an act that changes nothing is not even
+   pinged. The edge is the clock, and an act at the *same* millisecond with
+   different words is a second press: it lands.
 
-The owner, 2026-11-21, on the desktop app: *"when focus it seems to replay the last
-action that was sent to it — it skips forward to next song if that's the last
-action"*. A redelivered row is not a new command, and a screen that re-executes one
-is a remote that fires by itself. Three rules, and they are the law for both ends:
+A group's own `at` (`bed.at`, `show.at`) is the act's unless the patch names one
+— a patch that moves a position without a sample of its own would otherwise
+leave a bar extrapolating from the old second. `show`'s absence and `show: null`
+are two different words: untouched, and taken down.
 
-1. **Execution is keyed, not arrival.** A screen records the `(at, from)` of the
-   last cue it *executed* and refuses to execute that pair again, however it
-   arrives — a resubscribe, a re-read, a reconnect, a duplicate ping. LWW
-   (`later_than`) guards *merging*; this guards *acting*, and they are two
-   different questions.
-2. **A focus or visibility re-read refreshes state, never history.** Coming back
-   to a screen reads the **`stage`** row (what is playing, where, playing/paused)
-   and leaves the `cue` row alone until a genuinely newer one arrives. Catching up
-   is never done by re-applying the last command.
-3. **A reconnect resumes state, not history.** A webview that drops its socket on
-   blur (WebKitGTK does) must come back to the truth of the stage row, with no
-   `skip`/`play`/`stop`/`load` replayed. The same rule covers `play`, `pause` and
-   `stop`, not only `skip`.
+**The box records who wrote each group; it does not police who may.** The
+per-group `{at, by}` is what authority is read from (§7.4) and what a picker's
+`held by` names, because the row's own `by` is the last act's and after one beat
+that is the device itself. **Who may write what is a client rule**: a device's
+beat names the bed it is playing and nothing else — an echo that restated `show`
+or `idle` would overwrite a hand's act with the device's older idea of it, and
+the merge would let it, honestly, because a later `at` wins.
 
-The proof is a lane checkpoint, not a promise: after a skip, blur and refocus the
-screen (and force a resubscribe) — **the index must not move** — and then a new
-skip from the hand must still move it.
+**A list is a reference, never a copy.** A `bed` names its album's or playlist's
+own key (`{kind, source}`) and a `show` or an `idle` names a reel's
+(`{kind: "reel", source}`); the list itself — its items, their titles, their
+artists, their order — stays with the service that owns it, and is resolved there
+(kurji's album key, rilti's playlist key). So the box holds no catalogue: it
+cannot say what track 3 of an album is, and that is the point — one copy of a
+list, at the end that owns it, so no bar is ever drawn from a copy the box kept.
+The session shape that used to ride the wire (`{id, kind, key, title, items,
+index}`) is gone with the verbs, and with it the box's item bound: there is
+nothing left to bound.
 
 ### 7.3 The stage has two channels
 
@@ -1549,24 +1572,28 @@ Rules the owner settled:
   box's answer is the page before this one; the read accepts only a row **older
   than that first echo** (anything newer is the page talking to itself) and
   **re-says** the row the moment it settles, because a screen that had not said
-  it was up yet would be a screen no picker offers. Two stores of the
-  same fact also mean a divergence is harmless — the cue row a screen replays at
-  boot and its own echo both carry the name, and the echo is the one the picker
-  reads.
-  - *Why not the cue row alone*: the cue row is a hand's **last intent**, so a
-    screen that had been skipped after it was named would replay a `skip` and
-    learn nothing. *Why not a name a screen writes for itself*: §7.11's fourth
-    answer stands — a screen is touch and go, and naming is a hand's.
-- **Authority is the hand that wrote the last intent**, told apart by `from`. A
-  second hand sees **`held by <who>`** on the screen's row and on the strip
-  (built: the picker reads one cue row per screen while it is open, and the
-  strip reads the row it already holds), and takes over with one press — any
-  press that writes a later `at`; the loser is told "another hand took the
-  screen" (built).
-- **Authority expires**: **30 minutes** (`AUTHORITY_MS`, both ends) with no
-  intent and any hand may take it **without a fight**. The number is judged
-  where the row is: the box can hold the `at` it already stores (and
-  `Cue::held_at` answers it), where a hand's own timer dies with its page. What
+  it was up yet would be a screen no picker offers. Because `name` is a **group
+  with its own `at`** (§7.2), the boot read and the page's first echo are one
+  row with two clocks: the older `name` cannot be talked out of the row by the
+  fresh beat, and a hand that renames the screen a second later still wins.
+  - *Why not a name a screen writes for itself*: §7.11's fourth answer stands —
+    a screen is touch and go, and naming is a hand's.
+- **Authority is the writer of the group a hand last wrote** (§7.2), told apart
+  by `by`: the box keeps each group's own `{at, by}`, and the newest act whose
+  author is not the device itself is the hand's word (`Cues::hand`). A second
+  hand sees **`held by <who>`** on the screen's row and on the strip (built: the
+  picker reads one row per screen while it is open, and the strip reads the row
+  it already holds), and takes over with one press — any press that writes a
+  later `at`; the loser is told "another hand took the screen" (built). **Who may
+  write what is a client rule and not the box's**: the box merges what it is told
+  and remembers who told it, so a device that echoed a group it does not own
+  would overwrite a hand with its own older idea.
+- **Authority expires**: **30 minutes** (`AUTHORITY_MS`, both ends) after the
+  **hand's** last act, and any hand may then take the screen **without a fight**
+  — a device's beat does not renew it, which is why the number is judged per
+  group and not on the row. The number is judged where the row is: the box holds
+  the `{at, by}` it already stores (and `Cues::held_at` answers it), where a
+  hand's own timer dies with its page. What
   expiry changes is not who wins — a later `at` always wins — but **what is
   said**: a hand whose own last word is older than thirty minutes is not told it
   lost the screen, and `held by` is nobody's, so a screen a family left alone
@@ -1604,27 +1631,22 @@ to a certain note (example a tablet on a fridge)"*.
 - `release` puts a screen back to its home on demand; `stop` lands there too
   (7.6), because a stop is a release with the intent "nothing more".
 
-**The wire.** `home` is a field both rows already had (`Stage::home`,
-`Cue::home`), and it is one of exactly three shapes:
+**The wire.** `idle` is one of the row's groups (§7.1), and it is one of exactly
+three shapes — a **reference**, never a copy:
 
-| `home` | what the screen does | how a hand reads it |
+| `idle` | what the screen does | how a hand reads it |
 |---|---|---|
-| `"gear"` (or absent) | nothing: the gear, the screen's own nothing | `home: the gear` |
-| `{record, kind?, title?}` | one record, drawn by its kind's channel — a note over the bed, a picture full-bleed, a film in its own element | `home: <title>`, else the record's id |
-| `{session}` | a session (§7.2's own shape, items and index), played item by item | `home: <the session's title>` |
+| `"gear"` | nothing: the gear, the screen's own nothing | `idle: the gear` |
+| `{record, kind?}` | one record, drawn by its kind's channel — a note over the bed, a picture full-bleed, a film in its own element | the record's title, resolved where the record lives |
+| `{kind, source}` | a list (`reel`, `playlist`, `album`), played item by item — the key its **owner** resolves | the list's title, resolved there too |
 
-`kind` and `title` are display words — the kind is **a hint, never the truth**
-(§4: the screen draws by the record's own probe), and the title is what a hand
-reads back so it never has to re-resolve a record to say where a screen lives.
-A `pin` **carries** the home (a pin with none is refused); a `release` **carries
-no target of its own** — a record, a session or a position on a release row is
-refused, because it asks for the home the screen already has — though a hand's
-row may **restate** the `home` in force, and the box validates that like any
-other. Every
-later act restates the home the same way it restates the session (one row is
-LWW, and a `pause` that left the home off would un-pin the screen on the box),
-and every screen **echoes** it: the `stage` row's `home` is where a released
-screen lands, so a hand reads it off the screen and never off its own hope.
+`kind` is **a hint, never the truth** (§4: the screen draws by the record's own
+probe), and a pinned list is a **key** (`source`) rather than its items: the box
+holds no catalogue (§7.2), so a pin is read where the list lives. A hand pins by
+writing the group — `{idle: {…}}`, or `{idle: "gear"}` for no pin at all — and a
+screen reports it the same way, so the `idle` a hand reads is the one the screen
+goes back to. Because `idle` is a group with its own `at` (§7.2), a `pause` that
+leaves it off cannot un-pin a screen: an act changes only the groups it names.
 
 **Where a hand presses it.** Two presses, both in the picker (§7.10.1's freeze
 binds the **machine and the home**, and neither grows a control — §7.12's
@@ -1668,70 +1690,68 @@ words:
 
 ### 7.6 Expiry and failure
 
-> **Built, 2026-11-25.** The numbers and the rules are below; the proofs are
-> §6's `stale-cue` and `error`, and the box's own cells are `db/cue.rs`'s
-> `a_cue_older_than_two_minutes_is_not_a_cue`,
-> `a_later_fresh_cue_replaces_an_old_one` and `the_echoes_error_is_a_closed_word`.
+> **Built, 2026-11-25, in the state model's words (§7.1).** The numbers and the
+> rules are below; the proofs are §6's `stale-cue` and `error`, and the box's own
+> cells are `db/cue.rs`'s `a_row_older_than_two_minutes_is_no_state_to_adopt`,
+> `a_stale_row_drops_out_and_is_held_while_it_is_authority` and
+> `the_echoes_error_is_a_closed_word_and_a_clear_is_a_clear`.
 
-**The two promises, in one table.** A screen must not do something nobody asked
-for *now*, and when it cannot do what it was asked it must say **why** — not
+**The two promises, in one table.** A screen must not draw something nobody asked
+for *now*, and when it cannot draw what it was given it must say **why** — not
 crash, and not sit mute.
 
 | what | judged where, against what clock | the boundary | what the person sees |
 |---|---|---|---|
-| **a cue is too old to obey** | **the screen**, at obey-time, on its own clock: `now − cue.at` (`cue.js::stale`). The box holds the same law and the same edge (`db/cue.rs::CUE_STALE_MS`, `Cue::stale`, `Cues::fresh`) | exactly **2 minutes** old is stale; 2 min − 1 ms is not | the room is its **home** — the gear, or the pin — and nothing starts. No cue row is written |
-| **a record that will not play** | **the screen**, at the two places a record can fail: the facts door (`screens.js::truth_of`) and the element itself (`@stores/sound`'s `error`, the presentation video's `error` event) | a closed set of **two words**: `media` (the element refused the body — a `404`, a codec, a truncated file) and `unknown` (the box has no such record) | the strip says `won't play: …`, the stage draws the record's id and one sentence (never an element, §4), and after **4 s** the room fades home. The word **stays** on the echo until the next thing plays |
+| **a row is too old to be the room** | **the screen**, at adopt-time, on its own clock: `now − row.at` (`cue.js::stale`). The box holds the same law and the same edge (`db/cue.rs::CUE_STALE_MS`, `Stage::stale`, `Cues::fresh`) | exactly **2 minutes** old is stale; 2 min − 1 ms is not | the room is its **idle** — the gear, or the pin — and nothing starts. Nothing is written on anyone's behalf |
+| **a record that will not play** | **the screen**, at the two places a record can fail: the facts door (`screens.js::truth_of`) and the element itself (`@stores/sound`'s `error`, the presentation video's `error` event) | a closed set of **two words**: `media` (the element refused the body — a `404`, a codec, a truncated file) and `unknown` (the box has no such record) | the strip says `won't play: …`, the stage draws the record's id and one sentence (never an element, §4), and after **4 s** the room fades to its idle. The word **stays** on the row until the next thing plays |
 
-- **A cue older than 2 minutes is not obeyed.** A screen that wakes goes to its
-  **home** rather than starting a ten-minute-old video to an empty room. The
-  window is **`CUE_STALE_MS` = 2 minutes**: long enough that a cast a
-  rebooting screen (or a socket that dropped on blur, §2) missed *this minute*
-  is still the room's, short enough that nobody comes home to a film they did
-  not start this hour.
+- **A row older than 2 minutes is not the room.** A screen that wakes takes its
+  **idle** rather than drawing a ten-minute-old film to an empty room. The window
+  is **`CUE_STALE_MS` = 2 minutes**: long enough that a cast a rebooting screen
+  (or a socket that dropped on blur, §2) missed *this minute* is still the
+  room's, short enough that nobody comes home to a film they did not start this
+  hour.
 
   **Why the screen judges, and not the box at delivery.** The screen is the only
-  end at the only moment an act can happen, and the only end that can tell a
-  **redelivered** row from a fresh one — §7.2.1's problem, which a delivery-time
-  filter cannot see (the same row comes back on a resubscribe, a focus re-read,
-  a reconnect). The box *does* carry the law (`Cue::stale`, `Cues::fresh`) and
-  its cell holds the same edge, because the box is where a row's age can be read
-  without asking a page's clock; but the box **does not drop or hide a stale
-  row** — the row it holds is also a hand's **authority** (§7.4), and a hand that
-  paused a screen five minutes ago still holds it, so a picker reads `held by`
-  off exactly this row. Dropping it there would make a second hand take the
+  end at the only moment the room is drawn. The box **does not drop or hide a
+  stale row**: the row it holds is also a hand's **authority** (§7.4), and a hand
+  that paused a screen five minutes ago still holds it, so a picker reads `held
+  by` off exactly this row. Dropping it there would make a second hand take the
   screen without being told.
 
-  **Skew, said plainly.** Both ends compare the row's `at` (the *hand's* clock)
+  **Telling a redelivered act from a fresh one is not this rule's job any more.**
+  There is nothing to execute twice: an act is state (§7.2), so a resubscribe, a
+  focus re-read or a reconnect re-reads a row and changes nothing. The staleness
+  rule only decides whether the row that stands is still the room.
+
+  **Skew, said plainly.** Both ends compare the row's `at` (the *writer's* clock)
   with the *reader's* clock, which is the same assumption `AUTHORITY_MS` (§7.4)
   and `STAGE_FRESH_MS` (§7.1) already make: one house, one clock within seconds.
   The read comparisons are clamped at zero (`saturating_sub` / `now − at >= 0`),
   so a row whose clock is **ahead** of the reader's is skew and never age. But a
-  clock much further ahead cannot be *read* away: `later_than` compares `at`, so
-  a row from the future could never be superseded and one device an hour fast
-  would freeze its own row while every later press answered `Ok` with the row
-  that stood — silence. So **the box refuses a write more than two minutes ahead
-  of its own clock**, on both arms, in a sentence naming the skew ("this
-  device's clock is 3600 s ahead of the box"), and the repair is the clock. A
-  couple of seconds ahead is jitter and stands.
+  clock much further ahead cannot be *read* away: a group's merge clock only ever
+  moves forward, so a row from the future could never be superseded and one
+  device an hour fast would freeze its own row while every later act answered
+  `Ok` with the row that stood — silence. So **the box refuses a write more than
+  two minutes ahead of its own clock**, on both arms, in a sentence naming the
+  skew ("this device's clock is 3600 s ahead of the box"), and the repair is the
+  clock. A couple of seconds ahead is jitter and stands.
 
-- **What a waking screen does with a stale cue: nothing, and then its home.**
-  The row is **ignored** — it is not a cue at all, so it is not obeyed, not
-  echoed, and **nothing is written to the cue row** (a `refused` would be this
-  screen answering a hand that is not asking). A page that has obeyed nothing
-  yet (a boot) then draws its **home** — D's `draw_home`/`to_home`, so the gear,
-  or the pin the fridge lives on — and says so at `debug`. A page that *has*
-  obeyed something does **nothing at all** to a stale row, which is what keeps an
-  old row from taking down a cast that is running now. §7.2.1 is the other half:
-  a stale cue is not a cue, so a focus re-read of one is nothing; and a cue
-  obeyed *once* is never obeyed again because it aged — execution is keyed by
-  `(at, from)` (§7.2.1's `obeyed`), and the staleness rule sits **beside** that
-  guard, never in place of it.
+- **What a waking screen does with a stale row: nothing, and then its idle.** The
+  row is **not the room**, so it is not drawn and nothing is written back — there
+  is no `refused` word for a screen to write into anyone's row, and a screen
+  answering a hand it was not asked by is not a thing the wire has any more. A
+  page that has drawn nothing yet (a boot) draws its **idle** — the gear, or the
+  pin the fridge lives on — and says so at `debug`. A page that *has* drawn
+  something does **nothing at all** to a stale row, which is what keeps an old
+  row from taking down a cast that is running now.
 
-- **A record that will not play writes `error`** to the `stage` row — a refusal's
-  **name**, not a stack: the hand sees why, and the screen fades home after a
-  beat. The set is closed at both ends (`db/cue.rs::ERRORS`, `cue.js::ERRORS`)
-  and the box refuses a stage row carrying any other word, so a strip can never
-  print a JavaScript stack:
+- **A record that will not play writes `error` on the device's own row** — a
+  refusal's **name**, not a stack, and not a reply to anybody. The device does
+  not apply what it cannot draw; it says why in one word on the row a hand is
+  already drawing, and fades its own room to its idle after a beat. The set is
+  closed at both ends (`db/cue.rs::ERRORS`, `cue.js::ERRORS`) and the box refuses
+  an act carrying any other word, so a strip can never print a JavaScript stack:
 
   | word | what it means | where the tree already says it |
   |---|---|---|
@@ -1744,38 +1764,41 @@ crash, and not sit mute.
   needs — and fading it home after a beat would take away exactly the control
   that makes it playable.
 
-  **Who writes it.** The screen's one writer, the echo (`screens.js::echo`
-  reads `stage_error`), exactly as it writes the name and the home. **The room
-  holds it 4 s** (`stage.js::ERROR_MS`): the refusal is a *change*, written and
-  pinged at once, so the strip reads it before the room moves however slow the
-  sampled beat is — and four is half an image's 8 s hold because a refusal is
-  **news**, not content — the room must not be held hostage by a card that says
-  nothing plays.
-  **Cleared when the next thing plays** — a `play`, a `present` or a `load` — and
-  by nothing else: a `stop`, a `release` or a `pin` leaves the word on the row,
-  because it is *why* the room went home and the hand is owed the sentence until
-  it asks for something else. **The hand's sentence stays readable** after the
-  fade: `Cast.svelte`'s strip draws it beside `over_said` (`won't play: the box
-  has no such record`), which is the same two rows a hand already reads.
+  **Who writes it.** The device, and only the device, as one more act on its own
+  row: `{at, by, error: "media"}` — the same write a beat is. **The room holds it
+  4 s** (`stage.js::ERROR_MS`): the refusal is a *change*, written and pinged at
+  once, so a hand's strip reads it before the room moves however slow the sampled
+  beat is — and four is half an image's 8 s hold because a refusal is **news**,
+  not content; the room must not be held hostage by a card that says nothing
+  plays.
+  **Cleared when the next thing plays** — the device writes `error: ""` with the
+  act that starts the next record — and by nothing else: a stop, a release or a
+  pin leaves the word on the row, because it is *why* the room went home and the
+  hand is owed the sentence until it asks for something else. **An older act
+  cannot resurrect it**: `error` is a group like any other (§7.2), so a late
+  sample of a row that said `media` loses to the clearing. **The hand's sentence
+  stays readable** after the fade: `Cast.svelte`'s strip draws it beside
+  `over_said` (`won't play: the box has no such record`), which is the same two
+  rows a hand already reads.
 
   **One thing deliberately outside it**: a **pin** whose own record will not play
-  writes no `error` and fades nowhere — the pin is the home, and "fade home"
+  writes no `error` and fades nowhere — the pin is the idle, and "fade home"
   would be a loop. Its sentence *is* the room (§4's id and one sentence), which
   is what a broken pin deserves; a hand changes it by pinning something else.
 
-- `stop` releases the screen (7.5), so nothing is ever left on a screen nobody
-  asked for — and since D that means it lands on the **home** rather than on the
-  gear: a hand that stops a song on the fridge's tablet finds the shopping list
-  again, not a blank darkroom.
+- A **stop** empties the bed (`{bed: {…, playing: false, position: 0}}`), so
+  nothing is ever left on a screen nobody asked for — and the screen lands on its
+  **idle** rather than on a blank gear: a hand that stops a song on the fridge's
+  tablet finds the shopping list again, not a blank darkroom.
 
 ### 7.7 The slices
 
-1. **A — the backbone. Built.** Two rows, the screen's echo, a hand's bar
+1. **A — the backbone. Built.** One row, the room's state, and a hand's bar
    showing the screen's clock (`Kitchen · 2:41 / 4:12 · playing`). Drift
-   correction is the one piece of A's sentence left to B: the echo is here, the
-   `seek` that corrects it is B's. *Proof:* two rows on the box; a hand reads a
-   position it did not write; a reloaded screen echoes what it is doing; the
-   pixel lane draws the echo (`echo`, §6).
+   correction is the one piece of A's sentence left to B: the row is here, the
+   bed act that corrects it is B's. *Proof:* one row on the box; a hand reads a
+   position it did not write; a reloaded screen re-says what it is doing; the
+   pixel lane draws the row (`echo`, §6).
 2. **B — the session follows the hand. Built**, including **the owner's
    correction of 2026-11-21 as B's follow-up** (also built): `load`/`play`/
    `pause`/`skip`/`seek`, index follow, **attach / detach / take it with me** —
@@ -1811,7 +1834,7 @@ crash, and not sit mute.
    **`error`** as a closed two-word vocabulary (`media`, `unknown`), the hand's
    sentence on the strip, and the **4 s** fade home. The rules are
    `apps/talebox/cue.js::stale`/`error_said_of`/`ERRORS`, `apps/talebox/stage.js`'s
-   `ERROR_MS`, and `db/cue.rs::Cue::stale`/`Cues::fresh` on the box's side; the
+   `ERROR_MS`, and `db/cue.rs::Stage::stale`/`Cues::fresh` on the box's side; the
    store is `@stores/screens`'s obey guard and its error path. *Proof:*
    `stale-cue` (an old row is not obeyed — before and after a waking screen) and
    `error` (a record that will not play says why and the room fades home), §6.
@@ -1838,8 +1861,8 @@ crash, and not sit mute.
    stopped. "Not yet" costs nothing; A–E and G do not depend on it.
 
 **The order is A → B → C → D → G → E → F**, and it is the order because each
-slice is the next one's floor: the echo needs two rows; following the hand needs
-the echo; the two-channel stage needs a session to keep playing under; names,
+slice is the next one's floor: the row needs its act; following the hand needs
+the row; the two-channel stage needs a bed to keep playing under; names,
 pins and takeover need a stage to describe; **a screen has to be in the family
 before any of it is asked of it, and a television cannot type** (G); expiry needs
 a session to expire, and an error needs a stage to refuse on; local needs the

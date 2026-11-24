@@ -78,6 +78,7 @@
 	import { screen_door } from "@stores/screen_door";
 	import { app_href } from "@stores/registry";
 	import { last$, queue$ } from "@stores/queue";
+	import { bar$ as bar, artist_lit, lit_key_of } from "@stores/bar";
 	import { sound } from "@stores/sound";
 	import { fetchJson } from "@utils/network";
 	import { load_shelf } from "./shelf.js";
@@ -272,11 +273,18 @@
 	 *  ranker's own whens (`lately.js`) — no new door, no stored view. */
 	$: lately = lately_of(plays, albums, rows, now_s(), tz_offset_of());
 
+	/** **The ring is the bar's container, never this hand's queue** (`@stores/bar::
+	 *  lit_key_of`): the list or album the *screen* is on while a cast stands, this
+	 *  hand's own otherwise — a cast never writes `$queue$`. An artist's face has no
+	 *  key in the echo, so it asks `artist_lit` (the lit album's own tag, off this
+	 *  page's shelf). */
+	$: on_key = lit_key_of($bar, $queue$);
+
 	/** **The header's face** (`docs/ui/rilti.md` §3.3, §3.4): an artist and an
 	 *  album are the two pages that open with a sleeve and their facts — the
 	 *  artist's at 7.5em beside the name at both sizes, the album's at 9.5em
 	 *  under the facts on a hand and beside them at the desk. The sleeve is the
-	 *  page's (`Cover.svelte`), lit while it is the queue's, so the `li.on` ring
+	 *  page's (`Cover.svelte`), lit while the bar is on it, so the `li.on` ring
 	 *  and the HEARD mark are the ones every other sleeve wears. `null` on the
 	 *  other levels, which keep the plain heading. */
 	$: face = open_list
@@ -284,12 +292,12 @@
 				artist: false,
 				list: true,
 				cover: cover_of(open_list, albums, rows),
-				lit: $queue$?.key === `playlist:${open_list.id}`,
+				lit: on_key === `playlist:${open_list.id}`,
 			}
 		: place.tab === "artists" && level === "albums" && band
-			? { artist: true, cover: band.cover, lit: !!$queue$ && $queue$.artist === band.artist }
+			? { artist: true, cover: band.cover, lit: artist_lit($bar, $queue$, albums, band.artist) }
 			: place.tab === "artists" && level === "tracks" && opened
-				? { artist: false, cover: opened.cover, lit: $queue$?.key === opened.key }
+				? { artist: false, cover: opened.cover, lit: on_key === opened.key }
 				: null;
 
 	/** One level up: an album back to its artist's albums, an artist back to

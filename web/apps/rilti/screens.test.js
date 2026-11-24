@@ -513,6 +513,30 @@ test("a list's page is the place its row opened (C11)", () => {
 	assert.doesNotMatch(LIST_PAGE, /aria-label="Move up"/, "the arrows take their word from the row's own acts");
 });
 
+test("a container's ring is the bar's fold — five sleeves, no queue of their own", () => {
+	// **the owner's report, 2026-12-01**: *"the playlist play icon doesn't feel to
+	// update with the screen when attached … as if they were two different
+	// states"*. The record rows were one fold (`@stores/bar::mark_of`); the
+	// **containers** — a list's row, an album's card, a lead pick, a Lately row, a
+	// page's own face — still compared this hand's queue, which a cast never writes
+	// (`@stores/queue::begin_at` sends a `load` and touches nothing here). They read
+	// `lit_key_of` now, and an artist's card `artist_lit` (its key is the shelf's,
+	// the echo's session having none), driven in `common/stores/bar.test.js`.
+	const sites = [
+		["Lists.svelte", LISTS, ["lit_key_of"]],
+		["Play.svelte", PLAY, ["lit_key_of"]],
+		["Lately.svelte", LATELY, ["lit_key_of"]],
+		["Drill.svelte", DRILL, ["lit_key_of", "artist_lit"]],
+		["Index.svelte", INDEX, ["lit_key_of", "artist_lit"]],
+	];
+	for (const [file, src, folds] of sites) {
+		assert.doesNotMatch(src, /\$queue\$\?\.key ===/, `${file} compares no queue key of its own`);
+		assert.doesNotMatch(src, /\$queue\$\.artist ===/, `${file} compares no queue artist of its own`);
+		assert.ok(src.includes('from "@stores/bar"'), `${file} reads the bar's fold`);
+		for (const fold of folds) assert.ok(src.includes(fold), `${file} reads ${fold}`);
+	}
+});
+
 test("a page's mark is the record the bar names, never the queue's place", () => {
 	// **the owner's screenshot, 2026-11-30**: the list page marked row 1, the bar
 	// named 7, and the screen played 3 — three currents in one moment. The pages

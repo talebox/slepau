@@ -565,7 +565,12 @@ inside 68em):
 - **The artist card** is unchanged in grammar: a borrowed sleeve (the first of
   the artist's albums with a picture), the name, `N albums`. No ▶, no foot (a
   card that plays would have to pick an album). One addition: the sleeve's
-  `li.on` ring marks the artist whose album is on the bar.
+  `li.on` ring marks the artist whose album the bar is on — the album the
+  *screen* is on while a cast stands, this hand's queue otherwise
+  (`@stores/bar::artist_lit`: an artist has no key in the echo, so the card is
+  resolved on the shelf this page already holds, `browse.js::album_of`). A
+  playlist on the bar lights no artist — a list is nobody's album, and its
+  `artist` is its author.
 - **Nothing here plays.**
 
 **3.2b The same screen while searching** (`data-level` stays `artists`)
@@ -670,7 +675,13 @@ under both, and the kind switch under that. The drawing:
 - **The portrait**: the album's sleeve at `9.5em` (161px) on the phone, centred
   in the column, `12em` (228px) at the desk, inside a new `.album` block: below
   the facts at 390, beside them at 1600. It wears the `li.on` ring and the `HEARD`
-  mark when it is the queue.
+  mark when the bar is on it — and the two are **two questions** (`docs/vidni.md`
+  §7.2): the *mark* is the record (`@stores/bar::mark_of`), the *ring* the
+  container (`@stores/bar::lit_key_of` — the list the screen is on while a cast
+  stands, this hand's queue otherwise), and the same ring is a list's row (§3.5),
+  a lead pick and a `Lately` row (§3.1) and a list's page face (§3.6): one fold
+  for every sleeve that marks a container. A **picture or a film** on the screen
+  lights none of them.
 - **The verbs**: `▶ Play` (a filled pill: `--background-alt` + 1px `--border`,
   or the `--serration` ink at 1.02em/600; 44px tall, 8.5em wide) and
   `＋ Add to a list` (a quiet pill, the same height). They are **the album's own

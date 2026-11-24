@@ -331,6 +331,24 @@ the list's name and author. A reading with no transport (a still, a note) names
 a record no row can be, so the mark is gated on `strip.transport`, never on a
 row being truthy.
 
+**The ring is the other question, and it is the session's.** A *record*'s row
+marks the record (`mark_of`); a *container* — a list's row, an album's card, an
+artist's card, a lead pick, a `Lately` row — wears the ring of the list the bar
+is on, and that is `@stores/bar::lit_key_of`, the second fold: **the reading's
+own `session`** (`kind:key`, its key half, the spelling a queue already carries)
+while a screen stands, and **this hand's queue's key only while none does**. The
+bug (the owner, 2026-12-01: *"also playing from a playlist on a screen seems
+completely out of sync … also the playlist play icon doesn't feel to update with
+the screen when attached … as if they were two different states"*) is that the
+containers compared `$queue$` while the rows compared the bar: `begin_at` sends
+a `load` and deliberately touches nothing in the palm, so this hand's queue is
+stale for the whole of a cast — never the ring while attached. An **artist**
+has no key in the echo, so `@stores/bar::artist_lit` resolves the card on the
+page's own shelf: the lit album's `artist` tag (`browse.js::album_of`), and a
+playlist — whose `artist` is its author — lights no artist at all. **A picture
+or a film lights nothing**: a still has no container and a film's bed is paused
+under it, the same rule that suppresses its `2 of 9`.
+
 A note and a video arrive on **this same row**: `show` carries a record, and what
 the record *is* is the record's kind (§4), never a verb of its own.
 

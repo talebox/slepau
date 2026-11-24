@@ -30,6 +30,7 @@
 	 * Playlists tab draws no tracks: a list is a place").
 	 */
 	import { tick } from "svelte";
+	import { bar$ as bar, lit_key_of } from "@stores/bar";
 	import { begin, queue$ } from "@stores/queue";
 	import { CROSS, MORE, PLAY } from "@comps/marks.js";
 	import { album_of, cover_of, facts_of } from "./playlists.js";
@@ -48,6 +49,14 @@
 	export let on_open = () => {};
 	/** *Delete list…* — the page's confirm and its undo line (§5.1) */
 	export let on_delete = () => {};
+
+	/** **The ring is the bar's container, never this hand's queue** (`@stores/bar::
+	 *  lit_key_of`, the fold every container shares): the list the *screen* is on
+	 *  while a cast stands, this hand's own otherwise — `$queue$` is stale for the
+	 *  whole of a cast (`@stores/queue::begin_at` writes the screen's row and
+	 *  deliberately touches nothing here).
+	 */
+	$: on_key = lit_key_of($bar, $queue$);
 
 	/** **The row whose name is a field** (§4.4's *Rename…*): one state, because
 	 *  one row is being renamed at a time, and the press that opened it is where
@@ -113,7 +122,7 @@
 		     not a play press even though it has `tracks` (audit row 2's rule, one
 		     turn further in): the empty head's words are its word. -->
 		{@const playable = album_of(list, rows).tracks.length > 0}
-		<li class:on={$queue$?.key === `playlist:${list.id}`}>
+		<li class:on={on_key === `playlist:${list.id}`}>
 			<div class="head">
 				<!-- **The sleeve opens the page** (§3.5): a list is a place, and its
 				     records are one press in. The picture is the first record's own
@@ -126,7 +135,7 @@
 				>
 					<Cover
 						src={cover_of(list, albums, rows)}
-						lit={$queue$?.key === `playlist:${list.id}`}
+						lit={on_key === `playlist:${list.id}`}
 					/>
 				</button>
 				{#if renaming === list.id}

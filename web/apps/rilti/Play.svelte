@@ -49,6 +49,7 @@
 	 * everything has no offer — and *nothing stands out* is the tab's own line,
 	 * in the cold lede's voice, rather than an empty list that reads as a bug.
 	 */
+	import { bar$ as bar, lit_key_of } from "@stores/bar";
 	import { begin, queue$ } from "@stores/queue";
 	import { CHEVRON, MORE, PLAY } from "@comps/marks.js";
 	import { artist_name } from "./browse.js";
@@ -84,6 +85,13 @@
 	/** *all N lists ›* / *Make one ›* — the Playlists lens (§5.2) */
 	export let on_playlists = () => {};
 
+	/** **A card's ring is the bar's album, never this hand's queue** (`@stores/bar::
+	 *  lit_key_of`, the fold every container shares): the album the *screen* is on
+	 *  while a cast stands, this hand's own otherwise — a cast never writes
+	 *  `$queue$` (`@stores/queue::begin_at`), so reading it left the ring behind.
+	 */
+	$: on_key = lit_key_of($bar, $queue$);
+
 	/** The album menu's subject: the record, all its ids, and the way to its
 	 *  page (`docs/ui/rilti.md` §3.7 — a rail row's own press plays, so opening
 	 *  the album is the `⋯`'s job). */
@@ -109,7 +117,7 @@
 		{#if picks.length}
 			<ol class="shelf rail">
 				{#each picks as pick, i (pick.key)}
-					<li class:lead={i === 0} class:on={$queue$?.key === pick.key}>
+					<li class:lead={i === 0} class:on={on_key === pick.key}>
 						<button
 							class="open"
 							on:click={() => begin(pick)}
@@ -117,7 +125,7 @@
 							title={`Play “${pick.title}”`}
 						>
 							<span class="art">
-								<Cover src={pick.cover} lit={$queue$?.key === pick.key} lazy={i > 1} />
+								<Cover src={pick.cover} lit={on_key === pick.key} lazy={i > 1} />
 								<span class="go" aria-hidden="true">
 									<svg viewBox="0 0 16 16" fill="currentColor"><path d={PLAY} /></svg>
 								</span>

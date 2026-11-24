@@ -25,7 +25,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { get } from "svelte/store";
 
-import { attach$, bar$, mark_of, on_bar_of, remote$ } from "./bar.js";
+import { artist_lit, attach$, bar$, lit_key_of, mark_of, on_bar_of, remote$ } from "./bar.js";
 import { attached$ } from "./queue.js";
 import { sound } from "./sound.js";
 import { attach_row } from "../../apps/talebox/cue.js";
@@ -453,4 +453,130 @@ test("the page's tags win by id; the box's word is for a record this page cannot
 	attached$.set(null);
 	remote$.set(null);
 	sound.set({ id: "", src: "", title: "", playing: false, position: 0, duration: 0 });
+});
+
+// ── the container's ring: the second fold, `lit_key_of` ───────────────────
+
+/** **the shelf the pages already hold** — an album's key is its identity, its
+ *  `artist` the tag an artist's card is resolved against (`browse.js`) */
+const NIGHT = '["Mira Vane","Night Ferry"]';
+const PAPER = '["Mira Vane","Paper Sun"]';
+const FAME = '["","The Fame"]';
+const shelf = () => [
+	{ key: NIGHT, title: "Night Ferry", artist: "Mira Vane", tracks: [], cover: null },
+	{ key: PAPER, title: "Paper Sun", artist: "Mira Vane", tracks: [], cover: null },
+	{ key: FAME, title: "The Fame", artist: "", tracks: [], cover: null },
+];
+
+/** **this hand's own queue**, standing on the album the room is *not* on — what
+ *  a cast leaves behind (`begin_at` writes the screen's row and nothing here) */
+const paper_queue = () => ({
+	kind: "album",
+	key: PAPER,
+	title: "Paper Sun",
+	artist: "Mira Vane",
+	tracks: [{ id: "p1", title: "First" }],
+	after: [],
+	index: 0,
+});
+
+/** the room's own album, cast: the echo's `session` is `album:<shelf key>` */
+const cast_album = (key = NIGHT) =>
+	bar_of(
+		echo({ id: "n1", kind: "audio", playing: true, session: `album:${key}`, index: 0, of: 2, place: "1 of 2" }),
+		{ attached: "tv", name: "TV" },
+	);
+
+/** the hand lets go, and its own element holds nothing — a clean page */
+const let_go = () => {
+	attached$.set(null);
+	remote$.set(null);
+	sound.set({ id: "", src: "", title: "", playing: false, position: 0, duration: 0 });
+};
+
+test("a container's ring follows the screen: the room's album, never the stale queue's", () => {
+	// **the owner's report, 2026-12-01**: *"the playlist play icon doesn't feel to
+	// update with the screen when attached … as if they were two different
+	// states"*. A record's row is one fold (`mark_of`); a **container** — a list's
+	// row, an album's card — is the other one beside it: the reading's own session
+	// while it stands, this hand's queue otherwise, and never both at once.
+	const hand = paper_queue();
+	const room = cast_album();
+	assert.equal(lit_key_of(room, hand), NIGHT, "the room's album is lit");
+	assert.notEqual(lit_key_of(room, hand), hand.key, "…and the album this hand queued is not");
+
+	// **let go** (§7.2): the reading goes, and the container is this hand's again
+	let_go();
+	assert.equal(lit_key_of(bar_now(), hand), PAPER, "the hand's own album is lit again");
+	assert.notEqual(lit_key_of(bar_now(), hand), NIGHT, "…and the room's is gone");
+	assert.equal(lit_key_of(bar_now(), null), "", "no queue, no ring: an empty key lights nothing");
+});
+
+test("a cast playlist lights the list's row and no album card", () => {
+	const key = lit_key_of(cast("t3", 2, "3 of 3"), queue);
+	// the spelling `Lists.svelte` compares its rows by, `playlist:<id>` — the same
+	// word the queue carries (`@stores/queue`'s key), never the echo's `kind:key`
+	assert.equal(key, "playlist:anna/favorites");
+	assert.equal(
+		shelf().some((album) => album.key === key),
+		false,
+		"a list's key is no album's, so no card is lit by it",
+	);
+	let_go();
+});
+
+test("a screen holding a picture — or a film — lights no container", () => {
+	// **a still is words** (§7.3): a picture has no album and no list, so the gate
+	// is the reading's own transport, never a session string
+	const picture = bar_of(echo({ present: { record: "pic_1", kind: "raster" } }), { attached: "tv", name: "TV" });
+	assert.equal(lit_key_of(picture, queue), "", "a picture on a screen has nothing to light");
+	// a screen at its gear names nothing at all — and **the palm's queue is not a
+	// fallback while attached** (§7.2): a cast never writes it, so it is stale
+	const gear = bar_of(echo({}), { attached: "tv", name: "TV" });
+	assert.equal(lit_key_of(gear, queue), "", "a blank screen lights nothing, and not this hand's queue");
+	// **a still over a playing bed keeps the bed's list**: the music is still on
+	// under the picture, and the bed is still what the bar names
+	const over = bar_of(
+		echo({ id: "song_1", kind: "audio", playing: true, session: `album:${NIGHT}`, present: { record: "pic_1", kind: "raster" } }),
+		{ attached: "tv", name: "TV" },
+	);
+	assert.equal(over.id, "pic_1", "the picture is what is up…");
+	assert.equal(lit_key_of(over, queue), NIGHT, "…and the album playing under it is still on");
+	// **a film owns the screen and the bed is paused under it** (§7.3) — the same
+	// reason its `place` is suppressed: no album is on, so no sleeve is lit
+	const film = bar_of(
+		echo({ id: "song_1", kind: "audio", session: `album:${NIGHT}`, present: { record: "film_1", kind: "video", playing: true } }),
+		{ attached: "tv", name: "TV" },
+	);
+	assert.equal(film.film, true);
+	assert.equal(lit_key_of(film, queue), "", "a film's record is no album's row");
+	let_go();
+});
+
+test("an artist's card is lit by the lit album's own artist, off this page's shelf", () => {
+	// **an artist has no key in the echo** (`@stores/screens` publishes a list's
+	// `kind:key`, and an artist is not one), so the card is resolved *locally*:
+	// the lit album's own `artist` on the shelf the page already holds
+	const here = shelf();
+	const room = cast_album();
+	assert.equal(artist_lit(room, paper_queue(), here, "Mira Vane"), true, "Night Ferry is Mira Vane's");
+	assert.equal(artist_lit(room, paper_queue(), here, "Tony Bennett"), false, "…and nobody else is lit");
+	// **the same rule detached**: the lit album is the hand's queue's, on the same
+	// shelf — and the blank tag is a real artist row (`browse.js::UNKNOWN`)
+	let_go();
+	const fame_queue = {
+		kind: "album",
+		key: FAME,
+		title: "The Fame",
+		artist: "",
+		tracks: [{ id: "f1", title: "First" }],
+		after: [],
+		index: 0,
+	};
+	assert.equal(artist_lit(bar_now(), fame_queue, here, ""), true, "the blank tag is its own row");
+	assert.equal(artist_lit(bar_now(), fame_queue, here, "Mira Vane"), false);
+	// **a playlist is nobody's album**: its queue's `artist` is the list's author,
+	// and a list must never light an artist's card (the owner's own bug, twice)
+	assert.equal(artist_lit(bar_now(), queue, here, "rubend"), false, "a list's author is not an artist's record");
+	assert.equal(artist_lit(bar_now(), null, here, "Mira Vane"), false, "nothing on the bar, nothing lit");
 });

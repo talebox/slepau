@@ -28,7 +28,7 @@
 //! | an artist you've left alone | the artist's latest `at` | *nothing from them in a week* |
 //! | time of day | each play's `at` against the ask's hour of day | *you play it around this hour* |
 //! | playlist membership | the `playlist` facts, folded and handed in | *it's on your Sunday list* |
-//! | **the collection's shape** — how deep the library is on the artist | the pool itself | *your library keeps 8 of their albums* |
+//! | **the collection's shape** — how deep the library is on the artist, for a record with no play of its own | the pool itself | *your library keeps 8 of their albums* |
 //! | what is playing, what just ended | the asker's [`Seed`] | *it's on now* / *it just played* |
 //!
 //! **Why the four bold ones are the upgrade.** v1 counted a play once and
@@ -40,7 +40,7 @@
 //! album you heard an hour ago steps aside. The run is the session's own
 //! momentum — a member three tracks into an artist gets offered *more of that
 //! artist*, never the same record again. And the collection's shape is all a
-//! cold start has: with no plays at all, the artist the library keeps most of
+//! cold start has: with no plays of its own, the artist the library keeps most of
 //! is the one the rail can honestly open on.
 //!
 //! **The clock is read in buckets**, never in seconds: a UTC day, a UTC hour of
@@ -112,8 +112,10 @@ struct Weights {
 	/// made can add.
 	listed: i64,
 	/// **The collection's shape**: per album the artist has in the pool beyond
-	/// the second, so an artist the library keeps two of earns nothing —
-	/// *two* is not a centre of gravity, *eight* is.
+	/// the second, for a record with no play of its own — so an artist the
+	/// library keeps two of earns nothing (*two* is not a centre of gravity,
+	/// *eight* is), and a record a member has already chosen between is ranked
+	/// on that history rather than on its neighbours' weight.
 	core: i64,
 	core_cap: i64,
 	/// The track on the bar right now.
@@ -461,11 +463,18 @@ fn score_of(
 		terms.push((W.listed, format!("it's on your {list} list")));
 	}
 
-	// **The collection's shape**: with nothing played, the only honest thing a
-	// ranker knows is what the library keeps — and an artist it keeps eight of
-	// is a better guess than one it keeps a single record of. Two albums earn
-	// nothing; the count is per album beyond the second.
-	let deep = (artist_albums - 2).max(0);
+	// **The collection's shape**, for a record nothing is known about: with no
+	// play of its own, the most honest thing the ranker knows is the library the
+	// asker handed it — the artist it keeps eight albums of is a better guess
+	// than one it keeps a single record of. Two albums earn nothing (*two* is not
+	// a centre of gravity), and an album with a history of its own is ranked on
+	// that instead: the shelf's depth is what you fall back on, never a thumb on
+	// the scale against what a member already chose.
+	let deep = if mine.is_empty() {
+		(artist_albums - 2).max(0)
+	} else {
+		0
+	};
 	if deep > 0 {
 		terms.push((
 			(deep * W.core).min(W.core_cap),
@@ -957,6 +966,35 @@ mod tests {
 		assert_eq!(
 			rank(NOW, &History::default(), &pool, Seed::default(), 5),
 			rank(NOW, &History::default(), &reversed, Seed::default(), 5)
+		);
+	}
+
+	/// **The shelf's depth is a fallback, never a thumb on the scale.** A record
+	/// with a play of its own is ranked on that play; the collection's shape is
+	/// what an *unheard* record has instead.
+	#[test]
+	fn the_shelfs_shape_is_for_a_record_nothing_is_known_about() {
+		let pool = vec![
+			album("a1", "Mira Vane", "Night Ferry", &["x1"]),
+			album("a2", "Mira Vane", "Paper Sun", &["x2"]),
+			album("a3", "Mira Vane", "Harbour", &["x3"]),
+			album("a4", "Mira Vane", "Low Tide", &["x4"]),
+			album("b1", "Otto Rell", "The Long Way", &["y1"]),
+		];
+		// One album heard out, a day and a half ago: the run is over, so the
+		// only things in play are the play and the shelf.
+		let heard = history(vec![play("x1", NOW - 30 * HOUR, 210_000, Ended::Done)]);
+		let ranked = rank(NOW, &heard, &pool, Seed::default(), 5);
+		let said = |id: &str| ranked.iter().find(|r| r.id == id).unwrap();
+		assert_eq!(said("a1").why, "you finish this one");
+		assert_eq!(
+			said("a2").why,
+			"your library keeps 4 of their albums",
+			"an unheard record leans on the shelf: {ranked:?}"
+		);
+		assert!(
+			said("a1").score > said("a2").score,
+			"but the one with a history of its own still leads"
 		);
 	}
 

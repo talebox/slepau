@@ -210,11 +210,13 @@ arithmetic, with four rules added and one rule about how the answers are put in 
   session in progress, so the honest next offer is *another* of their records — never the one
   already in the run, which the repetition brake is there to leave out. This is the one signal that
   makes a rail feel like a DJ following a room rather than a shuffle.
-- **The collection's shape.** With nothing played, the only honest thing the ranker knows is the
-  library it was handed: the artist it keeps eight albums of is a better first guess than one it
-  keeps a single record of. Two albums earn nothing — *two* is not a centre of gravity — so the
-  ordinary one-or-two-album artist hears the old honest cold line (*you haven't played it yet*)
-  instead of a sentence about a shelf.
+- **The collection's shape.** For a record nothing is known about, the only honest thing the
+  ranker has is the library it was handed: the artist it keeps eight albums of is a better first
+  guess than one it keeps a single record of. Two albums earn nothing — *two* is not a centre of
+  gravity — and the term is the *fallback*, never a thumb on the scale: an album with a play of its
+  own is ranked on that play, so the shelf's depth cannot outvote what a member already chose. With
+  nothing played at all it is the whole cold start, and the ordinary one-or-two-album artist still
+  hears the old honest line (*you haven't played it yet*) instead of a sentence about a shelf.
 - **…and the set's rule, which is not a term.** §3's arithmetic says what one album has earned; a
   rail is a *few* albums in an order, and a favourite record played four times running is the bug
   this refuses. `rank` now scores the whole pool and then walks it (`spread`), taking the best
@@ -273,7 +275,7 @@ order is not an input, because a fold that depends on it is the bug this design 
 | **repetition suppression** | `an_album_just_heard_steps_aside` (both rungs, in points) |
 | **the run** | `a_session_in_progress_bends_what_comes_next` |
 | **the set's rule** | `a_rail_never_offers_one_artist_twice_in_a_row` |
-| **the collection's shape** | `a_cold_start_reads_the_shape_of_the_library` |
+| **the collection's shape** | `a_cold_start_reads_the_shape_of_the_library`, `the_shelfs_shape_is_for_a_record_nothing_is_known_about` |
 | the seed | `the_playing_album_is_not_the_pick` |
 | a list is a reason | `a_playlist_membership_is_a_reason` |
 | the index is the scan | `the_track_index_answers_exactly_what_the_scan_did` |

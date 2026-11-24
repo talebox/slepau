@@ -34,10 +34,12 @@
  * chunk page asked `/kurji/kurji/tadok_lifap/peaks` and `/facts` every echo —
  * the note's id, at a door that never had it.
  *
- * **This module imports `@stores/sound`, `@stores/queue` and one pure table** —
- * `stage.js`, which holds no store and no socket, so a login page still does not
- * pull chunk's socket in (`@stores/queue` and its graph hold no socket either;
- * that is the rule this module keeps). `remote$` lives here rather than in
+ * **This module imports `@stores/sound`, `@stores/queue` and pure tables** —
+ * `stage.js`, `cue.js` and rilti's `browse.js` (one lookup of an album by the
+ * key its shelf gave it), none of which holds a store and none a socket, so a
+ * login page still does not pull chunk's socket in (`@stores/queue` and its
+ * graph hold no socket either; that is the rule this module keeps). `remote$`
+ * lives here rather than in
  * `@stores/screens` so a common component (the serration) can read the bar
  * without pulling that store; `@stores/screens` sets it and re-exports it, so
  * every existing import is unchanged. `attached$` is the other store this file
@@ -48,6 +50,7 @@
 import { derived, writable } from "svelte/store"
 import { chunk_owned, exclusive_of, word_of } from "../../apps/talebox/stage.js"
 import { contested, room_pose, strip_of_bar } from "../../apps/talebox/cue.js"
+import { album_of } from "../../apps/rilti/browse.js"
 import { sound } from "./sound.js"
 import { attached$, finished, track_of } from "./queue.js"
 import { as_named } from "./facts.js"
@@ -267,6 +270,79 @@ export function on_bar_of(bar, queue, sound) {
 export const mark_of = (bar, queue, sound) => {
 	const on = on_bar_of(bar, queue, sound);
 	return on?.transport ? on.id : "";
+};
+
+/** **The key half of a session** — `session_key`'s second word
+ *  (`@apps/talebox/session`): `album:["Mira Vane","Night Ferry"]` gives the
+ *  shelf's own key, and `playlist:playlist:anna/favorites` gives
+ *  `playlist:anna/favorites`, which is exactly the word a queue's `key` carries
+ *  (`@stores/queue`: a playlist's key is `playlist:<id>`). A session's kind is
+ *  one of the closed words (`session.js::KINDS`), so the **first** colon is the
+ *  separator and never a key's own character. `""` for a session with no key. */
+const key_in = (session) => {
+	const said = String(session ?? "");
+	const at = said.indexOf(":");
+	return at < 0 ? "" : said.slice(at + 1);
+};
+
+/** **Does a screen stand over this hand?** (`docs/vidni.md` §7.2) — the pose's
+ *  own question (`cue.js::room_pose`): `own` is the palm's element and the one
+ *  pose with no screen behind it; `bar`, `landing` and `quiet` are all a screen's.
+ *  A raw bar carrying only its echo (`remote`) says it too, so a caller that
+ *  never met `bar$` cannot fall back to the stale queue either. */
+const screen_stands = (bar) => !!bar?.remote || String(bar?.pose ?? "own") !== "own";
+
+/**
+ * **The one container a page lights** (`docs/vidni.md` §7.2) — the *ring*,
+ * beside [`mark_of`]'s *mark*: a list's row, an album's card, a lead pick and a
+ * Lately row all compare this one key, so no surface spells *which list is on*
+ * for itself.
+ *
+ * - **while a screen stands, the reading's own session** — its key half, the
+ *   spelling a container already carries. The list the *screen* is on, never the
+ *   one this hand queued: the owner's report (2026-12-01, *"the playlist play icon
+ *   doesn't feel to update with the screen when attached … as if they were two
+ *   different states"*), and it is `on_bar_of`'s `session` because `begin_at`
+ *   sends a `load` and deliberately leaves this hand's queue alone — `$queue$` is
+ *   stale for the whole of a cast and may never be the ring.
+ * - **detached, this hand's own queue's key** — what every page drew before this
+ *   fold existed, unchanged.
+ *
+ * **A screen with nothing to name lights nothing**, and `""` is that answer (a
+ * key is never empty, so an empty key lights no card): a picture or a film is
+ * not a list (§7.3 — the bed is paused under a film, which is also why its `2 of
+ * 9` is suppressed), a screen at its gear names no body, and a lone record has no
+ * container at all. The gate is the reading's own `transport`, never a session
+ * string being truthy.
+ */
+export const lit_key_of = (bar, queue) => {
+	// **the palm's queue is the ring only while no screen stands** (§7.2)
+	if (!screen_stands(bar)) return String(queue?.key ?? "");
+	const on = on_bar_of(bar, queue);
+	// **a film is not the bed**: its record is no album's row, and the bed under it
+	// is paused (`bar$`'s `place`)
+	if (!on?.transport || bar?.film) return "";
+	return key_in(on.session);
+};
+
+/**
+ * **Is this artist's card lit** — the one container with no key of its own. The
+ * wire publishes a *list's* `kind:key` (`session_key`) and an artist is no list,
+ * so the card is resolved **locally**, from the key [`lit_key_of`] gives, on the
+ * shelf the page already holds: an album by its key (`browse.js::album_of`) and
+ * that album's own `artist` tag — both sides of the comparison are one shelf's,
+ * never the box's name beside the shelf's.
+ *
+ * **A playlist lights no artist** (§7.2): its key is no album's, and a list
+ * queue's `artist` is the list's *author*, not a record's. `""` is a real artist
+ * row (`browse.js::UNKNOWN`, every tagless album in one bucket), so an album by
+ * nobody lights that card and only that one.
+ */
+export const artist_lit = (bar, queue, albums, artist) => {
+	const key = lit_key_of(bar, queue);
+	if (!key) return false;
+	const album = album_of(albums, key);
+	return !!album && String(album.artist ?? "") === String(artist ?? "");
 };
 
 /** **The record's own tags, from this hand's queue** — a lookup **by id** (`a

@@ -28,6 +28,7 @@
 	 * it to move rather than moving a copy: `on_into_artist`, `on_into_album`,
 	 * `on_keep`.
 	 */
+	import { bar$ as bar, artist_lit, lit_key_of } from "@stores/bar";
 	import { begin, queue$ } from "@stores/queue";
 	import { duration_pretty } from "@utils/media";
 	import { PLAY, PLUS } from "@comps/marks.js";
@@ -75,6 +76,13 @@
 
 	$: searching = is_query(query);
 	$: found = search_of(albums, query);
+	/** **A card's ring is the bar's container, never this hand's queue**
+	 *  (`@stores/bar::lit_key_of`, the fold every container shares): the list the
+	 *  *screen* is on while a cast stands, this hand's own otherwise — a cast never
+	 *  writes `$queue$` (`@stores/queue::begin_at`), so reading it left the ring on
+	 *  the album the palm had queued. An artist's card has no key in the echo, so
+	 *  it is `artist_lit`'s: the lit album's own tag, off this page's shelf. */
+	$: on_key = lit_key_of($bar, $queue$);
 	/** **What this level draws**, in the design's order: one artist's albums at
 	 *  the drill's middle level, the root's kind while it is not searching, and
 	 *  the matches while it is. One fold, so a card and a row are drawn once
@@ -110,7 +118,8 @@
 		     the one on the bar. -->
 		<ul class="shelf" title={SHELF_NOTE}>
 			{#each groups.artists as entry (entry.artist)}
-				<li class:on={!!$queue$ && $queue$.artist === entry.artist}>
+				{@const artist_on = artist_lit($bar, $queue$, albums, entry.artist)}
+				<li class:on={artist_on}>
 					<div class="sleeve">
 						<button
 							class="open"
@@ -120,7 +129,7 @@
 						>
 							<Cover
 								src={entry.cover}
-								lit={!!$queue$ && $queue$.artist === entry.artist}
+								lit={artist_on}
 							/>
 						</button>
 					</div>
@@ -143,7 +152,7 @@
 		     queue as the album, the sleeve opening its tracks. -->
 		<ul class="shelf" title={ALBUM_NOTE}>
 			{#each groups.albums as album (album.key)}
-				<li class:on={$queue$?.key === album.key}>
+				<li class:on={on_key === album.key}>
 					<div class="sleeve">
 						<button
 							class="open"
@@ -151,7 +160,7 @@
 							title={`Open “${album.title}”`}
 							aria-label={`${album.title} — ${count_said(album.tracks.length)}`}
 						>
-							<Cover src={album.cover} lit={$queue$?.key === album.key} />
+							<Cover src={album.cover} lit={on_key === album.key} />
 						</button>
 						<!-- The quick play: the album as the queue, from its first track. -->
 						<button

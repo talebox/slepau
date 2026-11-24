@@ -26,6 +26,7 @@
 	 * sentence, never two dialects. `screens.test.js`'s C9 cell pins the markup,
 	 * and `lately.test.js` the fold and the whens.
 	 */
+	import { bar$ as bar, lit_key_of } from "@stores/bar";
 	import { begin, queue$ } from "@stores/queue";
 	import { artist_name } from "./browse.js";
 	import { count_said } from "./drill.js";
@@ -33,6 +34,13 @@
 
 	/** `lately.js::lately_of`'s rows: `{key, album, at, when}`, newest first */
 	export let rows = [];
+
+	/** **A row's ring is the bar's album, never this hand's queue** (`@stores/bar::
+	 *  lit_key_of`, the fold every container shares): the album the *screen* is on
+	 *  while a cast stands, this hand's own otherwise — a cast never writes
+	 *  `$queue$` (`@stores/queue::begin_at`), so a cast left the ring behind.
+	 */
+	$: on_key = lit_key_of($bar, $queue$);
 </script>
 
 {#if rows.length}
@@ -50,7 +58,7 @@
 		     scrolls) and becomes the desk's four-up grid (§3.1's two columns) -->
 		<ol class="strip">
 			{#each rows as row (row.key)}
-				<li class:on={$queue$?.key === row.album.key}>
+				<li class:on={on_key === row.album.key}>
 					<button
 						class="row"
 						on:click={() => begin(row.album)}
@@ -62,7 +70,7 @@
 						<span class="sleeve">
 							<Cover
 								src={row.album.cover}
-								lit={$queue$?.key === row.album.key}
+								lit={on_key === row.album.key}
 								lazy={false}
 							/>
 						</span>

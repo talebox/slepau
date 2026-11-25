@@ -63,6 +63,13 @@ const row_css = ROW.slice(ROW.indexOf("<style>"), ROW.indexOf("</style>"));
 const ROWS = ROOM.slice(ROOM.indexOf("{#each drawn"), ROOM.indexOf("{/each}"));
 
 const row = ({ bed = null, show = null } = {}) => ({ device: "kitchen", name: "Kitchen", bed, show });
+/** **the two lines a row draws** — the fold's `title`/`line` and nothing else: an id
+ *  is the *handle* a press gets (`Attach to <id>`), never glass (`docs/vidni.md`
+ *  §7.13), so the check below reads the glass and not the door's label. */
+const glass_of = (src) => src.slice(src.indexOf("title: here"), src.indexOf("clock: here"));
+/** where this hand's own sound's one call is — the header above names it in prose,
+ *  so the search starts after that line */
+const own_at = ROOM.indexOf('\n\t\t<ScreenRow\n\t\t\tshape="sound"', ROOM.indexOf("<div class=\"screens\""));
 
 test("a screen holding something is a row; one holding nothing is a name", () => {
 	// **paused is still *what it is playing***: a hand that paused a screen is owed
@@ -170,24 +177,22 @@ test("a screen holding nothing leads with its name and tails with where it rests
 	// `ScreenRow.svelte`** (4a): a *location* change, and the id stays the handle a
 	// press and a reader get (`Attach to <id>`), never the glass (the owner,
 	// 2026-11-29: *"only show the screen name if its not an id"*)
-	assert.match(ROOM, /name=\{here \? screen_name : shown_name_of\(row\)\}/, "the reading's name on the head, the given one on a row");
-	assert.doesNotMatch(ROOM, /name=\{name_of\(row\)\}/, "an id is a handle, never glass");
-	assert.match(ROW, /class="where lead" title=\{name\}/);
-	assert.match(ROW, /\{#if name\}<span>\{name\}<\/span>\{\/if\}/, "a nameless screen draws no name at all");
-	assert.match(ROW, /<span class="rest" title=\{said\}>\{said\}<\/span>/);
-	// **the mark-and-name is worn by the rows that still draw one**: a screen
-	// holding nothing, and a pose — a screen with nothing to play has no facts to
-	// carry a name, so that row keeps its own (the owner, 2026-11-25). A
-	// **reading's** name is the row's faint line now (`line={…bar_faint}`), and the
-	// second row under the card went with it: the let-go is the row's last glyph,
-	// so an attached screen's card is one object like a detached one (§3). **No row
-	// says `this hand` any more** — that strip went with the cast door's move onto
-	// the controls (the owner, 2026-12-03: *remove the row that says this hand +
-	// cast button*). The markup is `ScreenRow.svelte`'s (4b, a *location* change).
-	const wheres = (ROW.match(/class="where lead"/g) ?? []).length;
-	assert.equal(wheres, 2, "a screen holding nothing's row, and a pose's");
-	assert.doesNotMatch(ROOM, /class="where/, "no head draws a second label for the name");
-	assert.doesNotMatch(ROW, /class="where own"/, "the hand's own sound owns no sentence row");
+	assert.match(
+		ROOM,
+		/title: here \|\| holding \? words\.strong : shown_name_of\(row\)/,
+		"the reading's own word on the head, the given name on a row",
+	);
+	assert.doesNotMatch(glass_of(ROOM), /\bname_of\(row\)/, "an id is a handle, never glass");
+	// **one row draws two lines, not four classes**: the strong line is whatever the
+	// row has to name and the faint one is the rest (4b: `.where`/`.rest` were the
+	// sentence rows' own shapes, and one layout has one spelling)
+	assert.match(ROW, /<strong title=\{row\.title\}>\{row\.title\}<\/strong>/);
+	assert.match(ROW, /<span title=\{row\.line\}>\{row\.line\}<\/span>/);
+	assert.doesNotMatch(ROW, /class="(where|rest|what)" title=\{\w+\}/, "no row carries a second label's own class");
+	// **a screen holding nothing tails with where it rests** — the only branch the fold
+	// has, and it is the roster's own question (`holds_of`), asked once per row
+	assert.match(ROOM, /line: here \|\| holding \? words\.faint : rest_of\(row\.idle\)/);
+	assert.match(ROOM, /\{@const holding = holds_of\(row\)\}/, "one ask, two lines");
 });
 
 test("a detached card is the door, and a row's transport is three glyphs, dimmed where they cannot act", () => {
@@ -202,15 +207,15 @@ test("a detached card is the door, and a row's transport is three glyphs, dimmed
 	// *location* change: the row's door says `take`, and the room takes the device its
 	// item is on.
 	assert.match(ROW, /<button\s*\n?\s*class="door"[\s\S]{0,200}?dispatch\("take"\)/);
-	assert.match(ROW, /class:doored=\{!!attach\}/, "only a row with an attach door lets the ink through");
-	assert.match(ROOM, /on:take=\{\(\) => !here && hold\.take\(row\.device\)\}/, "…and the head is not a door to *where to?*");
+	assert.match(ROW, /class:doored=\{!!row\.attach\}/, "only a row with an attach door lets the ink through");
+	assert.match(ROOM, /on:take=\{\(\) => hold\.take\(row\.device\)\}/, "…and the head's card is no door at all (it draws none)");
 	assert.match(
 		row_css,
-		/\.screen\.doored \.wave,\s*\n\t*\.screen\.doored \.what,\s*\n\t*\.screen\.doored \.say \{[^}]*pointer-events: none/,
+		/\.screen\.doored \.wave \{[^}]*pointer-events: none/,
 		"the ink falls through to the door — where there is a door",
 	);
 	// …and nowhere else: the wave is a real surface, or the hand could not scrub
-	const layer = row_css.slice(row_css.indexOf("\n\t.wave,"));
+	const layer = row_css.slice(row_css.indexOf("\n\t.wave {"));
 	assert.doesNotMatch(layer.slice(0, layer.indexOf("}")), /pointer-events/, "the wave is nobody's door");
 	// …and **the transport is a fixed shape** (the owner, 2026-11-29: *"for the rows
 	// make them so the next/prev buttons don't hide but look disabled"*): back,
@@ -218,24 +223,25 @@ test("a detached card is the door, and a row's transport is three glyphs, dimmed
 	// `disabled` rather than absent, so no row changes shape when a screen stops
 	// being able to act (§7.3's gate is still the store's: `press_of` says *nothing
 	// to press*, and the row draws that as a dimmed glyph, not as a hole)
-	assert.equal((ROW.match(/class="go"/g) ?? []).length, 4, "three transports, and this hand's own cast door");
-	assert.match(ROW, /disabled=\{!prev\}/);
-	assert.match(ROW, /disabled=\{!toggle\}/);
-	assert.match(ROW, /disabled=\{!skip\}/);
+	assert.equal((ROW.match(/class="go"/g) ?? []).length, 4, "three transports, and the row's one door");
+	assert.match(ROW, /disabled=\{!row\.prev\}/);
+	assert.match(ROW, /disabled=\{!row\.toggle\}/);
+	assert.match(ROW, /disabled=\{!row\.skip\}/);
 	assert.match(ROW, /on:click=\{\(\) => dispatch\("prev"\)\}/);
 	assert.match(ROW, /on:click=\{\(\) => dispatch\("toggle"\)\}/);
 	assert.match(ROW, /on:click=\{\(\) => dispatch\("skip"\)\}/);
 	assert.match(row_css, /\.go\[disabled\] \{[^}]*opacity/, "a glyph with nothing to do holds no press and dims");
 	assert.match(ROOM, /on:toggle=\{\(\) => \(here \? bar_toggle\(\) : press\(row, "toggle"\)\)\}/, "the room's press is that screen's transport");
 	assert.match(row_css, /\.go \{[^}]*z-index: 2/);
-	// **nothing else is a press on a live row**: a door and three transport glyphs,
-	// a cast door on this hand's own row, a let-go on the head (and on a pose, whose
-	// word needs it), and an idle row is a name. **The head's presses are the row's
-	// now** (4b, `docs/ui/rilti.dedup.md` §3): the two strips under the bar went with
-	// the pill, so the room draws no button of its own — every press in the room is
-	// this component's, and every verb comes back as an event
+	// **nothing else is a press on a row**: the card's door, the three transport
+	// glyphs, and the row's one door glyph. **The head's presses are the row's now**
+	// (4b, `docs/ui/rilti.dedup.md` §3): the two strips under the bar went with the
+	// pill, so the room draws no button of its own — every press in the room is this
+	// component's, and every verb comes back as an event. **4b's five buttons became
+	// four**: a detached screen's card is the door, the sentence rows draw the same
+	// three glyphs as any other row, and the release and the cast are one door.
 	const buttons = ((ROOM + ROW).match(/<button/g) ?? []).length;
-	assert.equal(buttons, 8, "door, cast, three glyphs, let-go twice, idle");
+	assert.equal(buttons, 5, "the card's door, three glyphs, the row's one door");
 	assert.doesNotMatch(ROOM, /<button/, "the room draws no press itself");
 });
 
@@ -268,9 +274,9 @@ test("a detached row's ends are the fold's, at its own device, without attaching
 	// **the room draws the fold's flags and presses with the fold** — the send is
 	// `cast` at the row's own device, the road a screen this hand is not attached to
 	// already had; a row's ends never claim, attach or move the hand (§7.2)
-	assert.match(ROOM, /prev=\{here \? \$bar\.transport : !!press_of_row\(row, "prev", \{ of: of_of\(row\) \}\)\}/);
-	assert.match(ROOM, /skip=\{here \? head_skip : !!press_of_row\(row, "skip", \{ of: of_of\(row\) \}\)\}/);
-	assert.match(ROOM, /toggle=\{here \? \$bar\.transport : !!press_of_row\(row, "toggle"\)\}/);
+	assert.match(ROOM, /prev: here \? \$bar\.transport : !!press_of_row\(row, "prev", \{ of: of_of\(row\) \}\)/);
+	assert.match(ROOM, /skip: here \? head_skip : !!press_of_row\(row, "skip", \{ of: of_of\(row\) \}\)/);
+	assert.match(ROOM, /toggle: here \? \$bar\.transport : !!press_of_row\(row, "toggle"\)/);
 	assert.match(ROOM, /const act = press_of_row\(row, verb, \{ of: of_of\(row\) \}\)/);
 	assert.match(ROOM, /cast\(row\.device, name, \{ row, \.\.\.extra \}\)/);
 	const press = ROOM.slice(ROOM.indexOf("function press(row, verb)"), ROOM.indexOf("</script>"));
@@ -280,12 +286,12 @@ test("a detached row's ends are the fold's, at its own device, without attaching
 test("the head, the poses and this hand's own sound are the one component", () => {
 	// **the plan's invariant** (`docs/ui/rilti.dedup.md` §3, 4b): the bar you hold and
 	// the row you press are the same markup with a mark added — so no state change
-	// can move a word, a clock or a wave. One call honours the pose, one honouring
-	// this hand's sound (the row with no screen), and the mark is a prop — never a
-	// second file to drift from the first
-	assert.match(ROOM, /<ScreenRow[\s\S]{0,200}?device=""/, "this hand's own sound is the same row");
-	assert.match(ROW, /export let here = false/);
-	assert.match(ROW, /class:on=\{here\}/, "the mark is the door's, in the accent");
+	// can move a word, a clock or a wave. One call honours a pose, one honours this
+	// hand's own sound (the row with no screen), and which row it is is a prop — never
+	// a second file to drift from the first
+	assert.match(ROOM, /<ScreenRow\s*\n\t*shape="sound"/, "this hand's own sound is the same row");
+	assert.match(ROW, /export let shape = "screen"/);
+	assert.match(ROW, /class:on=\{shape === "read"\}/, "the mark is the door's, in the accent");
 	assert.match(row_css, /\.go\.on \{[^}]*color: var\(--serration\)/);
 });
 
@@ -308,9 +314,9 @@ test("one list, one call: the attached screen is a row in the room's own each", 
 	assert.match(list, /\{#each drawn as row \(row\.device\)\}/, "keyed by the device: a screen keeps its item");
 	assert.equal((ROWS.match(/<ScreenRow/g) ?? []).length, 1, "one call inside it");
 	assert.ok(list.indexOf("{/each}") < list.lastIndexOf("<ScreenRow"), "…and this hand's own sound is outside it");
-	assert.match(ROWS, /device=\{row\.device\}/, "…about the screen its item is");
+	assert.match(ROWS, /device: row\.device,/, "…about the screen its item is");
 	assert.match(ROWS, /\{@const here = String\(row\.device\) === attached\}/, "the head is the item whose device is the attachment");
-	assert.match(ROWS, /\n\t+\{here\}\n/, "…and the mark is a prop, so attaching changes no row's identity");
+	assert.match(ROWS, /shape=\{here \? "read" : "screen"\}/, "…and which row it is is a prop, so attaching changes no row's identity");
 	assert.match(ROWS, /on:seek=\{\(e\) => here && bar_seek\(e\.detail\)\}/, "and the wave's seek is the reading's");
 	// **one `new ScreenRow` for a screen**: the list's item is the only place a screen
 	// can be mounted, so no branch is left that could mount it twice (the old head was
@@ -339,8 +345,8 @@ test("a row is a sample, two lines, and a thumb's height", () => {
 	// **the row's clock is handed over as the fold's own word** (4a, a *location*
 	// change): the room still spells `screen_at` on `now`, and the row draws the
 	// string it was given — so the tick is said where the expression is drawn
-	assert.match(ROOM, /clock=\{here \? head_clock : transport_of\(row\) \? clock\(screen_at\(row, now\)\) : ""\}/);
-	assert.match(ROW, /<span class="clock">\{clock\}<\/span>/);
+	assert.match(ROOM, /clock: here \? head_clock : transport_of\(row\) \? clock\(screen_at\(row, now\)\) : ""/);
+	assert.match(ROW, /\{#if row\.clock\}<span class="clock">\{row\.clock\}<\/span>\{\/if\}/);
 	assert.match(ROOM, /position: screen_at\(row, now\) \?\? 0/, "the wave's head is the row's second");
 	assert.match(ROOM, /setInterval\(\(\) => \(now = Date\.now\(\)\), 1000\)/);
 	assert.match(row_css, /\.top \{[^}]*min-height: 44px/, "a row is a thumb's target");
@@ -349,7 +355,11 @@ test("a row is a sample, two lines, and a thumb's height", () => {
 	// name's width, which is the row the owner called ugly
 	assert.match(row_css, /\.what \{[^}]*flex: 1 1 auto/);
 	assert.match(row_css, /\.wave \{[^}]*flex: 0 0 auto/);
-	assert.match(row_css, /\.screen\.idle \{[^}]*opacity: 0\.72/, "a screen holding nothing is dimmer");
+	// **one card in every state** (4b): a screen holding nothing is told apart by its
+	// words and its dimmed glyphs, not by a card of its own — `.idle`/`.pose` were the
+	// two shapes the row used to draw, and their rules went with the shapes
+	assert.doesNotMatch(row_css, /\.screen\.(idle|pose)\b/, "one row, so one card's rules");
+	assert.match(row_css, /\.go\[disabled\] \{[^}]*opacity: 0\.3/, "a screen holding nothing keeps the glyphs, dimmed");
 	assert.match(row_css, /\.screen \{[^}]*border: 1px solid var\(--border\)/, "a row is a card, not a faded wash");
 	// **the words are the list owner's**: a row asks `items_of`/`facts_of`, it never
 	// fetches a catalogue of its own
@@ -429,15 +439,17 @@ test("a row says what is up over the sound, and what kind of thing it is", () =>
 	// *what is it*, then *who* — the row hands `cue.js::words_of` its facts and
 	// neither joins nor orders them itself (the owner: *so many things that have
 	// different answers for the same godamn thing*)
-	const words = ROOM.slice(ROOM.indexOf("const words_of_row"), ROOM.indexOf("const pic_of"));
+	const words = ROOM.slice(ROOM.indexOf("const words_of_row"), ROOM.indexOf("const peaks_of_row"));
 	assert.match(words, /words_of\(\{/);
 	assert.match(words, /title: word\(row, "title"\)/);
 	assert.match(words, /by: word\(row, "by"\)/);
 	assert.match(words, /place: word\(row, "place"\)/);
 	assert.match(words, /held: held_said_of\(row, row\.device, me\(\), now\)/, "and who else is driving it");
 	assert.doesNotMatch(words, /\.join\(" · "\)/, "the join is the door's, never the room's");
-	// **the strong word** is the title, or the kind where a title would say nothing
-	assert.match(ROOM, /const title_of_row = \(row\) => words_of_row\(row\)\.strong/);
+	// **the strong word** is the title, or the kind where a title would say nothing —
+	// and it reaches the card as the fold's own line (4b: `title_of_row` was a third
+	// call of the same words door per row per tick; the fold asks it once)
+	assert.match(ROOM, /title: here \|\| holding \? words\.strong : shown_name_of\(row\)/);
 	assert.equal(title_of(row({ show: { record: "pic", kind: "raster" } }), "tavla_f953e2a2.png"), "a picture");
 	// **a sleeve only where a door can answer** (`cue.js::poster_of`), and the room
 	// never asks a note's id at kurji's facts door (`chunk_owned`). **The sleeve is
@@ -445,16 +457,15 @@ test("a row says what is up over the sound, and what kind of thing it is", () =>
 	// have different answer for what the cover should be"* — and *"for the picture
 	// its correct for the cover to show the picture"*): one expression for every row,
 	// the picture first, so the attached card cannot wear another one
-	assert.match(ROOM, /const pic_of = \(row\) => words_of_row\(row\)\.cover/);
+	assert.match(ROOM, /sleeve: words\.cover/, "the sleeve is the row's");
 	assert.match(LIST, /!chunk_owned\(chan\.kind\) \? await facts_of\(record\) : null/);
 	// …and where there is no transport the row draws no seeker: words, not a clock.
 	// **The gate is the caller's and the row draws the props** (4a, a *location*
 	// change): no transport, nothing handed over, nothing drawn
-	assert.match(ROOM, /clock=\{here \? head_clock : transport_of\(row\) \? clock\(screen_at\(row, now\)\) : ""\}/);
-	assert.match(ROOM, /const floor = transport_of\(row\)/, "the detached row's floor is gated by the fold");
-	assert.match(ROOM, /wave=\{here \? bar_wave : floor\}/);
-	assert.match(ROW, /\{#if clock\}\s*\n\t*<span class="clock">/);
-	assert.match(ROW, /\{#if wave\}\s*\n\t*<span class="wave"/);
+	assert.match(ROOM, /clock: here \? head_clock : transport_of\(row\) \? clock\(screen_at\(row, now\)\) : ""/);
+	assert.match(ROOM, /wave: here\s*\n\t*\? bar_wave\s*\n\t*: transport_of\(row\)/, "the detached row's floor is gated by the fold");
+	assert.match(ROW, /\{#if row\.clock\}<span class="clock">/);
+	assert.match(ROW, /\{#if row\.wave\}\s*\n\t*<span class="wave"/);
 });
 
 test("the room's bar draws the two channels, and the file name leaves by the fold", () => {
@@ -472,17 +483,24 @@ test("the room's bar draws the two channels, and the file name leaves by the fol
 	// **one head**: the attached screen's own row when the roster has it, the bar's
 	// two words for the beat before it — and **the row's strong is the screen's own
 	// word**, not the page's richer reading (the owner, 2026-11-29)
-	assert.match(ROOM, /\$: head_words = ours_row \? words_of_row\(ours_row\) : bar_words/);
-	assert.match(ROOM, /\$: head_title = head_words\.strong/);
-	assert.match(ROOM, /\$: head_line = head_words\.faint/);
-	assert.match(ROOM, /line=\{here \? head_line : line_with_name\(row\)\}/);
+	// **one head**: the attached screen's own row when the roster has it, the bar's
+	// two words for the beat before it — and **the row's strong is the screen's own
+	// word**, not the page's richer reading (the owner, 2026-11-29). **A pose is that
+	// same row with one sentence** (4b): its name is the strong line and the sentence
+	// the faint one, so the two lines are always these two cells
+	assert.match(
+		ROOM,
+		/\$: head_words = \{\s*\n\t*\.\.\.\(ours_row \? words_of_row\(ours_row\) : bar_words\),/,
+	);
+	assert.match(ROOM, /\$: head_words = \{[\s\S]{0,200}?strong: screen_name, faint: head_said/, "a pose: the name over its one sentence");
+	assert.match(ROOM, /line: here \|\| holding \? words\.faint : rest_of\(row\.idle\)/);
 	// **the sleeve is the row's, attached or not** (the owner, 2026-11-29: *"detached
 	// and attached rows have different answer for what the cover should be"*): one
 	// expression, the picture of the record the row names — the screen's own row, in
 	// the same list, so the attached card cannot get a presentation's sleeve where a
 	// detached row gets the bed's
-	assert.match(ROOM, /sleeve=\{pic_of\(row\)\}/, "the sleeve is the row's");
-	assert.doesNotMatch(ROOM, /sleeve=\{here \?/);
+	assert.match(ROOM, /sleeve: words\.cover/, "the sleeve is the row's");
+	assert.doesNotMatch(ROOM, /sleeve: here \?/);
 	// **the retired joins are gone**: no surface builds its own ` · ` line
 	assert.doesNotMatch(ROOM, /\$: bar_(sub|said|faint) =/);
 });
@@ -511,11 +529,11 @@ test("the room's head is one of four poses, and every one of them is drawn", () 
 		["own", "bar", "landing", "quiet"],
 	);
 	// `landing` and `quiet` share one row with the reading: the screen's name, one
-	// sentence, the let-go — the **same** `ScreenRow` call, its `said` chosen by the
-	// pose (4b, §3: two markup branches and a separate `.strip` block became one row)
+	// sentence, the release — the **same** `ScreenRow` call, its two lines chosen by
+	// the pose (4b, §3: two markup branches and a separate `.strip` block became one row)
 	const head = ROWS;
 	assert.match(ROOM, /\$: head_said =\s*\n\t*pose === "bar"\s*\n\t*\? \$bar\.blank/);
-	assert.match(head, /said=\{here \? head_said : holds_of\(row\) \? "" : rest_of\(row\.idle\)\}/, "a pose is one sentence in the same row");
+	assert.match(head, /title: here \|\| holding \? words\.strong : shown_name_of\(row\)/, "a pose is one sentence in the same row");
 	assert.match(ROOM, /: pose === "quiet"\s*\n\t*\? QUIET_SAID\s*\n\t*: LANDING_SAID/);
 	assert.equal(LANDING_SAID, "waiting for the screen…");
 	assert.equal(QUIET_SAID, "The screen went quiet.");
@@ -526,33 +544,33 @@ test("the room's head is one of four poses, and every one of them is drawn", () 
 	assert.doesNotMatch(sentence, /<SoundPill|\$bar\.(src|under|palm)/, "the head's sentence is the screen's");
 	// …and the release is the one press all of them keep, as the screen's own door
 	assert.equal((head.match(/<ScreenRow/g) ?? []).length, 1, "landing, quiet and the reading are one row");
-	assert.equal((head.match(/cast=\{here && !head_said \? head_door : ""\}/g) ?? []).length, 1, "the reading's release is the screen's own door");
-	// **a pose has no controls to stand beside**, so its release is the worded
-	// `let_go` with the same word — the blank bar, landing and quiet kept a way out
-	// when the reading's mark moved into the transport (the owner, 2026-11-29: *"when
-	// the screen row is attached and in the gear I can't detach anymore"*)
-	assert.equal((head.match(/let_go=\{here && head_said \? head_door : ""\}/g) ?? []).length, 1);
-	// **the release is the screen mark, left of the controls** (the owner, 2026-11-29:
-	// *"bring back the screen icon / detach action to the left of the controls"*): the
-	// row that is the hand's wears the accent on its own cast door, and its word keeps
-	// the screen's name while the row has transports to speak for it
-	assert.match(head, /on:cast=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/);
+	// **the release is one field** (4b): `cast` and `let_go` were two props the caller
+	// had to keep exclusive (`here && !head_said` chose between them, and the gear row
+	// that got neither had no release at all) — one `door` word, drawn by every row
+	// the hand is on, dispatched as one verb
+	assert.equal((head.match(/door: here \? head_door : "",/g) ?? []).length, 1);
+	assert.doesNotMatch(head, /let_go=|cast=\{here/, "no second release spelling");
+	// **the release is the screen mark at the row's end** (the owner, 2026-11-29:
+	// *"bring back the screen icon / detach action"*): the row that is the hand's wears
+	// the accent on its own door, and its word keeps the screen's name while the row
+	// has transports to speak for it
+	assert.match(head, /on:door=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/);
 	assert.match(ROOM, /`Detach from \$\{on_name\}`/);
 });
 
-test("the bar holding nothing offers the let-go only", () => {
+test("a bar holding nothing is the same row: its sentence, and the press it keeps", () => {
 	// the owner: *"it says its in the gear and after attaching it still lets me
 	// seek?"* — a screen with nothing on it lends the bar nothing (`bar.js::blank`):
-	// the row is where it rests, and the one control is the release. **4b folds the
-	// strip into the row's own sentence** (`docs/ui/rilti.dedup.md` §3): the words an
-	// act on its way owed a hand ride the same line as where the screen rests, and
-	// the row draws no wave, no clock and no transport because the caller gates them
-	// on `$bar.transport`
+	// **4b folds the strip into the row's own sentence** (`docs/ui/rilti.dedup.md`
+	// §3): the words an act on its way owed a hand ride the same faint line as where
+	// the screen rests, and the clock and the floor are gated on `$bar.transport` —
+	// **but the glyphs stay**, dimmed, because a row does not re-earn its presses by
+	// changing shape (4c: the blank bar used to draw one worded control)
 	assert.match(ROOM, /\? \$bar\.blank\s*\n\t*\? \[rest_of\(\$bar\.home\), bar_aside\]\.filter\(Boolean\)\.join\(" · "\)/);
 	assert.match(ROOM, /\$: head_clock = \$bar\.transport \? bar_clock : ""/, "no clock at a screen with nothing to play");
 	assert.match(ROOM, /\$: bar_wave = \$bar\.transport\b/);
-	assert.match(ROOM, /prev=\{here \? \$bar\.transport : !!press_of_row\(row, "prev"/);
-	assert.match(ROOM, /toggle=\{here \? \$bar\.transport : !!press_of_row\(row, "toggle"\)\}/);
+	assert.match(ROOM, /prev: here \? \$bar\.transport : !!press_of_row\(row, "prev"/);
+	assert.match(ROOM, /toggle: here \? \$bar\.transport : !!press_of_row\(row, "toggle"\)/);
 	// …and the sentence the screen owes a hand is the row's own tail now, not a strip
 	assert.match(
 		ROOM,
@@ -562,7 +580,7 @@ test("the bar holding nothing offers the let-go only", () => {
 	assert.match(ROOM, /\[rest_of\(\$bar\.home\), bar_aside\]\.filter\(Boolean\)\.join\(" · "\)/);
 	// **the strip is gone** (4b): one card, no second box under the bar
 	assert.doesNotMatch(ROOM, /class="strip"/, "no card over a strip: the sentence is the row");
-	assert.match(row_css, /\.screen\.idle,\s*\n\t*\.screen\.pose \{/, "a pose is the idle row's shape, one card");
+	assert.doesNotMatch(row_css, /\.screen\.(idle|pose)\b/, "one card in every state, so no second card's rules");
 });
 
 test("the hand's own sound is the same card as a screen's, with the cast on its controls", () => {
@@ -574,21 +592,19 @@ test("the hand's own sound is the same card as a screen's, with the cast on its 
 	// second row naming a thing the row already is. **4b draws it as `ScreenRow`**,
 	// the one component every other card in the room uses (`docs/ui/rilti.dedup.md`
 	// §3) — no `SoundPill`, and no download chip anywhere on it
-	const own = ROOM.slice(
-		ROOM.lastIndexOf("<ScreenRow", ROOM.indexOf('device=""')),
-		ROOM.indexOf("{/if}", ROOM.indexOf('device=""')),
-	);
-	assert.match(own, /<ScreenRow\n\t+device=""/, "no screen: this hand's own sound");
+	const own = ROOM.slice(ROOM.indexOf("$: own_row"), ROOM.indexOf("$: for (const row"));
+	const own_call = ROOM.slice(own_at, ROOM.indexOf("{/if}", own_at));
+	assert.match(own_call, /shape="sound"/, "no screen: this hand's own sound");
 	assert.doesNotMatch(own, /class="strip"/, "one object, not a card over a strip");
 	assert.doesNotMatch(own, /class="where own"/, "…and no row says `this hand`");
-	assert.match(own, /cast=\{\$door\$\}/, "the cast is the row's door");
-	assert.match(own, /on:cast=\{toggle_card\}/);
+	assert.match(own, /door: \$door\$/, "the cast is the row's door");
+	assert.match(own_call, /on:door=\{toggle_card\}/);
 	assert.doesNotMatch(own, /\bsrc=/, "no download chip: the row takes no `src`");
 	// **a door exists only if it can act** (`cue.js::cast_door_of`): the word and
 	// the press come from the screens, not from a literal (the owner: a Cast button
 	// with no screens available) — so the row is handed `""` and draws no glyph
 	assert.match(ROOM, /import \{ toggle_card, door\$ \} from "\.\/cast\.js"/);
-	assert.match(ROW, /\{#if cast\}/, "the row draws no door it cannot act with");
+	assert.match(ROW, /\{#if row\.door\}/, "the row draws no door it cannot act with");
 });
 
 test("the attached bar's next is drawn only where the list has a next", () => {
@@ -624,18 +640,15 @@ test("the bar that is already the screen's is not a door to *where to?*", () => 
 	const head = ROWS;
 	assert.doesNotMatch(head, /open="Cast to a screen"/, "the attached bar asks nothing");
 	assert.doesNotMatch(head, /\bon:open=/, "…and opens nothing");
-	const own = ROOM.slice(
-		ROOM.lastIndexOf("<ScreenRow", ROOM.indexOf('device=""')),
-		ROOM.indexOf("{/if}", ROOM.indexOf('device=""')),
-	);
-	assert.match(own, /on:seek=\{\(e\) => bar_seek\(e\.detail\)\}/, "its wave is a seeker: no body door takes the press");
-	assert.doesNotMatch(own, /\bopen=|on:open=/, "no element door: the cast glyph is the card's one way in");
-	assert.match(own, /cast=\{\$door\$\}/, "…and that glyph is the cast door's own word");
-	assert.match(own, /on:cast=\{toggle_card\}/, "…the same press the pill's body was");
-	// the attached head *has* a door, and it is the release: the screen mark left of
-	// the controls, one press, in the accent (the owner, 2026-11-29)
+	const own_call = ROOM.slice(own_at, ROOM.indexOf("{/if}", own_at));
+	assert.match(own_call, /on:seek=\{\(e\) => bar_seek\(e\.detail\)\}/, "its wave is a seeker: no body door takes the press");
+	assert.doesNotMatch(own_call, /\bopen=|on:open=/, "no element door: the cast glyph is the card's one way in");
+	assert.match(ROOM, /door: \$door\$/, "…and that glyph is the cast door's own word");
+	assert.match(own_call, /on:door=\{toggle_card\}/, "…the same press the pill's body was");
+	// the attached head *has* a door, and it is the release: the screen mark at the
+	// row's end, one press, in the accent (the owner, 2026-11-29)
 	assert.match(ROOM, /`Detach from \$\{on_name\}`/);
-	assert.match(head, /on:cast=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/);
+	assert.match(head, /on:door=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/);
 });
 
 test("the bar's reading is the attachment's, not the surface's", () => {
@@ -893,17 +906,16 @@ test("a paused screen keeps the row, and its glyph is the play it is owed", () =
 	assert.match(ROOM, /\.\.\.rows\.filter\(\(row\) => String\(row\.device\) !== attached\)/);
 	assert.match(ROOM, /const live_of = \(row\) => active_of\(row\)/);
 	assert.match(ROOM, /playing: live_of\(row\)/, "the row's `live` is the wave's own `playing` (4a)");
-	// **the row's `live` is its wave's `playing`** — the fact is the prop the caller
-	// folds, and the row's three spellings read it there. **The hook's own states are
-	// today's** (4b, §3): `data-live`/`class:paused` belong to a *detached screen's*
-	// row, not to the head (whose ink is the bar's) and not to this hand's own sound
-	// (whose ink was the pill's)
-	assert.match(ROW, /class:paused=\{!here && !own && !wave\?\.playing\}/);
-	assert.match(ROW, /data-live=\{own \|\| here \? null : wave\?\.playing \? "1" : ""\}/);
+	// **the row's `live` is its wave's `playing`** — the fact is the fold's, and the
+	// row's three spellings read it there. **The hook's own states went with the
+	// shapes** (4c): `data-live` and `class:paused` were a *detached screen's* row and
+	// nothing else, and no lane selects them (`web/e2e/pixels/screens.mjs` reads
+	// `[data-local]` and `data-screen`); a paused row is now told apart by its glyph
+	// and its still wave, not by a second class on the card
+	assert.doesNotMatch(ROW, /data-live|class:paused/, "no hook that only a cell reads");
 	// the glyph says which press it is: pause while it plays, play while it does not
-	assert.match(ROW, /aria-label=\{wave\?\.playing \? "Pause" : "Play"\}/);
-	// …and the shape stays drawn, quieter: a paused screen is still what it holds
-	assert.match(row_css, /\.screen\.paused \.wave \{[^}]*opacity/);
+	assert.match(ROW, /\$: playing = !!row\.wave\?\.playing/);
+	assert.match(ROW, /aria-label=\{playing \? "Pause" : "Play"\}/);
 	// the sentence about another hand is the card's own fold (§7.4), one spelling
 	assert.match(ROOM, /\$: ours = \$claimed\$ && String\(\$claimed\$\.device \?\? ""\) === attached \? \$claimed\$ : null/);
 	assert.match(ROOM, /\$: told = claim_said\(ours\)/);
@@ -918,7 +930,7 @@ test("a screen that hears nothing is one press from the palm's own music", () =>
 	// screen that went quiet that one press is **let go and play here** — `attach`
 	// paused the palm's element, and a detach that never resumed it needed a second
 	// press on a bar that had just changed shape.
-	assert.match(ROOM, /on:cast=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/);
+	assert.match(ROOM, /on:door=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/);
 	assert.match(ROOM, /Let go and play here/);
 	assert.match(ROOM, /\$bar\.palm/, "a hand with no body of its own only lets go");
 	const STORE = room_source();

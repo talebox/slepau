@@ -191,24 +191,27 @@ test("the row is the door, and the let-go is the bar's own last control", () => 
 	// **the door's press still lands in the one hold** — the row says `take`, the room
 	// takes the device its item is on, and the screen this hand is on (`here`) is not
 	// a door at all (4a, a *location* change; §3's one list)
-	assert.match(SLOT, /on:take=\{\(\) => !here && hold\.take\(row\.device\)\}/, "the row's door is the attach")
-	assert.match(ROW, /dispatch\("take"\)/, "…and the row's door says it")
-	// the release is the room's own press, **the screen mark left of the controls**
-	// (the owner, 2026-11-29): the head hands it to `ScreenRow` as `cast`, the row
-	// draws it in the accent before the transports and dispatches `cast`, and the room
+	assert.match(SLOT, /on:take=\{\(\) => hold\.take\(row\.device\)\}/, "the row's door is the attach");
+	assert.match(ROW, /dispatch\("take"\)/, "…and the row's door says it");
+	// the release is the room's own press, **the screen mark at the row's end**
+	// (the owner, 2026-11-29): the head hands it to `ScreenRow` as `door`, the row
+	// draws it in the accent after the transports and dispatches `door`, and the room
 	// answers with the one hold — a *location* change, the press is the same
-	// **the release is the room's own press** (the owner, 2026-11-29): a reading wears
-	// the screen mark left of the controls (`cast`), a pose — the blank bar, landing,
-	// quiet — wears it as its worded `let_go`, because a sentence row has no controls
-	// to sit beside. Both say `Detach from …` / `Let go …` and both dispatch the one
-	// hold (`on:cast` / `on:leave` are the same press)
-	assert.match(SLOT, /cast=\{here && !head_said \? head_door : ""\}/)
-	assert.match(SLOT, /let_go=\{here && head_said \? head_door : ""\}/)
-	assert.match(SLOT, /on:cast=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/)
-	assert.match(ROW, /dispatch\("leave"\)/, "…and the row's let-go says it")
-	assert.match(SLOT, /`Detach from \$\{on_name\}`/, "the let-go says what it lets go of")
+	// **one word, one press** (4c): `cast` and `let_go` were two props the caller kept
+	// exclusive — a sentence row had to be handed `let_go` where a reading got `cast`,
+	// and a screen at its gear got neither, so it had no release at all. Now the head's
+	// door is `head_door` in every shape, and the row answers with the one verb
+	assert.match(SLOT, /door: here \? head_door : "",/)
+	assert.doesNotMatch(SLOT, /cast=\{here|let_go=\{here/)
+	assert.match(SLOT, /on:door=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/)
+	assert.match(ROW, /dispatch\("door"\)/, "…and the row's one door says it")
+	assert.match(SLOT, /`Detach from \$\{on_name\}`/, "the release says what it lets go of")
 	assert.match(SLOT, /"Let go and play here"\s*\n\t*: "Let go"/, "…and says it in a word, not only a glyph")
-	assert.match(ROW, /\{#if worded\}<span class="word">\{let_go\}<\/span>\{\/if\}/, "the word is drawn where the row has nothing else to press")
+	// **the word went into the press's own name** (4c): the worded `let_go` was a second
+	// look for a control the row already draws, so the release is the same glyph in
+	// every shape and its word is its accessible name and its tooltip
+	assert.match(ROW, /aria-label=\{row\.door\}/, "the word is drawn where it is read, not only where it is seen")
+	assert.doesNotMatch(ROW, /class="word"/)
 	assert.match(
 		HOLD,
 		/const press = \(act, device = ""\) => \{\s*if \(act === "detach"\) return leave\(\);\s*if \(act === "attach"\) return take\(device\);/,
@@ -262,9 +265,9 @@ test("the row's two presses: the row attaches, the transport is that screen's", 
 	const row_css = ROW.slice(ROW.indexOf("<style>"), ROW.indexOf("</style>"))
 	assert.match(
 		row_css,
-		/\.screen\.doored \.wave,\s*\n\t*\.screen\.doored \.what,\s*\n\t*\.screen\.doored \.say \{[^}]*pointer-events: none/,
+		/\.screen\.doored \.wave \{[^}]*pointer-events: none/,
 	)
-	assert.match(ROW, /class:doored=\{!!attach\}/)
+	assert.match(ROW, /class:doored=\{!!row\.attach\}/)
 	assert.match(row_css, /\.go \{[^}]*z-index: 2/)
 })
 
@@ -289,7 +292,10 @@ test("a row is two lines and a thumb's height", () => {
 	assert.match(css, /\.top \{[^}]*min-height: 44px/)
 	assert.match(css, /\.what strong \{[^}]*white-space: nowrap/)
 	assert.match(css, /\.what strong \{[^}]*text-overflow: ellipsis/)
-	assert.match(css, /\.screen\.idle \{[^}]*opacity: 0\.72/, "a screen holding nothing is dimmer")
+	// **one card in every state** (4c): a screen holding nothing is told apart by its
+	// words and its dimmed glyphs, not by a dimmer box — `.screen.idle` was the second
+	// of the row's four shapes, and its `opacity: 0.72` went with the shape
+	assert.doesNotMatch(css, /\.screen\.(idle|pose)\b/, "one row, so one card's rules")
 	// …but it is still a row (the owner: *"this row of screen seems… invisible with
 	// just an id and no background?"*): the capsule and a hairline, never a bare name
 	// dropped on the corner's own ground

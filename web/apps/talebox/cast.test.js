@@ -207,12 +207,12 @@ test("the card lives in the machine's corner, and the sound slot is its door", (
 	assert.match(PILL, /export let cast = ""/)
 	assert.match(PILL, /on:click=\{\(\) => dispatch\("open", \{ el: root \}\)\}/)
 	assert.doesNotMatch(SLOT, /\bopen=|on:open=/, "the room's own row has no element door")
-	assert.match(SLOT, /on:cast=\{toggle_card\}/, "the hand's own pill hands its press to the card")
+	assert.match(SLOT, /on:door=\{toggle_card\}/, "the hand's own pill hands its press to the card")
 	// **a door exists only if it can act** (`cue.js::cast_door_of`): the room's own
 	// row wears the glyph only while another screen is up (attached or not — an
 	// attached hand's press says *put this there instead*), and the pill draws no
 	// button for an empty word
-	assert.match(SLOT, /cast=\{\$door\$\}/)
+	assert.match(SLOT, /door: \$door\$/)
 	assert.match(PILL, /\{#if cast\}/)
 	assert.match(SHELL, /<Screens\b/, "the launcher's corner mounts the room")
 	assert.match(HOME, /<Screens\b/, "…and home mounts the same one")
@@ -228,7 +228,7 @@ test("the card lives in the machine's corner, and the sound slot is its door", (
 	// (4b, a *location* change: the room hands the door `screen_name`, and the
 	// door leads the line with it — no surface joins it)
 	assert.match(SLOT, /screen: screen_name/)
-	assert.match(SLOT, /\$: head_line = head_words\.faint/)
+	assert.match(SLOT, /\$: head_words = \{[\s\S]{0,160}?strong: screen_name, faint: head_said/, "a pose's name over its one sentence")
 	// **a film's next is its own +10 s** (`@stores/screens::bar_skip`) and the
 	// place in a session rides the head's own second line (the door's `faint`); a list's
 	// next is drawn only where there is one (§7.9 — a list is not a ring, and the

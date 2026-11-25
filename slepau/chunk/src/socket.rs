@@ -158,7 +158,11 @@ common::resources! {
 		/// stored value): a sample about a body the row no longer holds has its
 		/// clock fields left aside, because arrival is the order and the standing
 		/// row is the answer. The write answers with the row that now stands,
-		/// `age_ms` included.
+		/// `age_ms` included. **Two of the groups are durable facts of the device**
+		/// — a hand's `name` and the screen's own `idle` — so they survive a box
+		/// restart and come back with the screen's first echo, while `bed`, `show`,
+		/// `error` and the stamps are live (`docs/persistence.md`, "The room's
+		/// durable facts").
 		Stage = "stage/{device}" (ReadWrite),
 		/// **A hand asking a device to become a hand** — `{word, at, by}`
 		/// (`docs/vidni.md` §7.10), the one intent left on the wire and **the one
@@ -5477,7 +5481,7 @@ mod tests {
 				"the served row has no pose key to fill: {:?}",
 				stage.to_json()
 			);
-			assert_eq!(stage, &stood, "and the refused act stamped nothing");
+			assert_eq!(stage, stood, "and the refused act stamped nothing");
 		}
 	}
 

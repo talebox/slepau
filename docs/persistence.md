@@ -98,6 +98,38 @@
 The boundary is the data's: *replayed or queried? needed in five years?*
 Sonnerie stays a **leaf**, never load-bearing for truth.
 
+## The room's durable facts
+
+Most of chunk's `stage/{device}` row is **live**: `bed`, `show`, `error`, the
+stamps and the freshness window are the room's present tense, and
+`slepau/chunk/src/db/cue.rs`'s module doc says why a box that restarted owes
+nobody a replay of them — a screen re-echoes its row on boot and a hand
+re-casts.
+
+**Two fields are facts, not state**: `name` (a hand's word for the screen,
+`docs/vidni.md` §7.4) and `idle` (what the screen shows at rest, §7.5). The
+fridge is still the fridge after a restart, and the kitchen should not have to
+name it again — so they live in chunk's **`devices` table**, one JSON row per
+device, written through the spine in the same durable transaction as the act
+that accepted them, and loaded back at boot. `DBData` carries them beside the
+member's `marks` and `reads`, so a checkpoint or a backup restores the names
+and the pins with the notes. The row mints no op of its own: it is restated
+whole, the way `history`'s rows are, and a checkpoint carries it.
+
+**One stamp per field, one row per device.** The two fields have different
+authors — `name` is a hand's, `idle` the device's own — so each carries its own
+box stamp inside the row (`{name: {value, at, by}, idle: {value, at, by}}`),
+and an act that names only one leaves the other exactly as it stood: a
+device's boot `idle` cannot clobber a hand's rename, and a hand's rename cannot
+clear what the fridge was showing. A field named `null` is cleared, and a
+cleared field is a fact too: the row is restated with the field absent, never
+deleted, so a reopen still says the screen has no name.
+
+**A fact does not make a screen live.** The roster is the fresh live rows and
+nothing else; a fact left in the map by a box that restarted, or by a screen
+whose row was pruned, is not listed until the device echoes again. When it
+does, the row comes back carrying the name and the idle it was showing.
+
 ## Checkpoints, deltas, trim
 
 The pool lane seals **checkpoint + ops-since**, not a whole snapshot: deltas

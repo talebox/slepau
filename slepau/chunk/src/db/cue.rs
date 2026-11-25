@@ -40,12 +40,23 @@
 //! what it is told does not apply it and says why in [`ERRORS`]' own word on its
 //! row, and a hand reads that.
 //!
-//! **Neither row is a record.** They never enter the graph, the journal or a
-//! backup, and nothing replicates them: they are the live word about a room, and
-//! a box that restarted owes nobody a replay (a screen re-echoes on boot and a
-//! hand re-casts). `DBData` — the shape a backup and a pool snapshot carry —
-//! deliberately has no field for either, and [`DB::stage_act`]/[`DB::pose_apply`]
-//! touch one map and nothing else.
+//! **Neither row is a record**, but two of its fields are facts. The **live**
+//! row — `bed`, `show`, `error` and the stamps — never enters the graph or the
+//! journal, and nothing replicates it: a box that restarted owes nobody a replay
+//! (a screen re-echoes on boot and a hand re-casts). **`name` and `idle` are
+//! different**: a hand's rename and a fridge's pin are words about the *device*,
+//! and the kitchen should not have to say them again after a restart, so they are
+//! durable facts of their own ([`device::Device`]) — written through the spine in
+//! the transaction that accepts the act, and loaded back at boot. `DBData` — the
+//! shape a backup and a pool snapshot carry — still has no field for the live
+//! row or the pose, and carries the device facts beside the member's marks and
+//! reads.
+//!
+//! **Freshness is the live row's and stays so** (§7.1): a durable name does not
+//! make a screen live. A silent screen still leaves the roster, and a fact left
+//! in the map after the row was pruned or the box restarted is not listed until
+//! the device echoes again — at which point its row comes back carrying the name
+//! a hand gave it and the idle it was showing.
 //!
 //! **The picker is the fresh rows and nothing else** ([`Cues::up`], judged by
 //! [`STAGE_FRESH_MS`]), and a write pings the **roster** when the list a picker
@@ -65,7 +76,11 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::DB;
+use super::{
+	DB,
+	device::{Device, Devices, Writ},
+	spine::Rows,
+};
 
 /// **The three pose words** a `pose/{device}` row may carry (`docs/vidni.md` §1,
 /// §7.10): the member's word for this device, and nothing else. The resolution
@@ -969,10 +984,14 @@ pub struct Stage {
 	#[serde(default)]
 	pub by: String,
 	/// The name a hand gave it (§7.4) — a hand's word, on the screen's row
-	/// because the row is what the picker and the room read.
+	/// because the row is what the picker and the room read. It is the device's
+	/// durable fact, folded in when the row is answered
+	/// ([`device::Device::name`]), never a second copy the live row keeps.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub name: Option<String>,
-	/// What the screen shows at rest (§7.5) — the gear, a list or a record.
+	/// What the screen shows at rest (§7.5) — the gear, a list or a record. The
+	/// device's durable fact, folded in when the row is answered; absent reads as
+	/// the gear.
 	#[serde(default = "gear")]
 	pub idle: Value,
 	/// What is playing through it.
@@ -1125,6 +1144,24 @@ pub struct StageWrite {
 /// mistake, as a steady stream.
 pub type ListedRow = (String, Value);
 
+/// **The row a reader is answered** — the live half the box holds and the
+/// device's durable facts in one shape (`docs/vidni.md` §7.1). `name` and `idle`
+/// are the device's own record ([`Device`]); absent facts are a screen with no
+/// name and the gear, which is also what a device that never wrote either
+/// answers. This is the one place the two halves meet, so neither is a copy of
+/// the other.
+fn answered(held: &Held, facts: Option<&Device>) -> Stage {
+	Stage {
+		at: held.at,
+		by: held.by.clone(),
+		name: facts.and_then(|facts| facts.name().map(str::to_owned)),
+		idle: facts.and_then(Device::idle).cloned().unwrap_or_else(gear),
+		bed: held.bed.clone(),
+		show: held.show.clone(),
+		error: held.error.clone(),
+	}
+}
+
 /// **The row as a picker draws it** — [`Cues::listed`]'s fold, one spelling for
 /// "the content a picker reads". Every field the row carries is in, and the
 /// box's own stamps are out: the row's `at` and `by` and each group's `at`
@@ -1151,30 +1188,43 @@ fn drawn(stage: &Stage) -> Value {
 /// also on the wire (`bed.at`, `show.at`); the group's author is the box's own
 /// record, because the row carries only one `by` — the last act's — and after one
 /// beat that is the device itself.
+///
+/// `name` and `idle` have no [`Stamp`] here: they are durable facts with a
+/// [`Writ`] of their own ([`device::Device`]), one field each.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Writ {
+struct Stamp {
 	at: u64,
 	by: String,
 }
 
-/// **The five groups' merge clocks**, one [`Writ`] each — the box's own record of
-/// which word stands and whose it is.
+/// **The live groups' merge clocks**, one [`Stamp`] each — the box's own record
+/// of which word stands and whose it is.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Writes {
-	name: Writ,
-	idle: Writ,
-	bed: Writ,
-	show: Writ,
-	error: Writ,
+struct Stamps {
+	bed: Stamp,
+	show: Stamp,
+	error: Stamp,
 }
 
-/// **One screen as the box holds it**: the row a reader is handed, the merge
+/// **One screen as the box holds it**: the live half of the row, the merge
 /// clocks beside it, and the acts the box has accepted for it (a redelivery's
-/// memory). Only the row is the wire.
+/// memory).
+///
+/// **`name` and `idle` are not here.** They are the device's durable facts
+/// ([`device::Device`]), read when the row is answered ([`answered`]) — one home
+/// for each, so a device's boot `idle` cannot clobber a hand's `name` by holding
+/// a stale copy of it, and neither map can drift from the other.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Held {
-	stage: Stage,
-	writes: Writes,
+	/// The row's own merge stamp: the box's clock (ms) of the last accepted act
+	/// that landed on this row ([`Stage::at`]'s stored half).
+	at: u64,
+	/// Who wrote the last accepted act ([`Stage::by`]'s stored half).
+	by: String,
+	bed: Bed,
+	show: Option<Show>,
+	error: Option<String>,
+	stamps: Stamps,
 	/// **The acts this box has accepted for this row**, newest last — the memory a
 	/// redelivery is a no-op against (`docs/vidni.md` §7.2's idempotence). Bounded:
 	/// the replay a reconnect carries is the last act or two, and an archive of
@@ -1211,8 +1261,10 @@ const SAID_KEEP: usize = 8;
 
 impl DB {
 	/// **One screen's row** — what a hand's strip reads, and what the picker
-	/// lists.
-	pub fn stage(&self, device: &str) -> Option<&Stage> { self.cues.stage(device) }
+	/// lists: the live half the box holds plus the device's durable facts. Owned,
+	/// not borrowed: `name`/`idle` live in the fact map, so a row is built when it
+	/// is asked for rather than kept in two places.
+	pub fn stage(&self, device: &str) -> Option<Stage> { self.cues.stage(device) }
 
 	/// **Fold one act in**, group by group, and answer what moved
 	/// ([`StageWrite`]) — the write arm pings the row off `applied` and the
@@ -1220,8 +1272,27 @@ impl DB {
 	/// the stamp every group the act lands gets, and the clock the picker is
 	/// judged on. A patch that would leave a group nobody could draw is refused
 	/// here, with the row untouched.
-	pub fn stage_act(&mut self, device: &str, act: Act, now: u64) -> Result<StageWrite, String> {
-		self.cues.apply(device, act, now)
+	pub fn stage_act(
+		&mut self,
+		device: &str,
+		act: Act,
+		now: u64,
+	) -> Result<StageWrite, String> {
+		// **The fact is durable before the write is answered** (`docs/persistence.md`,
+		// law 2): an act that names `name` or `idle` lands its device row in the
+		// spine's `devices` table in one transaction, exactly as a mark or a read
+		// does. The live row's own groups are not records and are not written.
+		let durable = act.name.is_some() || act.idle.is_some();
+		let by = act.by.clone();
+		let was = self.cues.device(device).cloned();
+		let wrote = self.cues.apply(device, act, now)?;
+		if wrote.applied && durable && self.cues.device(device) != was.as_ref() {
+			let facts = self.cues.device(device).cloned().unwrap_or_default();
+			let mut rows = Rows::default();
+			rows.device_put.push((device.to_owned(), facts));
+			self.commit(rows, vec![], &by);
+		}
+		Ok(wrote)
 	}
 
 	/// **One pose ask** — the row a device reads to learn it should become a hand.
@@ -1235,7 +1306,7 @@ impl DB {
 	}
 
 	/// The screens that are up at `now`, newest first — the picker's list.
-	pub fn screens_up(&self, now: u64) -> Vec<(&str, &Stage)> { self.cues.up(now) }
+	pub fn screens_up(&self, now: u64) -> Vec<(&str, Stage)> { self.cues.up(now) }
 
 	/// **The picker's answer at `now`**, as comparable values ([`ListedRow`]):
 	/// the screens that are up, each by **the row a picker draws**. Sorted by
@@ -1249,14 +1320,19 @@ impl DB {
 	pub fn counts(&self) -> (usize, usize) { self.cues.counts() }
 }
 
-/// Every screen's row and every pose ask the box holds: one map each, and the
-/// last word per device in each. **Two maps and not one** is the whole fix
-/// (`docs/vidni.md` §7.1): a write to either can only ever reach its own map, so
-/// a hand's ask cannot land on a room's state.
+/// Every screen's live row, every pose ask, and every device's two facts: one
+/// map each, and the last word per device in each. **Two live maps and not one**
+/// is the whole fix (`docs/vidni.md` §7.1): a write to either can only ever
+/// reach its own map, so a hand's ask cannot land on a room's state. The third
+/// map is the durable half ([`Devices`]) — what a restart keeps — and it is
+/// written by the same [`Cues::apply`] and read only when a row is answered.
 #[derive(Default)]
 pub struct Cues {
 	stages: BTreeMap<String, Held>,
 	poses: BTreeMap<String, Pose>,
+	/// **What outlives the live row** ([`Devices`]): the `name` a hand gave a
+	/// device and the `idle` it was pinned to, durable and per device.
+	devices: Devices,
 }
 
 impl Cues {
@@ -1266,17 +1342,41 @@ impl Cues {
 	/// machines' clocks pretending to be one, and it lost a hand's press whenever
 	/// the group's last writer was ahead of the press's own lateness. Arrival is the
 	/// order; `now` is the box's.
-	fn land<T>(writ: &mut Writ, now: u64, by: &str, group: &mut T, next: T) {
-		*writ = Writ {
+	fn land<T>(stamp: &mut Stamp, now: u64, by: &str, group: &mut T, next: T) {
+		*stamp = Stamp {
 			at: now,
 			by: by.to_owned(),
 		};
 		*group = next;
 	}
 
-	/// The row this device last wrote.
-	pub fn stage(&self, device: &str) -> Option<&Stage> {
-		self.stages.get(device).map(|held| &held.stage)
+	/// **The row a device is answered with** — the live half plus its durable
+	/// facts, or `None` when the device has never written a live act.
+	///
+	/// The fact map is never copied into the live row: [`answered`] is the one
+	/// place the two halves meet, so a device's boot `idle` and a hand's `name`
+	/// cannot overwrite one another through a stale copy.
+	pub fn stage(&self, device: &str) -> Option<Stage> {
+		self
+			.stages
+			.get(device)
+			.map(|held| answered(held, self.devices.get(device)))
+	}
+
+	/// One device's durable facts, as the spine stores them.
+	pub fn device(&self, device: &str) -> Option<&Device> { self.devices.get(device) }
+
+	/// Every device's facts, for [`super::def::DBData`].
+	pub fn devices(&self) -> &Devices { &self.devices }
+
+	/// The facts a boot loaded, with no live row beside them yet — a box that
+	/// restarted knows the names and the pins, and owes nobody a screen until one
+	/// echoes (`docs/vidni.md` §7.1).
+	pub fn with_devices(devices: Devices) -> Self {
+		Cues {
+			devices,
+			..Default::default()
+		}
 	}
 
 	/// **Fold one act in** — the merge rule, in one place (`docs/vidni.md` §7.2).
@@ -1287,14 +1387,25 @@ impl Cues {
 	/// to a faster group's writer, and a device an hour fast cannot freeze its own
 	/// row. `bed` and `show` land as **patches**: a field the act names is set, a
 	/// field it names as `null` is cleared, a field it leaves alone keeps what it
-	/// had. An act naming two groups lands whole; a **redelivered** act (the same
+	/// had. **`name` and `idle` are the device's durable facts** rather than live
+	/// state ([`super::device::Device`]), and they land one field each: an act that
+	/// names only one leaves the other exactly as it stood, so a device's boot
+	/// `idle` cannot clobber a hand's `name` and a hand's rename cannot clear the
+	/// idle the screen was showing. A fact whose value did not move is not
+	/// rewritten at all, so its stamp and its spine row stay where they were.
+	/// An act naming two groups lands whole; a **redelivered** act (the same
 	/// clock, author and words this row has already accepted) changes nothing.
 	///
 	/// The row's own `at`/`by` are the box's stamp of the last accepted act and its
 	/// author. A patch that merges into a group nobody could draw (a show with
 	/// neither a record nor a list) is **refused**, and the box keeps the row it
 	/// had.
-	pub fn apply(&mut self, device: &str, act: Act, now: u64) -> Result<StageWrite, String> {
+	pub fn apply(
+		&mut self,
+		device: &str,
+		act: Act,
+		now: u64,
+	) -> Result<StageWrite, String> {
 		let before = self.listed(now);
 		let existed = self.stages.contains_key(device);
 		// Worked on a copy: a patch that cannot be merged leaves the box exactly as
@@ -1310,24 +1421,35 @@ impl Cues {
 				listed: false,
 			});
 		}
-		let stood = held.stage.clone();
+		let stood = self.stage(device);
 		let by = act.by.as_str();
+		// The durable facts are worked on a copy too: a bed or show patch refused
+		// below must leave the device row exactly as it was, name and idle included.
+		let mut facts = self.devices.get(device).cloned().unwrap_or_default();
+		let held_facts = facts.clone();
 
 		if let Some(name) = &act.name {
+			// a blank name is a screen with no name, the same word `null` says
 			let name = name.clone().filter(|name| !name.trim().is_empty());
-			self::Cues::land(&mut held.writes.name, now, by, &mut held.stage.name, name);
+			if facts.name().map(str::to_owned) != name {
+				facts.name = name.map(|value| Writ {
+					value,
+					at: now,
+					by: by.to_owned(),
+				});
+			}
 		}
-		if let Some(idle) = &act.idle {
-			self::Cues::land(
-				&mut held.writes.idle,
-				now,
-				by,
-				&mut held.stage.idle,
-				idle.clone(),
-			);
+		if let Some(idle) = &act.idle
+			&& facts.idle() != Some(idle)
+		{
+			facts.idle = Some(Writ {
+				value: idle.clone(),
+				at: now,
+				by: by.to_owned(),
+			});
 		}
 		if let Some(bed) = &act.bed {
-			let mut next = held.stage.bed.clone();
+			let mut next = held.bed.clone();
 			// **a clock sample names the body it was read from** ([`Body`], §7.1): a
 			// sample of the track a `skip` just left is no word about the item that
 			// stands, so its seconds, its length, its `playing` and its anchor are
@@ -1341,65 +1463,63 @@ impl Cues {
 				// the merge stamp is the box's; the sample anchor rode the patch
 				next.at = now;
 				next.validate()?;
-				self::Cues::land(&mut held.writes.bed, now, by, &mut held.stage.bed, next);
+				self::Cues::land(&mut held.stamps.bed, now, by, &mut held.bed, next);
 			}
 		}
 		if let Some(show) = &act.show {
 			match show {
 				None => {
-					self::Cues::land(&mut held.writes.show, now, by, &mut held.stage.show, None);
+					self::Cues::land(&mut held.stamps.show, now, by, &mut held.show, None);
 				},
 				Some(original) => {
 					// a film's clock carries its film's body too ([`Body`]): a sample
 					// of the film a hand just replaced or dismissed is not the new
 					// picture's second, and it is no `Err` either — nothing to land
-					let quiet = original.about_another(held.stage.show.as_ref());
+					let quiet = original.about_another(held.show.as_ref());
 					let patch = quiet.as_ref().unwrap_or(original);
 					if !patch.empty() {
-						let mut next = held.stage.show.clone().unwrap_or_default();
+						let mut next = held.show.clone().unwrap_or_default();
 						patch.onto(&mut next);
 						next.at = now;
 						next.validate()?;
-						self::Cues::land(
-							&mut held.writes.show,
-							now,
-							by,
-							&mut held.stage.show,
-							Some(next),
-						);
+						self::Cues::land(&mut held.stamps.show, now, by, &mut held.show, Some(next));
 					}
 				},
 			}
 		}
 		if let Some(error) = &act.error {
 			let error = error.clone().filter(|word| !word.is_empty());
-			self::Cues::land(
-				&mut held.writes.error,
-				now,
-				by,
-				&mut held.stage.error,
-				error,
-			);
+			self::Cues::land(&mut held.stamps.error, now, by, &mut held.error, error);
 		}
 
 		// **A row nothing could list is not kept** (§7.1): judged against the box's
 		// own clock, so a browser minting a fresh device id a load grows the map by
-		// a few minutes' reloads, not by every reload ever.
+		// a few minutes' reloads, not by every reload ever. The device's facts are
+		// not pruned with it: they are what survives a quiet screen and a restart.
 		let window = STAGE_FRESH_MS + CUE_STALE_MS;
 		self
 			.stages
-			.retain(|_, held| now.saturating_sub(held.stage.at) <= window);
+			.retain(|_, held| now.saturating_sub(held.at) <= window);
 
-		let applied = !existed || held.stage != stood;
+		// **The row is compared as a reader sees it**: the live half and the facts,
+		// never the box's stamps (the row's own are set below and a group's never
+		// ride the answered row). A fact whose value did not move is not rewritten,
+		// so its stamp and its spine row stay where they were.
+		let next = answered(&held, Some(&facts));
+		let applied = !existed || stood.as_ref() != Some(&next);
+		let facts_moved = facts != held_facts;
 		if applied {
-			held.stage.at = now;
-			held.stage.by = act.by.clone();
+			held.at = now;
+			held.by = act.by.clone();
 		}
 		held.said.push(said);
 		if held.said.len() > SAID_KEEP {
 			held.said.remove(0);
 		}
 		self.stages.insert(device.to_owned(), held);
+		if facts_moved {
+			self.devices.put(device, facts);
+		}
 		// **The roster is a list, not a clock** (§7.1): it re-lists exactly when the
 		// row a picker draws moved (`ListedRow` — the row without the box's stamps),
 		// so a beat's clock and a hand's seek both re-list it, and a write that only
@@ -1413,7 +1533,7 @@ impl Cues {
 	/// that stands, unless it is too old to say what the room is
 	/// ([`Stage::stale`]). A later act replaces an older group by
 	/// [`Cues::apply`]'s own law, so this is the standing row and nothing else.
-	pub fn fresh(&self, device: &str, now: u64) -> Option<&Stage> {
+	pub fn fresh(&self, device: &str, now: u64) -> Option<Stage> {
 		self.stage(device).filter(|stage| !stage.stale(now))
 	}
 
@@ -1451,8 +1571,13 @@ impl Cues {
 		let mut rows: Vec<ListedRow> = self
 			.stages
 			.iter()
-			.filter(|(_, held)| now.saturating_sub(held.stage.at) <= STAGE_FRESH_MS)
-			.map(|(device, held)| (device.clone(), drawn(&held.stage)))
+			.filter(|(_, held)| now.saturating_sub(held.at) <= STAGE_FRESH_MS)
+			.map(|(device, held)| {
+				(
+					device.clone(),
+					drawn(&answered(held, self.devices.get(device))),
+				)
+			})
 			.collect();
 		rows.sort_by(|a, b| a.0.cmp(&b.0));
 		rows
@@ -1462,13 +1587,15 @@ impl Cues {
 	/// stamp of the last accepted act — is fresh ([`STAGE_FRESH_MS`]), newest
 	/// first. This is the picker's whole directory — there is no other device list
 	/// on the box, and a `pose` row is a hand's ask, never a screen saying it is up
-	/// (`docs/vidni.md` §7.1, §7.4).
-	pub fn up(&self, now: u64) -> Vec<(&str, &Stage)> {
-		let mut rows: Vec<(&str, &Stage)> = self
+	/// (`docs/vidni.md` §7.1, §7.4). **A durable fact is not a row here**: a box
+	/// that restarted holds the names and the pins and lists no screen until one
+	/// echoes again.
+	pub fn up(&self, now: u64) -> Vec<(&str, Stage)> {
+		let mut rows: Vec<(&str, Stage)> = self
 			.stages
 			.iter()
-			.filter(|(_, held)| now.saturating_sub(held.stage.at) <= STAGE_FRESH_MS)
-			.map(|(device, held)| (device.as_str(), &held.stage))
+			.filter(|(_, held)| now.saturating_sub(held.at) <= STAGE_FRESH_MS)
+			.map(|(device, held)| (device.as_str(), answered(held, self.devices.get(device))))
 			.collect();
 		rows.sort_by_key(|(_, stage)| std::cmp::Reverse(stage.at));
 		rows
@@ -1481,9 +1608,19 @@ impl Cues {
 }
 #[cfg(test)]
 mod tests {
+	use std::path::Path;
+
+	use common::test_env::TmpDir;
 	use serde_json::json;
 
 	use super::*;
+	use crate::db::spine::{Spine, adopt, load};
+
+	/// A temp spine and the door that opens it — the shape `db::spine`'s own
+	/// tests use, because `DB::default()` has no spine and a restart needs one.
+	fn tmp(test: &str) -> TmpDir { TmpDir::new("chunk_cue_facts", test) }
+
+	fn spine_at(dir: &Path) -> Spine { Spine::open(&dir.join("chunk.spine.redb")).unwrap() }
 
 	/// **The box's clock for a cell that is not about the clock**: the act's own
 	/// clock, i.e. the instant the box would accept it with nothing else in
@@ -2003,7 +2140,7 @@ mod tests {
 		assert!(!again.listed);
 		assert_eq!(
 			cues.stage("tv").unwrap(),
-			&stood,
+			stood,
 			"and the row is the very same row"
 		);
 
@@ -2091,7 +2228,7 @@ mod tests {
 		);
 		assert_eq!(
 			cues.stage("tv").unwrap(),
-			&stood,
+			stood,
 			"…and every field is exactly what stood"
 		);
 		// …and a good act after it lands with the later `now`, not the refused one's
@@ -2132,7 +2269,7 @@ mod tests {
 		);
 		assert_eq!(
 			cues.stage("tv").unwrap(),
-			&stood,
+			stood,
 			"…and the row did not move"
 		);
 	}
@@ -3724,5 +3861,269 @@ mod tests {
 			(0, 2),
 			"the two a reader may still want, and no more"
 		);
+	}
+
+	/// **A hand's name and a device's idle are durable facts** (`docs/vidni.md`
+	/// §7.4, §7.5; `docs/persistence.md`, "The room's durable facts"): the live
+	/// row is the box's to forget when it restarts, but the fridge is still the
+	/// kitchen's fridge — it comes back named, and still showing what it was
+	/// pinned to, the moment it echoes.
+	#[test]
+	fn a_name_and_an_idle_are_facts_that_outlive_the_box() {
+		let dir = tmp("facts_restart");
+		let mut db = DB::default();
+		adopt(&mut db, spine_at(&dir));
+
+		let named = Act {
+			name: Some(Some("the kitchen".into())),
+			..act(1_000, "phone")
+		};
+		assert!(db.stage_act("fridge", named, 1_000).unwrap().applied);
+		let pinned = Act {
+			idle: Some(json!({"record": "babab_dabab", "kind": "note"})),
+			..act(1_001, "fridge")
+		};
+		assert!(db.stage_act("fridge", pinned, 1_001).unwrap().applied);
+
+		// the live row answers both while the box is up
+		let row = db.stage("fridge").unwrap();
+		assert_eq!(row.name.as_deref(), Some("the kitchen"));
+		assert_eq!(row.idle, json!({"record": "babab_dabab", "kind": "note"}));
+
+		// **the box stops** — the live row owed nobody a replay…
+		drop(db);
+		let mut db = load(spine_at(&dir));
+		assert!(
+			db.stage("fridge").is_none(),
+			"a live row is not a record: it does not survive the restart"
+		);
+		// …but the two facts are, and an echo brings its row back carrying them
+		let echo = Act {
+			bed: Some(bed(1_002, 0.0, false)),
+			..act(1_002, "fridge")
+		};
+		assert!(db.stage_act("fridge", echo, 1_002).unwrap().applied);
+		let row = db.stage("fridge").unwrap();
+		assert_eq!(
+			row.name.as_deref(),
+			Some("the kitchen"),
+			"a hand's rename outlived the restart"
+		);
+		assert_eq!(
+			row.idle,
+			json!({"record": "babab_dabab", "kind": "note"}),
+			"and the screen still shows its idle"
+		);
+	}
+
+	/// **One stamp per field, because the authors differ** (`docs/vidni.md` §7.4,
+	/// §7.5): a device rebooting says its own `idle` and leaves a hand's `name`
+	/// alone; a hand renaming says its own `name` and leaves the idle the fridge
+	/// was showing alone. The device's record names whose word each field is, so
+	/// the next reader does not have to guess.
+	#[test]
+	fn a_hand_and_a_device_write_their_own_fact_and_not_the_others() {
+		let pin = json!({"record": "babab_dabab", "kind": "note"});
+		let mut cues = Cues::default();
+
+		// a hand names the screen, then the screen reboots and says its idle
+		assert!(
+			cues
+				.tell("fridge", Act {
+					name: Some(Some("the kitchen".into())),
+					..act(1_000, "phone")
+				})
+				.unwrap()
+				.applied
+		);
+		assert!(
+			cues
+				.tell("fridge", Act {
+					idle: Some(pin.clone()),
+					..act(1_001, "fridge")
+				})
+				.unwrap()
+				.applied
+		);
+		assert_eq!(
+			cues.stage("fridge").unwrap().name.as_deref(),
+			Some("the kitchen"),
+			"the device's idle did not clobber the hand's name"
+		);
+		assert_eq!(cues.stage("fridge").unwrap().idle, pin);
+
+		// …and the hand renames again, leaving the idle alone
+		assert!(
+			cues
+				.tell("fridge", Act {
+					name: Some(Some("the larder".into())),
+					..act(1_002, "phone")
+				})
+				.unwrap()
+				.applied
+		);
+		let row = cues.stage("fridge").unwrap();
+		assert_eq!(row.name.as_deref(), Some("the larder"));
+		assert_eq!(row.idle, pin, "the hand's rename did not clear the idle");
+
+		// the record says whose word each field is, one stamp each
+		let facts = cues.device("fridge").unwrap();
+		assert_eq!(facts.name.as_ref().unwrap().by, "phone");
+		assert_eq!(facts.idle.as_ref().unwrap().by, "fridge");
+		assert_eq!(facts.name.as_ref().unwrap().at, 1_002, "the box stamped it");
+		assert_eq!(facts.idle.as_ref().unwrap().at, 1_001, "and left it alone");
+
+		// the stored row is the values plus the box's stamps — what the `devices`
+		// table carries, and nothing the served `stage` row draws
+		let stored = serde_json::to_value(facts).unwrap();
+		assert_eq!(stored["name"]["value"], json!("the larder"));
+		assert_eq!(stored["name"]["by"], json!("phone"));
+		assert_eq!(stored["idle"]["value"], pin);
+		assert_eq!(stored["idle"]["by"], json!("fridge"));
+	}
+
+	/// **`name: null` is a clear, and a clear is a fact too** (`docs/vidni.md`
+	/// §7.4): it un-names the screen without touching the idle, and it survives a
+	/// reopen — the row is restated with no name, not deleted, so the next echo
+	/// knows the silence was a hand's word.
+	#[test]
+	fn a_null_name_is_a_clear_that_outlives_a_reopen() {
+		let dir = tmp("facts_clear");
+		let pin = json!({"record": "babab_dabab", "kind": "note"});
+		let mut db = DB::default();
+		adopt(&mut db, spine_at(&dir));
+
+		assert!(
+			db.stage_act(
+				"fridge",
+				Act {
+					name: Some(Some("the kitchen".into())),
+					..act(1_000, "phone")
+				},
+				1_000
+			)
+			.unwrap()
+			.applied
+		);
+		assert!(
+			db.stage_act(
+				"fridge",
+				Act {
+					idle: Some(pin.clone()),
+					..act(1_001, "fridge")
+				},
+				1_001
+			)
+			.unwrap()
+			.applied
+		);
+		assert!(
+			db.stage_act(
+				"fridge",
+				Act {
+					name: Some(None),
+					..act(1_002, "phone")
+				},
+				1_002
+			)
+			.unwrap()
+			.applied
+		);
+		let row = db.stage("fridge").unwrap();
+		assert_eq!(row.name, None, "`name: null` un-names");
+		assert_eq!(row.idle, pin, "and names no other field");
+
+		// the clear rode the spine: a reopen still knows the screen has no name
+		drop(db);
+		let mut db = load(spine_at(&dir));
+		let echo = Act {
+			bed: Some(bed(1_003, 0.0, false)),
+			..act(1_003, "fridge")
+		};
+		db.stage_act("fridge", echo, 1_003).unwrap();
+		let row = db.stage("fridge").unwrap();
+		assert_eq!(row.name, None, "the clear is the fact that stands");
+		assert_eq!(row.idle, pin, "and the idle it did not name rode too");
+	}
+
+	/// **A fact is not a screen that is up** (`docs/vidni.md` §7.1): after a
+	/// restart the box knows a name and an idle and lists nothing until the device
+	/// echoes; an echo lands on the live row's own freshness window, and past it a
+	/// silent screen is still dropped — the facts wait for the next echo.
+	#[test]
+	fn a_fact_is_not_a_screen_that_is_up() {
+		let dir = tmp("facts_fresh");
+		let pin = json!({"record": "babab_dabab", "kind": "note"});
+		let mut db = DB::default();
+		adopt(&mut db, spine_at(&dir));
+
+		db.stage_act(
+			"fridge",
+			Act {
+				name: Some(Some("the kitchen".into())),
+				..act(1_000, "phone")
+			},
+			1_000,
+		)
+		.unwrap();
+		db.stage_act(
+			"fridge",
+			Act {
+				idle: Some(pin.clone()),
+				..act(1_001, "fridge")
+			},
+			1_001,
+		)
+		.unwrap();
+		drop(db);
+
+		// a restart: the names are here, the screens are not
+		let mut db = load(spine_at(&dir));
+		assert!(db.screens_up(2_000).is_empty(), "no live row, no screen");
+		assert!(db.listed(2_000).is_empty(), "and nothing for the picker");
+
+		// the echo is the screen coming back, named and idling
+		let echo = Act {
+			bed: Some(bed(2_000, 0.0, false)),
+			..act(2_000, "fridge")
+		};
+		assert!(db.stage_act("fridge", echo, 2_000).unwrap().listed);
+		assert_eq!(db.screens_up(2_000).len(), 1);
+		assert_eq!(
+			db.stage("fridge").unwrap().name.as_deref(),
+			Some("the kitchen"),
+			"the echo is answered with the fact"
+		);
+
+		// **freshness is the live row's**: a quiet screen leaves the roster even
+		// though its facts are perfectly safe
+		assert!(
+			db.screens_up(2_000 + STAGE_FRESH_MS + 1).is_empty(),
+			"a silent screen leaves the roster"
+		);
+		// …and once the next write prunes the row, the facts still answer an echo
+		let later = 2_000 + STAGE_FRESH_MS + CUE_STALE_MS + 1;
+		db.stage_act(
+			"tablet",
+			Act {
+				bed: Some(bed(later, 0.0, false)),
+				..act(later, "tablet")
+			},
+			later,
+		)
+		.unwrap();
+		assert!(db.stage("fridge").is_none(), "the quiet row is pruned");
+		db.stage_act(
+			"fridge",
+			Act {
+				bed: Some(bed(later + 1, 0.0, false)),
+				..act(later + 1, "fridge")
+			},
+			later + 1,
+		)
+		.unwrap();
+		let row = db.stage("fridge").unwrap();
+		assert_eq!(row.name.as_deref(), Some("the kitchen"));
+		assert_eq!(row.idle, pin);
 	}
 }

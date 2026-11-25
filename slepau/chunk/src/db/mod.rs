@@ -63,9 +63,12 @@ pub struct DB {
 	reads: Reads,
 	/// **The room's rows** (`docs/vidni.md` §7.1, [`cue`]): `stage/{device}`,
 	/// the room's state as one act at a time, and `pose/{device}`, the one intent
-	/// left on the wire — in two maps ([`cue::Cues`]). Live state, not a record —
-	/// they are in no graph, no op ring and no spine, and the module doc says why a
-	/// box that restarted owes nobody a replay.
+	/// left on the wire — in two maps ([`cue::Cues`]). The live row is not a
+	/// record — it is in no graph and no op ring, and the module doc says why a
+	/// box that restarted owes nobody a replay. **Two of its fields are facts**
+	/// ([`device`]): a hand's `name` and a screen's `idle` are durable, written
+	/// through the spine like a member's marks and reads, so the fridge does not
+	/// need naming again after a restart.
 	cues: Cues,
 	/// redb write-through (docs/persistence.md, step 3) — `None` is the
 	/// unit tests' DB.
@@ -151,6 +154,11 @@ pub mod dbchunk;
 /// Public because [`def::DBData`] **is** what a pool snapshot contains, and
 /// [`crate::canon`] reads one back out rather than restating its fields.
 pub mod def;
+/// **A device's two durable facts** (`docs/vidni.md` §7.4, §7.5): the `name` a
+/// hand gave a screen and the `idle` it falls back to — the part of a
+/// `stage/{device}` row that outlives a restart (`docs/persistence.md`, "The
+/// room's durable facts").
+pub mod device;
 /// chunk's fold: a set of facts to state, with no arrival order, wall time
 /// or local history in it (`docs/replication.md`, "The engine").
 pub mod fold;

@@ -790,8 +790,8 @@ test("a film follows its own clock, and the bed it paused is not the record", ()
 });
 
 test("a still names a picture, not a clock: nothing is followed", () => {
-	// **a photograph over a stopped room** (`cue.js::transport_of`): the row names
-	// the picture, and the record's own player must not follow it
+	// **a photograph over a stopped room** (`cue.js::screen_at`): the row names the
+	// picture, and the record's own player must not follow it
 	const still = screen_row({
 		bed: { kind: null, source: null, record: null, index: 0, position: 0, duration: 0, playing: false },
 		show: { record: "p1", kind: "raster", position: 0, duration: 0, playing: false },

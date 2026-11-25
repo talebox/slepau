@@ -68,7 +68,7 @@
 	 * the same component, so there is one answer to *what is on the room*.
 	 *
 	 * **A row is a sample** (§7.1): the `stage` row says where the element was at
-	 * its own `at`, so the clock here is `cue.js::row_at` on this page's
+	 * its own `at`, so the clock here is `cue.js::screen_at` on this page's
 	 * one-second tick, never a stream. The *words* are the list owner's —
 	 * `screens_list.js::row_words` asks `items_of`/`facts_of`, once each.
 	 */
@@ -94,7 +94,6 @@
 	import {
 		active_of,
 		age_said_of,
-		channel_of,
 		claim_said,
 		clock,
 		error_said_of,
@@ -108,7 +107,7 @@
 		QUIET_SAID,
 		rest_of,
 		room_pose,
-		row_at,
+		screen_at,
 		title_of,
 		transport_of,
 	} from "./cue.js";
@@ -276,25 +275,13 @@
 	 *  and the one word a screen with nothing to play owes the person looking */
 	/** **the sleeve**: kurji's own rung per kind, never a name (`cue.js::poster_of`) */
 	const pic_of = (row) => poster_of(word(row, "record"), word(row, "kind"));
-	/** **the row's clock** — and only where there is a transport: a still has no
-	 *  seconds, so its row draws none rather than a `0:00` that reads as a track */
-	/* **the row's own clock is the page's tick** (§7.1) — and the tick has to be
-	 *  *said* in the expression that draws it: a helper that reads `now` from the
-	 *  closure is invisible to the compiler's dependency analysis, so the row stood
-	 *  still while an attached bar (republished by the claim every second) moved
-	 *  (the owner, 2026-11-28: *"the clock for detached screens isn't updating
-	 *  opportunistically like an attached one"*). So `now` is a parameter here and
-	 *  the markup passes it, which is what makes the row a sample rather than a
-	 *  once-rendered number. */
-	/** **The row's clock is the page's, and its anchor is an instant on it.** A
-	 *  row's sample is `{position, playing, sampled_at}`, and the second is
-	 *  extrapolated from **an age turned into an instant** (`cue.js::row_at`,
-	 *  `docs/vidni.md` §6), never from the device's own stamp subtracted from this
-	 *  page's clock: a screen whose clock is a minute off still counts the seconds
-	 *  it has played, so the strip drawn from this (`@comps/Waveform`'s drawing
-	 *  clock) is smooth *and* true. One arithmetic, shared with the claimed bar
-	 *  (`@stores/screens::claim`). */
-	const at_of = (row, now) => (transport_of(row) ? row_at(channel_of(row), row, now) : 0);
+	/** **The row's clock is `cue.js::screen_at`'s** — the one gate for *a still is
+	 *  words, not a clock* (§7.3) — and `now` has to be **said in the expression
+	 *  that draws it**: a helper reading `now` from the closure is invisible to the
+	 *  compiler's dependency analysis, so the row stood still while the attached bar
+	 *  (republished by the claim every second) moved (the owner, 2026-11-28: *"the
+	 *  clock for detached screens isn't updating opportunistically like an attached
+	 *  one"*). */
 	const peaks_of_row = (row) => face[word(row, "record")]?.peaks ?? null;
 	const secs_of_row = (row) =>
 		face[word(row, "record")]?.secs || Number(said[row.device]?.duration) || 0;
@@ -509,7 +496,7 @@
 				     where the attached card says it too -->
 				<span class="say">
 					{#if transport_of(row)}
-						<span class="clock">{clock(at_of(row, now))}</span>
+						<span class="clock">{clock(screen_at(row, now))}</span>
 					{/if}
 				</span>
 					<!-- **the one control** (the owner): a press here is that screen's
@@ -556,7 +543,7 @@
 							pose="strip"
 							peaks={peaks_of_row(row)}
 							secs={secs_of_row(row)}
-							position={at_of(row, now)}
+							position={screen_at(row, now) ?? 0}
 							playing={live_of(row)}
 						/>
 					</span>

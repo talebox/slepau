@@ -89,6 +89,7 @@ export {
 	channel_of,
 	named_of,
 	transport_of,
+	screen_at,
 	press_of,
 	control_of,
 	title_of,

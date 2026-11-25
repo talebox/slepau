@@ -59,8 +59,9 @@ const drawn_of = (r) => {
 	}
 }
 
-/** **The second a picker draws for a row** — `Screens.svelte::at_of`, the one
- *  arithmetic (`channel_of` + `row_at`), never the row's raw `position`: a row is
+/** **The second a picker draws for a row** — `cue.js::screen_at`, the one
+ *  arithmetic (`channel_of` + `row_at`) behind the one gate (`transport_of`),
+ *  never the row's raw `position`: a row is
  *  a *sample*, and the second a person sees is that sample on this page's clock. */
 const second_of = (row) =>
 	row ? Math.round(row_at(channel_of(row), row, Date.now()) * 1000) / 1000 : NaN

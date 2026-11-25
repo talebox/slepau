@@ -40,6 +40,7 @@ import {
 	QUIET_SAID,
 	rest_of,
 	room_pose,
+	screen_at,
 	title_of,
 	transport_of,
 } from "./cue.js";
@@ -103,6 +104,25 @@ test("a row shows a glyph only where it can act: a still is words, not a clock",
 		press_of(row({ bed: { record: "kama", playing: true }, show: { record: "pic", kind: "raster" } })),
 		{ verb: "pause", film: false },
 	);
+});
+
+test("the row's second is the door's, and `null` while the row is words", () => {
+	// **one gate for *a still is words, not a clock*** (§7.3) — the same rule as the
+	// glyph's (`transport_of`), asked as a clock, so no surface re-spells it
+	const now = 10_000;
+	const film = row({ show: { record: "film", kind: "video", position: 12, playing: true, sampled_at: now - 4_000 } });
+	assert.equal(screen_at(film, now), 16, "a film's own second, extrapolated on this page's clock");
+	assert.equal(
+		screen_at(row({ bed: { record: "kama", position: 30, playing: false, sampled_at: now } }), now),
+		30,
+		"a paused bed is its own number",
+	);
+	assert.equal(screen_at(row({ bed: { kind: "album", source: "kurji:x" } }), now), 0, "a list bed has a second — its start");
+	// a picture, a note, or nothing at all is words: no second, and **not** the
+	// zeroth one (a stopped film at its start has a second that is zero)
+	assert.equal(screen_at(row({ show: { record: "pic", kind: "raster" } }), now), null);
+	assert.equal(screen_at(row({ show: { record: "note", kind: "note" } }), now), null);
+	assert.equal(screen_at(row(), now), null);
 });
 
 test("the row's one glyph is that screen's transport, never a cast", () => {
@@ -177,9 +197,9 @@ test("the row is the door, and the only control on it is the glyph", () => {
 });
 
 test("a row is a sample, two lines, and a thumb's height", () => {
-	// the clock is the shared row arithmetic (`cue.js::row_at`) on the page's own
-	// tick, never a stream — one spelling with the claimed bar (`@stores/screens`)
-	assert.match(ROOM, /^\t\trow_at,$/m, "the room asks the fold for its row's clock");
+	// the clock is the one gate (`cue.js::screen_at`, over `cue_age.js::row_at`) on
+	// the page's own tick, never a stream — one spelling with `playing_on`
+	assert.match(ROOM, /^\t\tscreen_at,$/m, "the room asks the door for its row's clock");
 	assert.match(ROOM, /from "\.\/cue\.js"/);
 	// **and the tick has to be *said*** (the owner, 2026-11-28: *"the clock for
 	// detached screens isn't updating opportunistically like an attached one"*):
@@ -187,19 +207,14 @@ test("a row is a sample, two lines, and a thumb's height", () => {
 	// row's clock and its wave take the tick as an argument — otherwise the row is
 	// drawn once and never moves while an attached bar (republished by the claim
 	// every second) does.
-	// **and the anchor it is extrapolated from is a page instant** (`cue_age.js::row_at`':
-	// the row's `age_ms` carried forward on this page's clock, never the device's
-	// `sampled_at` subtracted from it (`docs/vidni.md` §6) — a screen whose clock is
-	// a minute off still counts the seconds it has played, and the strip drawn from
-	// it (`@comps/Waveform`'s drawing clock) is smooth *and* true
-	assert.match(ROOM, /const at_of = \(row, now\) => \(transport_of\(row\) \? row_at\(channel_of\(row\), row, now\) : 0\)/);
+	assert.doesNotMatch(ROOM, /\bat_of\b/, "no local gate: the row asks `screen_at` and gets null while it is words");
 	// **and the reading itself is the house's played second** — `cue.js::clock`,
 	// the one the claimed bar and the strip draw, so a row and a bar cannot read a
 	// second apart. The local `clock_of` this file kept is gone: it was one of the
 	// six spellings, and a copy is the way they drifted.
 	assert.match(ROOM, /import \{[^}]*\bclock\b[^}]*\} from "\.\/cue\.js"/);
-	assert.match(ROOM, /<span class="clock">\{clock\(at_of\(row, now\)\)\}<\/span>/);
-	assert.match(ROOM, /position=\{at_of\(row, now\)\}/);
+	assert.match(ROOM, /<span class="clock">\{clock\(screen_at\(row, now\)\)\}<\/span>/);
+	assert.match(ROOM, /position=\{screen_at\(row, now\) \?\? 0\}/);
 	assert.match(ROOM, /setInterval\(\(\) => \(now = Date\.now\(\)\), 1000\)/);
 	assert.match(css, /\.top \{[^}]*min-height: 44px/, "a row is a thumb's target");
 	assert.match(css, /\.what strong \{[^}]*text-overflow: ellipsis/, "a name never wraps the row");

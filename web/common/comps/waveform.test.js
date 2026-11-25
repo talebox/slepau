@@ -215,9 +215,11 @@ test("the screen's own player is reached: its ring's clock and its rows' samples
 	has(TRANSPORT, 'pose="ring"');
 	// **a hand's row of a screen** (`Screens`) is the room's sample, and its
 	// anchor is an *age turned into a page instant* — `cue.js::seen_at`, not
-	// `box_time - page_time` (`docs/vidni.md` §6)
-	has(SCREENS, "row_at(channel_of(row), row, now)", "the row's clock is the shared page-clock fold");
-	has(SCREENS, "position={at_of(row, now)}", "and the row's strip is drawn from it");
+	// `box_time - page_time` (`docs/vidni.md` §6). **One gate and one arithmetic**:
+	// the row asks `cue.js::screen_at`, which is `transport_of` over `row_at`, so a
+	// still's row has no second and no surface re-spells the rule (§7.3)
+	has(SCREENS, "screen_at(row, now)", "the row's clock is the door, on the page's clock");
+	has(SCREENS, "position={screen_at(row, now) ?? 0}", "and the row's strip is drawn from it");
 	has(SCREENS, "playing={live_of(row)}");
 	assert.doesNotMatch(SCREENS, /sampled_at: channel_of\(row\)\.sampled_at/, "never the device's stamp");
 	assert.doesNotMatch(SCREENS, /Date\.now\(\) - .*\.at\b/, "never a box stamp subtracted from a page clock");

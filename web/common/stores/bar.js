@@ -62,7 +62,7 @@
  */
 import { derived, writable } from "svelte/store"
 import { BED_KINDS, chunk_owned, exclusive_of, word_of } from "../../apps/talebox/stage.js"
-import { channels_of, channel_of, contested, listed, list_said_of, named_of, room_pose, row_at, strip_of_bar, transport_of } from "../../apps/talebox/cue.js"
+import { channels_of, channel_of, contested, listed, list_said_of, named_of, room_pose, screen_at, strip_of_bar } from "../../apps/talebox/cue.js"
 import { item_of, place_of, session_key } from "../../apps/talebox/session.js"
 import { album_of } from "../../apps/rilti/browse.js"
 import { sound } from "./sound.js"
@@ -351,8 +351,8 @@ function record_named(row) {
  *   bed's body: a lone record's id, or the **item a list stands on**, read from
  *   the one bed cache ([`bed_at`], per `(kind, source)`, kicked here and
  *   repainted by [`beds$`]);
- * - **a still names a picture, not a clock**, so `transport_of` is the row's
- *   own gate: a photograph over a stopped room follows nothing;
+ * - **a still names a picture, not a clock**, so `screen_at` is the row's own
+ *   gate: a photograph over a stopped room follows nothing;
  * - **whose seconds they are** is `channel_of` — a film's own clock, else the
  *   bed's — and `row_at` turns the row's age into an instant on **this page's**
  *   clock (`docs/vidni.md` §6), the one arithmetic `Screens.svelte` draws a
@@ -368,12 +368,15 @@ export function playing_on(rows, id, now = Date.now()) {
 	let paused = null
 	for (const row of Array.isArray(rows) ? rows : []) {
 		if (record_named(row) !== want) continue
-		if (!transport_of(row)) continue
+		// **a row that is words has no second to follow** (§7.3): `screen_at` is the
+		// gate *and* the second, so a photograph over a stopped room is null here
+		const at = screen_at(row, now)
+		if (at == null) continue
 		const channel = channel_of(row)
 		const fact = {
 			device: String(row?.device ?? ""),
 			name: String(row?.name || row?.device || ""),
-			position: row_at(channel, row, now),
+			position: at,
 			duration: Number(channel?.duration) || 0,
 			playing: !!channel?.playing,
 		}
@@ -661,9 +664,8 @@ export const bar$ = derived([remote$, sound, attach$, attached$, beds$], ([$remo
 		//   `id`         **the transport's record**, never the presentation's — which
 		//                is also what a page's row may mark (§12.0's last defect);
 		//   `transport`  is there anything a play/pause or a seek could act on: a
-		//                film's own clock, or **a bed whose kind carries one**. A
-		//                still is words, not a clock, and a slideshow's kind has no
-		//                clock at all (§7.3);
+		//                film's own clock, or **a bed whose kind carries one**
+		//                (§7.3, `clocked` below);
 		//   `clock`      whose seconds the bar draws, and **only while `transport`**.
 		//                A row's `position`/`duration` are samples a screen stops
 		//                writing when it goes quiet, so an empty screen's last second

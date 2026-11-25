@@ -106,7 +106,7 @@ export function faint_of(bar) {
 	if (bar.film) return holds_of(bar) ? BED_PAUSED : state_said(false, 0)
 	if (bar.present?.record) {
 		if (holds_of(bar)) return present_said_of(bar.present)
-		return `${word_of(bar.present.kind)} on the screen`
+		return still_word(bar)
 	}
 	return ""
 }
@@ -122,8 +122,7 @@ export function faint_of(bar) {
  * - **a session** — an item either way; the first item's "before" is its own
  *   `0:00` (a list is not a ring), and a list's last item's ⏭ asks for nothing;
  * - **a lone record on the screen** — its start, no next;
- * - **a still over a stopped room, a screen holding nothing** — nothing: a
- *   still is words, not a clock.
+ * - **a still over a stopped room, a screen holding nothing** — nothing (§7.3);
  *
  * **The room's two arrows are `press.js`'s decision, not a table kept here**
  * (#270): `prev_meant`/`next_meant` over `bar_state(bar)` is the same fold the
@@ -138,14 +137,18 @@ export function card_acts(bar, sound) {
 	return { prev: prev_meant(state), next: next_meant(state) }
 }
 
-/** The clock the card carries, from the bar's two-channel fold or the flat bar. */
+/** The clock the card carries, from the bar's two-channel fold or the flat bar —
+ *  **and only while the bar has a transport** (§7.3): `bar$` zeroes both halves for
+ *  a still and `channels_of`'s loud clock is `nothing` there, so a flat bar's own
+ *  fields are the fallback and its `transport` is the gate, asked once here. */
 function clock_of(bar) {
 	const loud = bar.loud ?? null
 	const clock = loud?.clock ?? null
+	const clocked = !!bar.transport
 	return {
-		playing: loud ? !!loud.playing : !!bar.playing,
-		position: Math.max(0, Number(clock?.position ?? bar.position) || 0),
-		duration: Math.max(0, Number(clock?.duration ?? bar.duration) || 0),
+		playing: clocked && (loud ? !!loud.playing : !!bar.playing),
+		position: clocked ? Math.max(0, Number(clock?.position ?? bar.position) || 0) : 0,
+		duration: clocked ? Math.max(0, Number(clock?.duration ?? bar.duration) || 0) : 0,
 	}
 }
 
@@ -197,10 +200,9 @@ function room_card(bar, name_of) {
 		artist: faint || String(bar.artist ?? ""),
 		album: faint ? "" : String(bar.album ?? ""),
 		artwork: String(bar.cover ?? ""),
-		// a still, a slideshow or a screen holding nothing has no clock at all
-		playing: !!bar.transport && clock.playing,
-		position: bar.transport ? clock.position : 0,
-		duration: bar.transport ? clock.duration : 0,
+		// a still, a slideshow or a screen holding nothing has no clock at all —
+		// `clock_of` is where that gate is asked, for the card's one clock
+		...clock,
 		...acts_of(card_acts(bar, null)),
 	}
 }

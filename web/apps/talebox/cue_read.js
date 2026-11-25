@@ -21,7 +21,7 @@ import { PICTURE_STAGE_Q, POSTER_Q, played_pretty, poster_at } from "../../commo
 import { BED_KINDS, channel_of as kind_channel, chunk_owned, exclusive_of, present_row, word_of } from "./stage.js"
 import { KINDS as SESSION_KINDS, expected_at } from "./session.js"
 import { GROUPS, num, bed_of, show_of, patched } from "./cue_acts.js"
-import { AUTHORITY_MS, contested, fresh_rows, seen_at } from "./cue_age.js"
+import { AUTHORITY_MS, contested, fresh_rows, row_at, seen_at } from "./cue_age.js"
 import { POSE_WORDS, ERRORS, bed_said_of, error_said_of, home_said_of, list_said_of, present_said_of, ROOM_POSES, state_said } from "./cue_said.js"
 
 /**
@@ -341,6 +341,19 @@ export function transport_of(row) {
 	if (show && exclusive_of(show.kind)) return true
 	const bed = bed_of(row?.bed)
 	return !!bed.record || listed(bed)
+}
+
+/**
+ * **The second a row is at, or `null` while the row is words** (§7.3) —
+ * [`transport_of`]'s gate over this page's arithmetic (`cue_age.js::row_at` over
+ * [`channel_of`]), so every surface that reads a row's second asks here rather
+ * than re-spelling the rule (`Screens.svelte`'s rows, `@stores/bar::playing_on`).
+ * **`null`, never `0`**: a stopped film at its start has a second that is zero,
+ * and *no clock* cannot be told from *the zeroth second* in a number (a drawer
+ * reads `?? 0`; the `m:ss` it draws is `@utils/media::played_pretty`'s, [`clock`]).
+ */
+export function screen_at(row, now = Date.now()) {
+	return transport_of(row) ? row_at(channel_of(row), row, now) : null
 }
 
 /**
@@ -961,8 +974,7 @@ export function strip_of_bar(bar) {
 	// the same law when a caller hands this fold a raw bar
 	const { loud, faint, over } = channels_of(bar)
 	// **the no-transport kind word** — `@stores/bar`'s own when it carries one, and
-	// the same law when a caller hands this fold a raw bar: a still is *a picture*
-	// or *a note*, never a clock
+	// the same law (§7.3) when a caller hands this fold a raw bar
 	const still = String(bar.still ?? "") || (!bar.transport && kind ? word_of(kind) : "")
 	return {
 		pose: ROOM_POSES.includes(String(bar.pose)) ? String(bar.pose) : "bar",

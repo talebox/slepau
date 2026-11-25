@@ -13,46 +13,26 @@
 	 *   is the door**: pressing the row attaches to it (`screen_door::take` —
 	 *   claim, then attach), which is the press a person makes by aiming at the
 	 *   screen rather than at its button. **A row's ←/→ are the same fold as the
-	 *   bar's** (`cue.js::press_of_row`): a screen on a list
-	 *   steps it without attaching (the owner, 2026-11-29: *"…even while detached
-	 *   don't make them disabled… let me activate them"*).
+	 *   bar's** (`cue.js::press_of_row`): a screen on a list steps it without
+	 *   attaching (the owner, 2026-11-29: *"…even while detached don't make them
+	 *   disabled… let me activate them"*).
 	 * - **a screen holding nothing** is its name and where it rests, dimmer, and
 	 *   the whole line is the same door.
-	 * - **this device's own sound** is a row of its own, the plain pill, and it is
-	 *   there **only while this hand is detached**.
-	 * - **the screen this hand is on** draws the bar **upgraded**: prev,
-	 *   play/pause, next, the seek — and, on the strip that says *which screen*,
-	 *   **the let-go**. While it stands, the hand's own sound has no row at all:
-	 *   one sound is one row, and the bar is the screen's (§7.2).
+	 * - **this device's own sound** is a row of its own — the same card with the
+	 *   cast door on it — and it is there **only while this hand is detached**.
+	 * - **the screen this hand is on** wears that same row with the screen mark,
+	 *   the bar **upgraded**: prev, play/pause, next, the seek — and **the let-go**
+	 *   as the row's last glyph. While it stands, the hand's own sound has no row
+	 *   at all: one sound is one row, and the row is the screen's (§7.2).
 	 *
-	 * **The room was re-drawn, state by state** (2026-11-28). The owner, with home
-	 * on a 580 px card: *"now look how ugly the row is in home… the wave eats most
-	 * of the width, the sleeve is a thumbnail-sized dot, the words are ellipsised to
-	 * uselessness, and the screen name reads as a stray tag."* So:
-	 *
-	 * - **a row is two lines and a floor**: the sleeve, then *what* (strong) over
-	 *   *where in it* (faint), with the clock and the screen's name in a small
-	 *   column at the end and the one glyph past them; the wave is the row's floor,
-	 *   the full width, where the eye already reads *how far in*. No element on the
-	 *   row is allowed to eat another's width: the words are the elastic part.
-	 * - **the screen's name is a label, not a tag** (`▭ Kitchen`): the family's
-	 *   screen mark and the name at the row's right end, at the same size and place
-	 *   on every kind of row — a live one, the attached bar, this hand's own.
-	 * - **attaching is one object**: the bar and the strip under it are one card —
-	 *   the screen plays in the bar, and the strip *is* the screen it plays on, with
-	 *   the let-go at its right end (the owner's own sketch: *"move it to another
-	 *   row at the bottom with corners on bottom sides that still feels like part of
-	 *   the control row… to give the idea that we're attached to another device"*).
-	 *   The hand's own sound wears the same shape with `this hand` on its strip, so
-	 *   the two rows read as one object with two owners.
-	 * - **a detached row is a press, and says so**: the attach mark is drawn faintly
-	 *   behind the card's ink (`.hint`, the door's own layer, at the row's top centre
-	 *   with its arrow facing up) so the whole row reads as the press it is — the
-	 *   owner, 2026-11-28: *"can we add (tastefully) a low opacity attach icon behind
-	 *   a detached screen to show that tapping anywhere in it will attach"* — and the
-	 *   let-go's target is grown with a `::after` rather than with the strip's height
-	 *   (*"make this let go button less hard to tap without making the row
-	 *   bigger"*).
+	 * **The row's own drawing is `ScreenRow.svelte`'s** (`docs/ui/rilti.dedup.md` §3):
+	 * a card like every surface it stands among — the sleeve, two lines and the wave
+	 * as the floor, the words the elastic part, the screen mark in the accent on the
+	 * row the hand is on, and a detached card's faint hint on the door's layer (the
+	 * owner, 2026-11-28: *"can we add (tastefully) a low opacity attach icon behind a
+	 * detached screen to show that tapping anywhere in it will attach"*). **A
+	 * screen at its gear, the landing and the quiet are the same card with one
+	 * sentence**, never a second box under the bar.
 	 *
 	 * **Every state says itself** (`cue.js::room_pose`, `docs/vidni.md` §7.14): the
 	 * attached bar (a film, a bed with or without a list, a still over it), the
@@ -75,20 +55,20 @@
 	 * one-second tick, never a stream. The *words* are the list owner's —
 	 * `screens_list.js::row_words` asks `items_of`/`facts_of`, once each.
 	 *
-	 * **A detached screen's row is one component** (`docs/ui/rilti.dedup.md` §3,
-	 * `ScreenRow.svelte`): this file folds every fact that row draws and the row asks
-	 * no store, so the head (4b) and this list can wear one row — the paragraphs
-	 * above about a row's shape and its press are that component's now.
+	 * **Every row is one component** (`docs/ui/rilti.dedup.md` §3, `ScreenRow.svelte`):
+	 * this file folds every fact a row draws and the rows ask no store, so the head,
+	 * the poses, the detached screens and this hand's own sound are one markup —
+	 * the paragraphs above about a row's shape and its press are that component's
+	 * now. **What stays here**: the facts (the folds), the verbs (the events), the
+	 * tick, and **which of the five states a row is in**.
 	 */
 	import { onMount } from "svelte";
-	import SoundPill from "@comps/SoundPill.svelte";
 	import ScreenRow from "./ScreenRow.svelte";
 	import { peaks_of } from "@stores/peaks";
 	import { bar$ as bar } from "@stores/bar";
 	import { bar_prev, bar_seek, bar_skip, bar_toggle, cast, claimed$, let_go_here, me, screens$ } from "@stores/screens";
 	import { attached$ } from "@stores/queue";
 	import { screen_door } from "@stores/screen_door";
-	import { SCREEN } from "@comps/marks.js";
 
 	import { toggle_card, door$ } from "./cast.js";
 	import {
@@ -203,6 +183,51 @@
 		.filter(Boolean)
 		.join(" · ");
 
+	/** **the head's faint line** (§12.8): the screen's name leads, then the fold's
+	 *  own facts — the same order a detached row's line keeps, so letting go does not
+	 *  read as a second component appearing (the owner, 2026-11-25). */
+	$: bar_faint = [screen_name, bar_said].filter(Boolean).join(" · ");
+	/** the transport's record's face — the pill asked the same record, and the room
+	 *  asks it once for every row it draws, the head included */
+	$: bar_face = $bar.id ? (face[$bar.id] ?? face_of($bar.id)) : null;
+	/** the head's length as the pill folded it: the payload's shape, then the
+	 *  element's own */
+	$: bar_secs = bar_face?.secs || Number($bar.duration) || 0;
+	/** **the bar's clock is the pill's own rule** (§12.8): the head while it plays,
+	 *  the total while it does not, `unavailable` for a refusal, and the room's own
+	 *  `—:—` for a length nobody knows — the surface's word, never a clock's. */
+	$: bar_clock = $bar.refused
+		? "unavailable"
+		: $bar.playing
+			? clock($bar.position)
+			: bar_secs > 0
+				? clock(bar_secs)
+				: "—:—";
+	/** the head's floor: the same four facts a detached row hands its face */
+	$: bar_wave = $bar.transport
+		? { peaks: bar_face?.peaks ?? null, secs: bar_secs, position: $bar.position, playing: $bar.playing }
+		: null;
+	/** **the head's one sentence** (`docs/ui/rilti.dedup.md` §3, `ScreenRow`): a
+	 *  screen at its gear says where it rests *and* every word the bar's strip used
+	 *  to have room for — an act on its way, a refusal, how old a silent screen's
+	 *  last word is; the landing and the quiet each say their own one sentence. */
+	$: head_said =
+		pose === "bar"
+			? $bar.blank
+				? [rest_of($bar.home), bar_aside].filter(Boolean).join(" · ")
+				: ""
+			: pose === "quiet"
+				? QUIET_SAID
+				: LANDING_SAID;
+	/** **the head's let-go, said** (§3): the release keeps the screen's name as its
+	 *  word while the row has transports to speak for it; with nothing else to press
+	 *  it says the act itself — and a screen that went quiet is one press from the
+	 *  music that was always this hand's (§7.1). */
+	$: head_let_go = $bar.transport
+		? `Detach from ${on_name}`
+		: pose === "quiet" && $bar.palm
+			? "Let go and play here"
+			: "Let go";
 	$: for (const row of rows) ask(row);
 	// **Whoever draws the bar holds the claim** (`docs/vidni.md` §7.2): `attached$`
 	// is the attachment — the hand's own state, living as long as the page does —
@@ -239,12 +264,20 @@
 		row_words(row).then((words) => {
 			if (asked[row.device] !== key) return;
 			said = { ...said, [row.device]: words };
-			const id = words.record;
-			if (id && !face[id])
-				peaks_of(id).then((v) => {
-					if (v) face = { ...face, [id]: v };
-				});
+			face_of(words.record);
 		});
+	}
+
+	/** **The face of one record** — `@stores/peaks`'s one ask per record, which the
+	 *  detached rows and the head's wave both draw from. Handed back at once when
+	 *  the ask has answered, so the reactive heads below reach it without a second
+	 *  ask (the pill asked the same record the same way). */
+	function face_of(id) {
+		if (id && !face[id])
+			peaks_of(id).then((v) => {
+				if (v) face = { ...face, [id]: v };
+			});
+		return face[id] ?? null;
 	}
 
 	const name_of = (row) => String(row.name || row.device);
@@ -318,157 +351,44 @@
 </script>
 
 <div class="screens" data-screens={rows.length} data-pose={pose} data-attached={attached}>
-	{#if pose === "bar"}
-		<!-- **the bar is the screen's** (§7.2): prev, play/pause, next (a film's
-		     next is its own +10 s), the seek — and, on the strip, the let-go. It is
-		     first, so attaching does not move the row a thumb just pressed to the
-		     bottom of a list.
+	{#if pose !== "own"}
+		<!-- **the head is the same row** (`docs/ui/rilti.dedup.md` §3, 4b): the
+		     screen this hand is on wears the detached row with `here` — the mark in
+		     the accent, the name said once leading the faint line, the let-go as the
+		     row's last glyph — and a screen at its gear, the landing and the quiet are
+		     that same row with one sentence instead of facts. It stands first, so
+		     attaching does not move the row a thumb just pressed to the bottom of a
+		     list. **It has no attach door**: a hand already answered *where to?*.
 
-		     **A screen holding nothing lends nothing** (`bar.js::blank`, the owner:
-		     *"it says its in the gear and after attaching it still lets me seek?"*):
-		     the bar's line is where it rests and nothing else, and the one control
-		     the pair keeps is the let-go — no wave to seek, no transport to press at
-		     a screen with nothing to play. **A screen playing a track of a cast
-		     album is not that screen**: its bed names a list, so `blank` is false
-		     and the pill draws — the item's words while the owner is read
-		     (`reading the list…`, or the refusal when it cannot be), the item
-		     itself once it lands. A surface never decides which of the three it is;
-		     `$bar` says it. -->
-		<div class="screen bar" data-screen={attached} data-attached="1" data-blank={$bar.blank ? "1" : ""}>
-			<div class="top">
-				{#if $bar.blank}
-					<span class="nothing">
-						<strong>{rest_of($bar.home)}</strong>
-					</span>
-				{:else}
-					<!-- **a next is drawn only where there is a next** (§7.9): a list is not
-					     a ring, and at its last item the arrow was a press that asked for
-					     nothing. A film's next is its own +10 s, which always has somewhere
-					     to go.
-
-					     **The let-go rides the pill's own door**, left of ⏮ — the same glyph,
-					     the same place and the same one press rilti's bar wears (the owner,
-					     2026-11-25: *put the name and action of letting go as an icon to the
-					     left of the prev button like we did in rilti's player*), and the
-					     fact it acts on — **whose screen this is** — is the pill's faint
-					     line. What left with it: the second row under the card (the name and
-					     the word *Let go* on a line of their own), which made the attached
-					     card two objects where the detached one is one. A screen with
-					     **nothing to play** keeps that row: there is no pill to carry a
-					     door, and the release is the only control the row has. -->
-					<!-- **The screen's name leads the faint line**, then the fold's own
-					     facts (artist, place, the other channel's phrase). It leads because the
-					     line ellipsises on a narrow bar, and the name is the fact a person is
-					     looking for — the artist is on the sleeve's own record. **A screen with
-					     no name gets no word here** (`screen_name`, rilti's bar's own rule): a
-					     device id is the press's handle, never the glass's. -->
-					<SoundPill
-						bar
-						cover={$bar.cover}
-						src={$bar.src}
-						id={$bar.id}
-						under={$bar.title}
-						playing={$bar.playing}
-						position={$bar.position}
-						length={$bar.duration}
-						said={[screen_name, bar_said].filter(Boolean).join(" · ")}
-						transport={$bar.transport}
-						prev={true}
-						skip={$bar.film || $bar.index + 1 < $bar.of}
-						cast={`Detach from ${on_name}`}
-						cast_on={true}
-						on:cast={hold.leave}
-						on:toggle={bar_toggle}
-						on:seek={(e) => bar_seek(e.detail)}
-						on:prev={bar_prev}
-						on:skip={bar_skip}
-					/>
-				{/if}
-			</div>
-			<!-- **which screen this bar is** — the strip fused under it, and the
-			     let-go at its right end, where a thumb releases a thing it holds.
-			     The strip is the *screen's*, so it is also where a sentence about
-			     the screen goes: an act on its way, or why nothing played. **Only a
-			     screen with nothing to play draws one**: a reading's door rides the
-			     pill (`SoundPill`'s `cast`, left of ⏮) and its name is the pill's faint
-			     line, so the attached card is one object like the detached one. -->
-			{#if $bar.blank}
-			<div class="strip">
-				<!-- **the glyph and the name it was given**: a screen with none draws
-				     the mark alone — the handle is the title's (`on_name`), never a word
-				     on the glass (`docs/vidni.md` §7.13, rilti's bar's own rule). -->
-				<span class="where" title={on_name}>
-					<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-						><path d={SCREEN} /></svg
-					>
-					<span>{screen_name}</span>
-				</span>
-				{#if bar_aside}
-					<span class="aside" title={bar_aside}>{bar_aside}</span>
-				{/if}
-				<button
-					class="strip-go detach"
-					type="button"
-					on:click={() => hold.leave()}
-					aria-label={`Detach from ${on_name}`}
-					title={`Detach from ${on_name}`}
-				>
-					<!-- **the let-go, drawn**: a screen with an arrow leaving it — the
-					     family's mark in `currentColor` (`docs/ui/chrome.md`: a glyph
-					     belongs to the reader's font, so every mark is drawn) — and the
-					     word, because a bare glyph at the end of a strip is a guess -->
-					<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"
-						aria-hidden="true">
-						<path d="M1.6 4.1h7.1v7.8H1.6z" />
-						<path d="M7.4 8h6.9" />
-						<path d="M11.6 5.3 14.4 8l-2.8 2.7" />
-					</svg>
-					<span>Let go</span>
-				</button>
-			</div>
-			{/if}
-		</div>
-	{:else if pose === "landing" || pose === "quiet"}
-		<!-- **the two attachments with no reading to draw** (§7.2, §7.1): an echo
-		     that has not landed yet, and a screen that went quiet under the hand.
-		     Both are the screen's name, one sentence, and the let-go — and neither is
-		     ever the palm's own song, which is what the room drew here before. -->
-		<div class="screen bar" data-screen={attached} data-attached="1" data-quiet={pose === "quiet" ? "1" : ""}>
-			<div class="top">
-				<span class="nothing">
-					<strong>{pose === "quiet" ? QUIET_SAID : LANDING_SAID}</strong>
-				</span>
-			</div>
-			<div class="strip">
-				<span class="where" title={on_name}>
-					<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-						><path d={SCREEN} /></svg
-					>
-					<span>{screen_name}</span>
-				</span>
-				<button
-					class="strip-go detach"
-					type="button"
-					on:click={() => (pose === "quiet" ? let_go_here() : hold.leave())}
-					aria-label={pose === "quiet" && $bar.palm
-						? "Let go and play here"
-						: `Detach from ${on_name}`}
-					title={pose === "quiet" && $bar.palm ? "Let go and play here" : `Detach from ${on_name}`}
-				>
-					<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"
-						aria-hidden="true">
-						<path d="M1.6 4.1h7.1v7.8H1.6z" />
-						<path d="M7.4 8h6.9" />
-						<path d="M11.6 5.3 14.4 8l-2.8 2.7" />
-					</svg>
-					<!-- **a screen that went quiet is one press from the music that was
-					     always this hand's** (§7.1): letting go and playing here is one act,
-					     not two — `attach` paused the palm's element and only the let-go that
-					     follows can resume it -->
-					<span>{pose === "quiet" && $bar.palm ? "Let go and play here" : "Let go"}</span>
-				</button>
-			</div>
-		</div>
+		     **Every word on it is the fold's** (`$bar`): the reading's strong word,
+		     its faint line (the screen's name, then `bar_sub`), its one clock, the
+		     wave's floor and the transports the pill used to carry. The sentences the
+		     strip had room for — where a blank screen rests, an act on its way, a
+		     refusal, a silent screen's age — are the row's own sentence now, and a
+		     screen holding nothing lends the row nothing else (§7.2: *"it says its in
+		     the gear and after attaching it still lets me seek?"* — no wave, no clock,
+		     no transport at a screen with nothing to play). -->
+		<ScreenRow
+			device={attached}
+			name={screen_name}
+			here={true}
+			quiet={pose === "bar" ? null : pose === "quiet" ? "1" : ""}
+			said={head_said}
+			sleeve={$bar.cover}
+			title={$bar.transport ? $bar.title : bar_faint}
+			line={$bar.transport ? bar_faint : ""}
+			clock={$bar.transport ? bar_clock : ""}
+			wave={bar_wave}
+			prev={$bar.transport}
+			toggle={$bar.transport}
+			skip={$bar.transport && ($bar.film || $bar.index + 1 < $bar.of)}
+			let_go={head_let_go}
+			on:leave={() => (pose === "quiet" ? let_go_here() : hold.leave())}
+			on:toggle={bar_toggle}
+			on:prev={bar_prev}
+			on:skip={bar_skip}
+			on:seek={(e) => bar_seek(e.detail)}
+		/>
 	{/if}
 	{#if told && pose !== "quiet"}
 		<!-- **the one sentence about the relationship** (§7.4): another hand took
@@ -513,37 +433,32 @@
 		<p class="none">No screens yet.</p>
 	{/if}
 	{#if held}
-		<!-- **this device's own sound**, detached — the same object the attached
-		     screen wears, with `this hand` on its strip instead of a screen's name.
-		     Attached, one sound is one row and the bar is the screen's. The strip's one
-		     press is the cast card's door (`toggle_card`), **said in a word** because a
-		     row in the room must say what it can do; the pill's own body is that same
-		     door, which is the family's rule for every band it stands in
-		     (`SoundPill`), so a hand that presses the sound out of habit still lands on
-		     the card. -->
-		<div class="screen bar own" data-local="1">
-			<div class="top">
-				<SoundPill
-					bar
-					cover={$bar.cover}
-					src={$bar.src}
-					id={$bar.id}
-					under={$bar.under}
-					playing={$bar.playing}
-					position={$bar.position}
-					length={$bar.duration}
-					refused={$bar.refused}
-					prev={true}
-					cast={$door$}
-					open={$door$}
-					on:toggle={bar_toggle}
-					on:seek={(e) => bar_seek(e.detail)}
-					on:prev={bar_prev}
-					on:cast={toggle_card}
-					on:open={toggle_card}
-				/>
-			</div>
-		</div>
+		<!-- **this hand's own sound is the same row** (`docs/ui/rilti.dedup.md`
+		     §3, 4b): the facts shape with no screen (`device=""`), so it is the one
+		     row wearing `data-local` and no `data-screen`. Its **cast door** is
+		     `$door$` — the glyph left of the transports, as rilti's player has it
+		     (the owner, 2026-12-03: *remove the row that says this hand + cast button
+		     and instead put the cast button on the left side of the controls*) — and
+		     the pill's own body is the card's second way in: `open` hands the row's
+		     element on, exactly as the pill hands its own. **No download chip**: the
+		     pill owned the bytes and the row draws no `src` (§3). Attached, one sound
+		     is one row and the row is the screen's (§7.2). -->
+		<ScreenRow
+			device=""
+			sleeve={$bar.cover}
+			title={$bar.under}
+			clock={bar_clock}
+			wave={bar_wave}
+			toggle={true}
+			prev={true}
+			cast={$door$}
+			open={$door$}
+			on:toggle={bar_toggle}
+			on:seek={(e) => bar_seek(e.detail)}
+			on:prev={bar_prev}
+			on:cast={toggle_card}
+			on:open={toggle_card}
+		/>
 	{/if}
 </div>
 
@@ -551,7 +466,11 @@
 	/* one column under the identity card: the screen this hand is on (or its own
 	   sound), then the screens the room has. A row is a card like every surface it
 	   stands among — `--background` and a hairline, an 8px corner — because the
-	   room hangs off the identity card and reads as the same family of objects. */
+	   room hangs off the identity card and reads as the same family of objects.
+	   **A row's own rules are `ScreenRow.svelte`'s** (4b, `docs/ui/rilti.dedup.md`
+	   §3): the room keeps the column, the one sentence about the relationship, and
+	   the empty room's word — every card, every strip-word and every glyph a row
+	   draws is that component's now, so the two can never drift. */
 	.screens {
 		display: flex;
 		flex-direction: column;
@@ -567,175 +486,6 @@
 		/* #chrome is transparent to the pointer and the card opts in: a row is a
 		   control's surface, so it opts in the same way (`Shell.svelte`) */
 		pointer-events: auto;
-	}
-	.screen {
-		position: relative;
-		/* the door is a positioned layer under the row's own ink, so the row needs
-		   a context of its own — the pill's rule (`SoundPill.svelte`) */
-		isolation: isolate;
-		display: flex;
-		flex-direction: column;
-		min-width: 0;
-		/* the sleeve clips, the wave's floor clips: one rounded box */
-		overflow: hidden;
-		border-radius: 8px;
-		background: var(--background);
-		border: 1px solid var(--border);
-		color: var(--text-main);
-	}
-	/* **the row's one line of facts**, and a thumb's height (the house's tap
-	   target: `kurji/Player`, `kurji/Scrub`) — the row is a control on a phone and
-	   the glyph inside it is a second one */
-	.top {
-		position: relative;
-		display: flex;
-		align-items: center;
-		gap: 0.5em;
-		min-width: 0;
-		min-height: 44px;
-		padding: 0.3em 0.45em;
-		/* **the line is the door's**, except for the one control in it: a row is a
-		   press on the screen, and the box the words sit in must not eat it (the
-		   glyph says `pointer-events: auto` back for itself) */
-		pointer-events: none;
-	}
-	/* the bar *is* the row's shape: no second box around the pill, and it wears the
-	   row's own surface rather than a raised one (owner, 2026-11-02: a box inside a
-	   box) */
-	.screen.bar .top {
-		padding: 0;
-		/* the bar's presses are the pill's (its wave and its glyphs), and the bar is
-		   not a door: a hand already on the screen has answered *where to?* */
-		pointer-events: auto;
-	}
-	.screen.bar .top :global(.pill) {
-		--pill-fill: none;
-		--pill-radius: 0;
-	}
-	/* **which screen it is** — the family's screen mark and the name a hand gave it
-	   (§7.13), at every row's right end: *what* on the left, *where* on the right.
-	   It is a label, not a tag: the same size, the same ink and the same place on
-	   every kind of row the room draws. */
-	.where {
-		position: relative;
-		z-index: 1;
-		display: flex;
-		align-items: center;
-		gap: 0.3em;
-		min-width: 0;
-		max-width: 100%;
-		font-size: 0.74em;
-		opacity: 0.72;
-		pointer-events: none;
-	}
-	.where svg {
-		flex: 0 0 auto;
-		width: 1em;
-		height: 1em;
-		opacity: 0.8;
-	}
-	.where span {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	/* **an attached screen is one object**: the bar on top, and the screen's own
-	   strip fused to it — square where it meets the bar, rounded on its bottom
-	   corners, so the pair reads as *this bar belongs to that screen* (the
-	   owner's sketch). The strip is `--background-alt`: the bar is the surface and
-	   the strip is what the surface is *on*. */
-	.strip {
-		display: flex;
-		align-items: center;
-		gap: 0.45em;
-		min-width: 0;
-		padding: 0.2em 0.45em;
-		border-top: 1px solid var(--border);
-		background: var(--background-alt);
-	}
-	.strip .where {
-		flex: 0 1 auto;
-		max-width: 60%;
-		opacity: 0.85;
-	}
-	/* the sentence the screen owes the hand: an act on its way, or a refusal */
-	.aside {
-		min-width: 0;
-		font-size: 0.72em;
-		opacity: 0.75;
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-	/* **the strip's one press**, at its right end where a thumb's release is: the
-	   let-go for a screen (`.detach`), the cast card for this hand's own sound
-	   (`.cast`). Both are a drawn mark and a word — a bare glyph at the end of a
-	   strip is a guess, and the owner's report was a row that did not say what it
-	   could do. */
-	.strip-go {
-		position: relative;
-		z-index: 2;
-		flex: 0 0 auto;
-		margin-left: auto;
-		display: flex;
-		align-items: center;
-		gap: 0.3em;
-		padding: 0.15em 0.3em;
-		border: 0;
-		border-radius: 0.4em;
-		background: none;
-		color: inherit;
-		font: inherit;
-		font-size: 0.74em;
-		opacity: 0.8;
-		cursor: pointer;
-	}
-	/* **the let-go's thumb, not the row's height** (the owner, 2026-11-28: *"make
-	   this let go button less hard to tap without making the row bigger"*): the
-	   visible box does not move or grow — the press grows around it with a
-	   pseudo-element, up through the strip's padding to the seam (where the bar's
-	   wave has already ended, so no seek is taken) and left over the strip's quiet
-	   end, where nothing else is pressable. Same row, same line, a thumb's target
-	   instead of a glyph's. */
-	.strip-go::after {
-		content: "";
-		position: absolute;
-		inset: -0.7em -0.45em -0.1em -1.1em;
-	}
-	.strip-go svg {
-		flex: 0 0 auto;
-		width: 1.05em;
-		height: 1.05em;
-		/* the mark takes its ink from the button, never a colour of its own */
-		stroke-linecap: round;
-		stroke-linejoin: round;
-	}
-	.strip-go span {
-		white-space: nowrap;
-	}
-	.strip-go:hover,
-	.strip-go:focus-visible {
-		opacity: 1;
-		background: color-mix(in srgb, var(--text-main) 8%, transparent);
-	}
-	.strip-go:focus-visible {
-		outline: 2px solid currentColor;
-		outline-offset: 1px;
-	}
-	/* **a bar holding nothing** (a screen at its gear) says the one thing it has
-	   left: where it rests. No clock, no wave, no transport — a control that
-	   cannot act is not a control. */
-	.screen .nothing {
-		display: flex;
-		align-items: center;
-		min-height: 44px;
-		padding: 0.3em 0.45em;
-		font-size: 0.82em;
-		opacity: 0.7;
-	}
-	.screen.bar .nothing {
-		padding: 0.65em 0.6em;
 	}
 	/* the one sentence about the relationship (§7.4) */
 	.told {

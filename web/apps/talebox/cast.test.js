@@ -216,15 +216,18 @@ test("the card lives in the machine's corner, and the sound slot is its door", (
 	assert.doesNotMatch(PILL, /export let screen = ""/, "the screen is the room's faint line, not the capsule's")
 	assert.match(PILL, /export let place = ""/)
 	assert.match(PILL, /export let skip = false/)
-	// **which screen it is** is the bar's faint line, not a strip under it: a name
-	// and an icon inside the bar pushed the let-go out of the row (the owner,
+	// **which screen it is** is the head row's faint line, not a strip under it: a
+	// name and an icon inside the bar pushed the let-go out of the row (the owner,
 	// 2026-11-27), and the name leads the line it shares with the fold's facts
-	assert.match(SLOT, /said=\{\[screen_name, bar_said\]/)
-	// the place in a session rides the bar's own second line (`bar_sub`), and a
+	// (4b, a *location* change: the room builds the line as `bar_faint` and hands it
+	// to the row)
+	assert.match(SLOT, /\$: bar_faint = \[screen_name, bar_said\]/)
+	// the place in a session rides the head's own second line (`bar_sub`), and a
 	// **film's next is its own +10 s** (`@stores/screens::bar_skip`); a list's
 	// next is drawn only where there is one (§7.9 — a list is not a ring, and the
-	// last item's arrow was a press that asked for nothing)
-	assert.match(SLOT, /skip=\{\$bar\.film \|\| \$bar\.index \+ 1 < \$bar\.of\}/)
+	// last item's arrow was a press that asked for nothing), and only at a row with
+	// a transport to press at all
+	assert.match(SLOT, /skip=\{\$bar\.transport && \(\$bar\.film \|\| \$bar\.index \+ 1 < \$bar\.of\)\}/)
 	// **no cast mark bolted onto it**: the pill grows no second control of its own
 	assert.doesNotMatch(PILL, /data-cast/, "the slot names no cast witness")
 })

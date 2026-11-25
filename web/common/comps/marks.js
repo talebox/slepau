@@ -53,6 +53,12 @@ export const DISC_OUT =
 export const DISC_HOLE = "M8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z";
 /** A screen's own mark: a frame with a stand, the shape `docs/vidni.md` draws. */
 export const SCREEN = "M2.2 3.1h11.6v7.2H2.2zM3.4 4.3v4.8h9.2V4.3zm5.9 7.2h1.5l.8 1.4H4.4l.8-1.4h1.5z";
+/** **The let-go** — the screen mark with an arrow *leaving* it, stroked rather
+ *  than filled so the frame reads as a frame at a row's size (`ScreenRow`'s
+ *  let-go draws it with `fill="none" stroke="currentColor"`). It was inline in
+ *  `Screens.svelte` twice before the room's row became one component
+ *  (`docs/ui/rilti.dedup.md` §3). */
+export const LET_GO = "M1.6 4.1h7.1v7.8H1.6zM7.4 8h6.9M11.6 5.3 14.4 8l-2.8 2.7";
 /** The mark on the sleeve that is on: three bars, the level meter. */
 export const HEARD = "M2.4 7.2h2.2v6.4H2.4V7.2zm5-5h2.2v11.4H7.4V2.2zm5 6.6h2.2v4.8h-2.2V8.8z";
 /** ⋯ — a row's own verbs (`Menu.svelte`): three dots on the 16×16 grid,

@@ -192,12 +192,16 @@ test("the row is the door, and the let-go is the bar's own last control", () => 
 	// takes the device it is on (4a, a *location* change)
 	assert.match(SLOT, /on:take=\{\(\) => hold\.take\(row\.device\)\}/, "the row's door is the attach")
 	assert.match(ROW, /dispatch\("take"\)/, "…and the row's door says it")
-	// the let-go is the room's own press, at the right end of the screen's strip:
-	// the pill keeps a transport only (a name and an icon must never crowd it out),
-	// and the strip is where a thumb's release belongs
-	assert.match(SLOT, /class="strip"[\s\S]{0,900}?class="strip-go detach"[\s\S]{0,400}?on:click=\{\(\) => hold\.leave\(\)\}/)
-	assert.match(SLOT, /aria-label=\{\`Detach from \$\{on_name\}\`\}/, "the let-go says what it lets go of")
-	assert.match(SLOT, /<span>Let go<\/span>/, "…and says it in a word, not only a glyph")
+	// the let-go is the room's own press, **the row's last glyph** (4b,
+	// `docs/ui/rilti.dedup.md` §3): the head hands the release to `ScreenRow` as
+	// `let_go`, the row draws it after the transports and dispatches `leave`, and the
+	// room answers with the one hold — a *location* change, the press is the same
+	assert.match(SLOT, /let_go=\{head_let_go\}/)
+	assert.match(SLOT, /on:leave=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/)
+	assert.match(ROW, /dispatch\("leave"\)/, "…and the row's let-go says it")
+	assert.match(SLOT, /`Detach from \$\{on_name\}`/, "the let-go says what it lets go of")
+	assert.match(SLOT, /"Let go and play here"\s*\n\t*: "Let go"/, "…and says it in a word, not only a glyph")
+	assert.match(ROW, /\{#if worded\}<span class="word">\{let_go\}<\/span>\{\/if\}/, "the word is drawn where the row has nothing else to press")
 	assert.match(
 		HOLD,
 		/const press = \(act, device = ""\) => \{\s*if \(act === "detach"\) return leave\(\);\s*if \(act === "attach"\) return take\(device\);/,
@@ -246,7 +250,7 @@ test("the row's two presses: the row attaches, the transport is that screen's", 
 	// and the readings are ink over it, and only the glyph stands above — the row's
 	// rules moved with its markup (4a, a *location* change)
 	const row_css = ROW.slice(ROW.indexOf("<style>"), ROW.indexOf("</style>"))
-	assert.match(row_css, /\.wave,\s*\n\t*\.what,\s*\n\t*\.say \{[^}]*pointer-events: none/)
+	assert.match(row_css, /\.wave,\s*\n\t*\.what,\s*\n\t*\.say,\s*\n\t*\.mark \{[^}]*pointer-events: none/)
 	assert.match(row_css, /\.go \{[^}]*z-index: 2/)
 })
 

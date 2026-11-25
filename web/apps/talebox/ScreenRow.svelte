@@ -1,52 +1,64 @@
 <script>
 	/**
-	 * **A screen's row** (`docs/ui/rilti.dedup.md` §3) — the card a detached screen
-	 * wears, and the one place that row is spelled.
+	 * **A screen's row** (`docs/ui/rilti.dedup.md` §3) — every card the room draws,
+	 * and the one place that row is spelled: a detached screen's facts, a screen
+	 * holding nothing, the screen this hand is attached to, and this hand's own
+	 * sound.
 	 *
 	 * **It asks no store.** Every fact arrives as a prop the caller folded, and
 	 * every verb leaves as an event: that is the rule the room already keeps
 	 * (`Screens.svelte`), and a row that read a store would be a sixth fold of the
 	 * playhead — the thing this commit exists because there are five of.
 	 *
-	 * **It draws the detached state's two shapes** (§3's table): a screen holding
-	 * something (facts, its one glyph, the wave as its floor) and a screen holding
-	 * nothing (its name, where it rests, the whole line as one door). The head's and
-	 * the poses' shapes arrive with 4b, and the props they need are named below.
+	 * **Five states, two shapes** (§3's table). The facts shape is a screen
+	 * holding something (facts, three transport glyphs, the wave as its floor)
+	 * *and* the attached head — `here`: the screen mark in the accent, the let-go
+	 * as the row's last glyph, no attach door — *and* this hand's own sound
+	 * (`device=""`: the cast door and the card's own door). The sentence shape is
+	 * a screen holding nothing (`attach` truthy: the whole line is the door) and
+	 * the poses (`attach=""`: the same row with one sentence, the let-go carrying
+	 * its word). **No state change can move a word, a clock or a wave** because
+	 * they are all this markup with props — the invariant the plan bought.
 	 *
-	 * **What 4b brings, named here so the surface is one read and not declared
-	 * yet** — an `export let` the markup never draws is a compile warning, and
-	 * `waveform.test.js` compiles every host of the face warning-free:
+	 * **The let-go is the row's last glyph**, and it carries its **word** only on
+	 * a row with nothing else to press (§3): the head's transports say what the
+	 * glyph does, a pose has nothing but the release to say — and its word is the
+	 * caller's (`Detach from …`, `Let go and play here`, `Let go`).
 	 *
-	 * - `here` — this row *is* the screen the hand is on: the mark in the accent;
-	 * - `prev`, `skip` — the head's two extra glyphs (`skip` is a film's +10 s);
-	 * - `let_go` — the release, "" drawing none;
-	 * - `cast` — this hand's own row's cast door, said.
+	 * **No download chip, and one door for the element** (§3): the pill owns the
+	 * element and its `Download` saves the bytes — this row has neither, so its
+	 * `open` door hands the row's own box on (the cast card's, `$door$`) exactly
+	 * as the pill hands its own.
 	 *
 	 * The one dispatcher carries all eight events: `take`, `leave`, `toggle`,
 	 * `prev`, `skip`, `seek`, `cast`, `open`.
-	 *
-	 * **No download chip** (§3): the pill owns the element and its `Download` saves
-	 * the bytes — this row has neither, and taking a `src`/`name` just to keep the
-	 * chip would be a prop added to delete an abstraction.
 	 */
 	import { createEventDispatcher } from "svelte";
 	import Waveform from "@comps/Waveform.svelte";
-	import { SCREEN } from "@comps/marks.js";
+	import { LET_GO, SCREEN } from "@comps/marks.js";
 
 	const dispatch = createEventDispatcher();
 
 	/** the screen this row is about — the `{#each}` key and the door's target; ""
-	 *  for this hand's own sound */
+	 *  for this hand's own sound, the only row with no screen */
 	export let device = "";
-	/** the name the caller may draw — a *handle* here: an idle row has nothing else
-	 *  to be chosen by, so `Screens.svelte` hands `name_of` (which falls back to the
-	 *  device). The rule that an id is never glass (`docs/vidni.md` §7.13) binds the
-	 *  *faint line* (`line_with_name`) and the pill's `said`, and 4b is where the
-	 *  head's mark slot decides whether this row keeps the fallback. */
+	/** the name it was given, or "" — an id is a handle, never glass
+	 *  (`docs/vidni.md` §7.13). A sentence row is the one shape whose whole line
+	 *  is the name, so it is the one shape that draws it; the head's name leads
+	 *  the faint line instead and the mark takes the slot a detached row leaves
+	 *  empty */
 	export let name = "";
-	/** **the one sentence a row owes** — landing, quiet, or where it rests
-	 *  (`cue.js::rest_of`) — and "" for a row drawing facts (§3's table). The
-	 *  branch below is this prop's emptiness, so 4b's poses need no second flag. */
+	/** **the screen mark**: this row IS the screen the hand is attached to — the
+	 *  member's own mark in `--serration`, `data-attached="1"`, and the head's
+	 *  let-go as its last glyph */
+	export let here = false;
+	/** the `data-quiet` hook's own value (`cue.js::room_pose`): `"1"` for a screen
+	 *  that went quiet under the hand, `""` for the landing beside it, `null` for a
+	 *  row that is not a pose — the hook is not a word this row draws, so the
+	 *  caller hands it the fold's own value and nothing is re-spelled here */
+	export let quiet = null;
+	/** **the one sentence a sentence row owes** — landing, quiet, or where it
+	 *  rests (`cue.js::rest_of`) — and "" for a row drawing facts (§3's table) */
 	export let said = "";
 	/** a picture of it, "" draws no box (kurji's own rung, `cue.js::poster_of`) */
 	export let sleeve = "";
@@ -72,29 +84,44 @@
 	export let prev = false;
 	export let toggle = false;
 	export let skip = false;
-	/** this hand's own row's door (the cast card), said — "" draws none */
+	/** the let-go: "" draws none; its **word** is drawn only where the row has
+	 *  nothing else to press, and the caller says which word that is */
+	export let let_go = "";
+	/** this hand's own row's cast door (`$door$`), said — "" draws none */
+	export let cast = "";
+	/** **the door that hands the row's element on**, as the pill hands its own:
+	 *  the cast card's second way in, and no door for a row with nowhere to go */
 	export let open = "";
 
 	/** the element an `open` hands on, as the pill hands its own (`SoundPill`) */
 	let root;
+
+	/** **a row with nothing else to press** carries the let-go's word (§3): a
+	 *  pose, or a still with no transport — the glyph alone would be a guess */
+	$: worded = !prev && !toggle && !skip && !cast;
+
+	/** this hand's own sound, by the one meaning `device=""` has (§3's table) */
+	$: own = !device;
 </script>
 
-<!-- **A row that draws facts, or a screen holding nothing** (§3's table). A third
-     shape is 4b's: a pose (`said` with no door — the blank bar, landing, quiet) is
-     the same sentence as an idle row's tail, drawn as the whole line. -->
+<!-- **A row that draws facts, or a screen holding nothing** (§3's table). -->
 {#if !said}
 	<div
 		class="screen live"
-		class:paused={!wave?.playing}
-		data-screen={device}
-		data-live={wave?.playing ? "1" : ""}
+		class:here
+		class:paused={!here && !own && !wave?.playing}
+		data-screen={device || null}
+		data-attached={here ? "1" : null}
+		data-local={own ? "1" : null}
+		data-live={own || here ? null : wave?.playing ? "1" : ""}
 		bind:this={root}
 	>
 		<!-- **the row is the door**: aiming at the screen takes it. A sibling under
 		     everything this row draws, exactly as the pill's own door is, so the wave,
 		     the words and the clock are all the same press — and its accessible name
 		     is where *Attach to Local* is said: the row wears no control of its own,
-		     only the hint below. -->
+		     only the hint below. **The attached head and a pose have no door** (§3): a
+		     hand already answered *where to?*. -->
 		{#if attach || open}
 			<button
 				class="door"
@@ -130,6 +157,15 @@
 					><img src={sleeve} alt="" loading="lazy" /></span
 				>
 			{/if}
+			<!-- **the screen mark** (4b, §3): the row that *is* the screen the hand
+			     is on wears the family's mark in `--serration`, in the slot a
+			     detached row leaves empty — left of the words — and the name is said
+			     once, leading the faint line. -->
+			{#if here}
+				<span class="mark" aria-hidden="true"
+					><svg viewBox="0 0 16 16" fill="currentColor"><path d={SCREEN} /></svg></span
+				>
+			{/if}
 			<span class="what">
 				<strong title={title}>{title}</strong>
 				<span title={line}>{line}</span>
@@ -141,6 +177,23 @@
 					<span class="clock">{clock}</span>
 				{/if}
 			</span>
+			<!-- **this hand's own row's cast door** (the owner, 2026-12-03: *put the
+			     cast button on the left side of the controls like we did in rilti's
+			     player*) — `$door$`'s word, so no glyph for a door that cannot act
+			     (`cue.js::cast_door_of`) -->
+			{#if cast}
+				<button
+					class="go"
+					type="button"
+					on:click={() => dispatch("cast")}
+					aria-label={cast}
+					title={cast}
+				>
+					<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+						><path d={SCREEN} /></svg
+					>
+				</button>
+			{/if}
 			<!-- **the transport is three glyphs in one order** (the pill's own, §7.3),
 			     and a row that cannot act keeps its shape: a glyph whose flag is false
 			     is `disabled` and dims, rather than vanishing with the press. The
@@ -177,10 +230,29 @@
 			>
 				<span class="skip" aria-hidden="true"></span>
 			</button>
+			<!-- **the let-go, the row's last glyph** (§3): a screen with an arrow
+			     leaving it — drawn, never typed (`docs/ui/chrome.md`) — and its word
+			     only where it is the row's one live press -->
+			{#if let_go}
+				<button
+					class="go leave"
+					class:worded
+					type="button"
+					on:click={() => dispatch("leave")}
+					aria-label={let_go}
+					title={let_go}
+				>
+					<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"
+						aria-hidden="true"><path d={LET_GO} /></svg
+					>
+					{#if worded}<span class="word">{let_go}</span>{/if}
+				</button>
+			{/if}
 		</div>
 		<!-- **the wave is the row's floor**: a seeker only where there is something
 		     to seek (`wave` is null for a picture over a stopped room) — words, not
-		     a clock.
+		     a clock. Its `seek` leaves as an event the caller answers (the head's
+		     `bar_seek`); a detached row's caller answers none.
 
 		     **The face arrives as ink and is let go as a cut** — this row is a
 		     **keyed `{#each}` item**, and Svelte 4 removes such an item with
@@ -196,6 +268,7 @@
 					secs={wave.secs}
 					position={wave.position}
 					playing={wave.playing}
+					on:seek={(e) => dispatch("seek", e.detail)}
 				/>
 			</span>
 		{/if}
@@ -226,6 +299,41 @@
 		</span>
 		<span class="rest" title={said}>{said}</span>
 	</button>
+{:else}
+	<!-- **a pose is the same row with one sentence** (§3): a screen at its gear,
+	     the landing, the quiet — the mark and the name lead (the name said once),
+	     the sentence is the tail, and the let-go carries its word because it is the
+	     row's only press. The card, the height and the ink are the idle row's. -->
+	<div
+		class="screen pose"
+		class:here
+		data-screen={device || null}
+		data-attached={here ? "1" : null}
+		data-quiet={quiet}
+	>
+		<span class="where lead" title={name}>
+			<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+				><path d={SCREEN} /></svg
+			>
+			<span>{name}</span>
+		</span>
+		<span class="rest" title={said}>{said}</span>
+		{#if let_go}
+			<button
+				class="go leave"
+				class:worded
+				type="button"
+				on:click={() => dispatch("leave")}
+				aria-label={let_go}
+				title={let_go}
+			>
+				<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"
+					aria-hidden="true"><path d={LET_GO} /></svg
+				>
+				{#if worded}<span class="word">{let_go}</span>{/if}
+			</button>
+		{/if}
+	</div>
 {/if}
 
 <style>
@@ -278,7 +386,8 @@
 	/* everything the row draws is ink over the door and falls through to it */
 	.wave,
 	.what,
-	.say {
+	.say,
+	.mark {
 		position: relative;
 		z-index: 1;
 		pointer-events: none;
@@ -302,6 +411,22 @@
 		width: 100%;
 		height: 100%;
 		object-fit: cover;
+	}
+	/* **the screen mark** (4b, §3): the family's screen in the accent's own ink —
+	   `--serration` is the lit sleeve's (`SoundPill`'s `cast_on`), so the mark says
+	   which way the row is the hand's without a second word, and the slot it takes
+	   is one a detached row leaves empty. */
+	.mark {
+		flex: 0 0 auto;
+		display: grid;
+		place-items: center;
+		width: 1.05em;
+		height: 1.05em;
+		color: var(--serration);
+	}
+	.mark svg {
+		width: 100%;
+		height: 100%;
 	}
 	/* **the words are the elastic part**, never the wave: a title gives way with an
 	   ellipsis rather than being squeezed by a graphic (the owner's row was a wave
@@ -389,6 +514,12 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
+	/* **the same mark, the accent's** on the row that is the screen the hand is on
+	   (§3): one glyph, one hue, one meaning (rilti's bar wears it on the same
+	   glass) */
+	.screen.here .where svg {
+		color: var(--serration);
+	}
 	/* **the wave is the row's floor** — the full width, under the words, the height
 	   of a shape rather than of a hairline: a sound's outline at a glance, and the
 	   part already played drawn brighter by `@comps/Waveform` itself */
@@ -400,11 +531,13 @@
 	}
 	/* a paused screen's shape is still drawn, quieter: the row is *still* what it
 	   is playing, it is just not coming out of it (the owner's rule for the row:
-	   a paused screen is owed a play button, not a name) */
+	   a paused screen is owed a play button, not a name). The head keeps its bar's
+	   ink and this hand's own sound its pill's — the row's own rule is the detached
+	   screen's. */
 	.screen.paused .wave {
 		opacity: 0.45;
 	}
-	/* the row's one control, above the door — the pill's own bare glyph */
+	/* the row's controls, above the door — the pill's own bare glyphs */
 	.go {
 		position: relative;
 		z-index: 2;
@@ -482,13 +615,44 @@
 		border-left: 0.19em solid currentColor;
 		border-right: 0.19em solid currentColor;
 	}
-	/* **a screen holding nothing** is a row of its own: the name leading (it is the
-	   whole of what there is to choose between), where it rests as the tail — and
-	   *still a row*, because a door nobody can see is the one thing a door may not
-	   be (the owner: *"this row of screen seems… invisible with just an id and no
-	   background?"*). The surface is the row's and only the ink is quiet: a dimmed
-	   *fill* is what made a quiet screen look like a faded box. */
-	.screen.idle {
+	/* **the let-go**, drawn: a screen with an arrow leaving it, stroked so the
+	   screen reads as a frame rather than a filled box (the family's skeleton at
+	   the marks' weight) */
+	.leave svg {
+		width: 1.05em;
+		height: 1.05em;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+	}
+	/* …and its word, where it is the row's only press (§3): the glyph stops being
+	   a circle and becomes the small button the strip used to carry */
+	.go.worded {
+		width: auto;
+		display: inline-flex;
+		align-items: center;
+		gap: 0.3em;
+		padding: 0 0.3em;
+		border-radius: 0.4em;
+		font-size: 0.74em;
+		opacity: 0.8;
+	}
+	.go.worded .word {
+		white-space: nowrap;
+	}
+	.go.worded:hover,
+	.go.worded:focus-visible {
+		opacity: 1;
+		background: color-mix(in srgb, var(--text-main) 8%, transparent);
+	}
+	/* **a screen holding nothing** and **a pose** are one row (§3): the name
+	   leading (it is the whole of what there is to choose between), the sentence
+	   or where it rests as the tail. *Still a row*, because a door nobody can see
+	   is the one thing a door may not be (the owner: *"this row of screen seems…
+	   invisible with just an id and no background?"*): the surface is the row's
+	   and only the ink is quiet — a dimmed *fill* is what made a quiet screen look
+	   like a faded box. */
+	.screen.idle,
+	.screen.pose {
 		flex-direction: row;
 		align-items: center;
 		gap: 0.5em;
@@ -496,6 +660,8 @@
 		padding: 0.35em 0.5em;
 		font: inherit;
 		text-align: left;
+	}
+	.screen.idle {
 		cursor: pointer;
 		opacity: 0.72;
 		transition:
@@ -520,13 +686,16 @@
 	.screen.idle {
 		margin: 0;
 	}
-	.screen.idle .where.lead {
+	.screen.idle .where.lead,
+	.screen.pose .where.lead {
 		flex: 1 1 auto;
 		font-size: 0.82em;
 		opacity: 0.95;
 	}
-	/* where it rests is the tail, and the tail is what gives way */
-	.screen.idle .rest {
+	/* where it rests — or the one sentence a pose owes — is the tail, and the tail
+	   is what gives way */
+	.screen.idle .rest,
+	.screen.pose .rest {
 		position: relative;
 		z-index: 1;
 		flex: 0 1 auto;
@@ -536,5 +705,9 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	/* a pose's release ends the row, as the strip's did */
+	.screen.pose .leave {
+		margin-left: auto;
 	}
 </style>

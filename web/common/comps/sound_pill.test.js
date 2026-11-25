@@ -94,12 +94,16 @@ test("the capsule's fill is the band's, and a row around it never draws a second
 	// box inside a box). The default is the capsule every band with no surface of
 	// its own gets, so a chat's row is painted exactly as before.
 	assert.match(pill, /background: var\(--pill-fill, var\(--background-alt/, "the fill names a caller's word");
-	// **a row that holds the pill gives it the surface**: the room's bar is the
-	// card, and the pill inside it paints nothing — the "box inside a box" the strip
-	// card used to have, one layer up
-	const css = room.slice(room.indexOf("<style>"), room.indexOf("</style>"));
-	assert.match(css, /\.screen\.bar \.top :global\(\.pill\) \{[^}]*--pill-fill: none/, "the pill is not a box in a box");
-	assert.match(css, /\.screen\.bar \.top \{[^}]*padding: 0/);
+	// **a row that holds the pill gives it the surface**: the room's bar was that
+	// row, and the pill inside it painted nothing — the "box inside a box" the strip
+	// card used to have, one layer up. **4b draws the room's cards with
+	// `ScreenRow`** (`docs/ui/rilti.dedup.md` §3), so the room holds no pill to
+	// repaint: it draws its own `.pic` sleeve, and the retired `--pill-fill` override
+	// is read off the row instead of the room's stylesheet
+	const row = read("../../apps/talebox/ScreenRow.svelte");
+	const row_css = row.slice(row.indexOf("<style>"), row.indexOf("</style>"));
+	assert.doesNotMatch(room, /<SoundPill/, "the room mounts no pill: every card is `ScreenRow`");
+	assert.match(row_css, /\.pic \{[^}]*width: 2\.4em/, "the row draws its own sleeve");
 });
 
 test("the room draws one sound at a time: the screen's bar, or this hand's own", () => {
@@ -114,30 +118,31 @@ test("the room draws one sound at a time: the screen's bar, or this hand's own",
 	// an attached hand with no reading yet is *landing*, not detached.
 	assert.match(room, /\$: pose = room_pose\(attached, \{ echo: \$bar\.remote, quiet \}\)/);
 	assert.match(room, /\$: held = pose === "own" && !!\$bar\.src/, "the local row is the detached one");
-	assert.match(room, /\{#if pose === "bar"\}[\s\S]*?<SoundPill/, "the attached screen's row is the pill");
+	assert.match(room, /\{#if pose !== "own"\}[\s\S]*?<ScreenRow/, "the attached screen's row is the one component");
 	// the attached row is upgraded: back, play, next (a film's next is its own +10 s)
-	// in the bar, and **the let-go as the pill's own door** — one glyph left of ⏮,
-	// the same one rilti's bar wears, so an attached card is one object
-	const attached = room.slice(room.indexOf('{#if pose === "bar"}'), room.indexOf("{#each others"));
-	assert.match(attached, /\bprev=\{true\}/);
+	// in the row, and **the let-go as the row's last glyph** — one press, the same one
+	// rilti's bar wears, so an attached card is one object
+	const attached = room.slice(room.indexOf('{#if pose !== "own"}'), room.indexOf("{#each others"));
+	assert.match(attached, /prev=\{\$bar\.transport\}/);
 	assert.match(
 		attached,
-		/\bskip=\{\$bar\.film \|\| \$bar\.index \+ 1 < \$bar\.of\}/,
+		/skip=\{\$bar\.transport && \(\$bar\.film \|\| \$bar\.index \+ 1 < \$bar\.of\)\}/,
 		"a next is drawn only where there is one: a list is not a ring",
 	);
-	assert.match(attached, /cast=\{`Detach from \$\{on_name\}`\}/);
-	assert.match(attached, /on:cast=\{hold\.leave\}/);
-	// …and only a screen with **nothing to play** keeps a strip: there is no pill to
-	// carry a door, and the release is the only control that row has
-	assert.match(attached, /class="strip"/);
-	assert.match(attached, /class="strip-go detach"[\s\S]{0,300}?hold\.leave\(\)/);
-	// the local row is the plain one: no screen, no place, and **no strip at all** —
-	// the pill is the whole row and its cast glyph is the one press (the owner,
-	// 2026-12-03: the row that said *this hand* is gone)
+	assert.match(room, /`Detach from \$\{on_name\}`/);
+	assert.match(attached, /on:leave=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/);
+	// …and a screen with **nothing to play** says its sentence in that same row: no
+	// wave, no clock, no transport at a screen with nothing (§7.2)
+	assert.match(attached, /said=\{head_said\}/);
+	assert.match(attached, /let_go=\{head_let_go\}/);
+	assert.match(read("../../apps/talebox/ScreenRow.svelte"), /class="screen pose"/, "one card, not a card over a strip");
+	// the local row is the same card: no screen, and its cast glyph is the one press
+	// (the owner, 2026-12-03: the row that said *this hand* is gone)
 	const local = room.slice(room.indexOf("{#if held}"));
-	assert.match(local, /<SoundPill/);
+	assert.match(local, /<ScreenRow/);
+	assert.match(local, /device=""/, "no screen: this hand's own sound");
 	assert.doesNotMatch(local, /class="strip"/, "one object, not a card over a strip");
-	assert.doesNotMatch(local, /detach=/, "a detached hand has nothing to let go of");
+	assert.doesNotMatch(local, /let_go=/, "a detached hand has nothing to let go of");
 	assert.doesNotMatch(local, /screen=\{\$bar/, "…and no screen to name");
 	assert.match(local, /on:cast=\{toggle_card\}/, "its one act is the cast card's door");
 	// **home mounts the room, and the room is where the list comes from**
@@ -218,10 +223,13 @@ test("a bar with nothing to press draws no glyph, no clock and no seek", () => {
 	assert.match(pill, /\$: on_wall = \[titled, sub\]/);
 	// …and the row says what *kind* of thing it is, which the caller owns
 	assert.match(pill, /export let said = ""/);
-	// …and the room hands over the bar's own answer, never a second guess
+	// …and the room hands the head's press over the fold's own answer, never a
+	// second guess: a row with no transport is handed no clock and no wave at all
+	// (`ScreenRow` draws the glyphs it is offered, dimmed where the flag is false)
 	const room = slot();
-	assert.match(room, /transport=\{\$bar\.transport\}/);
-	assert.match(room, /\{#if \$bar\.blank\}/, "the screen's nothing is a status row, not a bar");
+	assert.match(room, /clock=\{\$bar\.transport \? bar_clock : ""\}/);
+	assert.match(room, /\$: bar_wave = \$bar\.transport\b/);
+	assert.match(room, /\? \$bar\.blank/, "the screen's nothing is a sentence row, not a bar");
 });
 
 test("the guest door draws no transport: a guest is never handed a sound", () => {

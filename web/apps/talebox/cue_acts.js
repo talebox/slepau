@@ -310,10 +310,12 @@ export function act_of(verb, { at = Date.now(), by = "", row = null, record = ""
 		// gear is the one press back to no pin
 		case "pin":
 			return home == null ? null : { ...act, idle: home_of(home), bed: { ...NO_BED }, show: null }
-		// **§7.10's way out**: a hand asks the device to become a pose word, and the
-		// device writes its own word when it hears it. The row is `Pose` on the
-		// wire — `{word, at, by}` (slepau/chunk's `db/cue.rs`) — so the act says
-		// `word`, never a pre-migration `pose` field the box would refuse.
+		// **§7.10's one writer**: the device says its own word —
+		// `@stores/pose::say` translates this page's `pose/{device}` write, and no
+		// hand has this verb (the box refuses a pose whose author is not the device
+		// it is addressed to). The row is `Pose` on the wire — `{word, at, by}`
+		// (slepau/chunk's `db/cue.rs`) — so the act says `word`, never a
+		// pre-migration `pose` field the box would refuse.
 		case "pose":
 			return POSE_WORDS.includes(String(pose ?? "")) ? { ...act, word: String(pose) } : null
 		default:

@@ -164,11 +164,12 @@ common::resources! {
 		/// `error` and the stamps are live (`docs/persistence.md`, "The room's
 		/// durable facts").
 		Stage = "stage/{device}" (ReadWrite),
-		/// **A hand asking a device to become a hand** — `{word, at, by}`
-		/// (`docs/vidni.md` §7.10), the one intent left on the wire and **the one
-		/// home of the pose**: the device reads this row, and it has no field on
-		/// `stage/{device}` to answer with. Later wins by `(at, by)`; this row is
-		/// never the room's state.
+		/// **A device's own word about its own hardware** — `{word, at, by}`
+		/// (`docs/vidni.md` §1, §7.10) and **the one home of the pose**: the device is
+		/// its only author (a hand cannot write it, and the box refuses a foreign
+		/// one), it reads this row, and it has no field on `stage/{device}` to answer
+		/// with. Later wins by `(at, by)` on the device's own clock; this row is never
+		/// the room's state.
 		Pose = "pose/{device}" (ReadWrite),
 		/// Every note this user can see, newest first.
 		ViewNotes = "views/notes" (Read),
@@ -724,31 +725,40 @@ fn dispatch(
 			Ok(Some((&row).into()))
 		},
 
-		// **A hand asking a device to become a hand** (`docs/vidni.md` §7.10): the
-		// one intent left on the wire, `pose/{device}` = `{word, at, by}`, later wins
-		// by `(at, by)`. There is no `pose` field on the stage row, so an ask can
-		// never be the roster's: it pings its own row and nothing else.
+		// **A device's own pose word** (`docs/vidni.md` §1, §7.10): the one row about
+		// this device's hardware, `pose/{device}` = `{word, at, by}`, and **only the
+		// device writes it** — a hand cannot change any device's pose. Later wins by
+		// `(at, by)`. There is no `pose` field on the stage row, so the row can never
+		// be the roster's: it pings itself and nothing else.
 		Chunk::Pose => {
 			let device = hit.param("device").unwrap_or_default();
 			let Some(raw) = m.value else {
-				// A read: the ask, or `null` for a device nobody has asked
+				// A read: this device's own word, or `null` for a device that never said
 				return Ok(Some((&db::read(db).pose(device)).into()));
 			};
 			if user == "public" {
 				return Err("A pose is family state; this socket is nobody's.".into());
 			}
 			let pose = crate::db::cue::Pose::parse(&raw)?;
-			// The pose ask is an intent between hands, ordered by their own clocks
-			// (`Pose::later_than`) — a social ask, not the room's freshness, so there
-			// is no skew refusal here either (`docs/vidni.md` §6).
+			// **A hand cannot pose a device** (`docs/vidni.md` §1): the row is this
+			// device's own word, so a write naming any other author is refused here —
+			// before the map — and is never stored or echoed. The device's own clock
+			// orders its own words (`Pose::later_than`), so there is no skew refusal on
+			// top (§6).
+			if pose.by != device {
+				return Err(format!(
+					"A pose is the device's own word: {device} writes pose/{device}, and {} is another device.",
+					pose.by
+				));
+			}
 			if db::write(db).pose_apply(device, pose) {
 				ctx.notify(authored(
 					ResourceMessage::from(format!("pose/{device}").as_str()),
 					user,
 				));
 			}
-			// **The ask that stands, either way**: a hand that lost the device is
-			// handed the hand that won it.
+			// **The word that stands, either way**: a write that was not later is
+			// handed the row it lost to.
 			Ok(Some((&db::read(db).pose(device)).into()))
 		},
 
@@ -4892,7 +4902,7 @@ mod tests {
 			"a stage row is not a note"
 		);
 		assert_eq!(read.stage("nunup_batum").unwrap().bed.index, 9);
-		assert_eq!(read.counts(), (1, 0), "one row, and no pose ask");
+		assert_eq!(read.counts(), (1, 0), "one row, and no pose word");
 		assert_eq!(
 			read
 				.history_views(seeded_id, "john")
@@ -4918,7 +4928,7 @@ mod tests {
 			r#"{"at":1,"show":null}"#,
 			r#"{"at":1,"by":"a","verb":"play"}"#,
 			r#"{"at":1,"by":"a","verb":"skip"}"#,
-			// a stage row has no `pose` group: the ask has a row of its own
+			// a stage row has no `pose` group: the word has a row of its own
 			r#"{"at":1,"by":"a","pose":"hand"}"#,
 			r#"{"at":1,"by":"a","error":"TypeError: x is undefined"}"#,
 			r#"{"at":1,"by":"a","idle":"mantelpiece"}"#,
@@ -4941,7 +4951,7 @@ mod tests {
 	/// §7.1): a `load` is one act naming both groups — a reader never sees a new
 	/// song under a dead picture — a position tick is a row and not a list, a
 	/// `name` is both, and a redelivered act is silent. The row-count witnesses are
-	/// the box's own: one row, no ask.
+	/// the box's own: one row, no word.
 	#[test]
 	fn one_act_lands_whole_and_the_row_pings_only_what_moved() {
 		let (db, ctx, mut rx) = test_setup();
@@ -5088,7 +5098,7 @@ mod tests {
 
 		// **The row is one row**, and it is no note
 		let read = db::read(&db);
-		assert_eq!(read.counts(), (1, 0), "one row, and no ask");
+		assert_eq!(read.counts(), (1, 0), "one row, and no word");
 		let stage = read.stage("nunup_batum").unwrap();
 		assert_eq!(
 			(stage.bed.position, stage.bed.duration, stage.bed.playing),
@@ -5297,14 +5307,15 @@ mod tests {
 		assert!(read.screens_up(before).iter().any(|(d, _)| *d == "nunup_batum"));
 		drop(read);
 
-		// the pose ask is a hand's intent between hands: skew does not refuse it
-		let mut ask = msg("pose/nunup_batum");
-		ask.value = Some(json!({"word": "hand", "at": hour, "by": "hahad_bodok"}).to_string());
-		dispatch(ask, &ctx, &db, &user("john"), test_ip()).unwrap();
+		// the pose is the device's own word: its clock ahead is still its word
+		let mut word = msg("pose/nunup_batum");
+		word.value =
+			Some(json!({"word": "hand", "at": hour, "by": "nunup_batum"}).to_string());
+		dispatch(word, &ctx, &db, &user("john"), test_ip()).unwrap();
 		assert_eq!(
 			db::read(&db).pose("nunup_batum").unwrap().word,
 			"hand",
-			"an ask from a fast hand is still an ask"
+			"a device's own clock ahead is still its own word"
 		);
 	}
 
@@ -5389,13 +5400,14 @@ mod tests {
 		assert_eq!(value_json(&reply)["bed"]["position"].as_f64(), Some(9.0));
 	}
 
-	/// **§7.10's way out is the one intent left on the wire, and its one home**
-	/// (`docs/vidni.md` §7.10): a hand asks on `pose/{device}` = `{word, at, by}`,
-	/// the ask pings its own row and never the picker's list, and there is **no
-	/// `pose` field on the stage row** to answer on — the second, writable copy the
-	/// re-audit found (`docs/vidni.reaudit.md` §1) is gone.
+	/// **A pose row is the device's own word, and its one home** (`docs/vidni.md`
+	/// §1, §7.10): the device writes `pose/{device}` = `{word, at, by}`, **a hand
+	/// cannot write another device's pose** and is refused, the row pings itself
+	/// and never the picker's list, and there is **no `pose` field on the stage
+	/// row** to answer on — the second, writable copy the re-audit found
+	/// (`docs/vidni.reaudit.md` §1) is gone.
 	#[test]
-	fn a_pose_row_is_the_one_intent_left_and_leaves_the_room_alone() {
+	fn a_pose_row_is_the_devices_own_word_and_leaves_the_room_alone() {
 		let (db, ctx, mut rx) = test_setup();
 		let now = common::utils::get_ms();
 
@@ -5405,24 +5417,40 @@ mod tests {
 		dispatch(echo, &ctx, &db, &user("john"), test_ip()).unwrap();
 		while rx.try_recv().is_ok() {}
 
-		// a hand asks the device to become a hand again
-		let mut ask = msg("pose/nunup_batum");
-		ask.value =
-			Some(json!({"word": "hand", "at": now + 1, "by": "hahad_bodok"}).to_string());
-		let reply = dispatch(ask, &ctx, &db, &user("john"), test_ip())
+		// the device writes its own word
+		let mut word = msg("pose/nunup_batum");
+		word.value =
+			Some(json!({"word": "hand", "at": now + 1, "by": "nunup_batum"}).to_string());
+		let reply = dispatch(word, &ctx, &db, &user("john"), test_ip())
 			.unwrap()
 			.unwrap();
 		assert_eq!(
 			value_json(&reply)["word"],
 			"hand",
-			"the ask rides the row back"
+			"the word rides the row back"
 		);
-		assert_eq!(value_json(&reply)["by"], "hahad_bodok");
+		assert_eq!(value_json(&reply)["by"], "nunup_batum");
 
-		// one row each, and the screen's row is untouched: an ask is not the room
+		// **a hand cannot pose a device** (§1): a write naming any other author
+		// is refused, and the row that stood stands
+		let mut foreign = msg("pose/nunup_batum");
+		foreign.value =
+			Some(json!({"word": "screen", "at": now + 2, "by": "hahad_bodok"}).to_string());
+		let refused = dispatch(foreign, &ctx, &db, &user("john"), test_ip()).unwrap_err();
+		assert!(
+			refused.contains("device's own word"),
+			"the refusal says the rule: {refused}"
+		);
+		assert_eq!(
+			db::read(&db).pose("nunup_batum").unwrap().by,
+			"nunup_batum",
+			"a foreign author stores nothing"
+		);
+
+		// one row each, and the screen's row is untouched: a pose is not the room
 		{
 			let read = db::read(&db);
-			assert_eq!(read.counts(), (1, 1), "one row and one ask");
+			assert_eq!(read.counts(), (1, 1), "one row and one word");
 			let stage = read.stage("nunup_batum").unwrap();
 			assert_eq!(
 				(stage.bed.position, stage.bed.playing),
@@ -5435,7 +5463,7 @@ mod tests {
 			);
 			assert_eq!(read.get_chunks("john").len(), 1, "a pose is no note either");
 		}
-		// an ask pings its own row, never the picker's list
+		// the word pings its own row, never the picker's list
 		let mut pings = Vec::new();
 		while let Ok(ping) = rx.try_recv() {
 			pings.push(ping.message.resource);
@@ -5443,14 +5471,14 @@ mod tests {
 		assert!(pings.iter().any(|r| r == "pose/nunup_batum"));
 		assert!(
 			!pings.iter().any(|r| r == "stage"),
-			"an ask does not move the directory"
+			"a word does not move the directory"
 		);
 
 		// a word that is not a pose is refused, and the standing row is unchanged
 		for bad in ["square", "SCREEN", ""] {
 			let mut write = msg("pose/nunup_batum");
 			write.value =
-				Some(json!({"word": bad, "at": now + 2, "by": "tilit_fosop"}).to_string());
+				Some(json!({"word": bad, "at": now + 4, "by": "nunup_batum"}).to_string());
 			assert!(
 				dispatch(write, &ctx, &db, &user("john"), test_ip()).is_err(),
 				"'{bad}' is not a pose word"
@@ -5458,7 +5486,7 @@ mod tests {
 		}
 		assert_eq!(
 			db::read(&db).pose("nunup_batum").unwrap().by,
-			"hahad_bodok",
+			"nunup_batum",
 			"a refused row stores nothing"
 		);
 
@@ -5485,18 +5513,19 @@ mod tests {
 		}
 	}
 
-	/// **The picker is the fresh rows, and a stale row drops out while the hand's
-	/// ask survives** (`docs/vidni.md` §7.1, §7.4) — a screen that went quiet is not
-	/// offered, and the ask it never answered is still the row a woken device reads.
+	/// **The picker is the fresh rows, and a stale row drops out while the device's
+	/// own word survives** (`docs/vidni.md` §7.1, §7.4) — a screen that went quiet is
+	/// not offered, and the word it left is still the row a woken device reads.
 	#[test]
 	fn the_directory_lists_fresh_stage_rows_only() {
 		let (db, ctx, _rx) = test_setup();
 		let now = common::utils::get_ms();
 
-		// an ask against a device that never echoed: not a screen that is up
-		let mut ask = msg("pose/hahad_bodok");
-		ask.value = Some(json!({"word": "hand", "at": now, "by": "hahad_bodok"}).to_string());
-		dispatch(ask, &ctx, &db, &user("john"), test_ip()).unwrap();
+		// a device's own word against a device that never echoed: not a screen
+		// that is up
+		let mut own = msg("pose/hahad_bodok");
+		own.value = Some(json!({"word": "hand", "at": now, "by": "hahad_bodok"}).to_string());
+		dispatch(own, &ctx, &db, &user("john"), test_ip()).unwrap();
 
 		// a fresh screen, and one the box accepted 46 s ago — freshness is the
 		// **box's age**, so a stale row is one the box stamped long ago, not one whose
@@ -5511,7 +5540,7 @@ mod tests {
 
 		let mut quiet = msg("pose/nunup_bunup");
 		quiet.value = Some(
-			json!({"word": "screen", "at": now - 46_000, "by": "hahad_bodok"}).to_string(),
+			json!({"word": "screen", "at": now - 46_000, "by": "nunup_bunup"}).to_string(),
 		);
 		dispatch(quiet, &ctx, &db, &user("john"), test_ip()).unwrap();
 
@@ -5526,7 +5555,7 @@ mod tests {
 			"every listed row carries the box's own age: {rows}"
 		);
 
-		// the stale screen is gone from the directory; its ask still stands
+		// the stale screen is gone from the directory; its word still stands
 		let read = db::read(&db);
 		assert!(
 			read.stage("nunup_bunup").is_some(),
@@ -5534,19 +5563,19 @@ mod tests {
 		);
 		assert_eq!(
 			read.pose("nunup_bunup").unwrap().by,
-			"hahad_bodok",
-			"a screen that went quiet does not take the hand's ask with it"
+			"nunup_bunup",
+			"a screen that went quiet does not take its own word with it"
 		);
 		assert_eq!(
 			read.pose("hahad_bodok").unwrap().word,
 			"hand",
-			"an ask is not a screen"
+			"a word is not a screen"
 		);
 		drop(read);
 
 		// **held for a window, not forever** (§7.1): a write the box accepts later
 		// than fresh+stale prunes a row the picker would no longer list, and leaves
-		// the ask alone
+		// the word alone
 		let later = now + 120_000;
 		let fresh = crate::db::cue::Act::parse(&stage_act(now + 1, 0.0, false)).unwrap();
 		db::write(&db)
@@ -5560,9 +5589,13 @@ mod tests {
 		assert_eq!(
 			read.pose("nunup_bunup").unwrap().word,
 			"screen",
-			"…and pruning a screen never takes the ask"
+			"…and pruning a screen never takes the word"
 		);
-		assert_eq!(read.counts(), (1, 2), "one fresh row, and both hands' asks");
+		assert_eq!(
+			read.counts(),
+			(1, 2),
+			"one fresh row, and both devices' words"
+		);
 	}
 
 	/// **The presser reads its own accept** — the other half of the self-ping pass

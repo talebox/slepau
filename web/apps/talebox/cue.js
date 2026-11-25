@@ -117,6 +117,7 @@ export {
 	strip_of_bar,
 	room_pose,
 	pose_word_of,
+	pose_at_of,
 	obey_pose,
 } from "./cue_read.js"
 

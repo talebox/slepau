@@ -547,13 +547,6 @@
 		return write(device, "name", { name: value });
 	}
 
-	/** **§7.10's second way out** — a hand asks a screen to become a hand again.
-	 *  It is one `pose` cue addressed to that device, and **the device writes its
-	 *  own word when it hears it**: the hand only asks. */
-	function ask_pose(row) {
-		return write(row.device, "pose", { pose: "hand" });
-	}
-
 	function name_key(e) {
 		if (e.key === "Enter") save_name();
 	}
@@ -794,9 +787,10 @@
 						{/if}
 					</div>
 				{/if}
-				<!-- **the pin and the way out** (§7.5, §7.10): every row, both
-				     densities — the same two presses the old picker's rows wore. A screen
-				     that went quiet hears nothing (§7.1), so its row loses them. -->
+				<!-- **the pin** (§7.5): every row, both densities — the press the old
+				     picker's rows wore. A screen that went quiet hears nothing (§7.1), so
+				     its row loses it. **No way out here**: a hand cannot change any
+				     device's pose (§1, §7.10) — the screen's own hold is its way out. -->
 				{#if !(row.here && claim?.quiet)}
 					<div class="acts">
 						<!-- **Two honest words** (§7.5): with nothing held the press un-pins
@@ -808,13 +802,6 @@
 							title={`Pin this screen to ${pin_words}`}
 							on:click={() => pin_screen(row)}
 							disabled={busy}>Pin to {pin_words}</button
-						>
-						<button
-							class="pose"
-							data-cast-pose
-							title="Make this screen a hand again"
-							on:click={() => ask_pose(row)}
-							disabled={busy}>Switch to hand</button
 						>
 					</div>
 				{/if}
@@ -1117,11 +1104,10 @@
 	}
 
 	/* **The row's transport, first in the row's own vocabulary** — the same shape
-	   as Pin/Switch to hand, and before them because it is the one press a person
+	   as Pin, and before it because it is the one press a person
 	   reaches for on a screen that is talking at them. */
 	.control,
 	.pin,
-	.pose,
 	.acts button {
 		flex: none;
 		padding: 0.5rem 0.65rem;
@@ -1139,8 +1125,6 @@
 	.control:focus-visible,
 	.pin:hover,
 	.pin:focus-visible,
-	.pose:hover,
-	.pose:focus-visible,
 	.acts button:hover,
 	.acts button:focus-visible {
 		background: rgba(127, 127, 127, 0.16);

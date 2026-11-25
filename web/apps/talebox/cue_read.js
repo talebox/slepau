@@ -1308,14 +1308,9 @@ export function room_pose(attached = "", { echo = false, quiet = false } = {}) {
 	return echo ? "bar" : "landing"
 }
 
-/**
- * **The word a pose row asks this device to become**, or `null` — the closed
- * vocabulary, and nothing the row only implies. The row is `pose/{device}`'s
- * own shape (`Pose` on the wire): `{word, at, by}`. It is **not** the stage
- * row's `pose` field — reading that here was the split that made every ask
- * look like nothing (`docs/vidni.md` §7.10).
- */
-export function pose_word_of(row) {
+/** **A pose row, parsed** — `{word, at, by}` as `pose/{device}` carries it
+ *  (`Pose` on the wire), or `null` for anything that is not a row. */
+function pose_row(row) {
 	let state = row
 	if (typeof state === "string") {
 		try {
@@ -1324,16 +1319,34 @@ export function pose_word_of(row) {
 			return null
 		}
 	}
-	if (!state || typeof state !== "object") return null
-	const word = String(state.word ?? "")
-	return POSE_WORDS.includes(word) ? word : null
+	return state && typeof state === "object" ? state : null
 }
 
 /**
- * **The device writes its own word when it hears a `pose` row** (`docs/vidni.md`
- * §7.10): the row is a hand's request, and the pose is a device fact — so the
- * only act here is this device's own turn. Answers the word written, or `""`
- * when the row asks nothing this build may obey.
+ * **The word a pose row asks this device to become**, or `null` — the closed
+ * vocabulary, and nothing the row only implies. The row is `pose/{device}`'s
+ * own shape (`Pose` on the wire): `{word, at, by}`. It is **not** the stage
+ * row's `pose` field — reading that here was the split that made every ask
+ * look like nothing (`docs/vidni.md` §7.10).
+ */
+export function pose_word_of(row) {
+	const word = String(pose_row(row)?.word ?? "")
+	return POSE_WORDS.includes(word) ? word : null
+}
+
+/** **When the device wrote it** (§7.10): the row's `at`, on the device's own
+ *  clock — the only clock that must be read for "is this news". `0` for a row
+ *  that names none. */
+export function pose_at_of(row) {
+	return Number(pose_row(row)?.at) || 0
+}
+
+/**
+ * **The device applies its own word when it hears a `pose` row it has not got**
+ * (`docs/vidni.md` §1, §7.10): the row is the device's own word, written by a
+ * surface of it, and the pose is a device fact — so the only act here is this
+ * device's own turn, and a load is how it is applied. Answers the word written,
+ * or `""` when the row asks nothing this build may obey.
  *
  * `turn` is `@stores/pose::turn`, passed in rather than imported: the rule has
  * no browser in it, so `cue.test.js` proves "a `pose:hand` row calls it exactly

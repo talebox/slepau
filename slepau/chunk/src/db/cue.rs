@@ -31,14 +31,16 @@
 //! three of an album is, and that is the point — one copy of a list, at the end
 //! that owns it, so a hand's bar cannot be drawn from a stale copy the box kept.
 //!
-//! **`pose` is not a room state, and the row has no field for it.** A hand asking
-//! a device to become a hand says so on a row of its own, `pose/{device}` =
-//! `{word, at, by}` — the one intent left on the wire, later wins by `(at, by)` —
-//! and **that ask is the one home of the pose**: [`Stage`] carries no `pose`
-//! field, so there is no second, writable copy for a hand to fill and none for a
-//! reader to trust. A refusal is not a row verb either: a device that cannot draw
-//! what it is told does not apply it and says why in [`ERRORS`]' own word on its
-//! row, and a hand reads that.
+//! **`pose` is not a room state, and the row has no field for it.** A device's
+//! own word about its hardware says so on a row of its own, `pose/{device}` =
+//! `{word, at, by}` — **the device is its one author and its one reader**, later
+//! wins by `(at, by)` — and **that row is the one home of the pose**: [`Stage`]
+//! carries no `pose` field, so there is no second, writable copy for a hand to
+//! fill and none for a reader to trust. **A hand cannot change any device's
+//! pose** (`docs/vidni.md` §1): a write naming any other author is refused. A
+//! refusal is not a row verb either: a device that cannot draw what it is told
+//! does not apply it and says why in [`ERRORS`]' own word on its row, and a hand
+//! reads that.
 //!
 //! **Neither row is a record**, but two of its fields are facts. The **live**
 //! row — `bed`, `show`, `error` and the stamps — never enters the graph or the
@@ -141,13 +143,10 @@ pub const CUE_STALE_MS: u64 = 2 * 60 * 1000;
 /// owed. An **empty** `error` is the ordinary row: nothing to say.
 pub const ERRORS: [&str; 2] = ["media", "unknown"];
 
-/// **How long a hand's authority lasts**, ms (`docs/vidni.md` §7.4): 30 minutes
-/// after the last act, any hand may take the screen without a fight. **Authority
-/// is the client's**, judged on the last row a hand wrote that the hand's own
-/// page remembers (`web/common/stores/screens.js::claim`'s `spoke`), because a
-/// row outlives the page session a timer dies with. The box's own use of the
-/// number is [`Cues::pose_apply`]'s prune: a pose ask nothing could obey is
-/// dropped once [`CUE_STALE_MS`] + [`AUTHORITY_MS`] have passed.
+/// **How long a device's word outlives the page that said it**, ms: the box
+/// keeps a `pose/{device}` row while it can still mean something, and
+/// [`Cues::pose_apply`]'s prune drops one nothing could read within
+/// [`CUE_STALE_MS`] + [`AUTHORITY_MS`] of the word that replaced it.
 pub const AUTHORITY_MS: u64 = 30 * 60 * 1000;
 
 /// **There is no clock-skew refusal any more, and that is the point of the
@@ -158,10 +157,9 @@ pub const AUTHORITY_MS: u64 = 30 * 60 * 1000;
 /// compared with anyone's clock. So a screen whose clock is an hour wrong still
 /// reports, still beats, and still appears in every picker: its press cannot lose
 /// to a faster machine and its row cannot age out by skew. Refusing it would be
-/// refusing a fact the box no longer needs. The one intent left, `pose/{device}`,
-/// is ordered by the two *hands'* clocks ([`Pose::later_than`]) — a social ask,
-/// not a room's state, and a skewed ask only reaches or misses the device a
-/// little sooner.
+/// refusing a fact the box no longer needs. The device's own word, `pose/{device}`,
+/// is ordered by that device's own clock ([`Pose::later_than`]) — a word about
+/// its own hardware, not a room's state.
 
 /// The one word the gear is said with (`docs/vidni.md` §7.5) — an `idle` that
 /// pins nothing.
@@ -1049,18 +1047,19 @@ impl Stage {
 	pub fn to_json(&self) -> Value { serde_json::to_value(self).unwrap_or(Value::Null) }
 }
 
-/// **One hand asking a device to become a hand** — `pose/{device}` =
-/// `{word, at, by}` (`docs/vidni.md` §7.10), the one intent left on the wire and
-/// **the one home of the pose**. A hand only asks; the named device reads this
-/// row to learn it should become a hand, and it has no field on `stage/{device}`
-/// to answer with — the ask is the whole of the fact.
+/// **One device's word about its own hardware** — `pose/{device}` =
+/// `{word, at, by}` (`docs/vidni.md` §1, §7.10), the one home of the pose.
+/// **The device is its one author**: a hand cannot change any device's pose, so
+/// `by` must be the device the row belongs to and the box refuses anything else
+/// (`socket.rs`'s `Pose` arm, [`Cues::pose_apply`]'s guard). [`Stage`] carries no
+/// `pose` field, so there is no second, writable copy to disagree with this one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pose {
 	/// One of [`POSE_WORDS`].
 	pub word: String,
-	/// The asker's own clock, ms.
+	/// The device's own clock, ms.
 	pub at: u64,
-	/// The hand that asked.
+	/// The device the row belongs to — the only author a pose may have.
 	#[serde(default)]
 	pub by: String,
 }
@@ -1078,17 +1077,19 @@ impl Pose {
 			));
 		}
 		if pose.at == 0 {
-			return Err("A pose carries the asker's clock ('at'), and it is not zero.".into());
+			return Err(
+				"A pose carries the device's own clock ('at'), and it is not zero.".into(),
+			);
 		}
 		if pose.by.trim().is_empty() {
-			return Err("A pose names the hand that asked ('by').".into());
+			return Err("A pose names the device it belongs to ('by').".into());
 		}
 		Ok(pose)
 	}
 
-	/// **Later wins, by `(at, by)`** — the device id breaks an equal second, so
-	/// two hands asking in one millisecond fold to the one that sorts later
-	/// rather than to whichever message arrived last.
+	/// **Later wins, by `(at, by)`** — one device is the only author a row can
+	/// have, so this is its own clock's order; `by` only makes a redelivery in the
+	/// same millisecond a no-op rather than a second word.
 	pub fn later_than(&self, held: &Pose) -> bool {
 		(self.at, &self.by) > (held.at, &held.by)
 	}
@@ -1295,12 +1296,12 @@ impl DB {
 		Ok(wrote)
 	}
 
-	/// **One pose ask** — the row a device reads to learn it should become a hand.
+	/// **One pose word** — the row a device reads to learn what it is.
 	pub fn pose(&self, device: &str) -> Option<&Pose> { self.cues.pose(device) }
 
-	/// **Fold a hand's pose ask in**, answering whether it was the later word
-	/// ([`Pose::later_than`]). A losing ask is not a refusal: the loser is handed
-	/// the row that won.
+	/// **Fold a device's own word in**, answering whether it was the later one
+	/// ([`Pose::later_than`]). A losing word is not a refusal: the writer is handed
+	/// the row that stands.
 	pub fn pose_apply(&mut self, device: &str, pose: Pose) -> bool {
 		self.cues.pose_apply(device, pose)
 	}
@@ -1320,10 +1321,10 @@ impl DB {
 	pub fn counts(&self) -> (usize, usize) { self.cues.counts() }
 }
 
-/// Every screen's live row, every pose ask, and every device's two facts: one
+/// Every screen's live row, every pose word, and every device's two facts: one
 /// map each, and the last word per device in each. **Two live maps and not one**
 /// is the whole fix (`docs/vidni.md` §7.1): a write to either can only ever
-/// reach its own map, so a hand's ask cannot land on a room's state. The third
+/// reach its own map, so a device's word cannot land on a room's state. The third
 /// map is the durable half ([`Devices`]) — what a restart keeps — and it is
 /// written by the same [`Cues::apply`] and read only when a row is answered.
 #[derive(Default)]
@@ -1537,20 +1538,26 @@ impl Cues {
 		self.stage(device).filter(|stage| !stage.stale(now))
 	}
 
-	/// The pose ask this device last heard.
+	/// The pose word this device last wrote.
 	pub fn pose(&self, device: &str) -> Option<&Pose> { self.poses.get(device) }
 
-	/// **Fold a hand's pose ask in**: keep it when it is later than what stood,
-	/// and answer whether it was kept. A losing ask is not an error — the asker is
-	/// handed the row that won instead.
+	/// **Fold a device's own word in**: keep it when it is later than what stood,
+	/// and answer whether it was kept. A losing word is not an error — the writer
+	/// is handed the row that won instead. **A hand cannot pose a device**
+	/// (`docs/vidni.md` §1): a row whose author is not the device it addresses is
+	/// never kept, so the map has no foreign word in it even if a caller forgets
+	/// the door's own check.
 	pub fn pose_apply(&mut self, device: &str, pose: Pose) -> bool {
+		if pose.by != device {
+			return false;
+		}
 		match self.poses.get(device) {
 			Some(held) if !pose.later_than(held) => false,
 			_ => {
-				// **A row nothing could obey or hold by is not kept** (§7.6, §7.4):
-				// the window is [`Stage::stale`]'s edge plus [`AUTHORITY_MS`]. The pose
-				// is an intent between hands, so its clock is the asker's — nothing
-				// here is a device's freshness.
+				// **A row nothing could read is not kept** (§7.6): the window is
+				// [`Stage::stale`]'s edge plus [`AUTHORITY_MS`]. The pose is the device's
+				// own word, so its clock is that device's — nothing here is a room's
+				// freshness.
 				let window = CUE_STALE_MS + AUTHORITY_MS;
 				self
 					.poses
@@ -1586,7 +1593,7 @@ impl Cues {
 	/// **The screens that are up, right now**: rows whose own `at` — the box's
 	/// stamp of the last accepted act — is fresh ([`STAGE_FRESH_MS`]), newest
 	/// first. This is the picker's whole directory — there is no other device list
-	/// on the box, and a `pose` row is a hand's ask, never a screen saying it is up
+	/// on the box, and a `pose` row is a device's own word, never a screen saying it is
 	/// (`docs/vidni.md` §7.1, §7.4). **A durable fact is not a row here**: a box
 	/// that restarted holds the names and the pins and lists no screen until one
 	/// echoes again.
@@ -2627,7 +2634,7 @@ mod tests {
 				..act(1_000, "tv")
 			})
 			.unwrap();
-		// a pose ask against a device that never echoed is not a screen that is up
+		// a pose word against a device that never echoed is not a screen that is up
 		cues.pose_apply("phone", Pose {
 			word: "hand".into(),
 			at: 2_000,
@@ -3199,51 +3206,64 @@ mod tests {
 		);
 	}
 
-	/// **`pose/{device}` is the one intent left on the wire, and it never touches
-	/// the room's row** (`docs/vidni.md` §7.10): `{word, at, by}`, later wins by
-	/// `(at, by)`, and a word that is not a pose is refused rather than stored.
+	/// **`pose/{device}` is the device's own word, and it never touches the
+	/// room's row** (`docs/vidni.md` §1, §7.10): `{word, at, by}`, later wins by
+	/// `(at, by)` on the device's own clock, a write naming any other author is
+	/// never kept, and a word that is not a pose is refused rather than stored.
 	#[test]
-	fn a_pose_is_the_one_intent_left_and_it_stays_out_of_the_row() {
-		let ask = |word: &str, at: u64, by: &str| {
+	fn a_pose_is_the_devices_own_word_and_it_stays_out_of_the_row() {
+		let word_of = |word: &str, at: u64, by: &str| {
 			Pose::parse(&json!({"word": word, "at": at, "by": by}).to_string())
 		};
 		for word in POSE_WORDS {
-			assert_eq!(ask(word, 5, "phone").unwrap().word, word);
+			assert_eq!(word_of(word, 5, "phone").unwrap().word, word);
 		}
 		for bad in ["square", "SCREEN", "hand ", ""] {
-			let err = ask(bad, 5, "phone")
+			let err = word_of(bad, 5, "phone")
 				.err()
 				.unwrap_or_else(|| panic!("'{bad}' is no pose"));
 			assert!(err.contains("auto | screen | hand"), "{err}");
 		}
 		assert!(
 			Pose::parse(r#"{"word":"hand","at":5}"#).is_err(),
-			"no by, no asker"
+			"no author, no word"
 		);
 		assert!(
 			Pose::parse(r#"{"word":"hand","by":"a"}"#).is_err(),
 			"no clock, no order"
 		);
 
-		// later wins, and the device id breaks an equal second
+		// later wins — the device's own clock, and a redelivery in the same
+		// millisecond is not a second word
 		let mut cues = Cues::default();
-		assert!(cues.pose_apply("tv", ask("hand", 100, "phone").unwrap()));
+		assert!(cues.pose_apply("tv", word_of("hand", 100, "tv").unwrap()));
 		assert!(
-			!cues.pose_apply("tv", ask("screen", 99, "tablet").unwrap()),
+			!cues.pose_apply("tv", word_of("screen", 99, "tv").unwrap()),
 			"an earlier clock loses"
 		);
 		assert_eq!(cues.pose("tv").unwrap().word, "hand");
 		assert!(
-			cues.pose_apply("tv", ask("screen", 100, "tablet").unwrap()),
-			"the same second: the later id wins"
+			cues.pose_apply("tv", word_of("screen", 101, "tv").unwrap()),
+			"a later clock wins"
 		);
 		assert_eq!(cues.pose("tv").unwrap().word, "screen");
 		assert!(
-			!cues.pose_apply("tv", ask("auto", 100, "phone").unwrap()),
-			"…and the earlier id loses it again"
+			!cues.pose_apply("tv", word_of("screen", 101, "tv").unwrap()),
+			"a redelivered word is no second word"
+		);
+		// **a hand cannot pose a device** (§1): a row naming any other author is
+		// never kept, and the word that stood stands
+		assert!(
+			!cues.pose_apply("tv", word_of("auto", 102, "phone").unwrap()),
+			"a foreign author is no pose"
+		);
+		assert_eq!(
+			cues.pose("tv").unwrap().word,
+			"screen",
+			"…and stores nothing"
 		);
 
-		// the pose ask is not the room: the stage row is untouched, and neither map
+		// the pose word is not the room: the stage row is untouched, and neither map
 		// can clear the other
 		cues
 			.tell("tv", Act {
@@ -3251,12 +3271,12 @@ mod tests {
 				..act(100, "tv")
 			})
 			.unwrap();
-		assert_eq!(cues.counts(), (1, 1), "one row and one ask");
+		assert_eq!(cues.counts(), (1, 1), "one row and one word");
 		assert_eq!(cues.stage("tv").unwrap().bed.position, 0.0);
 		assert_eq!(
 			cues.pose("tv").unwrap().word,
 			"screen",
-			"…and the ask is the whole of the pose"
+			"…and the word is the whole of the pose"
 		);
 	}
 
@@ -3772,7 +3792,7 @@ mod tests {
 	}
 
 	/// **Neither map is an archive** (`docs/vidni.md` §7.1): a row the picker could
-	/// no longer list, and a pose ask nothing can obey or hold by, are dropped by
+	/// no longer list, and a pose word nothing can read, are dropped by
 	/// the next write — a private-mode browser minting a device id a load cannot
 	/// grow the box forever. Both windows are the box's own clocks.
 	#[test]
@@ -3837,20 +3857,21 @@ mod tests {
 			"a fast act must not prune a row up(now) lists"
 		);
 
-		// poses: kept while obeyable or holdable, dropped past both windows
-		let ask = |at: u64| Pose {
+		// poses: kept while readable, dropped past both windows — every word
+		// its own device's (§1)
+		let word_of = |device: &str, at: u64| Pose {
 			word: "hand".into(),
 			at,
-			by: "phone".into(),
+			by: device.into(),
 		};
 		let mut cues = Cues::default();
-		assert!(cues.pose_apply("a", ask(t)));
-		assert!(cues.pose_apply("b", ask(t + AUTHORITY_MS + 60_000)));
+		assert!(cues.pose_apply("a", word_of("a", t)));
+		assert!(cues.pose_apply("b", word_of("b", t + AUTHORITY_MS + 60_000)));
 		assert!(
 			cues.pose("a").is_some(),
-			"a row 31 minutes old to this write may still be authority on the box's clock"
+			"a row 31 minutes old to this write may still be read on the box's clock"
 		);
-		assert!(cues.pose_apply("c", ask(t + CUE_STALE_MS + AUTHORITY_MS + 1)));
+		assert!(cues.pose_apply("c", word_of("c", t + CUE_STALE_MS + AUTHORITY_MS + 1)));
 		assert!(
 			cues.pose("a").is_none(),
 			"past both windows nothing reads it"

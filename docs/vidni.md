@@ -5,12 +5,13 @@
 > backbone: two rows and the echo), B (the session follows the hand), C (the
 > two-channel stage: a bed, and a note, an image or a video over it) and D (the
 > home: `pin`, `release`, a name that outlives the page, and authority that
-> expires) are built, and §7.10's way out (a hold on the screen, and the `pose`
-> cue from a hand) is built; E is not.** §5 is the owner's done-list and has not
+> expires) are built, and §7.10's way out (the screen's own hold and its sheet —
+> **only a device writes its own pose**, so a hand cannot pose it) is built; E is
+> not.** §5 is the owner's done-list and has not
 > moved a word; §1–§4 are the decisions, each with the alternative it rejected;
 > §6 says how a screen is proved and carries the ledger.
 > The built wire is **one row per screen** — `stage/{device}`, the room's state,
-> written by **acts** — with `pose/{device}` beside it, the one intent left, on chunk
+> written by **acts** — with `pose/{device}` beside it, the device's own word, on chunk
 > (`slepau/chunk/src/db/cue.rs`, `web/common/stores/screens.js`, §2). What is
 > still unverified is §8. The pixel lane's `vidni` walk proves the pose through
 > `idle`, `sound`, `morph`, `dpad`, `echo`, `fade`, `cut`, `note` and `video`, the hand's
@@ -23,8 +24,8 @@
 > `background`, `background-pending` and `background-resume` (a hidden screen
 > obeys within the bound, a request is drawn in flight beside the echo, and a
 > focus re-read refreshes without replaying a command); `--flow vidni-web` proves
-> a browser may choose to be a screen; and §7.10's way out through `pose-hold`,
-> `pose-idle` and `pose-cue`, with `docs/readme.md` indexing this. **§7.12 —
+> a browser may choose to be a screen; and §7.10's way out through `pose-hold`
+> and `pose-idle`, with `docs/readme.md` indexing this. **§7.12 —
 > every media type's road to the screen, and the control a hand presses — is
 > decided and built**, and proved through the surfaces a person uses
 > (`picture-on`, `video-on`, `note-on`, `sound-on`, `page-on` and
@@ -107,6 +108,17 @@ through. The app answers the file; a browser, only itself. The pixel lane also
 runs the bundle in chromium, so the word is what a shot sets and the hardware
 half is the unit test.
 
+**Only the device writes its pose.** `pose/{device}` is the device's own word
+about its own hardware: **a hand cannot change any device's pose**, so the box
+refuses a write that names any other author (`slepau/chunk/src/db/cue.rs`'s
+`Cues::pose_apply` and `socket.rs`'s `Pose` arm), and the picker offers no such
+press (§7.10). A browser has no `device.json`, so its row is the only box-side
+home its word has: `@stores/pose::turn` writes it (`{word, at, by}`, authored by
+the device), and a load replays it. A row from **before** that load is the word
+the load already read — state, never news — which is what makes a kept `screen`
+stick; a row written after it is the same device from another surface, and is
+applied at the next load, like every pose.
+
 **A television is a screen *and* an install** (2026-11-21). The pose above is
 what the app does once it is running on a television; getting it there was a
 separate gap, and the manifest closed it
@@ -180,7 +192,7 @@ this section says what crosses the wire.
 | resource | written by | shape | law |
 |---|---|---|---|
 | `stage/{device}` | **anyone in the family**: a hand's **act**, or the device's own beat — **the box stamps `at`** when it accepts; the device is the one writer of the sample anchors (`bed.sampled_at`, `show.sampled_at`) and of its own `error` | `{at, by, age_ms?, name?, idle, bed, show, error?}` | **per group** — `bed`, `show`, `idle`, `name`, and the device's own `error` — each **patched** (a field it does not name stands, `null` clears one), each stamped with the **box's** clock when it lands, in arrival order (§7.2) |
-| `pose/{device}` | **a hand** | `{word, at, by}` | LWW by `(at, by)`; **the one home of the pose** — the device reads it and becomes the word (its own `pose$`), and the stage row has no field for it (§7.10) |
+| `pose/{device}` | **the device itself** — no hand may write it | `{word, at, by}` | LWW by `(at, by)` on the device's own clock; **the one home of the pose** — the device's word on the box, and the stage row has no field for it (§7.10). A write naming any other author is refused |
 
 Both ride chunk's resource table — the one service every hand and every screen
 already holds a socket to (`Chunk::Stages = stage`, `Chunk::Stage =
@@ -224,11 +236,11 @@ restart named, showing the idle it was pinned to, the moment it echoes.
 - **The picker is the fresh rows** (`STAGE_FRESH_MS` = 45 s of **age** — the
   box's `age_ms` plus the time a page has held the row, never a difference of
   clocks) **and nothing else**: there is no other device directory here. **A
-  `pose` row is a hand's ask**, never a screen saying it is up.
-- **The one intent left, and the pose's one home**: `pose/{device}` =
-  `{word, at, by}`, a hand asking a device to become a hand (§7.10). The device
-  reads that row and becomes the word (its own `pose$`); the hand never writes a
-  pose, and the stage row carries none — there is no second, writable copy.
+  `pose` row is not a screen saying it is up.**
+- **The device's own word, and the pose's one home**: `pose/{device}` =
+  `{word, at, by}`, written by the device and by nobody else (§1, §7.10). The
+  device's own surfaces read it to keep the word in step; a hand cannot write it,
+  and the stage row carries no pose — there is no second, writable copy.
 - **`error` is the device's own word** (§7.6): a closed set (`media`, `unknown`,
   or `""` for nothing), written by the device on the row a hand is already
   drawing. A device that cannot draw what it is told does not apply it and says
@@ -1213,36 +1225,29 @@ picture, or both:
   `.vidni svg.gear` is gone, and `localStorage`'s `talebox:pose` went
   **`screen` → `hand`** at both sizes (a browser tab is the honest test: same
   origin, no app bridge). PNG `pose-idle-back-<w>x<h>.png`.
-- **`pose-cue`** — **from a hand**: a second screen page boots as a screen of
-  its own (`nunup-dubut-1600`, `nunup-dubut-390`), the hand's picker lists its
-  row, and that row carries **Switch to hand** beside the pick. A PNG of the row
-  (`pose-cue-picker-…`), then a real press on it; the lane polls the screen page
-  until `#island` is drawn and the gear is gone, and `measurements.json`'s
-  evidence keeps the cue's own words — `{verb: "pose", pose: "hand", from:
-  "gafig-rolat"}` at `1600x1000`, `… "mokum-hukip"` at `390x844` — read off the
-  hand's socket; the same page's word went **`screen` → `hand`**. PNG
-  `pose-cue-<w>x<h>.png`.
-**§7.10's two red proofs**, run and restored:
+**§7.10's red proof**, run and restored:
 
 - (a) Raise the hold threshold so no timer can reach it (`hold.js`'s `HOLD_MS =
   1e9` — eleven days, past the lane's 2.4 s press): `pose-hold` fails by name —
   **"the sheet never came up"** — because the hold's timer never fires and the
   cover stays a cover. (Removing the section's `on:pointerdown` fails the same
   line; the threshold was the smaller edit and was what was run.)
-- (b) Make the screen ignore the `pose` cue (drop `request_of`'s `pose` arm so
-  the row asks `none`): `pose-cue` fails by name — **"the screen did not turn"**
-  — with the named device still drawing its gear and its `localStorage` word
-  still `screen`.
 
 **§7.10's witnesses in the box:** `db/cue.rs`'s
-`a_pose_cue_carries_a_pose_word_and_no_other` holds that the row carries `auto`
-· `screen` · `hand` and refuses every other word in a sentence that names the
-three; `socket.rs`'s `a_pose_cue_is_a_cue_and_leaves_the_echo_alone` holds that
-it is a cue (one stage and one cue, `stage` unchanged, no note, no `stage` ping)
-and that a foreign word stores nothing. `cue.test.js`'s
-`hearing a pose:hand cue calls the pose turn exactly once` is the device's
-side without a browser: one `pose:hand` row, one `turn("hand")`, and a row
-that is not a pose writes none. `hold.test.js` holds the gesture's four cells:
+`a_pose_is_the_devices_own_word_and_it_stays_out_of_the_row` holds that the row
+carries `auto` · `screen` · `hand`, refuses every other word in a sentence that
+names the three, and **never keeps a word naming another author**;
+`socket.rs`'s `a_pose_row_is_the_devices_own_word_and_leaves_the_room_alone`
+holds that the device's own write lands (one stage and one word, `stage`
+unchanged, no note, no `stage` ping), that **a hand's write is refused with the
+row as it stood**, and that a word outside the three stores nothing.
+`pose.test.js` is the device's side without a browser: a kept `screen` survives
+the boot **and the box replaying that device's own older word**, a browser's
+`turn("hand")` writes the device's own row and keeps the word, and a word
+written after the load is applied at the next one. `cue.test.js`'s
+`hearing a pose:hand cue calls the pose turn exactly once` holds the pure half:
+one `pose:hand` row, one `turn("hand")`, and a row that is not a pose writes
+none. `hold.test.js` holds the gesture's four cells:
 a hold of ≥ 2000 ms fires once, a tap does not, a hold starting on a control
 does not (and a press that wanders past 12 px is a scrub), and a second hold
 while the sheet is up does not stack.
@@ -1432,7 +1437,7 @@ to the hands"*.
 | row | written by | shape | law |
 |---|---|---|---|
 | `stage/{device}` | **a hand's act, or the device's own beat** — **the box stamps `at`** on accept; the device is the one writer of the sample anchors (`bed.sampled_at`, `show.sampled_at`) and of its own `error` | `{at, by, age_ms?, name?, idle, bed, show, error?}` | **per group**: `bed`, `show`, `idle`, `name` — and the device's own `error` — are each **patched** — a field the act does not name stands, `null` clears one — and each stamped with the **box's** clock when it lands, in arrival order (§7.2); the row's own `at` is the last accepted act's stamp |
-| `pose/{device}` | **a hand** | `{word, at, by}` | LWW by `(at, by)`; **the one home of the pose** — the device reads it and becomes the word (its own `pose$`), and the stage row has no field for it (§7.10) |
+| `pose/{device}` | **the device itself** — no hand may write it | `{word, at, by}` | LWW by `(at, by)` on the device's own clock; **the one home of the pose** — the device's word on the box, and the stage row has no field for it (§7.10). A write naming any other author is refused |
 
 Both stay on chunk's memory-only table (`db/cue.rs`): never in the graph, the
 journal or a backup, never replicated as facts. **Neither is a record**: the two
@@ -1524,9 +1529,8 @@ The row, in full — this is the whole of what a client may read:
   list it plays through (a photo frame's reel) or one record (a fridge's list).
 - **`error` is the device's own word** (§7.6): the name of what it last
   refused, on the row a hand already draws. **The pose is not on this row**
-  (§7.10): `pose/{device}` is its one home — a hand asks there and the device
-  turns its own `pose$`, so there is no stage field to fill and none a reader
-  could find stale.
+  (§7.10): `pose/{device}` is its one home — the device writes its own word
+  there, so there is no stage field to fill and none a reader could find stale.
 - **A listen the device performs is a `rilti` fact, never a row**
   (`docs/rilti.md` §1, 2026-11-29): the bed's element is what sings a list cast
   to a screen, so the device half reports the play itself
@@ -2040,7 +2044,7 @@ it names.
 binds the **machine and the home**, and neither grows a control — §7.12's
 "one question, not two" is untouched):
 
-- **Pin** — on a screen's row in the picker's list, beside *Switch to hand*. It
+- **Pin** — on a screen's row in the picker's list. It
   pins that screen to **what the hand is holding**: the record a surface
   nominated, else the reel the queue holds (a photo frame's slideshow), else the
   record the shell's element holds — and **the gear** when nothing is held,
@@ -2569,15 +2573,17 @@ owner's.
 
 ### 7.10 The way out — a screen can become a hand again
 
-> **Built, 2026-11-22** (the owner's finding, 2026-11-21). The two roads below
-> are in the tree: the hold and its sheet on the screen (`Vidni.svelte`,
-> `apps/talebox/hold.js`), and `pose` — the eleventh closed word — on the box
-> (`slepau/chunk/src/db/cue.rs::VERBS`) and in the picker (`Cast.svelte`).
-> The pixel lane's `pose-hold`, `pose-idle` and `pose-cue` checkpoints prove
-> them, and both red proofs were run (§6). *Forget* was G's and is
-> now built there (§7.9): the family page's roster row carries it beside the
-> screen's name and key, and the screen drops back to pairing at its next request.
-> The words below are unchanged; what was built is a 2000 ms hold with a 12 px
+> **Built, 2026-11-22; the hand's road removed 2026-11-30** (the owner's finding,
+> 2026-11-21). The road below is in the tree: the hold and its sheet on the
+> screen (`Vidni.svelte`, `apps/talebox/hold.js`), whose press writes the
+> device's own word (`@stores/pose::turn`). **A hand cannot pose a device**
+> (§1): the picker's *Switch to hand* is gone, `pose/{device}` is written only by
+> the device, and the box refuses a write naming any other author
+> (`slepau/chunk/src/db/cue.rs::Cues::pose_apply`). The pixel lane's `pose-hold`
+> and `pose-idle` checkpoints prove the hold, and its red proof was run (§6).
+> *Forget* was G's and is now built there (§7.9): the family page's roster row
+> carries it beside the screen's name and key, and the screen drops back to
+> pairing at its next request. What was built is a 2000 ms hold with a 12 px
 > drift budget, Enter/Space as the remote's OK, a 10 s idle dismissal, and a
 > browser's sheet taking the load its kept word waits for.
 
@@ -2588,7 +2594,7 @@ the one control that writes the pose word is the **account page**, which is an
 island. So an optional screen is a one-way door: a tablet set to `screen` has no
 way back short of clearing the app's data.
 
-**Three ways out, cheapest first.**
+**Two ways out, cheapest first — and both are the device's own.**
 
 1. **On the device — hold the stage.** A press-and-hold anywhere on the stage for
    ~2 s (a finger, or a television remote's OK) opens one small sheet: *This
@@ -2597,16 +2603,20 @@ way back short of clearing the app's data.
    idle (the gear is the only thing there) and while something plays (hold on the
    cover). A **hold**, not a tap, so a sleeve cannot change the mode, and the
    sheet is a second deliberate press.
-2. **From a hand** — **Switch to hand** on that screen's row in the picker. It is
-   one cue intent (`pose`, a closed verb, addressed to that device); the device
-   becomes the word when it hears it (its own `pose$`, a device fact), so the
-   pose never stops being the device's own truth. `pose/{device}` is **the one
-   home** of it: the stage row carries no `pose` field, so there is no second,
-   writable copy for a hand to fill. This is how a television you cannot reach is
-   changed.
-3. **Forget** — revocation (7.9): pressed on the screen's row in the family
+2. **Forget** — revocation (7.9): pressed on the screen's row in the family
    page's roster, it drops the device back to pairing, which is how it stops
    being a screen at all.
+
+**Why not from a hand.** It was a second road, and it broke the pose's one
+owner: a hand writes the *other* device's row, so a `hand` ask outlived the
+person's word and every load obeyed the ghost (the owner: *"making a browser tab
+a screen doesn't stick? a reload briefly makes it a screen and then it comes back
+as a hand"*). **A hand cannot change any device's pose** (§1): the picker's
+*Switch to hand* is deleted, the box refuses a foreign author, and a television
+you cannot reach is changed by its own remote — the hold's Enter/Space — or by
+its own account page if it can draw one. `pose/{device}` is the device's own
+word on the box (a browser's has no `device.json`), and its own surfaces are the
+only ones that read it.
 
 **What this is not.** Not a settings row on the screen itself (a screen is touch
 and go), and not a browser-only path: the hold works in a tab exactly as it does

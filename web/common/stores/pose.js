@@ -26,7 +26,13 @@
  */
 import { get, writable } from "svelte/store";
 import { POSE_WORDS } from "../../apps/talebox/cue.js";
+// **The act a word becomes is the wire's table** (`cue_acts.js::act_of`), not a
+// second spelling of `Pose` here. From the leaf rather than the barrel because
+// `expiry.test.js` reads the import above as the words' one home.
+import { act_of } from "../../apps/talebox/cue_acts.js";
 import { app_info, device_word, in_app } from "./bridge.ts";
+import { CHUNK } from "./resources/chunk.ts";
+import { send } from "./wire.js";
 import { mint_id } from "../../apps/tavla/lib/ids.js";
 
 /** This device's word, in a browser's own store. */
@@ -122,6 +128,30 @@ function settle(word, pose, touch, device_id = "") {
 }
 
 /**
+ * **This device's own word on the wire** (`docs/vidni.md` §1, §7.10): the box
+ * keeps one `pose/{device}` row per device, and a browser has no `device.json`
+ * to write — so the row is the only box-side home its word has, and a stale
+ * row is a word the next load replays (the owner: *"making a browser tab a
+ * screen doesn't stick? a reload briefly makes it a screen and then it comes
+ * back as a hand"*). **The device is the row's only author**: a hand cannot
+ * change any device's pose, so a browser speaks for its own row and nothing
+ * else. Fire-and-forget: a page with no box behind the wire still keeps the
+ * word locally (`keep` above), and a word the box refuses only means the row
+ * that stands is the answer.
+ */
+function say(word) {
+	const device = get(device$);
+	if (!device) return;
+	const act = act_of("pose", { pose: word, at: Date.now(), by: device });
+	if (!act) return;
+	try {
+		send({ resource: CHUNK.pose(device), value: JSON.stringify(act) });
+	} catch (e) {
+		console.warn("talebox: couldn't send this device's pose word:", e);
+	}
+}
+
+/**
  * **Read the pose at boot, before the shell draws.** In the app this is one
  * `shell_state` ask — `resolve`'s answer and the hardware that produced it; in
  * a browser it is the word already in `localStorage`. Resolves the pose it
@@ -146,17 +176,21 @@ export async function boot() {
 /**
  * The settings row's one tap: keep the member's word and apply the answer. In
  * the app that answer comes back from `device_word` (`resolve` read again with
- * this boot's hardware). **In a browser the word is kept and taken at the tab's
- * next load** — a page that is a screen has no settings row to come back
- * through, so the seam is the load itself, and only `word$` moves here (the row
- * draws `browser_pose($word$)`). `pose$` stays what this page booted as until
- * it loads again.
+ * this boot's hardware).
+ *
+ * **In a browser the word is kept *and written to the box*** (`say` above,
+ * `docs/vidni.md` §1, §7.10) — the `localStorage` word is the load's answer, and
+ * the row is the same word on the wire, so the next load replays what this one
+ * chose instead of what the box last heard. Only `word$` moves here: a page
+ * that is a screen has no settings row to come back through, so the seam is
+ * still the load, and `pose$` stays what this page booted as.
  */
 export async function turn(word) {
 	const next = WORDS.includes(word) ? word : "auto";
 	if (!in_app) {
 		keep(next);
 		word$.set(next);
+		say(next);
 		return next;
 	}
 	const answer = await device_word(next);

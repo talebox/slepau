@@ -529,30 +529,30 @@ function press(device, verb, opts = {}) {
 	const row = opts.row ?? drawn_row(rows_of[device] ?? null, null, flight_of(device)) ?? null
 	const act = act_of(verb, { ...opts, at: Date.now(), by: me(), row })
 	if (!act) return Promise.resolve(null)
-	// **a pose ask is its own row** (`cue.js::act_of` says `word`, the wire's
-	// `Pose` field): it is not a stage act, and it never joins the pending groups
-	let flight = null
-	if (!("word" in act)) {
-		const groups = GROUPS.filter((group) => group in act)
-		const patch = {}
-		for (const group of groups) patch[group] = act[group]
-		flight = {
-			at: act.at,
-			by: act.by,
-			verb: String(verb ?? ""),
-			groups,
-			title: String(opts.title ?? ""),
-			patch,
-			// **the box's stamp of this act, once it answers** (`cue.js::witness_of`):
-			// the one fact that turns the projection and "sending…" off when the row
-			// has caught up. `null` while the write is on the wire.
-			stamps: null,
-		}
-		acts[device] = flight
-		publishers[device]?.()
-		stamped$.update((n) => n + 1)
+	const groups = GROUPS.filter((group) => group in act)
+	const patch = {}
+	for (const group of groups) patch[group] = act[group]
+	const flight = {
+		at: act.at,
+		by: act.by,
+		verb: String(verb ?? ""),
+		groups,
+		title: String(opts.title ?? ""),
+		patch,
+		// **the box's stamp of this act, once it answers** (`cue.js::witness_of`):
+		// the one fact that turns the projection and "sending…" off when the row
+		// has caught up. `null` while the write is on the wire.
+		stamps: null,
 	}
-	const resource = "word" in act ? CHUNK.pose(device) : CHUNK.stage(device)
+	acts[device] = flight
+	publishers[device]?.()
+	stamped$.update((n) => n + 1)
+	// **the one row a hand writes** (§1, §7.10): a stage act at the screen. A pose
+	// is the device's own word — `@stores/pose::say` speaks for this page's own
+	// device, and the box refuses a pose whose author is not the device it is
+	// addressed to (`slepau/chunk/src/socket.rs`), so `pose/{device}` has no other
+	// author and this store has no pose verb to write.
+	const resource = CHUNK.stage(device)
 	return new Promise((resolve, reject) =>
 		send(
 			{ resource, value: JSON.stringify(act) },
@@ -562,13 +562,13 @@ function press(device, verb, opts = {}) {
 				// reply carries no `device`, so this is where one is spliced in, and a
 				// stale answer (the row on the box is older than one this page has
 				// drawn) never walks a row backwards
-				if (next && !("word" in act)) {
+				if (next) {
 					if (outranks(next.at, answered[device]?.at)) answered[device] = { ...next, device }
 					// **the act's own landing stamp**: this answer is the box's row when it
 					// accepted the act, so each group's witness here is the stamp that says
 					// "mine is drawn from here on". A second press may have replaced the
 					// flight already — its answer is its own.
-					if (flight && acts[device] === flight) {
+					if (acts[device] === flight) {
 						flight.stamps = {}
 						for (const group of flight.groups) flight.stamps[group] = witness_of(next, group)
 					}
@@ -609,7 +609,6 @@ export function cast(device, verb, opts = {}) {
 		position: opts.position ?? null,
 		name: String(opts.name ?? ""),
 		present: String(opts.present ?? ""),
-		pose: String(opts.pose ?? ""),
 		home: opts.home ?? null,
 		title: String(opts.title ?? opts.session?.title ?? ""),
 		// **the press's own place, when it has one** (§7.3): a `skip` that names an

@@ -47,6 +47,7 @@ import {
 	NOTE,
 	obey_pose,
 	owed,
+	pose_at_of,
 	pose_word_of,
 	row_of,
 	same_body,
@@ -261,6 +262,10 @@ export function watch() {
 	if (release) return release
 	const device = me()
 	if (!device) return () => {}
+	// **When this page loaded** — the seam a pose row is read against (§1): the
+	// same device clock the word `boot()` already applied was written on
+	// (`@stores/pose::say`), so "older than this load" is one clock's answer.
+	const booted_at = Date.now()
 	// **Only the claimed screen reads its own row** (§7.1, §7.4): a hand page
 	// watches the screen it claims (`claim`), never `stage/{own device}`. A
 	// browser that was a screen inside the freshness window still has that row,
@@ -279,10 +284,10 @@ export function watch() {
 		stop_row = sub.subscribe((raw) => heard(raw))
 	}
 	const stop_pose_watch = pose$.subscribe(open_row)
-	// **the pose is its own row** (`CHUNK.pose`, §7.10): a hand asks, and the
-	// device writes its own word when it hears it
+	// **the pose is its own row** (`CHUNK.pose`, §7.10) — this device's own word
+	// on the box, kept in step with the word the load applied
 	const pose_sub = subscribeTo(CHUNK.pose(device), { init_with: undefined })
-	const stop_pose = pose_sub.subscribe((raw) => heard_pose(raw))
+	const stop_pose = pose_sub.subscribe((raw) => heard_pose(raw, booted_at))
 	let was_playing = null
 	/** the element's own second, and the body it belongs to — a jump in one body
 	 *  is a seek, a change of body is a new sound (§7.1) */
@@ -432,20 +437,33 @@ function heard(raw) {
 	booting = false
 }
 
-/** **A pose row heard** (§7.10): the hand only asks, and the pose never stops
- *  being this device's truth — so the one act here is this device's own turn,
- *  and a row this page already obeyed is state (§7.2.1). **The row is
- *  `pose/{device}`'s own shape** — `{word, at, by}` — so the word is read off
- *  `word` (`cue.js::pose_word_of`), never the stage row's `pose` field. */
-function heard_pose(raw) {
+/** **A pose row heard** (`docs/vidni.md` §1, §7.10): this device's own word on
+ *  the box.
+ *
+ * **Only the device writes its row**, so what this page hears is never another
+ * hand's instruction — it is this device's word, and a word is applied at a
+ * load. `boot()` read the same word from `localStorage` (the app: `device.json`),
+ * so a row written **before this page loaded** is that state, already applied;
+ * obeying it would undo the word the person chose (the owner: *"a reload briefly
+ * makes it a screen and then it comes back as a hand"* — the box replayed an old
+ * `hand` at every boot and `applied_pose`, empty each load, always lost to it).
+ * A row written **after** this load began is this device's word from another
+ * surface, and it is applied the one way this device applies a word: `turn`
+ * keeps it and the page loads. `applied_pose` is still per-page state, which is
+ * enough now that a replay is sorted out by the row's own clock.
+ */
+function heard_pose(raw, booted_at) {
 	const word = pose_word_of(raw)
 	if (!word || word === applied_pose) return
+	// **the row's `at` is this device's own clock** (§7.10), so this compares one
+	// clock with itself — never two machines'
+	if (pose_at_of(raw) <= booted_at) return
 	applied_pose = word
 	if (get(pose$) !== "screen") return
 	// **A pose is applied at a load** (§1): the app settles the answer in
 	// `device.json`, the browser keeps the word in `localStorage`, and both shells
-	// mount their half at boot — so the device's way back into the hand's shell is
-	// the load itself.
+	// mount their half at boot — so the device's way into the other shell is the
+	// load itself.
 	obey_pose(raw, turn_pose).then((word) => {
 		if (word && typeof location !== "undefined" && location.reload) location.reload()
 	})

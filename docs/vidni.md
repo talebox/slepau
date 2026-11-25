@@ -1680,6 +1680,13 @@ that music, though this probably wouldn't be true for a video/movie"*.
 | image | **present** | **keeps playing** | full-bleed, until something replaces it or a hand dismisses it |
 | video | **present, exclusive** | **paused**, resumed when it ends | full-bleed; no cover behind it |
 
+> **How a hand's bar draws two of them at once** — one name, one clock, one
+transport, one place, one act, and the loud line always the channel the clock and
+the transport belong to — is `docs/ui/rilti.md` §12. This section owns *which
+channel a kind rides*; that one owns *how a bar spells the pair*, because the
+defect it fixes was a fold (`@stores/bar::bar$`) naming one channel and drawing
+the other's seconds.
+
 Rules the owner settled:
 
 - **A bed action never dismisses a note** — and **a new bed does not take what is

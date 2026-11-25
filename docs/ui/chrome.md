@@ -110,6 +110,12 @@ note's embed, a tile, and the shell. Two spellings of a transport would be two
 shapes to learn, so there is one, and `@comps/Player`'s strip pose is a thin
 view of it.
 
+**The pill's two lines are the room's two channels** (`docs/vidni.md` §7.3): the
+loud line is the channel the clock and the transport belong to, the faint line the
+channel over it — so a picture on a screen is never drawn as its own name over a
+song's seconds. The grammar, the states and the one act the faint line carries are
+`docs/ui/rilti.md` §12; the pill keeps one shape, one set of handlers, one clock.
+
 **Where it stands.** In the launcher — the machine's pose with all the household
 gears out — it hangs **under the identity card**, in that card's own column and
 its own width. The launcher's corner is two facts in that order: *who you are*,

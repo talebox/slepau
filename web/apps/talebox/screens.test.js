@@ -203,6 +203,13 @@ test("a row is a sample, two lines, and a thumb's height", () => {
 	assert.match(LIST, /await items_of\(\{ kind: chan\.kind, source: chan\.source \}\)/);
 	assert.match(LIST, /facts_of\(record\)/);
 	assert.doesNotMatch(LIST, /fetch\(|fetchJson|\/rilti\/shelf|\/kurji\//);
+	// **a lone record has no by-line, and the column is deleted, not faked**: the
+	// facts door's `Facts` has never carried an `artist` (or an `album`), and the
+	// roster's row vocabulary carries no name either, so `facts?.artist` was a
+	// read of a field that does not exist — a permanently empty word. The row
+	// shape keeps `by` (a list's own title still fills it above).
+	assert.match(LIST, /const out = \{ title: "", by: "", place: ""/);
+	assert.doesNotMatch(LIST, /facts\?\.artist/, "the empty column stays deleted");
 });
 
 test("a row says what is up over the sound, and what kind of thing it is", () => {

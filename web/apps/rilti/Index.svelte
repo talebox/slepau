@@ -645,7 +645,7 @@
 			     edge — so the `.notch-clear` heading owes the corner only the
 			     remainder and no screen hard-codes a number (`apps/auth`'s
 			     `Index.svelte` and `.doc` do exactly this). -->
-			<div class="page serration-pad">
+			<div class="page serration-pad" class:root={place.tab === "artists" && level === "artists"}>
 				<!-- The heading block is the one line that hits the corner, so it starts
 				     past it — the h1 *and* the quiet line under it, which ran through the
 				     gear's teeth when only the h1 wore the class. A block, not a line: the
@@ -670,12 +670,12 @@
 						</button>
 					{/if}
 					{#if face}
-						<!-- **The page's face** (`docs/ui/rilti.md` §3.3, §3.4, §3.6): an
-						     artist's sleeve beside its name and one fact line, an album's under
-						     the facts on a hand and beside them at the desk, and a list's the
-						     same way at 7.5em/8.5em. It is the header's own child, so the sleeve
-						     and the words share one grid instead of being two blocks a gap apart
-						     (audit row 6). -->
+						<!-- **The page's face** (`docs/ui/rilti.md` §3.3, §3.4, §3.6; §11.6
+						     T3): an album's sleeve beside its facts at 6.2em on a hand and 12em
+						     at the desk, an artist's at 7.5em/8.5em, and a list's the album's
+						     pose at the artist's desk size. It is the header's own child, so the
+						     sleeve and the words share one grid instead of being two blocks a gap
+						     apart (audit row 6). -->
 						<div class="face" class:artist={face.artist} class:list={face.list}>
 							<span class="portrait" class:on={face.lit}>
 								<Cover src={face.cover} lit={face.lit} lazy={false} />
@@ -721,19 +721,50 @@
 					{:else}
 						<div class="head">
 							<h1>{title}</h1>
-							<!-- **The tab's one create** (`docs/ui/rilti.md` §3.5, §7 C4): a
-							     44px `＋` at the header's right; the press grows the name
-							     field where it was rather than opening a dialog, because
-							     naming one thing is one line. -->
+							{#if place.tab === "artists" && level === "artists" && !loading && !refused && !searching}
+								<!-- **The kind switch is the h1's line** (`docs/ui/rilti.md` §11.6
+								     T6): three counted words, not a second tab strip — the active one
+								     bright at 700 with a 2px `--selection` rule hugging its own width.
+								     It stood in a band of its own under the search (places 61.4 +
+								     search 44 + kinds 44 = 149px of chrome before the first card at
+								     y 335); beside the h1 it costs no band at all, and the root's lede
+								     — the same three numbers in a sentence — goes with it. Its words are
+								     the root's h1 (`drill.js::kind_word`). -->
+								<div class="kinds" role="group" aria-label="The library's kinds">
+									{#each kinds as one (one.kind)}
+										<button
+											class="kind"
+											class:active={kind === one.kind}
+											aria-pressed={kind === one.kind}
+											aria-label={`${one.word}, ${one.said(one.count)}`}
+											on:click={() => (place = into_kind(place, one.kind))}
+										>
+											<span class="word">{one.word}</span>
+											<span class="n" aria-hidden="true">{one.count}</span>
+										</button>
+									{/each}
+								</div>
+							{/if}
+							<!-- **The tab's one create** (`docs/ui/rilti.md` §3.5, §7 C4; §11.6
+							     T5): a 44px `＋ New list` pill on the h1's line at the header's
+							     right (it was a 55px disc 1200px from its h1 at the desk); the
+							     press grows the name field where it was rather than opening a dialog,
+							     because naming one thing is one line. -->
 							{#if place.tab === "playlists" && !naming}
 								<button class="new" on:click={open_naming} aria-label="New list" title="New list">
 									<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
 										><path d={PLUS} /></svg
 									>
+									<span>New list</span>
 								</button>
 							{/if}
 						</div>
-						<p>{blurb}</p>
+						<!-- **The root has no lede** (`docs/ui/rilti.md` §11.6 T6): its three
+						     numbers *are* the kinds' words, and they are pressable. Every other
+						     header keeps its one fact line (`header p`, the notch's own hook). -->
+						{#if !(place.tab === "artists" && level === "artists")}
+							<p>{blurb}</p>
+						{/if}
 					{/if}
 					{#if place.tab === "playlists" && naming}
 						<form class="name-it" on:submit|preventDefault={make_list}>
@@ -824,26 +855,6 @@
 							</button>
 						{/if}
 					</div>
-					{#if !searching}
-						<!-- **The kind switch** (§3.2, §7 C13): three counted words, not a
-						     second tab strip — the active one bright at 700 with a 2px
-						     `--selection` rule hugging its own width. Its words are the
-						     root's h1 (`drill.js::kind_word`). -->
-						<div class="kinds" role="group" aria-label="The library's kinds">
-							{#each kinds as one (one.kind)}
-								<button
-									class="kind"
-									class:active={kind === one.kind}
-									aria-pressed={kind === one.kind}
-									aria-label={`${one.word}, ${one.said(one.count)}`}
-									on:click={() => (place = into_kind(place, one.kind))}
-								>
-									<span class="word">{one.word}</span>
-									<span class="n" aria-hidden="true">{one.count}</span>
-								</button>
-							{/each}
-						</div>
-					{/if}
 				{/if}
 
 				{#if refused}
@@ -1117,13 +1128,14 @@
 		padding-bottom: 0.7em;
 		border-bottom: 1px solid var(--border);
 	}
-	/* the h1 and the tab's one create share a line: the heading takes what it
-	   needs, the press sits at the column's right edge */
+	/* the h1 and the header's right-hand furniture share a line: at the root
+	   the kinds (`§11.6 T6`) sit 0.9em after the h1, and the Playlists tab's
+	   `＋ New list` pill takes the column's right edge with `margin-left: auto`. */
 	.head {
 		display: flex;
 		align-items: center;
-		justify-content: space-between;
-		gap: 0.6em;
+		flex-wrap: wrap;
+		gap: 0.9em;
 	}
 	header h1 {
 		margin-block: 0;
@@ -1158,32 +1170,91 @@
 		max-width: 40em;
 		color: var(--text-muted);
 		font-size: 0.95em;
+		/* **the facts' line balances when it must wrap** (`docs/ui/rilti.md` §11.6
+		   T3): beside a 6.2em sleeve on a hand the line is ~4px too wide, and an
+		   unbalanced wrap leaves `<1` / `min` — the two lines are made even instead
+		   (a one-line fact is untouched; a browser without `balance` keeps today's
+		   wrap). */
+		text-wrap: balance;
 	}
-	/* **The page's face** (`docs/ui/rilti.md` §3.3, §3.4, audit rows 6 and 17):
-	   the sleeve and the words are one grid, not two blocks a page-gap apart. On
-	   a hand the album's sleeve stands under its facts (`9.5em`, centred) and
-	   the artist's beside its name (`7.5em`); at the desk the album's is `12em`
-	   beside them and the artist's `8.5em`. The portrait is `Cover.svelte`'s own
-	   box, so its lit state is the same HEARD mark every sleeve wears; the ring
-	   is the cards' `li.on` ring, drawn around this sleeve too. */
+	/* **The desk's album page: the verbs join the facts' line** (`docs/ui/rilti.md`
+	   §11.6 T8). `Tracks.svelte`'s verbs are drawn under the header — and under
+	   the places row at the hand, which is T3's order and stays — so at the desk
+	   this page becomes a one-column grid and the verbs' block shares the
+	   header's row, bottom-aligned at the column's right end. One line of the
+	   header (its own `padding-bottom` off the hairline) holds both the facts and
+	   the two pills; the records start a header and a places row below the top,
+	   never a verbs band too. DOM order, the hooks (`.songs > li`, `.song`,
+	   `.no`, `.title`, `.time`) and the tab strip are untouched. */
+	@media (min-width: 42rem) {
+		.rilti[data-level="tracks"] .page {
+			display: grid;
+			grid-template-columns: minmax(0, 1fr);
+		}
+		.rilti[data-level="tracks"] .page > header {
+			grid-row: 1;
+			grid-column: 1;
+		}
+		.rilti[data-level="tracks"] .page > :global(.album) {
+			grid-row: 1;
+			grid-column: 1;
+			align-self: end;
+			justify-self: end;
+			/* the header's own `padding-bottom`: the facts' line stands inside it,
+			   so the verbs' baseline meets the facts' instead of the hairline */
+			margin-bottom: 0.7em;
+		}
+	}
+	/* **The desk's header band carries the search** (`docs/ui/rilti.md` §3.2's
+	   desk masthead — *the h1 on the left, the search at the right of the same
+	   band*; the owner's capture, 2026-12-02: *all this wasted whitespace on
+	   desktop and lack of visual structure*). At 390 the field keeps its own
+	   44px row under the places row (T6's rule, and the phone's order); at the
+	   desk it stands at the right end of the h1's own band instead of floating
+	   alone over 900px of nothing. The header reserves the field's width, so the
+	   h1 and the kinds wrap before it rather than running under it, and the
+	   page's one hairline still spans the whole column. Same input, same DOM,
+	   same placeholder — the walk does not type into it, and `notch`'s
+	   `header h1/p/back` boxes do not move. */
+	@media (min-width: 40rem) {
+		.page.root {
+			display: grid;
+			grid-template-columns: minmax(0, 1fr);
+		}
+		.page.root > header {
+			grid-row: 1;
+			grid-column: 1;
+			/* the field's 20em and the band's 0.9em gap: the words end before it */
+			padding-right: calc(20em + 0.9em);
+		}
+		.page.root > .find {
+			grid-row: 1;
+			grid-column: 1;
+			align-self: center;
+			justify-self: end;
+			width: 20em;
+		}
+	}
+	/* **The page's face** (`docs/ui/rilti.md` §3.3, §3.4, audit rows 6 and 17;
+	   §11.6 T3): the sleeve and the words are one grid, not two blocks a
+	   page-gap apart. On a hand the sleeve stands *beside* the h1 and its facts
+	   at 6.2em (105.4px) — it was a centred 161px band under them and 193 of the
+	   album page's first 493.5px — and a list's page wears the same pose; an
+	   artist's is 7.5em beside its name. At the desk the album's is 12em beside
+	   them and the artist's 8.5em. The portrait is `Cover.svelte`'s own box, so
+	   its lit state is the same HEARD mark every sleeve wears; the ring is the
+	   cards' `li.on` ring, drawn around this sleeve too. */
 	.face {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr);
-		grid-template-areas:
-			"say"
-			"portrait";
-		gap: 0.8em;
-		align-items: end;
+		grid-template-columns: 6.2em minmax(0, 1fr);
+		grid-template-areas: "portrait say";
+		gap: 0.9em;
+		align-items: center;
 	}
 	.face.artist {
 		grid-template-columns: 7.5em minmax(0, 1fr);
 		grid-template-areas: "portrait say";
 		align-items: center;
-	}
-	/* **A list's face** (§3.6): the album's pose at the artist's size — under the
-	   facts on a hand, beside them at the desk, `7.5em` / `8.5em`. */
-	.face.list .portrait {
-		width: 7.5em;
 	}
 	.say {
 		grid-area: say;
@@ -1191,8 +1262,8 @@
 	}
 	.portrait {
 		grid-area: portrait;
-		justify-self: center;
-		width: 9.5em;
+		justify-self: start;
+		width: 6.2em;
 	}
 	.face.artist .portrait {
 		width: 7.5em;
@@ -1221,39 +1292,52 @@
 			width: 8.5em;
 		}
 		.portrait {
-			justify-self: start;
 			width: 12em;
 		}
 		.face.artist .portrait {
 			width: 8.5em;
 		}
 	}
-	/* **The tab's one create** (§3.5, §7 C4): a 44px `＋` at the header's right,
-	   quiet until pressed — naming one thing is one line, not a dialog. */
+	/* **The tab's one create is a labelled pill** (`docs/ui/rilti.md` §11.6 T5):
+	   a 44px `＋ New list` (9.5em × 44) on the h1's line at the header's right
+	   — it was a 55px disc standing 1200px from the h1 it belongs to at the
+	   desk. The visible words are the press's; `aria-label` stays *New list*. */
 	.new {
-		display: grid;
-		place-items: center;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.4em;
 		flex: none;
-		width: 2.6rem;
-		height: 2.6rem;
-		padding: 0;
-		border: 0;
+		margin-left: auto;
+		box-sizing: border-box;
+		/* the design's 9.5em is the root's (180.5px at the desk), so the type
+		   size lives on the word and not on the press */
+		min-width: 9.5em;
+		min-height: 2.6rem;
+		padding: 0.35em 0.9em;
+		border: 1px solid var(--border);
 		border-radius: 999px;
-		background: color-mix(in srgb, var(--text-muted) 10%, transparent);
+		background: var(--background-alt);
 		color: var(--text-main);
+		font: inherit;
+		line-height: 1;
 		cursor: pointer;
 	}
+	.new span {
+		font-size: 0.95em;
+		font-weight: 600;
+	}
 	.new svg {
-		width: 1em;
-		height: 1em;
+		width: 0.95em;
+		height: 0.95em;
 	}
 	.new:hover {
 		color: var(--text-bright);
-		background: color-mix(in srgb, var(--text-muted) 18%, transparent);
+		background: color-mix(in srgb, var(--text-muted) 18%, var(--background-alt));
 	}
 	.new:active {
-		background: color-mix(in srgb, var(--text-muted) 26%, transparent);
-		transform: scale(0.94);
+		background: color-mix(in srgb, var(--text-muted) 26%, var(--background-alt));
+		transform: scale(0.97);
 	}
 	/* …and the field it grows: a `--background-alt` row, 44px, the caret in it,
 	   `Enter` creates (`§3.5`). */
@@ -1447,6 +1531,13 @@
 	   `aria-label` (*Artists, 2 artists*). */
 	.tabs {
 		display: flex;
+		/* **the count's anchor is the plate** (`docs/ui/rilti.md` §11.6 T2): the
+		   count is absolutely placed in `.lens-box`, and a stretched box anchored
+		   it a few px below the lens's own bottom edge — the number then sat on the
+		   plate's border however much padding the plate was given (§11.6's
+		   1.15em/0.35em). Top-aligning the boxes makes the box the lens's height,
+		   so the count lands inside the plate it belongs to. No box changes size. */
+		align-items: flex-start;
 		gap: 0.4em;
 	}
 	.lens-box {
@@ -1472,7 +1563,13 @@
 		width: 100%;
 		min-width: 5.5em;
 		min-height: 2.6rem;
-		padding: 0.3em 0.6em 0.95em;
+		/* **the count sits inside the plate** (`docs/ui/rilti.md` §11.6 T2): the
+		   active lens is the row's only plate, and its bottom edge ran *through*
+		   the count the plate is supposed to hold — 0.95em of padding against a
+		   count at `bottom: 0.3em` was no clearance at all, so the three lenses
+		   read as mis-registered. 1.15em / 0.35em put the count wholly inside the
+		   8px-radius plate, and the lens's own 3.42em (58px) is then the band. */
+		padding: 0.3em 0.6em 1.15em;
 		border: 0;
 		border-radius: 8px;
 		background: none;
@@ -1519,7 +1616,7 @@
 		position: absolute;
 		left: 0;
 		right: 0;
-		bottom: 0.3em;
+		bottom: 0.35em;
 		color: var(--text-muted);
 		font-size: 0.72em;
 		font-variant-numeric: tabular-nums;
@@ -1613,7 +1710,9 @@
 	.kinds {
 		display: flex;
 		align-items: center;
-		gap: 1.15em;
+		flex-wrap: wrap;
+		gap: 0.2em 1.15em;
+		min-width: 0;
 	}
 	.kind {
 		display: inline-flex;
@@ -1634,7 +1733,7 @@
 			border-color 0.12s ease;
 	}
 	.kind .word {
-		font-size: 0.88em;
+		font-size: 0.82em;
 		font-weight: 600;
 	}
 	.kind .n {

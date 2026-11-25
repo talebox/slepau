@@ -19,20 +19,24 @@
 	 * §7 C13): the switch's words are the root's h1 (`kind`, `drill.js::KINDS`),
 	 * and the field filters the library in place — while it holds a query the
 	 * shelf is the matches, grouped by the kinds that answered. The search is
-	 * `search.js`'s (one rule, two callers: the library sheet has the other),
-	 * and **nothing here plays**: an artist card opens the artist, an album card
-	 * opens the album, and a record found opens its album's page with that row
-	 * marked and scrolled into view (`on_find`) — an inert reveal.
+	 * `search.js`'s (one rule, two callers: the library sheet has the other).
+	 * An artist card opens the artist and an album card opens the album; a
+	 * **record's flat row plays it** — the owner, 2026-12-02: *"i tap on the
+	 * track section in artists … instead of playing it which is at least what I
+	 * expected it to do"* — and the 44×44 chevron at the row's right is the
+	 * reveal (`on_find`), so the album's page is one press away instead of
+	 * being what the whole row did.
 	 *
 	 * Where a person is standing is the page's (`drill.js`), so a tap here asks
 	 * it to move rather than moving a copy: `on_into_artist`, `on_into_album`,
 	 * `on_keep`.
 	 */
-	import { bar$ as bar, artist_lit, lit_key_of } from "@stores/bar";
-	import { begin, queue$ } from "@stores/queue";
+	import { bar$ as bar, artist_lit, lit_key_of, mark_of } from "@stores/bar";
+	import { sound } from "@stores/sound";
+	import { begin, begin_at, queue$ } from "@stores/queue";
 	import { duration_pretty } from "@utils/media";
-	import { PLAY, PLUS } from "@comps/marks.js";
-	import { albums_said, length_said } from "./browse.js";
+	import { CHEVRON, PLAY, PLUS } from "@comps/marks.js";
+	import { albums_said, at_of, length_said } from "./browse.js";
 	import Cover from "./Cover.svelte";
 	import { count_said, ALBUM_NOTE, FIND_NOTE, SHELF_NOTE } from "./drill.js";
 	import { is_query, matches_said, search_of, shelf_tracks } from "./search.js";
@@ -55,8 +59,9 @@
 	/** **the search field's words** (§3.2b) — the shelf is the matches while
 	 *  this holds a query */
 	export let query = "";
-	/** **the record a result opened its album on** (§3.2b): the album page
-	 *  marks that row and scrolls it into view — inert, nothing plays */
+	/** **the record a search opened its album on** (§3.2b): the album page
+	 *  marks that row and scrolls it into view — the reveal the flat row's
+	 *  chevron asks for; the row's own press plays instead */
 	export let reveal = null;
 
 	/** a tap on an artist — the page moves the drill */
@@ -69,7 +74,8 @@
 	 *  (`Menu.svelte`), so one picker serves the rail and this list */
 	export let on_more = () => {};
 	export let on_picker = () => {};
-	/** **a record found** (§3.2b): its album's page, that row marked */
+	/** **a record found** (§3.2b): its album's page, that row marked — the flat
+	 *  row's one *reveal* press, at the row's right */
 	export let on_find = () => {};
 	/** the search's *Clear the search* press — the page owns the field */
 	export let on_clear = () => {};
@@ -83,6 +89,10 @@
 	 *  the album the palm had queued. An artist's card has no key in the echo, so
 	 *  it is `artist_lit`'s: the lit album's own tag, off this page's shelf. */
 	$: on_key = lit_key_of($bar, $queue$);
+	/** **The record that is on**, for the flat list's mark (`Tracks.svelte`'s own
+	 *  fold, `@stores/bar::mark_of`): the room's reading while a cast stands,
+	 *  this hand's element otherwise — a row and the bar cannot name two records. */
+	$: on_id = mark_of($bar, $queue$, $sound);
 	/** **What this level draws**, in the design's order: one artist's albums at
 	 *  the drill's middle level, the root's kind while it is not searching, and
 	 *  the matches while it is. One fold, so a card and a row are drawn once
@@ -185,19 +195,20 @@
 						{#if length_said(album)}
 							<span class="length">{length_said(album)}</span>
 						{/if}
+						<!-- **the foot's ＋ is a 44px square, not a word** (`docs/ui/rilti.md`
+						     §11.6 T1): at 390 the pill's three facts fought for 167.8px and the
+						     count a card is named for read `9 tr…`. The label the pill wore is
+						     the press's accessible name now, and the foot's line is
+						     `count · length` — the number first, which is the one it is for. -->
 						<button
 							class="keep"
 							on:click={() => on_keep(album)}
+							aria-label={`Make a list from “${album.title}”`}
 							title={`Make a list from “${album.title}”`}
 						>
 							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
 								><path d={PLUS} /></svg
 							>
-							<!-- **the design's shorter word** (§3.3's `[＋ list]`, §4.1; audit
-							     row 14): with the count and the length beside it the 390 foot is
-							     three things in a 168px card, and `playlist` is the one that
-							     doesn't fit. -->
-							<span>list</span>
 						</button>
 					</div>
 				</li>
@@ -209,19 +220,27 @@
 		{#if searching}
 			<h2 class="group">Tracks</h2>
 		{/if}
-		<!-- **A record, flat** (§3.2b): the sleeve 2.6em, the title, the album it
-		     came from and its length. A press opens the album at that record —
-		     marked and scrolled into view — and **nothing plays**: browsing never
-		     starts a sound by surprise (`§2.4`), and this list is browsing. -->
+		<!-- **A record, flat — and the row plays it** (`docs/ui/rilti.md` §3.2b;
+		     the owner, 2026-12-02: *"i tap on the track section in artists and the
+		     whole layout jumps to showing you the song INSIDE the album instead of
+		     playing it which is at least what I expected it to do"*). The sleeve
+		     2.6em, the title, the album it came from, its length, and two presses:
+		     the row itself is play-from-here (the album as the queue, at that
+		     record — `begin_at`, the album page's own road), and the 44×44
+		     chevron at the row's right is the *show in the album* reveal
+		     (`on_find`) — the one press that takes the layout away now says so.
+		     A search's track results are the same fold, so they play too; that is
+		     the rule, not a side effect (§2.4: *a row's own press plays*). -->
 		<ul class="tracks" title={FIND_NOTE}>
 			{#each groups.tracks as { album, track } (album.key + ":" + track.id)}
-				<li>
+				{@const on = on_id === track.id}
+				<li class:on={on}>
 					<button
 						class="track"
-						on:click={() => on_find(album, track)}
-						title={`Open “${album.title}” at “${track.title}”`}
+						on:click={() => begin_at(album, at_of(album, track))}
+						title={`Play from “${track.title}”`}
 					>
-						<span class="sleeve"><Cover src={album.cover} /></span>
+						<span class="sleeve"><Cover src={album.cover} lit={on} /></span>
 						<span class="say">
 							<span class="name">{track.title}</span>
 							<span class="by"
@@ -229,6 +248,20 @@
 							>
 						</span>
 						<span class="time">{duration_pretty(track.duration) ?? ""}</span>
+					</button>
+					<!-- **the reveal is its own press, never inside the play** (§3.4's
+					     one-focusable-control rule): a 44×44 chevron pointing into the
+					     album, the drill's own mark mirrored — `on_find` still puts the
+					     album's page on that row, marked and scrolled. -->
+					<button
+						class="show"
+						on:click={() => on_find(album, track)}
+						aria-label={`Show “${track.title}” in “${album.title}”`}
+						title={`Show “${track.title}” in “${album.title}”`}
+					>
+						<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+							><path d={CHEVRON} /></svg
+						>
 					</button>
 				</li>
 			{/each}
@@ -254,16 +287,15 @@
 		padding: 0;
 		list-style: none;
 	}
-	/* The desk's shelf breathes into the width: the sleeves are the same
-	   object, larger — never a row of thumbnails beside a hole. */
+	/* **The desk's shelf breathes into the width** (`docs/ui/rilti.md` §11.6
+	   T7): a fixed 4-up grid left two albums in the column's left 474px of 1248
+	   and the rest margin. `auto-fit` of a 15.5em-to-24em card lets two albums
+	   stretch to 456px each (936 of 1248, with 456px sleeves) and settles at
+	   4-up of ~299 when the shelf is full — one rule, no breakpoint ladder. */
 	@media (min-width: 42rem) {
 		.shelf {
-			grid-template-columns: repeat(3, minmax(0, 1fr));
-		}
-	}
-	@media (min-width: 64rem) {
-		.shelf {
-			grid-template-columns: repeat(4, minmax(0, 1fr));
+			grid-template-columns: repeat(auto-fit, minmax(15.5em, 24em));
+			justify-content: start;
 		}
 	}
 	.shelf li {
@@ -406,52 +438,42 @@
 		margin-right: 0.35em;
 		opacity: 0.6;
 	}
-	/* the ＋ sits at the row's far end on a hand — a thumb's own corner — and
-	   beside the facts at the desk, where the card grew and a line of two ends
-	   is a glance that has to travel. */
+	/* the ＋ sits at the row's far end at both sizes — a thumb's own corner, and
+	   the card's one press that is not the card itself. */
 	.foot .keep {
 		margin-left: auto;
 	}
-	/* A card that grew at the desk keeps its facts together under the name — a
-	   count at one edge and its button at the other were two things a glance
-	   had to travel between. */
-	@media (min-width: 42rem) {
-		.foot {
-			gap: 0.8em;
-		}
-		.foot .keep {
-			margin-left: 0.15em;
-		}
-	}
-	/* The ＋ playlist pill, the same object the page's *Try again* is
-	   (`Index.svelte`'s `.try`): two components, two rules, because a shared
-	   global `.keep` would be a name any island could mean. */
+	/* **The ＋ is a 44×44 square** (`docs/ui/rilti.md` §11.6 T1): it was an
+	   85×25.7 pill whose word pushed the count out of its own foot. The
+	   design's own object: `--background-alt`, a 1px `--border`, the PLUS mark,
+	   and the album it would list as its accessible name. */
 	.keep {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.35em;
-		/* **the thumb floor** (`docs/ui/rilti.md` §6, §7 C16): this pill was
-		   85×25.7px — a miss on a hand, beside a sleeve that does play. Its own
-		   em is 0.82 of the root, so the 44px is said in its own units (3.2em ≈
-		   44.5px) rather than a second size that would drift. */
+		display: grid;
+		place-items: center;
+		flex: none;
 		box-sizing: border-box;
-		min-height: 3.2em;
-		padding: 0.35em 0.8em;
-		border: 1px solid transparent;
-		border-radius: 999px;
-		background: color-mix(in srgb, var(--text-muted) 10%, transparent);
+		/* **the thumb floor** (`docs/ui/rilti.md` §6, §7 C16): 2.6rem ≈ 44px */
+		width: 2.6rem;
+		height: 2.6rem;
+		padding: 0;
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		background: var(--background-alt);
 		color: var(--text-muted);
 		font: inherit;
-		font-size: 0.82em;
 		line-height: 1;
 		cursor: pointer;
+		transition:
+			color 0.12s ease,
+			background 0.12s ease;
 	}
-	.keep:hover {
+	.keep:hover,
+	.keep:focus-visible {
 		color: var(--text-bright);
-		background: color-mix(in srgb, var(--text-muted) 18%, transparent);
+		background: color-mix(in srgb, var(--text-muted) 18%, var(--background-alt));
 	}
 	.keep:active {
-		transform: scale(0.97);
+		transform: scale(0.94);
 	}
 	.keep svg {
 		width: 0.95em;
@@ -484,9 +506,26 @@
 		list-style: none;
 	}
 	.tracks li {
+		display: grid;
+		/* **the row and its one other press** (§3.2b): the play press takes the
+		   row, the reveal is a 44×44 column of its own at the right — a sibling,
+		   never a button in a button. */
+		grid-template-columns: minmax(0, 1fr) 2.6rem;
+		align-items: center;
 		min-width: 0;
+		border-radius: 8px;
+	}
+	/* **the row that is on** wears the album page's plate (`Tracks.svelte`'s
+	   `li.on`: `--serration` at 7 %); its sleeve already carries the HEARD
+	   mark through `Cover`'s `lit`. */
+	.tracks li.on {
+		background: color-mix(in srgb, var(--serration) 7%, transparent);
+	}
+	.tracks li.on .name {
+		color: var(--text-bright);
 	}
 	.track {
+		grid-column: 1;
 		display: grid;
 		grid-template-columns: 2.6em minmax(0, 1fr) auto;
 		align-items: center;
@@ -532,6 +571,41 @@
 		color: var(--text-muted);
 		font-size: 0.8em;
 		font-variant-numeric: tabular-nums;
+	}
+	/* **the reveal** (§3.2b): the drill's way-in chevron (`@comps/marks.js`'s
+	   `CHEVRON`, mirrored to point *into* the album), 44×44, quiet until
+	   pressed — the one press on this row that takes the layout away. */
+	.show {
+		grid-column: 2;
+		display: grid;
+		place-items: center;
+		flex: none;
+		width: 2.6rem;
+		height: 2.6rem;
+		padding: 0;
+		border: 0;
+		border-radius: 999px;
+		background: none;
+		color: var(--text-muted);
+		cursor: pointer;
+		transition:
+			color 0.12s ease,
+			background 0.12s ease;
+	}
+	.show svg {
+		width: 0.95em;
+		height: 0.95em;
+		/* the mark points up-left (the way *up*) on the back chip; here it points
+		   into the album */
+		transform: scaleX(-1);
+	}
+	.show:hover,
+	.show:focus-visible {
+		color: var(--text-bright);
+		background: color-mix(in srgb, var(--text-muted) 14%, transparent);
+	}
+	.show:active {
+		background: color-mix(in srgb, var(--text-muted) 22%, transparent);
 	}
 	.said {
 		margin: 0;

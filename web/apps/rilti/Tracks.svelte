@@ -144,7 +144,11 @@
 	}
 	@media (min-width: 42rem) {
 		.verbs {
-			justify-content: flex-start;
+			/* **the verbs join the facts' line at the header's right end**
+			   (`docs/ui/rilti.md` §11.6 T8): right-aligned in the block the page's
+			   grid puts at the facts' own line, so the header ends with the sleeve
+			   and the records do not wait a verbs band out. */
+			justify-content: flex-end;
 		}
 	}
 	.verbs button {
@@ -305,5 +309,29 @@
 	}
 	.songs li.on {
 		background: color-mix(in srgb, var(--serration) 7%, transparent);
+	}
+
+	/* **At the desk the album is two columns** (`docs/ui/rilti.md` §11.6 T4): a
+	   single 874px row held a 710px title cell for a 90px word and put the time
+	   600px from the title. Two columns of the same 46em measure (2 × 418 at
+	   1600) halve the page's height, and `columns` lays out column-major — 1–5
+	   down the left, 6–9 down the right — so DOM order is untouched: `ol.songs`
+	   with its `li[data-id]`, `.song`, `.no`, `.title` and `.time` read the same
+	   list they read at the hand. `break-inside: avoid` keeps a press whole. */
+	@media (min-width: 40rem) {
+		.songs {
+			display: block;
+			columns: 2;
+			column-gap: 2em;
+		}
+		.songs > li {
+			break-inside: avoid;
+			/* **no row rules at the desk** (`docs/ui/rilti.md` §11.6 T4): in a
+			   multi-column flow the first row of the second column is not
+			   `:first-child`, so its `border-top` drew a 1px line across the top of
+			   the right column and nothing across the left — a rule that says
+			   "column" when the design's drawing says no rules between records. */
+			border-top: 0;
+		}
 	}
 </style>

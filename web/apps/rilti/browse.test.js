@@ -26,6 +26,7 @@ import {
 	artists_said,
 	length_of,
 	length_said,
+	at_of,
 	time_said,
 	tracks_of,
 } from "./browse.js";
@@ -186,4 +187,22 @@ test("an artist carries its own running time for the header's facts", () => {
 	assert.equal(blank.seconds, 209.4 + 88, "the two albums' lengths, summed");
 	assert.equal(time_said(blank.seconds), "5 min");
 	assert.equal(artists_of([paper])[0].seconds, 0, "nothing measured is nothing added");
+});
+
+test("a flat row's press starts the queue at that record, not the album's first", () => {
+	// **The one arithmetic the flat list needs** (`docs/ui/rilti.md` §3.2b,
+	// overturned 2026-12-02: *tap a track, it plays*): the row is a
+	// `(album, track)` pair, and `begin_at(album, at_of(album, track))` is the
+	// album page's own road. A record in the middle of an album must land on its
+	// own index — a press that started the album would be the *first* track, the
+	// owner's complaint in one line.
+	assert.equal(at_of(night, night.tracks[1]), 1, "Slack Tide is the album's second record");
+	assert.equal(at_of(night, night.tracks[0]), 0);
+	// the pair survives a copy the search fold made: the record is the id the
+	// album names, never the object's identity
+	assert.equal(at_of(night, { id: "babab_dabad", title: "Slack Tide" }), 1);
+	// …and a record the album no longer names begins the album rather than
+	// handing `begin_at` a -1 to clamp
+	assert.equal(at_of(night, { id: "gone_gone_gone" }), 0);
+	assert.equal(at_of({ tracks: [] }, { id: "x" }), 0);
 });

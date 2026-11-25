@@ -381,8 +381,11 @@ test("the card's top channel is its transport's, and one act has one word", () =
 	// **the film's clock is a sample on this page's clock too** (`docs/vidni.md` §6):
 	// `cue.js::row_at` turns the row's age into a page instant before it
 	// extrapolates, never `show.sampled_at` (the device's own clock) against
-	// `Date.now()` — and the room's own row draws the same arithmetic
-	assert.match(SCREENS, /position: film \? row_at\(show, state, now\) : 0/)
+	// `Date.now()` — and the room's own row draws the same arithmetic. **The row it
+	// folds is the drawn one** (`cue.js::drawn_row`), which is the box's answer
+	// while the roster is behind and the act on the glass while one is in flight
+	assert.match(SCREENS, /position: film \? row_at\(show, drawn, now\) : 0/)
+	assert.match(SCREENS, /position: row_at\(bed, drawn, now\)/)
 	assert.match(read("../../apps/talebox/cue_age.js"), /export function row_at\(group, row, now = Date\.now\(\)\)/)
 	assert.match(read("../../apps/talebox/cue_age.js"), /seen_at\(row, now\)/)
 	assert.doesNotMatch(SCREENS, /bar_at\(null, show, Date\.now\(\)\)/, "never the device's stamp against the page's clock")

@@ -824,7 +824,11 @@ function open_claim(device) {
 		// (`Screens.svelte`), so the claimed bar and the room's list cannot draw two
 		// seconds. **Never `sampled_at` against `Date.now()`**: that is two machines'
 		// clocks subtracted, and a screen an hour ahead froze the bar's clock at its
-		// sample for the whole of a song.
+		// sample for the whole of a song. **The row it folds is the drawn one** — the
+		// box's freshest answer while the roster is behind, and, while an act is on
+		// its way, the projection, which is as old as the press (`drawn_row`): a
+		// play on a paused row starts at the second the bar was showing, not at the
+		// age of the pause it was drawn over.
 		const now = Date.now()
 		remote$.set({
 			device,
@@ -838,7 +842,7 @@ function open_claim(device) {
 			artist: String(item?.artist ?? ""),
 			place: list ? place_of({ ...list, index: bed.index }) : "",
 			of: list?.items?.length ?? 0,
-			position: row_at(bed, state, now),
+			position: row_at(bed, drawn, now),
 			duration: bed.duration,
 			playing: !!bed.playing,
 			// **the merge stamp and the sample anchor are two fields now** (`docs/vidni.md`
@@ -858,7 +862,7 @@ function open_claim(device) {
 						sampled_at: show.sampled_at,
 						until: show.until,
 						// a film's own clock, extrapolated on this page's tick like the bed's
-						position: film ? row_at(show, state, now) : 0,
+						position: film ? row_at(show, drawn, now) : 0,
 						duration: film ? Number(show.duration) || 0 : 0,
 						playing: film ? !!show.playing : false,
 					}
@@ -955,8 +959,12 @@ function open_claim(device) {
 		if (quiet) return
 		// the top channel ticks the bar: the bed while it plays, a film while it
 		// does (the bed is paused under one, so `bed.playing` alone would freeze it)
-		const film = !!state?.show && exclusive_of(state.show.kind) && state.show.playing
-		if (state?.bed?.playing || film) publish()
+		// — and **the row as this page draws it**, so an act on its way is a clock
+		// this page carries: a projected start is playing before the box's row says
+		// so, and the second it started must climb until the echo lands
+		const shown = rows_of[device]
+		const film = !!shown?.show && exclusive_of(shown.show.kind) && shown.show.playing
+		if (shown?.bed?.playing || film) publish()
 	}, CLOCK_TICK_MS)
 	// **Coming back asks for the row again** (`docs/vidni.md` §6): a hidden page
 	// can miss a ping; the row is state, so a re-read is the repair — and it

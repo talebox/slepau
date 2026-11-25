@@ -81,8 +81,9 @@ export const CUE_STALE_MS = 2 * 60_000
  * fresh as it is, because its clock was never in this arithmetic.
  *
  * A row this page made itself carries no box age and is as old as the moment it
- * was made — `row_of` stamps `heard_at`, and a drawing keeps its source's
- * (`drawn_row`).
+ * was made — `row_of` stamps `heard_at`, and a drawing that moves a clock is as
+ * old as the act it draws (`drawn_row`), so the bar anchors the drawn second at
+ * the press and not at the sample it was drawn over.
  */
 export const age_of = (row, now = Date.now()) => {
 	const age = Number(row?.age_ms)
@@ -138,6 +139,10 @@ export const seen_at = (row, now = Date.now()) => Number(now) - age_of(row, now)
  * clocks subtracted (the mix the one-clock pass removed). A row this page never
  * had (a press's answer, before the roster names that screen) keeps the sample's
  * own anchor: it has no page instant at all.
+ *
+ * **A drawn row is read the same way** (`cue_read.js::drawn_row`): a projection
+ * that moves a clock is re-aged at the act's own `at`, so the second a press
+ * starts is anchored at the press, and a pause freezes where the bar stood.
  */
 export function row_at(group, row, now = Date.now()) {
 	const read = Number(row?.heard_at) > 0 ? seen_at(row, now) : 0

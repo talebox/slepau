@@ -170,9 +170,12 @@ test("a claimed bar repaints between rows on the page's own tick", () => {
 	// **the sample's instant is the page's** (`docs/vidni.md` §6, `cue.js::row_at`):
 	// the claim extrapolates from an age turned into a page instant, never from
 	// `bed.sampled_at` (the device's clock) subtracted from `Date.now()` — the mix
-	// that froze a bar whose screen's clock ran ahead
-	assert.match(SCREENS, /position: row_at\(bed, state, now\)/)
-	assert.match(SCREENS, /position: film \? row_at\(show, state, now\) : 0/)
+	// that froze a bar whose screen's clock ran ahead. **The row it folds is the
+	// drawn one** (`cue.js::drawn_row`): the box's freshest answer while the roster
+	// is behind, and the act on the glass while one is in flight (a projection is
+	// as old as the press)
+	assert.match(SCREENS, /position: row_at\(bed, drawn, now\)/)
+	assert.match(SCREENS, /position: film \? row_at\(show, drawn, now\) : 0/)
 	assert.doesNotMatch(SCREENS, /bar_at\(null, bed, Date\.now\(\)\)/, "never two machines' clocks subtracted")
 	assert.doesNotMatch(SCREENS, /sampled_at: clocked/)
 	assert.match(SCREENS, /const tick = setInterval\(\(\) => \{[\s\S]*?publish\(\)[\s\S]*?\}, CLOCK_TICK_MS\)/)

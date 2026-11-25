@@ -49,6 +49,7 @@ import {
 	drawn_rows,
 	outranks,
 	pose_word_of,
+	row_at,
 	row_of,
 	same_body,
 	seen_at,
@@ -404,13 +405,17 @@ test("a press becomes an act: each verb's own groups and fields", () => {
 	})
 	// **a frozen playing sample five minutes old answers its length, not 490**
 	// (`session.js::expected_at`): the clamp is the drawing's, so the projection
-	// freezes on 200 and still no act carries the number
+	// freezes on 200 and still no act carries the number. **The age is the row's
+	// own** (`heard_at` five minutes back, `cue_age.js::seen_at`): a device's
+	// `sampled_at` on `Date.now()`'s clock is exactly the mix the one-clock pass
+	// removed, so the fixture says the age the page keeps
 	const overrun = row_of(
 		state({ bed: list_bed({ position: 190, duration: 200, playing: true, sampled_at: at - 300_000 }) }),
+		at - 300_000,
 	)
 	const frozen = drawn_row(overrun, null, { at, by: "phone", groups: ["bed"], patch: { bed: { playing: false } } })
 	assert.equal(frozen.bed.position, 200, "the hand's drawing freezes on the track's own length")
-	assert.equal(frozen.bed.sampled_at, 0, "…as an intent: an unanchored second does not tick")
+	assert.equal(frozen.bed.sampled_at, at, "…anchored at the press: the second it froze at is the bar's")
 	assert.equal(overrun.bed.position, 190, "the row it drew from is untouched")
 	assert.deepEqual(act("seek", { position: 61 }), { at, by: "phone", bed: { position: 61 } })
 	// **`skip` is the index and nothing else** — a hand that has no list still
@@ -1450,12 +1455,12 @@ test("a press is drawn from the act it already holds, and only while the echo is
 	// before the answer there is no stamp at all: the press is exactly what is drawn
 	assert.equal(bed_of(drawn_row(row, null, last).bed).index, 1)
 	// **a seek is a target, not a sample** (the one-clock pass): over a playing bed
-	// with its own anchor, the hand's second clears the drawing's anchor — otherwise
-	// the bar would extrapolate the old sample into that new second
+	// with its own anchor, the hand's second is drawn at the press — the target the
+	// act named, anchored there, so the bar ticks from it (`drawn_row`'s clock rule)
 	const playing_row = state({ bed: list_bed({ position: 10, playing: true, sampled_at: at - 5_000 }), show: null, when: at })
 	const seeking = drawn_row(playing_row, null, { at, by: "phone", groups: ["bed"], patch: { bed: { position: 60 } } })
 	assert.equal(seeking.bed.position, 60, "the target is drawn at once")
-	assert.equal(seeking.bed.sampled_at, 0, "…and it is an intent: no anchor to tick from")
+	assert.equal(seeking.bed.sampled_at, at, "…anchored at the press, and never a device's `sampled_at`")
 	// a **beat** names both, so its sample anchor rides with the seconds it measured
 	const beating = drawn_row(playing_row, null, { at, by: "tv", groups: ["bed"], patch: { bed: { position: 11, sampled_at: at } } })
 	assert.equal(beating.bed.sampled_at, at, "a sample keeps the device's own clock")
@@ -1476,6 +1481,130 @@ test("a press is drawn from the act it already holds, and only while the echo is
 	// never pause twice)
 	const twice = act_skip(at + 200, { patch: { bed: { index: 2, position: 0, playing: true } } })
 	assert.equal(bed_of(drawn_row(drawn, null, twice).bed).index, 2)
+})
+
+/** the flight `@stores/screens` keeps for a hand's press, as `drawn_row` folds it */
+const act_flight = (verb, opts = {}) => {
+	const act = act_of(verb, { at: opts.at ?? at, by: "phone", ...opts })
+	assert.ok(act, `${verb} asks for something`)
+	const groups = GROUPS.filter((group) => group in act)
+	const patch = {}
+	for (const group of groups) patch[group] = act[group]
+	return { at: act.at, by: act.by, verb, groups, title: "", patch, stamps: null }
+}
+
+test("a press that starts a clock is drawn from the press, not from the sample under it", () => {
+	// **the owner's recording, frame by frame** (2026-11-30): pressing play on a
+	// paused screen flipped the glyph in one frame, and the bar's clock read `0:28`
+	// for two frames before snapping back to `0:23`. The projection was
+	// extrapolating a *started* clock from the paused row's stale sample — five
+	// seconds of a pause nobody played — and the box's echo was what corrected it.
+	// **A press that starts a clock anchors it at the press.**
+	const press = at + 5_000
+	// the paused row is five seconds old on *this page's* clock (`heard_at` is the
+	// instant its stamp was read), and its `sampled_at` is the device's own clock —
+	// a minute ahead here, which is why no drawing may subtract it from a page clock
+	const paused = {
+		...state({ bed: record_bed({ position: 23, playing: false, at, sampled_at: at + 60_000 }), when: at }),
+		heard_at: at,
+	}
+	// **the bar while paused**: its own number, and it does not tick
+	assert.equal(row_at(paused.bed, paused, press), 23)
+	// **a play starts there**: 23 at the press, 24 a second into it — never
+	// position + (press − sample) = 28
+	const played = drawn_row(paused, null, act_flight("play", { at: press, row: row_of(paused) }))
+	assert.equal(played.bed.playing, true, "the glyph flips with the act")
+	assert.equal(row_at(played.bed, played, press), 23, "a play is anchored at the press")
+	assert.equal(row_at(played.bed, played, press + 1_000), 24, "…and it climbs from there")
+	// **the echo lands on the same number**: the device's sample of its own element
+	// (at 23.3 s, 300 ms after the press) is what the glass already draws
+	const echoed = {
+		...paused,
+		at: press + 300,
+		heard_at: press + 300,
+		bed: { ...paused.bed, position: 23.3, playing: true, sampled_at: press + 300 },
+	}
+	assert.equal(
+		row_at(echoed.bed, echoed, press + 300),
+		row_at(played.bed, played, press + 300),
+		"nothing jumps when the box's echo lands",
+	)
+	// **a seek is a target**, and it may start a clock too: 61 at the press on a
+	// playing row (not 61 + the row's five seconds), and it runs on from there
+	const playing = { ...paused, bed: { ...paused.bed, playing: true } }
+	assert.equal(row_at(playing.bed, playing, press), 28, "the bar read 28 at the press")
+	const seeking = drawn_row(playing, null, act_flight("seek", { at: press, row: row_of(playing), position: 61 }))
+	assert.equal(row_at(seeking.bed, seeking, press), 61, "a seek draws its target at the press")
+	assert.equal(row_at(seeking.bed, seeking, press + 1_000), 62, "…and the clock runs from there")
+})
+
+test("a press that stops a clock freezes it where the bar stood", () => {
+	// **the other direction of the same rule**: a pause keeps the second the bar
+	// was drawing at the press (the row's extrapolated second, 28), never the last
+	// sample on the row (23) — and it does not carry on from either.
+	const press = at + 5_000
+	const playing = {
+		...state({ bed: record_bed({ position: 23, playing: true, at, sampled_at: at + 60_000 }), when: at }),
+		heard_at: at,
+	}
+	assert.equal(row_at(playing.bed, playing, press), 28, "the bar read 28 at the press")
+	const stopped = drawn_row(playing, null, act_flight("pause", { at: press, row: row_of(playing) }))
+	assert.equal(stopped.bed.playing, false, "the glyph flips with the act")
+	assert.equal(row_at(stopped.bed, stopped, press), 28, "a pause keeps the second the bar read")
+	assert.equal(row_at(stopped.bed, stopped, press + 5_000), 28, "…frozen")
+	// the echo (the device paused at 28) lands on it, so the number does not rewind
+	const echoed = {
+		...playing,
+		at: press + 300,
+		heard_at: press + 300,
+		bed: { ...playing.bed, position: 28, playing: false, sampled_at: press + 300 },
+	}
+	assert.equal(row_at(echoed.bed, echoed, press + 300), 28)
+	// **a seek on a paused row is frozen at its target** — an intent is where the
+	// element will be, and the element stays paused until someone plays it
+	const frozen = { ...playing, bed: { ...playing.bed, playing: false } }
+	const sought = drawn_row(frozen, null, act_flight("seek", { at: press, row: row_of(frozen), position: 61 }))
+	assert.equal(row_at(sought.bed, sought, press), 61)
+	assert.equal(row_at(sought.bed, sought, press + 1_000), 61, "a paused seek does not tick")
+	// **a film's toggle is the same rule on the `show` group** (§7.3): the film the
+	// bar was drawing at 17 freezes there, not at the last sample's 12
+	const film = {
+		record: "babab_dafilm",
+		kind: "video",
+		list: null,
+		index: 0,
+		position: 12,
+		duration: 90,
+		playing: true,
+		at,
+		sampled_at: at + 60_000,
+		until: 0,
+	}
+	const filming = { ...state({ bed: record_bed({ position: 23, playing: false }), show: film, when: at }), heard_at: at }
+	assert.equal(row_at(filming.show, filming, press), 17)
+	const toggled = drawn_row(filming, null, act_flight("present_toggle", { at: press, row: row_of(filming) }))
+	assert.equal(toggled.show.playing, false)
+	assert.equal(row_at(toggled.show, toggled, press), 17, "the film freezes where the bar drew it")
+	assert.equal(row_at(toggled.show, toggled, press + 1_000), 17)
+})
+
+test("a drawing that moves one clock carries the other channel to the same instant", () => {
+	// **a bed-setting act names the bed alone** (§7.3): a picture arriving over a
+	// playing bed must not make the bed's clock rewind by the row's age — the bed is
+	// part of the row the drawing re-aged, so its second is carried to the press.
+	const press = at + 5_000
+	const playing = {
+		...state({ bed: record_bed({ position: 23, playing: true, at, sampled_at: at + 60_000 }), when: at }),
+		heard_at: at,
+	}
+	const still = drawn_row(playing, null, act_flight("present", { at: press, row: row_of(playing), present: "katu_rup", kind: "raster" }))
+	assert.equal(row_at(still.bed, still, press), 28, "the bed keeps the second the bar drew")
+	assert.equal(row_at(still.bed, still, press + 1_000), 29, "…and it keeps running")
+	// **a new body's clock is the act's own word** (`sampled_at: 0`, an intent): the
+	// drawing does not tick a second nobody measured — the device's first sample is
+	// what puts a real anchor on it (`cue.js::act_of`'s `present`)
+	assert.equal(still.show.sampled_at, 0, "a new body keeps the act's own intent")
+	assert.equal(row_at(still.show, still, press), 0)
 })
 
 test("the box's answer outranks the roster until the roster catches up", () => {

@@ -19,7 +19,7 @@
  */
 import { PICTURE_STAGE_Q, POSTER_Q, duration_pretty, poster_at } from "../../common/utils/media.js"
 import { BED_KINDS, channel_of as kind_channel, chunk_owned, exclusive_of, present_row, word_of } from "./stage.js"
-import { KINDS as SESSION_KINDS } from "./session.js"
+import { KINDS as SESSION_KINDS, expected_at } from "./session.js"
 import { GROUPS, num, bed_of, show_of, patched } from "./cue_acts.js"
 import { AUTHORITY_MS, contested, fresh_rows, seen_at } from "./cue_age.js"
 import { POSE_WORDS, ERRORS, error_said_of, home_said_of, present_said_of, ROOM_POSES, state_said } from "./cue_said.js"
@@ -505,6 +505,10 @@ export const witness_of = (row, group) => {
  */
 export const outranks = (at, than) => than == null || Number(at) >= Number(than)
 
+/** **A group's clock fields** — the two a drawing may move, and the only two
+ *  [`patched`] reads (`position` is a second, `playing` its word). */
+const clocked = (one) => !!one && typeof one === "object" && ("position" in one || "playing" in one)
+
 /**
  * **The row this page draws** (`docs/vidni.md` §7.1, §7.2) — one row, **what
  * this page has heard** back about it, and **what it has drawn** over it,
@@ -531,6 +535,16 @@ export const outranks = (at, than) => than == null || Number(at) >= Number(than)
  *   **no-op**, so a drawn row can never be newer than the truth for longer than
  *   one round trip. A group the act does not name is never touched.
  *
+ * **A drawing of a clock is as old as the act** (`docs/vidni.md` §7.1): when the
+ * act moves a clock, the drawn row is re-aged at the act's own instant
+ * (`heard_at: at`, `age_ms: 0`), so `cue_age.js::row_at` anchors the drawn
+ * second at the press rather than at the sample it was drawn over — a play on a
+ * paused row must not inherit the paused row's age, and a pause must not be
+ * carried forward by it. **Every other clock on the row is carried to that same
+ * instant** (`expected_at` over the row's page instant), so a bed the act did
+ * not name keeps the second it was drawing when the act landed; a paused one is
+ * its own number already.
+ *
  * **Nothing to draw answers the row itself** — the same object, not a copy: a
  * caller that republishes a row it did not change must not make every reader
  * redraw. And the drawing never invents a stamp — the row's `at` and each
@@ -548,7 +562,12 @@ export function drawn_row(row, heard = null, drawn = null) {
 	const groups = Array.isArray(drawn.groups) ? drawn.groups : []
 	const stamps = drawn.stamps && typeof drawn.stamps === "object" ? drawn.stamps : null
 	const at = Number(drawn.at) || Date.now()
+	// **the row's own sample on this page's clock** — the age turned into a page
+	// instant (`cue_age.js::seen_at`), the second a clocked drawing starts from;
+	// never the device's `sampled_at` against this page's clock
+	const anchor = seen_at(answer, at)
 	let out = answer
+	const moved = []
 	for (const group of groups) {
 		if (!GROUPS.includes(group) || !(group in patch)) continue
 		// the box's own stamp of the act decides when the drawing is a no-op — the
@@ -556,13 +575,27 @@ export function drawn_row(row, heard = null, drawn = null) {
 		const stamp = stamps && Number(stamps[group])
 		if (stamp && outranks(witness_of(answer, group), stamp)) continue
 		if (out === answer) out = { ...answer }
-		if (group === "bed") out.bed = patched(answer?.bed, patch.bed, at)
-		else if (group === "show") out.show = patch.show == null ? null : patched(answer?.show, patch.show, at)
+		if (group === "bed") out.bed = patched(answer?.bed, patch.bed, at, anchor)
+		else if (group === "show") out.show = patch.show == null ? null : patched(answer?.show, patch.show, at, anchor)
 		else out[group] = patch[group]
 		// **whose word the glass is showing** while the row has not heard the act:
 		// the presser's. The row's `at` is the box's stamp and is left alone — it is
 		// the age's clock, not a local drawing's to move.
 		out.by = String(drawn.by ?? out.by ?? "")
+		if (clocked(patch[group])) moved.push(group)
+	}
+	if (!moved.length) return out
+	// **the drawing is as old as the act it draws**: the row's page instant is the
+	// press, so `row_at` reads the drawn clocks from there
+	out.heard_at = at
+	out.age_ms = 0
+	for (const group of ["bed", "show"]) {
+		if (moved.includes(group)) continue
+		const one = out[group]
+		if (!one?.playing) continue
+		// a clock the act did not name is carried to the act's instant, so the bed
+		// under a picture (or the film over a bed) keeps the second it was drawing
+		out[group] = { ...one, position: expected_at(anchor > 0 ? { ...one, sampled_at: anchor } : one, at), sampled_at: at }
 	}
 	return out
 }

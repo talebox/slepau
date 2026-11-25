@@ -31,9 +31,16 @@ import "../../apps/chunk/store.js"
 import { load_shelf } from "../../apps/rilti/shelf.js"
 import { back_shelf } from "./lists.js"
 import { boot } from "./hand.js"
+// **The bar's presses are published where a common surface can reach them**
+// (`@stores/bar::bar_acts`): the three acts stay this store's (`hand.js`), and a
+// viewer's player hands its transport here instead of spelling a fourth road to
+// the room (§7.2: attached, a press is an act at the screen).
+import { bar_prev, bar_seek, bar_skip, bar_toggle } from "./hand.js"
+import { route_bar } from "./bar.js"
 
 back_shelf(load_shelf)
 boot()
+route_bar({ toggle: bar_toggle, seek: bar_seek, prev: bar_prev, skip: bar_skip })
 
 export { items_of } from "./lists.js"
 export {

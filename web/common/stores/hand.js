@@ -45,6 +45,7 @@ import {
 	listed,
 	outranks,
 	pending_of,
+	row_at,
 	row_of,
 	witness_of,
 } from "../../apps/talebox/cue.js"
@@ -612,7 +613,10 @@ export async function take_with_me() {
 	const list = await items_of(bed)
 	const queue = list && queue_of({ ...list, index: bed.index })
 	if (!queue) return false
-	return take(queue, bar_at(null, bed, Date.now()))
+	// **the row's second is on the page's clock too** (`cue.js::row_at`, the same
+	// arithmetic the bar's clock is drawn with): adopting a session at a screen
+	// whose clock is off does not hand the hand a second the room never played
+	return take(queue, row_at(bed, held?.stage))
 }
 
 // **The queue's road to a screen** (§7.2): `@stores/queue` owns the hand's
@@ -815,6 +819,13 @@ function open_claim(device) {
 		// `@stores/bar` reads it only while `exclusive_of(kind)` says a film is up.
 		const show = drawn.show
 		const film = !!show && exclusive_of(show.kind)
+		// **The sample's instant is this page's clock** (`cue.js::row_at`,
+		// `docs/vidni.md` §6) — the same arithmetic a room's own row is drawn with
+		// (`Screens.svelte`), so the claimed bar and the room's list cannot draw two
+		// seconds. **Never `sampled_at` against `Date.now()`**: that is two machines'
+		// clocks subtracted, and a screen an hour ahead froze the bar's clock at its
+		// sample for the whole of a song.
+		const now = Date.now()
 		remote$.set({
 			device,
 			name: drawn.name || device,
@@ -827,7 +838,7 @@ function open_claim(device) {
 			artist: String(item?.artist ?? ""),
 			place: list ? place_of({ ...list, index: bed.index }) : "",
 			of: list?.items?.length ?? 0,
-			position: bar_at(null, bed, Date.now()),
+			position: row_at(bed, state, now),
 			duration: bed.duration,
 			playing: !!bed.playing,
 			// **the merge stamp and the sample anchor are two fields now** (`docs/vidni.md`
@@ -847,7 +858,7 @@ function open_claim(device) {
 						sampled_at: show.sampled_at,
 						until: show.until,
 						// a film's own clock, extrapolated on this page's tick like the bed's
-						position: film ? bar_at(null, show, Date.now()) : 0,
+						position: film ? row_at(show, state, now) : 0,
 						duration: film ? Number(show.duration) || 0 : 0,
 						playing: film ? !!show.playing : false,
 					}

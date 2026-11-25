@@ -123,6 +123,7 @@ export {
 	CUE_STALE_MS,
 	age_of,
 	seen_at,
+	row_at,
 	stale,
 	contested,
 	up,

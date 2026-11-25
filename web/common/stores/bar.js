@@ -124,6 +124,28 @@ attached$.subscribe((on) => {
 	if (!String(on ?? "")) clear_facts()
 })
 
+/**
+ * **The bar's own presses** (`docs/vidni.md` §7.2, §7.3) — the three
+ * `@stores/screens` spells (`bar_toggle`, `bar_seek`, and the pair beside them),
+ * published here by that store at boot so a **common** surface can hand a
+ * transport press to the bar's truth without pulling the room's socket in
+ * (`@stores/bar` may not import `@stores/screens`: a login page draws the
+ * serration). `null` until the room is loaded — a page that never did (a cell, a
+ * door with no screens) moves its own element, as it always did.
+ *
+ * **Why this is a seam and not a second spelling**: the functions are
+ * `@stores/screens`' own, installed once (`screens.js::route_bar`), and a
+ * surface calls `bar_acts.toggle()`/`.seek(s)` instead of re-deciding *where a
+ * press goes* from `$bar` a second time. The bug it exists for is the owner's
+ * (2026-11-29): a viewer's player drew the screen's paused palm and its own
+ * element's clock while the room played — *"the hand's player and the room's
+ * player are two different states"* — so the face reads the fold **and** its
+ * presses follow it.
+ */
+export let bar_acts = null
+/** Install the bar's acts — `@stores/screens`' façade, once, at boot. */
+export const route_bar = (acts) => (bar_acts = acts)
+
 /** The bar with nothing on it — a store with no sound and no screen. */
 export const empty_bar = () => ({
 	remote: false,

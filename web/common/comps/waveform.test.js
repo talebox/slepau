@@ -191,8 +191,7 @@ test("the screen's own player is reached: its ring's clock and its rows' samples
 	// **a hand's row of a screen** (`Screens`) is the room's sample, and its
 	// anchor is an *age turned into a page instant* — `cue.js::seen_at`, not
 	// `box_time - page_time` (`docs/vidni.md` §6)
-	has(SCREENS, "seen_at(row, now)", "the row's anchor is an age turned into a page instant");
-	has(SCREENS, "sampled_at: read", "…and the sample is extrapolated from it, not from the device's stamp");
+	has(SCREENS, "row_at(channel_of(row), row, now)", "the row's clock is the shared page-clock fold");
 	has(SCREENS, "position={at_of(row, now)}", "and the row's strip is drawn from it");
 	has(SCREENS, "playing={live_of(row)}");
 	assert.doesNotMatch(SCREENS, /sampled_at: channel_of\(row\)\.sampled_at/, "never the device's stamp");
@@ -200,6 +199,48 @@ test("the screen's own player is reached: its ring's clock and its rows' samples
 	// the row's tick is what moves it between beats, and the component then runs
 	// the clock between ticks: the strip's `position` really does change
 	has(SCREENS, "setInterval(() => (now = Date.now()), 1000)");
+});
+
+test("a record's own player draws the bar while a screen stands, and presses where the bar's truth is", () => {
+	// **the other half of the owner's report** (2026-11-29): a viewer's player read
+	// `$sound` and so drew the **paused palm** under a playing room — an attach
+	// pauses the hand's element (§7.2), so the strip froze (the drawing clock only
+	// runs on `playing`) and the dial did not follow the screen's position. The
+	// player asks the bar's one fold (`strip_of_bar`, the same one rilti's bar
+	// reads), and its presses go where the bar's truth is.
+	has(PLAYER, 'import { bar$ as bar, bar_acts } from "@stores/bar"');
+	has(PLAYER, 'import { strip_of_bar } from "../../apps/talebox/cue.js"');
+	has(PLAYER, "$: strip = strip_of_bar($bar)");
+	has(PLAYER, "$: room = !!strip && !!rid && String(strip.id) === rid");
+	has(PLAYER, "$: current = room ? strip.position : mine ? $sound.position : 0");
+	has(PLAYER, "$: playing = room ? strip.playing : mine ? $sound.playing : false");
+	assert.match(PLAYER, /\$: total = room\s*\?\s*strip\.duration/, "the length is the room's too");
+	assert.doesNotMatch(
+		PLAYER,
+		/\$: playing = mine \? \$sound\.playing : false/,
+		"never the palm's playing while the bar is a screen's",
+	);
+	// **the presses follow the bar** (§7.2, §7.3): play/pause and a seek on that
+	// face are acts at the screen, through the one spelling of the three acts
+	assert.match(PLAYER, /if \(room\) return bar_acts\?\.toggle\(\)/);
+	assert.match(PLAYER, /if \(room\) return bar_acts\?\.seek\(/);
+	// …and `@stores/bar` publishes them without importing the room's socket
+	has(read("../stores/bar.js"), "export let bar_acts = null");
+	has(read("../stores/bar.js"), "export const route_bar = (acts) => (bar_acts = acts)");
+	has(read("../stores/screens.js"), "route_bar({ toggle: bar_toggle, seek: bar_seek");
+	// **the fold's clock is anchored on the page** (`docs/vidni.md` §6): the same
+	// arithmetic `Screens.svelte` draws a room's row with — `cue.js::seen_at` turns
+	// the row's age into a page instant, never the device's stamp against `Date.now()`
+	const HAND = read("../stores/hand.js");
+	const AGE = read("../../apps/talebox/cue_age.js");
+	// **one arithmetic for a row's clock** (`docs/vidni.md` §6): `cue_age.js::row_at`
+	// turns the row's age into a page instant, and the claimed bar and the room's
+	// own list both draw it — never `sampled_at` against `Date.now()`
+	has(AGE, "export function row_at(group, row, now = Date.now())");
+	has(AGE, "seen_at(row, now)");
+	has(HAND, "position: row_at(bed, state, now)");
+	has(HAND, "film ? row_at(show, state, now) : 0");
+	assert.doesNotMatch(HAND, /bar_at\(null, bed, Date\.now\(\)\)/, "never two machines' clocks subtracted");
 });
 
 test("a cast row's clock is a page clock: a screen whose clock is wrong still moves the strip", () => {

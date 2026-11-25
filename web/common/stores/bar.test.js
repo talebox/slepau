@@ -25,7 +25,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { get } from "svelte/store";
 
-import { artist_lit, attach$, bar$, lit_key_of, mark_of, on_bar_of, remote$ } from "./bar.js";
+import { artist_lit, attach$, bar$, bar_acts, lit_key_of, mark_of, on_bar_of, remote$, route_bar } from "./bar.js";
 import { attached$ } from "./queue.js";
 import { sound } from "./sound.js";
 import { attach_row } from "../../apps/talebox/cue.js";
@@ -579,4 +579,19 @@ test("an artist's card is lit by the lit album's own artist, off this page's she
 	// and a list must never light an artist's card (the owner's own bug, twice)
 	assert.equal(artist_lit(bar_now(), queue, here, "rubend"), false, "a list's author is not an artist's record");
 	assert.equal(artist_lit(bar_now(), null, here, "Mira Vane"), false, "nothing on the bar, nothing lit");
+});
+
+test("the bar publishes the room's own presses, installed once and null before", () => {
+	// **one spelling of "where does a press go"** (§7.2): the acts are
+	// `@stores/screens`' (`hand.js`'s `bar_toggle`/`bar_seek`), published here at
+	// boot so a *common* surface (a record's own player) can hand a transport press
+	// to the bar's truth without importing the room's socket. Before the room is
+	// loaded — a cell, a door with no screens — there is no seam at all, and a
+	// surface moves its own element, as it always did.
+	assert.equal(bar_acts, null, "no room, no seam");
+	const acts = { toggle() {}, seek() {} };
+	route_bar(acts);
+	assert.equal(bar_acts, acts, "the room installs its three acts");
+	route_bar(null);
+	assert.equal(bar_acts, null, "…and the seam is the room's to give back");
 });

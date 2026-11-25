@@ -17,6 +17,7 @@
  * both files.
  */
 import { witness_of } from "./cue_read.js"
+import { bar_at } from "./session.js"
 
 /** How long a screen's row makes it a screen that is up, ms — the box's own
  *  window (`db/cue.rs::STAGE_FRESH_MS`). Three wire beats ([`STAGE_BEAT_MS`])
@@ -123,6 +124,25 @@ export const stale = (row, now = Date.now()) => {
  * `attach$.held_at`), so authority's expiry and the box's stamp never meet.
  */
 export const seen_at = (row, now = Date.now()) => Number(now) - age_of(row, now)
+
+/**
+ * **A row's clock on this page's clock** (`docs/vidni.md` §6) — the one
+ * arithmetic a surface draws a screen's second with, wherever the row is read: a
+ * screen's own row in the room (`Screens.svelte`) and a claimed reading's echo
+ * (`@stores/screens::claim`) are the same sample and must be the same second.
+ *
+ * `group` is the row's channel (`bed`/`show`: `{position, duration, playing,
+ * sampled_at}`, `session.js`'s shape) and `row` is the row it came on, so the
+ * sample's anchor is **an age turned into a page instant** ([`seen_at`]) — never
+ * the device's `sampled_at` against this page's clock, which is two machines'
+ * clocks subtracted (the mix the one-clock pass removed). A row this page never
+ * had (a press's answer, before the roster names that screen) keeps the sample's
+ * own anchor: it has no page instant at all.
+ */
+export function row_at(group, row, now = Date.now()) {
+	const read = Number(row?.heard_at) > 0 ? seen_at(row, now) : 0
+	return bar_at(read ? { ...group, sampled_at: read } : group, null, now)
+}
 
 /**
  * **Is `mine` still a hold at `now`?** (§7.4) — the one rule authority's expiry

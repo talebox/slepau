@@ -68,7 +68,7 @@
 	 * the same component, so there is one answer to *what is on the room*.
 	 *
 	 * **A row is a sample** (§7.1): the `stage` row says where the element was at
-	 * its own `at`, so the clock here is `session.js::bar_at` on this page's
+	 * its own `at`, so the clock here is `cue.js::row_at` on this page's
 	 * one-second tick, never a stream. The *words* are the list owner's —
 	 * `screens_list.js::row_words` asks `items_of`/`facts_of`, once each.
 	 */
@@ -110,11 +110,10 @@
 		QUIET_SAID,
 		rest_of,
 		room_pose,
-		seen_at,
+		row_at,
 		title_of,
 		transport_of,
 	} from "./cue.js";
-	import { bar_at } from "./session.js";
 	import { row_words } from "./screens_list.js";
 
 	/** **Every screen, or only the ones with something on them** — the corner's
@@ -268,25 +267,15 @@
 	 *  opportunistically like an attached one"*). So `now` is a parameter here and
 	 *  the markup passes it, which is what makes the row a sample rather than a
 	 *  once-rendered number. */
-	/** **The page instant this page read the row** — `cue.js::seen_at`'s answer,
-	 *  which is an instant and does not move while the row does not. `0` for a
-	 *  row this page has never had (a press's answer, before the roster names
-	 *  that screen): such a row has no page instant at all, and its sample's own
-	 *  clock is the only anchor there is (`session.js::bar_at`'s own reading). */
-	const read_at = (row, now) => (Number(row?.heard_at) > 0 ? seen_at(row, now) : 0);
 	/** **The row's clock is the page's, and its anchor is an instant on it.** A
 	 *  row's sample is `{position, playing, sampled_at}`, and the second is
-	 *  extrapolated from **an age turned into an instant** (`cue.js::seen_at`),
-	 *  never from the device's own stamp subtracted from this page's clock
-	 *  (`docs/vidni.md` §6): a screen whose clock is a minute off still counts
-	 *  the seconds it has played, so the strip drawn from this (`@comps/Waveform`'s
-	 *  drawing clock) is smooth *and* true. */
-	const at_of = (row, now) => {
-		if (!transport_of(row)) return 0;
-		const sample = channel_of(row);
-		const read = read_at(row, now);
-		return bar_at(null, read ? { ...sample, sampled_at: read } : sample, now);
-	};
+	 *  extrapolated from **an age turned into an instant** (`cue.js::row_at`,
+	 *  `docs/vidni.md` §6), never from the device's own stamp subtracted from this
+	 *  page's clock: a screen whose clock is a minute off still counts the seconds
+	 *  it has played, so the strip drawn from this (`@comps/Waveform`'s drawing
+	 *  clock) is smooth *and* true. One arithmetic, shared with the claimed bar
+	 *  (`@stores/screens::claim`). */
+	const at_of = (row, now) => (transport_of(row) ? row_at(channel_of(row), row, now) : 0);
 	const clock_of = (row, now) => duration_pretty(Math.floor(at_of(row, now))) ?? "0:00";
 	const peaks_of_row = (row) => face[word(row, "record")]?.peaks ?? null;
 	const secs_of_row = (row) =>

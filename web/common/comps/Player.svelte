@@ -18,6 +18,17 @@
 	adoption puts the picture in the box (`kind="video"`); for an audio body the
 	box is `display: none` and the sound plays from nowhere at all.
 
+	**…unless a screen is playing its record.** The hand is a remote while it is
+	attached (§7.2): an attach pauses this element, so a face that read it froze
+	on the last local second under a room that was playing. **The record's own
+	player is a drawing of the bar** — while `@stores/bar`'s fold names this
+	`id`, its clock and `playing` are the face's, and a press is an act at the
+	screen (`bar_acts`); detached, or while the bar names another record, this
+	element is the bar's, as it always was. The bug this is for is the owner's
+	(2026-11-29: *"the same smoothness isn't true of the normal bar for music
+	with peaks … kurji's inspector for music doesn't follow the position of the
+	screen"*) — two states for one sound.
+
 	**The API, whole.**
 
 	  props (in)
@@ -107,6 +118,11 @@
 	// it covers is the shell's element, mapped there.
 	import { media_url } from "@utils/origin";
 	import { dip } from "@utils/dip";
+	// **Which record the room is on** — `@stores/bar`'s one fold, the same one
+	// rilti's bar and the room's own strip read (`strip_of_bar`): while a screen
+	// stands, the reading's record and clock; otherwise this hand's element.
+	import { bar$ as bar, bar_acts } from "@stores/bar";
+	import { strip_of_bar } from "../../apps/talebox/cue.js";
 	import {
 		sound,
 		measured,
@@ -228,11 +244,27 @@
 	 *  A body nothing can name (a `blob:`, a live stream) is still its own item
 	 *  by its `src`. */
 	$: mine = !!src && (rid ? $sound.id === rid : $sound.src === src);
-	$: current = mine ? $sound.position : 0;
-	// A strip wants its length before anyone presses it: the current item's own
-	// answer, or the one this device measured for that record earlier.
-	$: total = mine ? $sound.duration || $measured[rid || src] || 0 : $measured[rid || src] || 0;
-	$: playing = mine ? $sound.playing : false;
+	/** **The room's reading, while one stands** (`@stores/bar`'s fold, the same
+	 *  one rilti's bar draws) — `null` while this hand is the bar. */
+	$: strip = strip_of_bar($bar);
+	/** **Is this face the bar's record?** — then the room's clock and `playing`
+	 *  are this face's, never this element's. **The owner's report** (2026-11-29:
+	 *  *"the same smoothness isn't true of the normal bar for music with peaks …
+	 *  kurji's inspector for music doesn't follow the position of the screen"*):
+	 *  an attach **pauses the palm** (§7.2 — the hand is a remote while it is
+	 *  attached), so a viewer or a tile that read `$sound` drew a frozen strip,
+	 *  and a paused dial, under a screen that was playing. One fold, one record:
+	 *  the bar's. */
+	$: room = !!strip && !!rid && String(strip.id) === rid;
+	$: current = room ? strip.position : mine ? $sound.position : 0;
+	// A strip wants its length before anyone presses it: the room's own, the
+	// current item's, or the one this device measured for that record earlier.
+	$: total = room
+		? strip.duration || $measured[rid || src] || 0
+		: mine
+			? $sound.duration || $measured[rid || src] || 0
+			: $measured[rid || src] || 0;
+	$: playing = room ? strip.playing : mine ? $sound.playing : false;
 
 	/** A refusal is the current item's, and it is said once. */
 	$: if (mine && $sound.error && $sound.error !== told) {
@@ -244,8 +276,12 @@
 	 *  own words are the title, and `unavailable` is the clock's place — the
 	 *  answer this view gives where it used to hand the body back to the
 	 *  browser's own bar (owner, 2026-10-27: a served page's private embed
-	 *  answered `404` and the strip became a native control mid-press). */
-	$: refused = mine ? $sound.error : null;
+	 *  answered `404` and the strip became a native control mid-press).
+	 *
+	 *  **A refusal is the held element's own** — while the bar is a screen's, this
+	 *  element is not what the face is drawing, so its refusal is not this face's
+	 *  fact (the screen's row says its own, `@stores/bar::error`). */
+	$: refused = mine && !room ? $sound.error : null;
 
 	/** Adopt the one element while this strip is the one playing; give it back
 	 *  when another item takes it. The box stays when the component is destroyed
@@ -307,11 +343,17 @@
 	 *  it (`@comps/SoundPill`); this is only whose name it is. */
 	$: under_name = kind === "audio" && !compact ? label || title : "";
 
-	/** The click ends in sound: the store already holds the bytes, so one
-	 *  `play()` is the whole second step. A browser that refuses is a result to
-	 *  read (`on_error`). */
+	/** The click ends in sound — **or at the screen**, when the face is the bar's
+	 *  record: the press goes to the bar's own act (`@stores/bar::bar_acts`, the
+	 *  three `@stores/screens` spells once, installed at boot). The store already
+	 *  holds the bytes, so one `play()` is the whole second step. A browser that
+	 *  refuses is a result to read (`on_error`). */
 	export async function play() {
 		if (!src) return;
+		if (room) {
+			if (!strip.playing) bar_acts?.toggle();
+			return;
+		}
 		await sound_play({
 			id: rid || "",
 			src,
@@ -327,18 +369,27 @@
 	}
 
 	export function pause() {
+		if (room) {
+			if (strip.playing) bar_acts?.toggle();
+			return;
+		}
 		if (mine) sound_pause();
 	}
 
 	export function toggle() {
+		if (room) return bar_acts?.toggle();
 		if (mine) sound_toggle();
 		else play();
 	}
 
 	/** One seek: absolute seconds, or a step from where the head is. Clamped
 	 *  to the clip when the length is known, free when it is not (a FLAC body
-	 *  carries no sample count, so `total` can stay 0). */
+	 *  carries no sample count, so `total` can stay 0). **A face drawing the
+	 *  bar's record seeks the bar** (§7.2: attached, a seek is an act at the
+	 *  screen; detached, it is the element's) — the same rule the room's pill
+	 *  keeps (`@stores/screens::bar_seek`). */
 	export function seek(seconds, absolute = true) {
+		if (room) return bar_acts?.seek(absolute ? Number(seconds) : current + Number(seconds));
 		const from = mine ? current : 0;
 		sound_seek(absolute ? Number(seconds) : from + Number(seconds), true);
 	}
@@ -365,6 +416,10 @@
 	function face_seek(e) {
 		const at = Number(e.detail) || 0;
 		if (!src) return;
+		if (room) {
+			bar_acts?.seek(at);
+			return;
+		}
 		if (!mine && started_for !== src) {
 			started_for = src;
 			play();

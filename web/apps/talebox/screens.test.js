@@ -26,6 +26,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
+import { compile } from "svelte/compiler";
 import { room_source } from "../../common/stores/room_source.js";
 import { parse as parse_js } from "acorn";
 import {
@@ -210,6 +211,51 @@ test("a row is a sample, two lines, and a thumb's height", () => {
 	// shape keeps `by` (a list's own title still fills it above).
 	assert.match(LIST, /const out = \{ title: "", by: "", place: ""/);
 	assert.doesNotMatch(LIST, /facts\?\.artist/, "the empty column stays deleted");
+});
+
+test("a row that leaves leaves at once: no guest holds the list's box", () => {
+	// **the bug this cell exists for** (`#268`, the owner's 17.78 s of home at 60
+	// fps): the attach at 6.567 s put the bar where the row was **in one frame** —
+	// and the row stayed, at full ink, for ten more (n=395…404): 86 px tall, 8 px
+	// under the bar, so every strip below the room stood **122 px** below where it
+	// had been (and **93 px** below where it settles) until the row went at
+	// 6.750 s. The only thing fading was the wave inside it, because only the wave
+	// wore the guest (`@utils/dip`'s 170 ms — 10.2 frames at 60 fps).
+	//
+	// **why a fade held a box**: Svelte 4 removes a keyed `{#each}` item with
+	// `outro_and_destroy_block` (`svelte/internal/each.js`), which keeps the item's
+	// DOM *in the flow* until every pending outro inside it ends. So an `out:` on
+	// any element of a row is a layout decision, not an ink one — and the row's box
+	// is the list's. The bar the row becomes is an `{#if}`, which Svelte removes at
+	// once (`if_block.$destroy()`, no `outro_and_destroy_block`), so the room's two
+	// surfaces are both **cuts** and the state change is one frame. The compiled
+	// surface is what runs, so the compiled surface is what is checked.
+	const code = compile(ROOM, { generate: "dom", filename: "Screens.svelte" }).js.code;
+	assert.doesNotMatch(code, /create_out_transition/, "the room plays no out: an item's outro holds its box");
+	// …and the rule in the markup, where a person adds one back
+	assert.doesNotMatch(ROOM.slice(0, ROOM.indexOf("<style>")), /\bout:\w+/, "a row's ink never waits on the layout");
+	assert.match(ROOM, /<span class="wave" aria-hidden="true">/, "the face is drawn for the arrangement it has");
+	// **the bar's face still leaves as ink**: its host is `@comps/SoundPill`, whose
+	// `wavebox` is inside an `{#if}` block — an outro there costs no layout, which is
+	// the whole difference between the two surfaces
+	assert.match(read("../../common/comps/SoundPill.svelte"), /<div class="wavebox" out:dip>/);
+});
+
+test("a clock the room draws never changes width as it counts", () => {
+	// **measured, `#268`**: the bar's play/pause was pressed four times (n=723,
+	// 773, 848, 954) and the clock's ink box was `(1315, 543, 1348, 555)` in the
+	// frames either side of every one — `0:28` → `0:23`, a head → a total, and no
+	// pixel moved, because a clock is tabular. Without the rule the number would
+	// breathe once a second and take the row's right-hand column with it: the clock
+	// is `flex: 0 0 auto` at the end of both surfaces, so its width is its place.
+	// The two poses carry it — the row's and the pill's — and the second is the one
+	// a rewrite would forget.
+	assert.match(css, /\.clock \{[^}]*font-variant-numeric: tabular-nums/);
+	assert.match(
+		read("../../common/comps/SoundPill.svelte"),
+		/\.clock \{[^}]*font-variant-numeric: tabular-nums/,
+		"the bar's clock is the same width at every second",
+	);
 });
 
 test("a row says what is up over the sound, and what kind of thing it is", () => {

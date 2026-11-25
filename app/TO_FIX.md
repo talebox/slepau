@@ -216,7 +216,7 @@ only when nothing is held, and the service stops right after it), a pause
 updates the standing card instead of stopping the service, and `onDestroy`
 DETACHes a held card and REMOVEs only a cleared one. What a desk asserts is that
 shape and the words' road — `app/src/doorbell.test.js`, and the page's own
-`media_state` → `Player` → `probe_of` chain — so a phone owes:
+`card_of` → `Player` → `probe_of` chain — so a phone owes:
 
 - **Play a tagged track** (an mp3/flac with ID3 or Vorbis comments, from the
   gallery's viewer): **one** card appears, with the file's own title, its artist
@@ -232,9 +232,11 @@ shape and the words' road — `app/src/doorbell.test.js`, and the page's own
 - **Press the shade's play** on a paused card: the card is **not** re-raised as
   a bare "Talebox" line — the words are the same before and after the tap — and
   the sound resumes. The same for a headset key and a lock-screen key.
-- **Seek and skip from the shade** (`Rewind`/`Forward`): the page's own ten
-  seconds, the clock moves, and no second card stands beside the first. A card
-  that redraws here is `front` raising something other than `claim`'s card.
+- **Press the shade's ⏮/⏭** and a headset's ±10 s keys: the card's arrows are the
+  bar's own presses (`docs/vidni.md` §7.3 — a session steps an item, a film steps
+  its own ten seconds, a lone sound restarts and has no next), the clock moves,
+  and no second card stands beside the first. A card that redraws here is `front`
+  raising something other than `claim`'s card.
 - **Android 14+ and the paused claim**: with the sound paused and the app
   backgrounded, the `mediaPlayback` foreground service **keeps its claim** while
   the process is not playing — no `ForegroundServiceDidNotStartInTimeException`,

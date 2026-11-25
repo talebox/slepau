@@ -26,6 +26,6 @@
     <string name="media_channel_about">The sound playing right now, and its own controls.</string>
     <string name="media_play">Play</string>
     <string name="media_pause">Pause</string>
-    <string name="media_forward">Forward 10 seconds</string>
-    <string name="media_back">Back 10 seconds</string>
+    <string name="media_previous">Previous</string>
+    <string name="media_next">Next</string>
 </resources>

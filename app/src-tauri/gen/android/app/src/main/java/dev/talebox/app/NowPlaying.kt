@@ -40,6 +40,14 @@
 // handle on this side, and it is the one road every other shell→page edge
 // already takes.
 //
+// **The card is the room's, not one element's.** The words are
+// `web/common/stores/card.js::card_of`'s fold — the bar while a screen stands
+// (the song, the film, the picture over either), the hand's own element when
+// none does — and the arrows it offers are the bar's own presses: a session's
+// previous/next item, a film's ±10 s, a lone sound's start and no next. That is
+// why the button row is built from `can_prev`/`can_next` and not from a constant
+// three: a media notification must never draw a dead button.
+//
 // Only platform classes (`android.media.session`, `android.app.Notification`)
 // — no `androidx.media`: `MediaStyle` and `MediaSession` are both in the
 // framework, and the release APK grows no dependency for this.
@@ -97,6 +105,17 @@ class PlayingArgs {
   var playing: Boolean = false
   var position: Double = 0.0
   var duration: Double = 0.0
+
+  /**
+   * **May the card's ⏮/⏭ act?** — the page's fold decides
+   * (`web/common/stores/card.js`): a session steps an item, a film steps its own
+   * ten seconds, a still over a stopped room has neither, and a lone sound has
+   * its start and no next. The names are the wire's (`stores/bridge.ts`'s
+   * `NowPlaying`), and `true` is what a state that does not carry them means: the
+   * pair of arrows every card drew before they existed.
+   */
+  var can_prev: Boolean = true
+  var can_next: Boolean = true
 }
 
 /**
@@ -189,14 +208,18 @@ object Playing {
 
   /** The actions the system may offer for this session. There is no
    *  `onSeekForward` on the platform's `Callback` (only `onFastForward` and
-   *  `onRewind`), so the ±10 s steps below are declared as those two and the
-   *  page is what makes each step ten seconds. */
+   *  `onRewind`), so a headset's ±10 s keys are declared as those two and the
+   *  page is what makes each step ten seconds. The card's own arrows are
+   *  `SKIP_TO_PREVIOUS`/`SKIP_TO_NEXT` (`docs/vidni.md` §7.3: the bar's one
+   *  pair, whichever word the system called it by). */
   private const val ACTIONS = PlaybackState.ACTION_PLAY or
     PlaybackState.ACTION_PAUSE or
     PlaybackState.ACTION_PLAY_PAUSE or
     PlaybackState.ACTION_FAST_FORWARD or
     PlaybackState.ACTION_REWIND or
-    PlaybackState.ACTION_SEEK_TO
+    PlaybackState.ACTION_SEEK_TO or
+    PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+    PlaybackState.ACTION_SKIP_TO_NEXT
 
   /** What a cover may weigh before it is not worth decoding (a poster, not a
    *  record: the shade draws it at 512 px). */
@@ -346,6 +369,8 @@ object Playing {
         override fun onPause() = transport("pause")
         override fun onFastForward() = transport("seekforward")
         override fun onRewind() = transport("seekbackward")
+        override fun onSkipToPrevious() = transport("previoustrack")
+        override fun onSkipToNext() = transport("nexttrack")
         override fun onSeekTo(position: Long) = transport("seekto", position / 1000.0)
       }
     )
@@ -425,46 +450,56 @@ object Playing {
       .setShowWhen(false)
       .setOnlyAlertOnce(true)
       .setOngoing(args.playing)
-      .addAction(
+    // **The row is the bar's own** (`docs/vidni.md` §7.3): ⏮  ❚❚/▶  ⏭ — and a
+    // glyph is drawn only where its press can act (`can_prev`/`can_next`, the
+    // page's fold), so a still over a stopped room draws one button, not three
+    // that do nothing. The whole row is still one order for every medium.
+    val actions = mutableListOf<Notification.Action>()
+    if (args.can_prev) {
+      actions.add(
         action(
           context,
-          NowPlayingService.ACTION_BACK,
-          android.R.drawable.ic_media_rew,
-          R.string.media_back,
+          NowPlayingService.ACTION_PREVIOUS,
+          android.R.drawable.ic_media_previous,
+          R.string.media_previous,
         )
       )
-      .addAction(
-        if (args.playing) {
-          action(
-            context,
-            NowPlayingService.ACTION_PAUSE,
-            android.R.drawable.ic_media_pause,
-            R.string.media_pause,
-          )
-        } else {
-          action(
-            context,
-            NowPlayingService.ACTION_PLAY,
-            android.R.drawable.ic_media_play,
-            R.string.media_play,
-          )
-        }
-      )
-      .addAction(
+    }
+    actions.add(
+      if (args.playing) {
         action(
           context,
-          NowPlayingService.ACTION_FORWARD,
-          android.R.drawable.ic_media_ff,
-          R.string.media_forward,
+          NowPlayingService.ACTION_PAUSE,
+          android.R.drawable.ic_media_pause,
+          R.string.media_pause,
+        )
+      } else {
+        action(
+          context,
+          NowPlayingService.ACTION_PLAY,
+          android.R.drawable.ic_media_play,
+          R.string.media_play,
+        )
+      }
+    )
+    if (args.can_next) {
+      actions.add(
+        action(
+          context,
+          NowPlayingService.ACTION_NEXT,
+          android.R.drawable.ic_media_next,
+          R.string.media_next,
         )
       )
+    }
+    for (one in actions) builder.addAction(one)
     // The style is what makes this the system's media notification rather than
     // a card with three buttons: the session's own controls (lock screen,
     // quick settings, a watch) are routed from the same token.
     builder.setStyle(
       Notification.MediaStyle()
         .setMediaSession(session(context).sessionToken)
-        .setShowActionsInCompactView(0, 1, 2)
+        .setShowActionsInCompactView(*actions.indices.toList().take(3).toIntArray())
     )
     return builder.build()
   }
@@ -659,7 +694,8 @@ object Playing {
   }
 
   /** What the notification draws, as one string: a position tick changes none
-   *  of it, so a tick repaints no notification. */
+   *  of it, so a tick repaints no notification — and a capability change does,
+   *  because it is a button appearing or going. */
   private fun drawn(args: PlayingArgs): String =
     listOf(
       args.key,
@@ -668,6 +704,8 @@ object Playing {
       args.album,
       args.playing.toString(),
       args.duration.toString(),
+      args.can_prev.toString(),
+      args.can_next.toString(),
       if (art == null) "-" else "+",
     ).joinToString("\u0000")
 
@@ -712,8 +750,8 @@ class NowPlayingService : Service() {
     when (intent?.action) {
       NowPlayingService.ACTION_PLAY -> Playing.transport("play")
       NowPlayingService.ACTION_PAUSE -> Playing.transport("pause")
-      NowPlayingService.ACTION_FORWARD -> Playing.transport("seekforward")
-      NowPlayingService.ACTION_BACK -> Playing.transport("seekbackward")
+      NowPlayingService.ACTION_PREVIOUS -> Playing.transport("previoustrack")
+      NowPlayingService.ACTION_NEXT -> Playing.transport("nexttrack")
       else -> {}
     }
 
@@ -848,8 +886,8 @@ class NowPlayingService : Service() {
     const val ACTION_START = "dev.talebox.app.nowplaying.START"
     const val ACTION_PLAY = "dev.talebox.app.nowplaying.PLAY"
     const val ACTION_PAUSE = "dev.talebox.app.nowplaying.PAUSE"
-    const val ACTION_FORWARD = "dev.talebox.app.nowplaying.FORWARD"
-    const val ACTION_BACK = "dev.talebox.app.nowplaying.BACK"
+    const val ACTION_PREVIOUS = "dev.talebox.app.nowplaying.PREVIOUS"
+    const val ACTION_NEXT = "dev.talebox.app.nowplaying.NEXT"
 
     /** The channel, created from a class that loads nothing. */
     fun channel(context: Context) {

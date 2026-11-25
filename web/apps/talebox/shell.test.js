@@ -645,11 +645,37 @@ test("the screen draws the shell's one sound — never a second media element", 
 	assert.ok(!/<(audio|video)\b/.test(vidni_stage), "no second element in the pose");
 	assert.ok(!/new Audio\b/.test(vidni_stage), "…and no second engine behind it");
 	// …and the two steps are one spelling: the session's handler table presses
-	// the same functions the screen's buttons do.
+	// the same functions the screen's buttons do. `@stores/sound`'s table is the
+	// card's only surface (`NowPlaying.kt`'s keys land on it too), and **with a
+	// screen standing every key is the bar's own press** (`@stores/bar::bar_acts`,
+	// `docs/vidni.md` §7.3) — the same fold the screen's arrows ask
+	// (`press.js::press_act`), so the phone and the room cannot answer one state
+	// two ways; a detached hand keeps `back`/`forward`, the element's own steps.
+	const card_table = code("../../common/stores/sound.js");
 	assert.match(
-		code("../../common/stores/sound.js"),
-		/seekbackward: \(d\) => back\(d\?\.seekOffset \|\| 10\)/,
+		card_table,
+		/seekbackward: \(d\) => rewind\(-1, Number\(d\?\.seekOffset\) \|\| 10\)/,
 		"the phone's card and the screen share the ±10 s step",
+	);
+	assert.match(card_table, /read\.acts\.prev\(\)/, "…and attached, the card's ⏮ is the bar's own press");
+	assert.match(card_table, /read\.acts\.skip\(\)/, "…and its ⏭ the bar's other");
+});
+
+test("the phone's card is tied to the room's fold at the one boot", () => {
+	// `@stores/sound` may not import `@stores/bar` — bar.js reads `sound` at its
+	// own top level, so the cycle would leave one of the two stores unbuilt — and
+	// the seam is therefore installed here, by the one boot that has both. A
+	// deleted line is a lock screen naming the palm's paused song while the
+	// screen plays another: the bug `@stores/card` exists to stop.
+	assert.match(
+		shelljs,
+		/route_card\(\(\) => \(\{ bar: get\(bar\$\), acts: bar_acts \}\)\)/,
+		"the card's words come from the bar's fold",
+	);
+	assert.match(
+		shelljs,
+		/bar\$\.subscribe\(\(\) => card_refresh\(\)\)/,
+		"…and every echo the bar receives re-says it",
 	);
 });
 

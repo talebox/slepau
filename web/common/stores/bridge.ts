@@ -64,10 +64,12 @@ export interface PathRead {
  * **One sound, as a phone's media notification draws it** — Kotlin's
  * `PlayingArgs`, field for field (`app/src-tauri/gen/android/…/NowPlaying.kt`).
  *
- * The page already says all of it to `navigator.mediaSession`
- * (`stores/sound.js`); a browser turns that into a lock screen on its own, and
- * the app's Android WebView has no media-session surface to hear it. So the
- * same words go here, where the shell can hand them to the phone.
+ * The page already says all of it to `navigator.mediaSession` — and **the sound
+ * is the room's, not one element's**: `stores/card.js::card_of` folds the bar
+ * while a screen stands (`@stores/bar::bar$`) and the hand's own element when
+ * none does (`stores/sound.js`). A browser turns that into a lock screen on its
+ * own, and the app's Android WebView has no media-session surface to hear it. So
+ * the same words go here, where the shell can hand them to the phone.
  */
 export interface NowPlaying {
 	/** The item's identity: the record's id, or the `src` when nothing names one */
@@ -82,15 +84,31 @@ export interface NowPlaying {
 	position: number
 	/** Seconds, or 0 when the body's length is not known */
 	duration: number
+	/** **May the card's ⏮ act?** — a session's previous item, a film's −10 s, or
+	 *  this sound's own start. The page's fold decides (`stores/card.js`), so a
+	 *  notification draws no dead button; optional on the wire and **`true` when
+	 *  absent**, which is the pair of arrows every card drew before they existed. */
+	can_prev?: boolean
+	/** …and its ⏭ — a session's next item, a film's +10 s, and never a lone
+	 *  sound's. Optional, default `true`. */
+	can_next?: boolean
 }
 
 /**
  * A transport key pressed in the phone's notification, in the media session's
- * own vocabulary — the same five words the page gives
- * `navigator.mediaSession` (`stores/sound.js`'s handler table).
+ * own vocabulary — the same seven words the page gives
+ * `navigator.mediaSession` (`stores/sound.js`'s handler table, which the phone's
+ * `ACTIONS` mirror: `NowPlaying.kt`).
  */
 export interface MediaCommand {
-	action: "play" | "pause" | "seekbackward" | "seekforward" | "seekto"
+	action:
+		| "play"
+		| "pause"
+		| "seekbackward"
+		| "seekforward"
+		| "seekto"
+		| "previoustrack"
+		| "nexttrack"
 	/** Seconds, for `seekto` */
 	position?: number
 }

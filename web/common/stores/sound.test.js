@@ -128,7 +128,7 @@ const shell = {
 };
 globalThis.__talebox__ = shell;
 
-const { sound, measured, play, reload, resume, toggle, pause, seek, stop, retire, adopt, release, toggle_mute, measure, route_sound, EMPTY } =
+const { sound, measured, play, reload, resume, toggle, pause, seek, stop, retire, adopt, release, toggle_mute, measure, route_sound, route_card, card_refresh, EMPTY } =
 	await import("./sound.js");
 
 const state = () => get(sound);
@@ -780,4 +780,262 @@ test("a play the screens store takes never reaches the palm's element", async ()
 	assert.equal(state().id, "local_rec", "no screen attached: the palm plays it");
 	assert.equal(fake.src, "/kurji/local?audio", "and the element carries it");
 	route_sound(was);
+});
+
+// ── the card is the room's, not one element's ─────────────────────────
+// The owner's bug: attaching a screen left the phone's lock screen naming the
+// hand's own paused song while the screen played another — and its ▶ started a
+// *second* body in the palm. `shell.js::route_card` hands this store the bar's
+// fold (`@stores/bar::bar$`) and its four presses (`bar_acts`); the card is
+// theirs while a screen holds something, and the element's only while it does
+// not (`@stores/card::card_of`).
+
+/** the bar `bar$` builds while an attached screen plays `Sour Candy` */
+const playing_screen = () => ({
+	remote: true,
+	pose: "bar",
+	blank: false,
+	transport: true,
+	device: "tabula",
+	name: "Kitchen",
+	id: "sour",
+	title: "Sour Candy",
+	artist: "Lady Gaga",
+	cover: "/kurji/kurji/sour?max=500_2",
+	playing: true,
+	position: 47,
+	duration: 158,
+	session: "album:mira-night-ferry",
+	index: 1,
+	of: 6,
+	present: null,
+	film: false,
+});
+
+/** the four presses `@stores/screens` installs, recorded instead of cast */
+const recording_acts = (calls) => ({
+	toggle: () => calls.push("toggle"),
+	seek: (seconds) => calls.push(["seek", seconds]),
+	prev: () => calls.push("prev"),
+	skip: () => calls.push("skip"),
+});
+
+test("with a screen attached the card is the screen's, and its keys cast instead of playing here", async () => {
+	stop();
+	// the ride to a screen is off: this cell wants a palm that really plays (the
+	// test above leaves the taking seam installed)
+	route_sound(() => false);
+	said.length = 0;
+	globalThis.__talebox__ = { ...shell };
+	// the palm still holds a *playing* body under the attach (a note's strip can
+	// start one without asking the stage): the stale element the old card read
+	globalThis.__talebox__ = { ...shell, media_origin: "http://127.0.0.1:41009/m/s3cret" };
+	await play({ src: "/kurji/kurji/old?audio", kind: "audio", title: "the older song" });
+	assert.equal(fake.paused, false, "the palm really is playing");
+	const calls = [];
+	const bar = playing_screen();
+	route_card(() => ({ bar, acts: recording_acts(calls) }));
+
+	let card = said.at(-1);
+	assert.equal(card.key, "sour", "the screen's record is the card, never the palm's");
+	assert.equal(card.title, "Sour Candy");
+	assert.equal(card.playing, true, "the screen is playing, whatever the palm's element says");
+	assert.equal(card.position, 47);
+	assert.equal(card.duration, 158);
+	assert.equal(card.can_prev, true, "a session's ⏮ is a press");
+	assert.equal(card.can_next, true, "…and so is its ⏭");
+	assert.equal(
+		card.artwork,
+		"http://127.0.0.1:41009/m/s3cret/kurji/kurji/sour?max=500_2",
+		"the picture the phone fetches is the sleeve, over the shell's credential-free origin",
+	);
+
+	// **a headset's pause casts the cue at the screen** — it does not pause the
+	// palm's element, which is a second body the room cannot see
+	pressed({ action: "pause" });
+	assert.deepEqual(calls, ["toggle"]);
+	assert.equal(fake.paused, false, "the palm's element was never touched");
+	assert.equal(said.at(-1).playing, false, "…and the card is the press's, at once");
+
+	// **a play while the room already plays is not a toggle**: the key names a
+	// state, it does not flip one (`want`)
+	bar.playing = true;
+	card_refresh();
+	const before = calls.length;
+	pressed({ action: "play" });
+	assert.equal(calls.length, before, "nothing to do: the room is already playing");
+
+	// once the echo says paused, play is the same toggle
+	bar.playing = false;
+	card_refresh();
+	pressed({ action: "play" });
+	assert.equal(calls.at(-1), "toggle");
+
+	// **the OS has four arrow words and the bar one pair** — prev/next and a
+	// headset's ±10 s are the bar's own arrows (a session steps an item; a film
+	// steps its own seconds)
+	calls.length = 0;
+	pressed({ action: "nexttrack" });
+	pressed({ action: "seekforward" });
+	pressed({ action: "previoustrack" });
+	pressed({ action: "seekbackward" });
+	assert.deepEqual(calls, ["skip", "skip", "prev", "prev"], "the four words are two presses");
+
+	// a seek from the card anchors at the pressed second, and the echo will
+	// confirm (or correct) it; the palm's element never moves
+	const palm_at = fake.currentTime;
+	pressed({ action: "seekto", position: 30 });
+	assert.deepEqual(calls.at(-1), ["seek", 30]);
+	assert.equal(said.at(-1).position, 30, "the pressed second is the card's at once");
+	assert.equal(fake.currentTime, palm_at, "the palm's element never moved");
+
+	// **a still over a stopped bed has no transport, so no key acts** — the card
+	// says what is up and draws no dead arrow
+	const still = { ...bar, transport: false, playing: false, position: 0, duration: 0, present: { record: "pic", kind: "raster" }, cover: "" };
+	route_card(() => ({ bar: still, acts: recording_acts(calls) }));
+	card = said.at(-1);
+	assert.equal(card.title, "a picture on the screen");
+	assert.equal(card.playing, false);
+	assert.equal(card.position, 0);
+	assert.equal(card.can_prev, false, "a still's ⏮ is not drawn");
+	assert.equal(card.can_next, false);
+	calls.length = 0;
+	pressed({ action: "play" });
+	pressed({ action: "nexttrack" });
+	pressed({ action: "seekto", position: 5 });
+	assert.deepEqual(calls, [], "nothing to press, nothing pressed");
+
+	// **detached again: the element is the truth and the card is its own** — the
+	// local verbs come back, and the ⏮ is the record's start (a palm has no next)
+	route_card(() => null);
+	card = said.at(-1);
+	assert.equal(card.title, "the older song");
+	assert.equal(card.playing, true);
+	assert.equal(card.can_prev, true);
+	assert.equal(card.can_next, false, "a lone sound has no next");
+	pressed({ action: "nexttrack" });
+	assert.equal(fake.paused, false, "…so a stray next asks for nothing");
+	pressed({ action: "previoustrack" });
+	assert.equal(fake.currentTime, 0, "the card's ⏮ on the palm's own sound is its start");
+
+	stop();
+	globalThis.__talebox__ = shell;
+});
+
+test("the room's clock anchors on change — a beat of the echo is not a publish", async () => {
+	stop();
+	said.length = 0;
+	globalThis.__talebox__ = { ...shell };
+	const calls = [];
+	let bar = { ...playing_screen(), position: 10, duration: 100 };
+	const real_now = Date.now;
+	let clock = real_now();
+	Date.now = () => clock;
+	try {
+		// the room's card is anchored at the second the fold says, now
+		route_card(() => ({ bar, acts: recording_acts(calls) }));
+		const born = said.at(-1);
+		assert.equal(born.position, 10);
+		const count = said.length;
+
+		// a beat later the echo says 10.4 — inside the hysteresis (~1 s): the OS
+		// is already counting, so nothing is said and the shade's clock does not
+		// jump back once a second
+		clock += 1000;
+		bar = { ...bar, position: 10.4 };
+		card_refresh();
+		assert.equal(said.length, count, "a beat of the echo is not a publish");
+		assert.equal(said.at(-1), born, "the same card stands");
+
+		// …and a second the echo really disagrees with (a seek it owns) is said
+		clock += 1000;
+		bar = { ...bar, position: 14 };
+		card_refresh();
+		assert.equal(said.at(-1).position, 14, "a real disagreement re-anchors the card");
+
+		// a paused room does not drift: five seconds later, same second, no word
+		bar = { ...bar, playing: false, position: 14 };
+		clock += 1000;
+		card_refresh();
+		const stopped = said.length;
+		clock += 5000;
+		card_refresh();
+		assert.equal(said.length, stopped, "a paused clock is anchored at speed 0");
+	} finally {
+		Date.now = real_now;
+	}
+	route_card(() => null);
+	stop();
+	globalThis.__talebox__ = shell;
+});
+
+test("the hand's own sound under a screen holding nothing is the card that gets drawn", async () => {
+	stop();
+	route_sound(() => false);
+	said.length = 0;
+	globalThis.__talebox__ = { ...shell };
+	await play({ src: "/kurji/kurji/here?audio", kind: "audio", title: "here", artist: "anna" });
+	pause();
+	// a screen went quiet under the hand (`pose: quiet`): the room names nothing,
+	// and the palm's held body is the only sound there is — a card about silence
+	// would be worse, and a card about the *screen* would be a lie
+	route_card(() => ({ bar: { remote: false, pose: "quiet", blank: true, transport: false }, acts: recording_acts([]) }));
+	const card = said.at(-1);
+	assert.equal(card.key, "here");
+	assert.equal(card.title, "here");
+	assert.equal(card.playing, false);
+	assert.equal(card.can_prev, true, "the palm's own verbs, not the quiet screen's");
+	assert.equal(card.can_next, false);
+	route_card(() => null);
+	stop();
+	globalThis.__talebox__ = shell;
+});
+
+test("a card wearing a record's id is said again once the facts door names it", async () => {
+	stop();
+	said.length = 0;
+	globalThis.__talebox__ = { ...shell };
+	// **the door itself, stubbed** (`@stores/facts`): a film's echo names the
+	// record and not its words (§7.3), so the card wears the id until the ask
+	// lands — the same rung, and the same cache, the bar's own pill uses
+	const asked = [];
+	const real_fetch = globalThis.fetch;
+	globalThis.fetch = async (url) => {
+		asked.push(String(url));
+		return {
+			ok: true,
+			status: 200,
+			json: async () => ({ name: "Aurora borealis", kind: "video", mime: "video/mp4" }),
+		};
+	};
+	try {
+		const bar = {
+			...playing_screen(),
+			id: "aurora272",
+			title: "",
+			present: { record: "aurora272", kind: "video" },
+			film: true,
+			session: "",
+			index: 0,
+			of: 0,
+		};
+		route_card(() => ({ bar, acts: recording_acts([]) }));
+		assert.equal(said.at(-1).title, "aurora272", "the id, until the door speaks");
+		assert.deepEqual(asked, ["/kurji/kurji/aurora272/facts"], "one ask, for the record the card is about");
+		// the answer is a promise chain away (facts_of → ask → the payload)
+		await new Promise((done) => setTimeout(done, 0));
+		assert.equal(said.at(-1).title, "Aurora borealis", "the record's own name — and the card said again");
+		// **one ask per record**: the next echo re-says the same card, and the
+		// door's answer is the page's memory (`@stores/facts`'s `cache`)
+		const count = said.length;
+		card_refresh();
+		assert.equal(asked.length, 1, "the door is asked once");
+		assert.equal(said.at(-1).title, "Aurora borealis");
+		assert.equal(said.length, count, "…and the same card is not news");
+	} finally {
+		globalThis.fetch = real_fetch;
+		route_card(() => null);
+		stop();
+		globalThis.__talebox__ = shell;
+	}
 });

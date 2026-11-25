@@ -177,8 +177,9 @@
 	/** **The two lines under the title on the OS's card** — a track's own
 	 *  artist and album, when the caller holds them (a media record's probe
 	 *  reads its file's tags; `probe_of(m).artist`). The page decides nothing
-	 *  (`@stores/sound`'s `media_state` carries them whole), and `""` is an
-	 *  honest "this file says nothing" — the card draws one line then. */
+	 *  (`@stores/card`'s fold carries them whole, off this element when no screen
+	 *  stands), and `""` is an honest "this file says nothing" — the card draws
+	 *  one line then. */
 	export let artist = "";
 	export let album = "";
 	/** The filename a save would land as — the pill's chip is the one place this

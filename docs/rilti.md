@@ -45,8 +45,10 @@ Nothing crosses over: no box is told what a phone holds, nor one phone what anot
   already knows — an artist is the `artist` tag its albums agree on, an album is its `probe`
   tags, both derived on read (§2). The only list rilti keeps is a playlist.
 - **Not a player element, and not the queue.** The element is the shell's
-  (`web/common/stores/sound.js`: one detached `<video>`, `navigator.mediaSession`, the
-  phone's card), and so is the queue (`web/common/stores/queue.js`, §1's "The queue is not a
+  (`web/common/stores/sound.js`: one detached `<video>`; the OS's card is
+  `web/common/stores/card.js`'s fold — the bar while a screen stands, that element
+  otherwise), and so is the queue
+  (`web/common/stores/queue.js`, §1's "The queue is not a
   fact"): an island is destroyed on every crossing, and a queue that lived in one stopped at
   the end of the song that happened to be playing. Rilti owns the **shelf** and the
   **ranking** — the grouping, the playlist, and what is worth playing next (§2, §3) — and

@@ -20,6 +20,19 @@ import { pose$, boot as boot_pose } from "@stores/pose";
 import { user_promise } from "@stores/user";
 import { run as expansion } from "@utils/expand";
 import { watch_history } from "./seam.js";
+// **The phone's card is the room's, not one element's** (`@stores/card`,
+// `docs/vidni.md` §7.3): while a screen stands, the lock screen's words are the
+// bar's fold and its arrows are the bar's own four presses; a detached hand's
+// card is its own sound. Tied here, at the one boot the machine has, because
+// `@stores/sound` may not import `@stores/bar` — bar.js reads `sound` at its own
+// top level, and the cycle would leave one of the two stores unbuilt.
+import { bar$, bar_acts } from "@stores/bar";
+import { card_refresh, route_card } from "@stores/sound";
+
+route_card(() => ({ bar: get(bar$), acts: bar_acts }));
+// the room's echo is the card's other half — the element's own `set`s are
+// `@stores/sound`'s (`publish_card`), and this is every echo the bar receives
+bar$.subscribe(() => card_refresh());
 
 /**
  * **The shell mounts after the pose is known** (`docs/vidni.md` §3). A

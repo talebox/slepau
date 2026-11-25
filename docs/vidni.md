@@ -461,10 +461,10 @@ two jobs.
 the viewer's player wears, at the room's own size (the gear's box, so the two
 cross-fade in place) with the room's three controls in its hollow: play/pause on
 the centre, the two skips just outside the rim, where the house has always put
-them. They are `@stores/sound`'s `toggle()`, and the two seeks the phone's own
-card already presses — `seekbackward` / `seekforward` in `sound.js`'s
-`session_wire()` table, ±10 s by default (`NowPlaying.kt`'s
-`onRewind`/`onFastForward` land on that table). Three controls and nothing else:
+them. They are `@stores/sound`'s `toggle()`, and the two room-sized steps
+(`sound.js`'s `back`/`forward`, ±10 s) — a *screen's* own page presses its
+element, so a hand's cast and the television cannot be two players. Three
+controls and nothing else:
 no timeline, no clock, no download chip, no name. **`Player.svelte` is not
 mounted**, and that is a decision: it is the house chrome for a *viewer in a
 page* — its ring box is capped at `21rem` (a phone-shaped card, far too small at
@@ -1751,6 +1751,33 @@ channel, never a pick of its own: a film's own clock while a film owns the
 screen, the bed's under a still (the music is still playing under it), and a
 picture alone follows nothing — a still has no clock, so its row's `transport`
 is false and the record's player is its own element again.
+
+**The phone's card is the room's card** (`@stores/card::card_of`). A lock
+screen or the media notification is not one element's advertisement: while a
+screen stands it draws the bar's two lines — the loud channel's name and clock,
+the faint channel's phrase (`a picture over the music`, `the music, paused`) —
+and the presentation's sleeve where one stands; detached, it is the hand's own
+`@stores/sound`, which is the truth there. **A record the bar names but has no
+word for** (a presented film, a title-less echo) wears its own name, the rung
+`@comps/SoundPill` climbs (`@stores/facts`'s answer, or the id until the door
+speaks): the fold takes it through the publisher, because a pure file may not
+ask a store. One answer for *what is on* is the
+reason the fold is not inside `sound.js`: that file owns an element, and the
+room is `bar$`'s. While a screen holds something the card's keys are the bar's
+four presses (`bar_toggle`/`bar_seek`/`bar_prev`/`bar_skip`), so a headset's
+pause is a cue at the screen — never a second body started in the palm — and its
+arrows are the bar's arrows whichever word the OS called them by
+(`previoustrack`/`nexttrack`, `seekbackward`/`seekforward`); detached, they are
+the element's own. Two facts ride the wire so no button is drawn dead:
+`can_prev`/`can_next`, which the fold answers through `press.js::prev_meant`/
+`next_meant` — the same fold the bar's glyphs and the room's arrows ask, so the
+card cannot draw a press the bar does not have. **The clock is anchored, not
+re-sent**: the room's second is a
+sample a beat old, the OS interpolates from what it was told, and the card is
+said again only when the fold disagrees with the running anchor by more than a
+second (a seek, a jump, a pause) — a per-beat publish would be a lock screen
+whose clock steps back once a second. A press from the card anchors at the
+pressed second, and the echo confirms or corrects it.
 
 **A drawing moves one channel and carries the other** (§7.1's projection). An
 act names the group it changes, but a row is drawn at the act's instant — so

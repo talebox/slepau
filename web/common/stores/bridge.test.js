@@ -345,3 +345,60 @@ test("with a shell, one sound reaches the card — with a picture only where the
 		delete globalThis.__talebox__
 	}
 })
+
+// ── the card's own arrows, and its capabilities ────────────────────────
+// The notification has four arrow words (`previoustrack`/`nexttrack` and a
+// headset's `seekbackward`/`seekforward`) and the bar has one pair
+// (`docs/vidni.md` §7.3): whichever word arrives travels unchanged to the
+// page's one table (`stores/sound.js::handlers`). A capability is the card's
+// own answer to *does that press act* — optional on the wire, so a page older
+// than the field and a shell newer than it still draw the same three buttons.
+test("the card's arrows arrive as their own words, and a capability is optional", () => {
+	const said = []
+	const pressed = []
+	globalThis.__talebox__ = {
+		version: 1,
+		now_playing: (state) => said.push(state),
+		now_playing_clear: () => {},
+		on_media: (cb) => {
+			pressed.push(cb)
+			return () => pressed.splice(pressed.indexOf(cb), 1)
+		},
+	}
+	try {
+		const heard = []
+		const off = on_media((cmd) => heard.push(cmd))
+		assert.equal(pressed.length, 1, "the page is listening")
+		pressed[0]({ action: "previoustrack" })
+		pressed[0]({ action: "nexttrack" })
+		assert.deepEqual(
+			heard,
+			[{ action: "previoustrack" }, { action: "nexttrack" }],
+			"the two new words travel whole — a previous item is not a ±10 s seek",
+		)
+		off()
+
+		// **the old shape still goes through**: a card with no capability fields is
+		// one sound, and the shell's defaults keep its arrows (an old page, a new
+		// shell — `Playing`'s `#[serde(default)]`, `PlayingArgs`'s `= true`)
+		const bare = {
+			key: "abc",
+			title: "note",
+			artist: "",
+			album: "",
+			artwork: "",
+			playing: true,
+			position: 1,
+			duration: 2,
+		}
+		now_playing(bare)
+		assert.deepEqual(said.at(-1), bare, "nothing invented where the page said nothing")
+
+		// …and the fold's answer rides beside it when the page has one
+		now_playing({ ...bare, can_prev: false, can_next: true })
+		assert.equal(said.at(-1).can_prev, false, "a still draws no ⏮")
+		assert.equal(said.at(-1).can_next, true)
+	} finally {
+		delete globalThis.__talebox__
+	}
+})

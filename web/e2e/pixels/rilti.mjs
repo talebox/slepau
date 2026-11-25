@@ -208,13 +208,18 @@
  *             Cast** through the picker card to a real screen — the `cast`
  *             unit's road, exactly. The card's row 2 then gives the screen the
  *             hand's queue as its bed (a person's press, and the reason the bed
- *             outlives this corpus' two-second tones). The bar must name the
- *             picture while the bed plays, and the unit's evidence is **the two
- *             numbers §12.2 estimated** — `.at`'s and `.what`'s widths, the
- *             faint line's own cut and the phrase's width in that line's font,
- *             the bar's height — never the design's verdict. It shoots the bar
- *             in both schemes and with its head pressed (the panel is
- *             `own`-only, so what a press does there is the frame's own answer).
+ *             outlives this corpus' two-second tones). **The bar must name the
+ *             song while the picture is one line and one act** (§12.15, B1–B7):
+ *             the loud line, the clock and the place are the bed's, the sleeve
+ *             is the picture's poster, the faint line is `a picture over the
+ *             music`, the row's last press is the `✕` that takes it down, and
+ *             the file name is nowhere. The unit's evidence is **the numbers
+ *             §12.15 measured** — the bar's height (115.6 / 76.3), `.at`'s and
+ *             `.what`'s widths (80.7/204.8 and 90.1/782.5), the faint line's
+ *             slack (48.5 / 607.1) and the five acts — never the design's
+ *             arithmetic. It shoots the bar in both schemes and with its head
+ *             pressed (the panel is `own`-only, so what a press does there is
+ *             the frame's own answer).
  *
  * **`--only <unit>`** runs one unit from a cold page (repeatable; a substring of
  * the unit's name). Today the selectable units are `cast`, `panel` and
@@ -3940,14 +3945,15 @@ async function picture_record({ base, token }) {
 }
 
 /**
- * **The bar in the picture-over-music state, as boxes and words** — the two
- * numbers `docs/ui/rilti.md` §12.2 wrote from arithmetic (`.at`'s ≈ 100 px at
- * the hand and ≈ 114 at the desk; `.what`'s ≈ 186 and ≈ 744), the faint line's
- * own cut (`scrollWidth` against `clientWidth`, the ellipsis `BAR_FIT` already
+ * **The bar in the picture-over-music state, as boxes, words and presses** —
+ * the numbers `docs/ui/rilti.md` §12.15 measured on this very state (`.at`
+ * 80.7/90.1, `.what` 204.8/782.5, the bar 115.6/76.3), the faint line's own
+ * cut (`scrollWidth` against `clientWidth`, the ellipsis `BAR_FIT` already
  * guards), **the phrase's width in that line's own font** (a `Range` across its
  * characters, so "does `a picture over the music` fit whole" is the phrase's
- * question and not whatever else today's bar appends to it), the bar's own
- * height, and the hooks that say which record the bar thinks it is.
+ * question and not whatever else today's bar appends to it), the bar's whole
+ * text (so a file name that came back is caught by a word), every act's name
+ * and title, and the hooks that say which record the bar thinks it is.
  */
 const PICTURE = `(() => {
 	const now = document.querySelector(".now")
@@ -4019,6 +4025,7 @@ const PICTURE = `(() => {
 		phrase,
 		acts: [...now.querySelectorAll(".acts button")].map((b) => ({
 			label: b.getAttribute("aria-label"),
+			title: b.getAttribute("title"),
 			box: box(b),
 			dead: !!b.disabled,
 		})),
@@ -4037,6 +4044,7 @@ const PICTURE = `(() => {
 			const b = now.querySelector("button.what")
 			return { pressable: !!b, expanded: b?.getAttribute("aria-expanded") ?? null, box: box(b) }
 		})(),
+		words: text(now),
 		body: !!now.querySelector(".body"),
 		doc: {
 			scrollW: document.documentElement.scrollWidth,
@@ -4052,7 +4060,7 @@ const PICTURE = `(() => {
  * The owner asked for a design pass on showing **both** channels in the bar
  * (`docs/ui/rilti.md` §12: the bed and the presentation), and §12 was written
  * from code and arithmetic — its own header says *"no lane was run for this
- * section"*. So nobody has seen the state it designs: a picture cast over a
+ * section"*. So nobody had seen the state it designs: a picture cast over a
  * playing bed. The `cast` unit casts a *record* to a screen (`--only cast`);
  * this unit casts a picture and keeps the music playing under it, then reads
  * the bar that says both.
@@ -4075,17 +4083,16 @@ const PICTURE = `(() => {
  *
  * **What it asserts, and what it refuses to.** Only what a person would see and
  * a hand would press: the page's Cast bound this picture, the card named it,
- * the screen's echo is playing the bed with the picture up, the bar names the
- * picture and its sleeve is a landed picture, the bed's place is drawn, and the
- * faint line carries the phrase `a picture over the music`. **Whose picture the
- * sleeve is, it measures rather than assumes**: §12.11's table says the
- * presentation's while one stands, and this bar's own `same_session` rule draws
- * the hand's album art instead — the frame and `keep` carry the difference, and
- * one press at the end (cast the *other* album to the same screen) proves the
- * branch is the cause by turning the same bar's sleeve into the picture. **The
- * design's numbers are not assertions** — §12.2's ~100/~186/~114/~744 are
- * recorded beside the measured ones in `keep`, because a measurement that fails
- * when it disagrees with a guess is not a measurement.
+ * the screen's echo is playing the bed with the picture up, the bar's **loud**
+ * line, clock and place are the **song's** (`data-track` is the transport's
+ * record — the bed's, read off the screen's own echo and the seeded album — not
+ * the picture's), its **faint** line is exactly `a picture over the music`, its
+ * sleeve is the picture's poster (not the album's cover), its acts are the
+ * door, three transports and **one `✕`** at the row's end titled `Take the
+ * picture down`, and the file name is **nowhere** in the bar. **The numbers
+ * §12.15 measured are recorded beside the measured ones** in `keep`, never
+ * asserted: a measurement that fails when it disagrees with the build's report
+ * is not a measurement.
  *
  * **What it refuses to fake.** The panel's body is `own`-only (`Bar.svelte`'s
  * `{#if open && own && queue_item}`), and this bar is a screen's: the head here
@@ -4205,11 +4212,16 @@ async function drive_picture(page, size, shoot, ctx = {}) {
 			10000
 		)
 		const paused = await page.eval(QUEUE)
+		// **The bed's first record is the hand's own place**: the card's row 2 sends
+		// `session_of($queue$)`, which carries `index` — so the record the hand
+		// paused on is the record the screen starts on, and the corpus names it
+		// (`night.tracks[index]`, the shelf's own order).
+		const started = night.tracks[paused.index - 1]
 		add(
 			"picture: the hand holds the album its bed will be",
-			!!paused.track && paused.tracks === night.tracks.length,
-			`the hand's queue is on ${paused.track} of ${paused.tracks} tracks ` +
-				`(“${night.title}” has ${night.tracks.length})`
+			!!paused.track && paused.tracks === night.tracks.length && started?.id === paused.track,
+			`the hand's queue is on ${paused.track} (item ${paused.index}) of ${paused.tracks} tracks ` +
+				`(“${night.title}” has ${night.tracks.length}; the corpus' item is ${started?.id ?? "(none)"})`
 		)
 
 		// ── the screen, up and echoing, before the hand casts to it ──
@@ -4318,8 +4330,8 @@ async function drive_picture(page, size, shoot, ctx = {}) {
 		)
 		await wait_for(
 			page,
-			`document.querySelector(".now")?.dataset.track === ${JSON.stringify(picture.id)}`,
-			"the picture's own id in the bar",
+			`(document.querySelector(".now")?.dataset.track || "").length > 0`,
+			"the transport's record in the bar",
 			20000
 		)
 		await wait_for(
@@ -4328,18 +4340,19 @@ async function drive_picture(page, size, shoot, ctx = {}) {
 			"the bed to be playing under the picture",
 			20000
 		)
-		// the picture's name is a facts fetch and its sleeve a poster ask — both
-		// are waited for, and both are asserted below by what they drew
+		// the song's title is the bed's list (a second ask, `held_list` → the
+		// shelf) and its sleeve the picture's poster ask — both are waited for,
+		// and both are asserted below by what they drew
 		await wait_for(
 			page,
 			`(document.querySelector(".now .what strong")?.textContent || "").trim().length > 0`,
-			"the picture's name in the bar",
+			"the song's title in the bar",
 			20000
 		).catch(() => {})
 		await wait_for(
 			page,
 			`(() => { const im = document.querySelector(".now .cover img"); return !!im && im.complete && im.naturalWidth > 0 })()`,
-			"the picture's own sleeve in the bar",
+			"the picture's poster in the bar",
 			30000
 		).catch(() => {})
 		// **the bed's list is a second ask** (`held_list` → the shelf): the place
@@ -4365,6 +4378,14 @@ async function drive_picture(page, size, shoot, ctx = {}) {
 		if (bar?.img?.currentSrc)
 			bar.response = (page.responses ?? []).filter((r) => r.url === bar.img.currentSrc).pop() ?? null
 		const echo = page.ws_view(`stage/${SCREEN}`)
+		// **The bed's own item** — the screen's echo names which item of the album
+		// it is on (`bed.index`; a list bed carries `kind` + `source`, never a
+		// `record`, so the id cannot come off the wire directly), and the seeded
+		// corpus names that item's record and title. The bar's `data-track` is the
+		// **transport's** record, so it is this one — B1's change, and the value the
+		// old fold read as the picture's id.
+		const bed_at = Number(echo?.bed?.index)
+		const bed_track = Number.isFinite(bed_at) ? night.tracks[bed_at] : null
 		/** An assertion that throws, collected here: a pass answers what it read. */
 		const claim = (what, fn) => {
 			try {
@@ -4374,16 +4395,12 @@ async function drive_picture(page, size, shoot, ctx = {}) {
 				return null
 			}
 		}
-		// **The sleeve, as the bar really draws it.** §12.11's table says
-		// `.now .cover` is *the presentation's* while one stands, and this bar's
-		// loud line does say the picture's name; but `Bar.svelte`'s own
-		// `same_session` branch stands in front of that rule — while the screen's
-		// session **is** this hand's queue, the queue's one sleeve is drawn for it.
-		// So the unit asserts the stable fact (a landed picture at the gallery's
-		// poster rung, decoded and painted) and **records whose record it is**: the
-		// frame is the finding, and the design's sentence about the sleeve stays in
-		// `keep` beside it rather than being asserted into a red lane.
-		const sleeve = claim("picture: the bar's sleeve is a landed picture at the poster rung", () => {
+		// **The sleeve, as the bar really draws it.** B2 as built: while a
+		// presentation stands, `.now .cover` is *the presentation's* — the
+		// picture's own poster at the gallery's rung (`POSTER_Q`, `max=500_2`),
+		// decoded and painted — and never the bed's album art, whichever session
+		// the screen is on (§12.15's `after` column).
+		const sleeve = claim("picture: the bar's sleeve is the picture's poster", () => {
 			if (!bar) throw new Error("no bar at all — nothing draws at the island's bottom")
 			if (!bar.picture)
 				throw new Error(
@@ -4408,9 +4425,11 @@ async function drive_picture(page, size, shoot, ctx = {}) {
 			if (!/^image\//.test(type))
 				throw new Error(`the box answered “${type || "no type"}” for “${url}”, not an image`)
 			const record = record_of(url)
+			if (record !== picture.id)
+				throw new Error(`the sleeve is ${record || "(no record)"}, not the picture's poster (${picture.id}): “${url}”`)
 			return {
 				record,
-				is_picture: record === picture.id,
+				is_picture: true,
 				src: url,
 				natural: { w: bar.img.naturalW, h: bar.img.naturalH },
 				frame: bar.cover,
@@ -4420,16 +4439,36 @@ async function drive_picture(page, size, shoot, ctx = {}) {
 		})
 		console.log(
 			`[pixels]   picture: the bar's sleeve is ${sleeve?.record ?? "(none)"} — ` +
-				`${sleeve?.is_picture ? "the picture's own" : `NOT the picture's (${picture.id}): the album's own art, Bar.svelte's same_session rule`}`
+				`${sleeve?.is_picture ? "the picture's own poster" : `NOT the picture's (${picture.id})`}`
 		)
 		add(
-			"picture: the screen is showing the picture and the bar names it",
-			echo?.show?.record === picture.id &&
-				read.hooks.track === picture.id &&
-				read.strong.text === picture.name,
-			`the screen's echo says its show is ${JSON.stringify(echo?.show ?? null)} (the picture is ${picture.id}); ` +
-				`the bar's loud line is “${read.strong.text}” (the box's own name for it is “${picture.name}”) ` +
-				`and data-track is “${read.hooks.track}”`
+			"picture: the screen is showing the picture",
+			echo?.show?.record === picture.id,
+			`the screen's echo says its show is ${JSON.stringify(echo?.show ?? null)} (the picture is ${picture.id})`
+		)
+		add(
+			"picture: the bed starts on the record the hand paused on",
+			!!bed_track && bed_at === paused.index - 1 && bed_track.id === paused.track,
+			`the echo's bed is item ${bed_at} (${bed_track?.id ?? "(none)"}); the hand paused on ` +
+				`item ${paused.index - 1} (${paused.track}) of “${night.title}”`
+		)
+		// **The two cells the old fold got red** (§12.11's table): `data-track` is
+		// the *transport's* record — the song's, never the picture's — and the loud
+		// line is that song's title, never the still's file name (Q10: shown, not
+		// named). Both values come from the screen's own echo resolved against the
+		// seeded album, not from the bar they judge.
+		add(
+			"picture: the bar's data-track is the bed's record, not the picture's",
+			!!bed_track && read.hooks.track === bed_track.id && read.hooks.track !== picture.id,
+			`data-track is “${read.hooks.track}”; the bed's record is ${bed_track?.id ?? "(none)"} ` +
+				`(“${bed_track?.title ?? "?"}”, item ${bed_at} of “${night.title}”), ` +
+				`the picture is ${picture.id}`
+		)
+		add(
+			"picture: the bar's loud line is the song's title, not the file name",
+			!!bed_track && read.strong.text === bed_track.title && read.strong.text !== picture.name,
+			`the bar's loud line is “${read.strong.text}”; the song's title is “${bed_track?.title ?? "?"}”, ` +
+				`the picture's file name is “${picture.name}”`
 		)
 		add(
 			"picture: the bed is playing under the picture",
@@ -4454,12 +4493,29 @@ async function drive_picture(page, size, shoot, ctx = {}) {
 				`data-album is “${read.hooks.album}”`
 		)
 		add(
-			"picture: the faint line is the picture's own phrase",
-			(read.sub?.text ?? "").includes("a picture over the music"),
-			`the faint line reads “${read.sub?.text ?? "(no line)"}” — want “a picture over the music”`
+			"picture: the faint line is exactly the picture's own phrase",
+			read.sub?.text === "a picture over the music",
+			`the faint line reads “${read.sub?.text ?? "(no line)"}” — want exactly “a picture over the music”`
 		)
 		add(
-			"picture: the two columns the design measured are drawn",
+			"picture: the file name is nowhere in the bar",
+			!read.words.includes(picture.name) && !read.words.includes(PICTURE_NAME),
+			`the bar's words are “${read.words}”; they must hold neither “${picture.name}” nor “${PICTURE_NAME}”`
+		)
+		add(
+			"picture: the acts are the door, three transports and one ✕",
+			read.acts.length === 5 &&
+				String(read.acts[0]?.label ?? "").startsWith("Detach from ") &&
+				read.acts[1]?.label === "Previous track" &&
+				read.acts[2]?.label === "Pause" &&
+				read.acts[3]?.label === "Next track" &&
+				read.acts[4]?.label === "Take the picture down" &&
+				read.acts[4]?.title === "Take the picture down",
+			`the acts are ${read.acts.length} [${read.acts.map((a) => `${a.label ?? "(no name)"}|${a.title ?? "(no title)"}`).join(" · ")}]; ` +
+				`want five, the last the ✕ titled “Take the picture down”`
+		)
+		add(
+			"picture: the two columns are drawn and the bar has its height",
 			read.what?.w > 0 && read.at?.w > 0 && read.bar.height > 0,
 			`the bar is ${read.bar.height} px tall; .what is ${JSON.stringify(read.what)}; ` +
 				`.at is ${JSON.stringify({ w: read.at?.w, h: read.at?.h, text: read.at?.text })}`
@@ -4509,68 +4565,20 @@ async function drive_picture(page, size, shoot, ctx = {}) {
 		const m3 = await shoot("picture-panel", size)
 		no_overflow("picture-panel", m3)
 
-		// ── the sleeve's own rule, measured after the frames ──
-		// §12.11's table says `.now .cover` is *the presentation's* while one stands;
-		// the shot state's bar draws the hand's album art instead because the
-		// screen's session **is** this hand's queue (`Bar.svelte`'s `same_session`).
-		// One real press shows that branch is the cause: press the *other* album's
-		// ▶ while attached — `begin_at` casts it to the screen rather than playing
-		// here (`@stores/queue`), so the screen's session stops being the hand's
-		// queue and the same bar, still naming the picture, wears the picture's
-		// own sleeve. It is §7.2's other rule drawn too: a new bed is not a new
-		// screen, so the picture stays up over it. Guarded: the probe is evidence,
-		// not a checkpoint, and a lane that cannot make the press keeps its frames.
-		let sleeve_probe = null
-		try {
-			const other = corpus?.albums?.[1]
-			if (!other?.title) throw new Error("the seed has no second album to cast")
-			await into_artist()
-			await wait_for(page, `!!${card_of(other.title)}`, `the “${other.title}” card`)
-			await page.click_expr(`${card_of(other.title)}.querySelector(".play")`)
-			await wait_for(
-				page,
-				`(() => {
-					const im = document.querySelector(".now .cover img")
-					return !!im && im.complete && im.naturalWidth > 0 && im.currentSrc.includes(${JSON.stringify(picture.id)})
-				})()`,
-				"the bar's sleeve to become the picture's",
-				15000
-			)
-			const seen = await page.eval(`(() => {
-				const im = document.querySelector(".now .cover img")
-				const now = document.querySelector(".now")
-				return {
-					src: im?.currentSrc || "",
-					naturalW: im?.naturalWidth ?? 0,
-					track: now?.dataset.track || "",
-					place: now?.dataset.place || "",
-					playing: now?.dataset.playing || "",
-				}
-			})()`)
-			sleeve_probe = {
-				...seen,
-				record: record_of(seen.src),
-				is_picture: record_of(seen.src) === picture.id,
-				cast: other.title,
-				rule: "the screen's session is no longer this hand's queue, so Bar.svelte::cover draws strip.id (the presentation's)",
-			}
-		} catch (e) {
-			sleeve_probe = { failed: e.message.split("\n")[0] }
-		}
-
 		console.log(
 			`[pixels]   picture: the bar is ${read.bar.height} px tall; .what ${read.what?.w} px ` +
-				`(§12.2 estimated ${size.width === 390 ? 186 : 744}), .at ${read.at?.w} px ` +
-				`(estimated ${size.width === 390 ? 100 : 114}); the loud line “${read.strong?.text}” ` +
-				`(${read.strong?.scrollW}/${read.strong?.clientW}${read.strong?.cut ? ", cut" : ", whole"}); ` +
+				`(§12.15 measured ${size.width === 390 ? 204.8 : 782.5}), .at ${read.at?.w} px ` +
+				`(measured ${size.width === 390 ? 80.7 : 90.1}); the loud line “${read.strong?.text}” ` +
+				`(the song's, ${read.strong?.scrollW}/${read.strong?.clientW}${read.strong?.cut ? ", cut" : ", whole"}); ` +
 				`the faint line “${read.sub?.text}” ` +
 				`(${read.sub?.scrollW}/${read.sub?.clientW}${read.sub?.cut ? ", cut" : ", whole"}); ` +
 				`the phrase ${read.phrase?.w ?? "?"} px ` +
+				`(${read.phrase && read.sub ? `${+(read.sub.clientW - read.phrase.w).toFixed(1)} px slack, ` : ""}` +
 				`${read.phrase && read.sub && read.phrase.w <= read.sub.clientW ? "fits" : "does not fit"} ` +
-				`the line's ${read.sub?.clientW} px; data-track ${read.hooks.track}, data-place ` +
-				`“${read.hooks.place}”; the head is ${head.pressable ? "a button" : "a span"} and ` +
-				`the panel body is ${body ? "up" : "absent"}; with “${sleeve_probe?.cast ?? "?"}” cast on the same ` +
-				`screen instead, the same bar's sleeve is ${sleeve_probe?.is_picture ? "the picture's" : `not the picture's (${sleeve_probe?.failed ?? sleeve_probe?.record ?? "?"})`}`
+				`the line's ${read.sub?.clientW} px); acts ${read.acts.length} ` +
+				`[${read.acts.map((a) => a.label).join(" · ")}]; data-track “${read.hooks.track}” ` +
+				`(the bed's, not the picture's ${picture.id}), data-place “${read.hooks.place}”; ` +
+				`the head is ${head.pressable ? "a button" : "a span"} and the panel body is ${body ? "up" : "absent"}`
 		)
 
 		keep("picture", {
@@ -4587,12 +4595,14 @@ async function drive_picture(page, size, shoot, ctx = {}) {
 			bed: {
 				echo: echo?.bed ?? null,
 				show: echo?.show ?? null,
+				item: bed_track && { index: bed_at, id: bed_track.id, title: bed_track.title },
+				hand: { index: paused.index - 1, id: paused.track, title: paused.title },
 				place_landed,
 				list_waited_ms,
 			},
-			// **The two numbers §12.2 wrote from arithmetic** — recorded, never
-			// asserted: `.at` ≈ 100 at the hand and ≈ 114 at the desk, `.what` ≈ 186
-			// and ≈ 744 — with the faint line's cut and the phrase's own width, the
+			// **The numbers §12.15 measured on this state** — recorded, never
+			// asserted: `.at` 80.7 at the hand and 90.1 at the desk, `.what` 204.8
+			// and 782.5 — with the faint line's cut and the phrase's own width, the
 			// bar's height and the hooks that say which record it is.
 			fit: {
 				at: read.at,
@@ -4601,7 +4611,8 @@ async function drive_picture(page, size, shoot, ctx = {}) {
 				sub: read.sub,
 				phrase: read.phrase,
 				phrase_fits_line: !!(read.phrase && read.sub && read.phrase.w <= read.sub.clientW),
-				design: size.width === 390 ? { at: 100, what: 186 } : { at: 114, what: 744 },
+				slack: read.phrase && read.sub ? +(read.sub.clientW - read.phrase.w).toFixed(1) : null,
+				design: size.width === 390 ? { at: 80.7, what: 204.8 } : { at: 90.1, what: 782.5 },
 				bar_h: read.bar.height,
 				bar_box: read.bar.box,
 				strip: read.strip,
@@ -4609,14 +4620,12 @@ async function drive_picture(page, size, shoot, ctx = {}) {
 				doc: read.doc,
 			},
 			hooks: read.hooks,
+			words: read.words,
 			acts: read.acts,
 			cover: read.cover,
-			// **whose picture the bar's sleeve is**: the design says the
-			// presentation's, the bar's own `same_session` rule says the hand's
-			// album — recorded, with the record the URL names, and proved after the
-			// frames by queuing another album on the hand.
+			// **whose picture the bar's sleeve is**: the presentation's (B2, as
+			// built) — the record the URL names is the picture's own poster.
 			sleeve,
-			sleeve_probe,
 			panel: { head, body },
 			dark: dark_read && {
 				hooks: dark_read.hooks,

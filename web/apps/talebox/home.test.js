@@ -192,12 +192,12 @@ test("the row is the door, and the let-go is the bar's own last control", () => 
 	// takes the device it is on (4a, a *location* change)
 	assert.match(SLOT, /on:take=\{\(\) => hold\.take\(row\.device\)\}/, "the row's door is the attach")
 	assert.match(ROW, /dispatch\("take"\)/, "…and the row's door says it")
-	// the let-go is the room's own press, **the row's last glyph** (4b,
-	// `docs/ui/rilti.dedup.md` §3): the head hands the release to `ScreenRow` as
-	// `let_go`, the row draws it after the transports and dispatches `leave`, and the
-	// room answers with the one hold — a *location* change, the press is the same
-	assert.match(SLOT, /let_go=\{head_let_go\}/)
-	assert.match(SLOT, /on:leave=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/)
+	// the release is the room's own press, **the screen mark left of the controls**
+	// (the owner, 2026-11-29): the head hands it to `ScreenRow` as `cast`, the row
+	// draws it in the accent before the transports and dispatches `cast`, and the room
+	// answers with the one hold — a *location* change, the press is the same
+	assert.match(SLOT, /cast=\{head_door\}/)
+	assert.match(SLOT, /on:cast=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/)
 	assert.match(ROW, /dispatch\("leave"\)/, "…and the row's let-go says it")
 	assert.match(SLOT, /`Detach from \$\{on_name\}`/, "the let-go says what it lets go of")
 	assert.match(SLOT, /"Let go and play here"\s*\n\t*: "Let go"/, "…and says it in a word, not only a glyph")
@@ -250,7 +250,7 @@ test("the row's two presses: the row attaches, the transport is that screen's", 
 	// and the readings are ink over it, and only the glyph stands above — the row's
 	// rules moved with its markup (4a, a *location* change)
 	const row_css = ROW.slice(ROW.indexOf("<style>"), ROW.indexOf("</style>"))
-	assert.match(row_css, /\.wave,\s*\n\t*\.what,\s*\n\t*\.say,\s*\n\t*\.mark \{[^}]*pointer-events: none/)
+	assert.match(row_css, /\.wave,\s*\n\t*\.what,\s*\n\t*\.say \{[^}]*pointer-events: none/)
 	assert.match(row_css, /\.go \{[^}]*z-index: 2/)
 })
 

@@ -219,11 +219,12 @@
 			: pose === "quiet"
 				? QUIET_SAID
 				: LANDING_SAID;
-	/** **the head's let-go, said** (§3): the release keeps the screen's name as its
-	 *  word while the row has transports to speak for it; with nothing else to press
-	 *  it says the act itself — and a screen that went quiet is one press from the
-	 *  music that was always this hand's (§7.1). */
-	$: head_let_go = $bar.transport
+	/** **the head's door, said** (§3, the owner 2026-11-29: *"bring back the screen icon /
+	 *  detach action to the left of the controls"*) — the screen mark left of ⏮ is the
+	 *  release: it keeps the screen's name as its word while the row has transports to
+	 *  speak for it, and with nothing else to press it says the act itself — a screen
+	 *  that went quiet is one press from the music that was always this hand's (§7.1). */
+	$: head_door = $bar.transport
 		? `Detach from ${on_name}`
 		: pose === "quiet" && $bar.palm
 			? "Let go and play here"
@@ -297,6 +298,9 @@
 	 *  row with no name leads with the fold's facts alone. `name_of` stays the
 	 *  *handle* a press and a reader get, an id is fine there and is never drawn. */
 	const shown_name_of = (row) => String(row.name || "");
+	/* **an id is a handle, never glass** (`docs/vidni.md` §7.13) — so the row is handed
+	 * the name only where a hand gave one, and the device id stays where it belongs:
+	 * the attach door's label and the `{#each}` key. */
 	/** **the row's faint line, led by the screen's name** — the attached card's own
 	 *  order (`[screen_name, bar_said]`, `docs/ui/rilti.md` §12.8): one object, one
 	 *  order, so letting go does not read as a second component appearing (the owner,
@@ -382,8 +386,8 @@
 			prev={$bar.transport}
 			toggle={$bar.transport}
 			skip={$bar.transport && ($bar.film || $bar.index + 1 < $bar.of)}
-			let_go={head_let_go}
-			on:leave={() => (pose === "quiet" ? let_go_here() : hold.leave())}
+			cast={head_door}
+			on:cast={() => (pose === "quiet" ? let_go_here() : hold.leave())}
 			on:toggle={bar_toggle}
 			on:prev={bar_prev}
 			on:skip={bar_skip}
@@ -403,7 +407,7 @@
 		     the expressions that draw it — the row owns no clock (§7.3). -->
 		<ScreenRow
 			device={row.device}
-			name={name_of(row)}
+			name={shown_name_of(row)}
 			attach={`Attach to ${name_of(row)}`}
 			said={holds_of(row) ? "" : rest_of(row.idle)}
 			sleeve={pic_of(row)}

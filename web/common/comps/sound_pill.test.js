@@ -130,11 +130,11 @@ test("the room draws one sound at a time: the screen's bar, or this hand's own",
 		"a next is drawn only where there is one: a list is not a ring",
 	);
 	assert.match(room, /`Detach from \$\{on_name\}`/);
-	assert.match(attached, /on:leave=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/);
+	assert.match(attached, /on:cast=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/);
 	// …and a screen with **nothing to play** says its sentence in that same row: no
 	// wave, no clock, no transport at a screen with nothing (§7.2)
 	assert.match(attached, /said=\{head_said\}/);
-	assert.match(attached, /let_go=\{head_let_go\}/);
+	assert.match(attached, /cast=\{head_door\}/);
 	assert.match(read("../../apps/talebox/ScreenRow.svelte"), /class="screen pose"/, "one card, not a card over a strip");
 	// the local row is the same card: no screen, and its cast glyph is the one press
 	// (the owner, 2026-12-03: the row that said *this hand* is gone)

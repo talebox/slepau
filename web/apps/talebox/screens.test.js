@@ -162,10 +162,13 @@ test("a screen holding nothing leads with its name and tails with where it rests
 	assert.equal(rest_of(undefined), "the gear", "an idle this build cannot read is the gear");
 	// the row's two ends: the family's screen mark and the name leading, the rest as
 	// the tail — the mark drawn, never typed. **The markup moved to
-	// `ScreenRow.svelte`** (4a): a *location* change, and the room still names the
-	// row by the handle it can be pressed at (`name_of`)
-	assert.match(ROOM, /name=\{name_of\(row\)\}/);
+	// `ScreenRow.svelte`** (4a): a *location* change, and the id stays the handle a
+	// press and a reader get (`Attach to <id>`), never the glass (the owner,
+	// 2026-11-29: *"only show the screen name if its not an id"*)
+	assert.match(ROOM, /name=\{shown_name_of\(row\)\}/);
+	assert.doesNotMatch(ROOM, /name=\{name_of\(row\)\}/, "an id is a handle, never glass");
 	assert.match(ROW, /class="where lead" title=\{name\}/);
+	assert.match(ROW, /\{#if name\}<span>\{name\}<\/span>\{\/if\}/, "a nameless screen draws no name at all");
 	assert.match(ROW, /<span class="rest" title=\{said\}>\{said\}<\/span>/);
 	// **the mark-and-name is worn by the rows that still draw one**: a screen
 	// holding nothing, and a pose — a screen with nothing to play has no facts to
@@ -191,7 +194,7 @@ test("the row is the door, and its transport is three glyphs, dimmed where they 
 	assert.match(ROOM, /on:take=\{\(\) => hold\.take\(row\.device\)\}/);
 	assert.match(
 		row_css,
-		/\.wave,\s*\n\t*\.what,\s*\n\t*\.say,\s*\n\t*\.mark \{[^}]*pointer-events: none/,
+		/\.wave,\s*\n\t*\.what,\s*\n\t*\.say \{[^}]*pointer-events: none/,
 		"the row's ink falls through to the door",
 	);
 	// …and **the transport is a fixed shape** (the owner, 2026-11-29: *"for the rows
@@ -267,8 +270,8 @@ test("the head, the poses and this hand's own sound are the one component", () =
 	// second file to drift from the first
 	assert.match(ROOM, /<ScreenRow[\s\S]{0,200}?device=""/, "this hand's own sound is the same row");
 	assert.match(ROW, /export let here = false/);
-	assert.match(ROW, /\{#if here\}\s*\n\t*<span class="mark"/, "the mark is the row's, in the accent");
-	assert.match(row_css, /\.mark \{[^}]*color: var\(--serration\)/);
+	assert.match(ROW, /class:on=\{here\}/, "the mark is the door's, in the accent");
+	assert.match(row_css, /\.go\.on \{[^}]*color: var\(--serration\)/);
 });
 
 test("a row is a sample, two lines, and a thumb's height", () => {
@@ -462,16 +465,17 @@ test("the room's head is one of four poses, and every one of them is drawn", () 
 	// **never the palm's own song under an attached screen**: the hand's own row is
 	// `pose === "own"` and nothing else (the bug: a hand that had just pressed
 	// *attach* saw its own last track for as long as the box took to answer)
-	const sentence = ROOM.slice(ROOM.indexOf("$: head_said"), ROOM.indexOf("$: head_let_go"));
+	const sentence = ROOM.slice(ROOM.indexOf("$: head_said"), ROOM.indexOf("$: head_door"));
 	assert.doesNotMatch(sentence, /<SoundPill|\$bar\.(src|under|palm)/, "the head's sentence is the screen's");
-	// …and the let-go is the one press all of them keep
+	// …and the release is the one press all of them keep, as the screen's own door
 	assert.equal((head.match(/<ScreenRow/g) ?? []).length, 1, "landing, quiet and the reading are one row");
-	assert.equal((head.match(/let_go=/g) ?? []).length, 1);
-	// **the reading's let-go is a glyph** (the owner, 2026-11-25: *put the name and the
-	// action of letting go as an icon to the left of the prev button* — and 4b makes
-	// it the row's last glyph): the head's word is said only when nothing else can
-	// be pressed, so a reading's release keeps the screen's name as its label
-	assert.match(head, /on:leave=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/);
+	assert.equal((head.match(/cast=\{head_door\}/g) ?? []).length, 1, "the head's release is the screen's own door");
+	assert.equal((head.match(/let_go=/g) ?? []).length, 0, "…and not a second trailing glyph");
+	// **the release is the screen mark, left of the controls** (the owner, 2026-11-29:
+	// *"bring back the screen icon / detach action to the left of the controls"*): the
+	// row that is the hand's wears the accent on its own cast door, and its word keeps
+	// the screen's name while the row has transports to speak for it
+	assert.match(head, /on:cast=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/);
 	assert.match(ROOM, /`Detach from \$\{on_name\}`/);
 });
 
@@ -565,10 +569,10 @@ test("the bar that is already the screen's is not a door to *where to?*", () => 
 	assert.match(own, /open=\{\$door\$\}/, "the hand's own row is the card's door — while there is one");
 	assert.match(own, /on:open=\{toggle_card\}/);
 	assert.match(own, /on:cast=\{toggle_card\}/, "…and the row's cast glyph is the same press");
-	// the attached head *has* a door, and it is the release: one glyph, one press,
-	// the row's last — the reading's let-go rides the row's own glyphs now
+	// the attached head *has* a door, and it is the release: the screen mark left of
+	// the controls, one press, in the accent (the owner, 2026-11-29)
 	assert.match(ROOM, /`Detach from \$\{on_name\}`/);
-	assert.match(head, /on:leave=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/);
+	assert.match(head, /on:cast=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/);
 });
 
 test("the bar's reading is the attachment's, not the surface's", () => {
@@ -845,7 +849,7 @@ test("a screen that hears nothing is one press from the palm's own music", () =>
 	// screen that went quiet that one press is **let go and play here** — `attach`
 	// paused the palm's element, and a detach that never resumed it needed a second
 	// press on a bar that had just changed shape.
-	assert.match(ROOM, /on:leave=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/);
+	assert.match(ROOM, /on:cast=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/);
 	assert.match(ROOM, /Let go and play here/);
 	assert.match(ROOM, /\$bar\.palm/, "a hand with no body of its own only lets go");
 	const STORE = room_source();

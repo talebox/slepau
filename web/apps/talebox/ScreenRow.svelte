@@ -157,25 +157,14 @@
 					><img src={sleeve} alt="" loading="lazy" /></span
 				>
 			{/if}
-			<!-- **the screen mark** (4b, §3): the row that *is* the screen the hand
-			     is on wears the family's mark in `--serration`, in the slot a
-			     detached row leaves empty — left of the words — and the name is said
-			     once, leading the faint line. -->
-			{#if here}
-				<span class="mark" aria-hidden="true"
-					><svg viewBox="0 0 16 16" fill="currentColor"><path d={SCREEN} /></svg></span
-				>
-			{/if}
+			<!-- **the screen mark is the door, not a badge** (the owner, 2026-11-29: *"bring
+			     back the screen icon / detach action to the left of the controls"*): the row
+			     that *is* the screen the hand is on says so where the hand can press it — the
+			     `cast` door below wears the accent's ink in that state (`class:on={here}`) —
+			     so the word slot keeps no second copy of the same glyph. -->
 			<span class="what">
 				<strong title={title}>{title}</strong>
 				<span title={line}>{line}</span>
-			</span>
-			<!-- **the row's reading**, at its right end: the clock alone — whose
-			     screen this is has joined the faint line with the words -->
-			<span class="say">
-				{#if clock}
-					<span class="clock">{clock}</span>
-				{/if}
 			</span>
 			<!-- **this hand's own row's cast door** (the owner, 2026-12-03: *put the
 			     cast button on the left side of the controls like we did in rilti's
@@ -184,6 +173,7 @@
 			{#if cast}
 				<button
 					class="go"
+					class:on={here}
 					type="button"
 					on:click={() => dispatch("cast")}
 					aria-label={cast}
@@ -248,6 +238,14 @@
 					{#if worded}<span class="word">{let_go}</span>{/if}
 				</button>
 			{/if}
+			<!-- **the row's reading comes last** (the owner, 2026-11-29: *"move the clock
+			     after the actions"*): the presses sit where the thumb reaches for them and
+			     the number is what the row has to say once the press is made -->
+			<span class="say">
+				{#if clock}
+					<span class="clock">{clock}</span>
+				{/if}
+			</span>
 		</div>
 		<!-- **the wave is the row's floor**: a seeker only where there is something
 		     to seek (`wave` is null for a picture over a stopped room) — words, not
@@ -295,7 +293,7 @@
 			<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
 				><path d={SCREEN} /></svg
 			>
-			<span>{name}</span>
+			{#if name}<span>{name}</span>{/if}
 		</span>
 		<span class="rest" title={said}>{said}</span>
 	</button>
@@ -315,7 +313,7 @@
 			<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
 				><path d={SCREEN} /></svg
 			>
-			<span>{name}</span>
+			{#if name}<span>{name}</span>{/if}
 		</span>
 		<span class="rest" title={said}>{said}</span>
 		{#if let_go}
@@ -386,8 +384,7 @@
 	/* everything the row draws is ink over the door and falls through to it */
 	.wave,
 	.what,
-	.say,
-	.mark {
+	.say {
 		position: relative;
 		z-index: 1;
 		pointer-events: none;
@@ -412,21 +409,13 @@
 		height: 100%;
 		object-fit: cover;
 	}
-	/* **the screen mark** (4b, §3): the family's screen in the accent's own ink —
-	   `--serration` is the lit sleeve's (`SoundPill`'s `cast_on`), so the mark says
-	   which way the row is the hand's without a second word, and the slot it takes
-	   is one a detached row leaves empty. */
-	.mark {
-		flex: 0 0 auto;
-		display: grid;
-		place-items: center;
-		width: 1.05em;
-		height: 1.05em;
+	/* **the door that is the screen** (the owner, 2026-11-29: *"bring back the screen
+	   icon / detach action to the left of the controls"*) — the accent's own ink on
+	   the `cast` door, so the mark says which way the row is the hand's and the press
+	   that carries it is the release. The slot it used to take in the words'
+	   (`--serration` is the lit sleeve's, `SoundPill`'s `cast_on`) is empty again. */
+	.go.on {
 		color: var(--serration);
-	}
-	.mark svg {
-		width: 100%;
-		height: 100%;
 	}
 	/* **the words are the elastic part**, never the wave: a title gives way with an
 	   ellipsis rather than being squeezed by a graphic (the owner's row was a wave

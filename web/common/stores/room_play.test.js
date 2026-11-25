@@ -31,6 +31,8 @@ const ITEMS = [
 const FACTS = {
 	kama_tulip: { kind: "audio", name: "Kama" },
 	sopa_lirun: { kind: "audio", name: "Sopa" },
+	katu_rup: { kind: "raster", name: "Katu" },
+	babab_dafilm: { kind: "video", name: "A film" },
 }
 
 const SESSION = {
@@ -136,4 +138,125 @@ test("a list plays, a track's end moves it on, and a hand presses the screen", a
 	assert.equal(bed_of(r).record, "")
 	assert.equal(get(sound).id, "", "and the element let the body go")
 	assert.equal(get(sound).playing, false)
+})
+
+test("a new bed plays under what is on top, and never takes the screen", async (t) => {
+	// **The owner's ask** (2026-11-28): *"make the screen not change the view to
+	// the music when setting a new bed and instead keep showing the cast (what's on
+	// top)"*. A bed-setting act names the `bed` group and **no `show`** — the client
+	// stopped sending `show: null` (`cue.js::act_of`), and the screen stopped taking
+	// its own drawing down when the bed's body changed (`screen.js::bed_start`). A
+	// picture is the case that was wrong: `load` cleared the show on the wire and the
+	// screen cleared its own drawing for either verb, while only a film was exempt
+	// by its own rule (§7.3).
+	const r = room({
+		facts: FACTS,
+		playlists: [{ id: "ruben/p1", name: "Kitchen list", tracks: ITEMS.map((one) => one.id) }],
+	})
+	t.after(() => r.close())
+	const el = r.element()
+	await r.flush()
+	r.play_list(SESSION)
+	await r.flush()
+	el.duration = 190
+	el.fire("loadedmetadata")
+	el.currentTime = 30
+	el.fire("timeupdate")
+	await r.flush()
+	// **a picture is cast over the bed**: a raster record is the presentation
+	// channel (§7.3), drawn full-bleed while the music keeps playing under it
+	await r.hand_press(() => r.hand.cast(SCREEN, "present", { record: "katu_rup", kind: "raster" }))
+	await r.flush()
+	assert.equal(r.box.row(SCREEN).show.record, "katu_rup", "the row says a picture is up")
+	assert.equal(get(r.screen.showing$).show.mode, "image", "and the screen draws it")
+	assert.equal(get(sound).playing, true, "with the bed still playing under it")
+
+	// **a song set to the bed is the bed's act alone**: the picture stands, and the
+	// bed's body and clock move under it
+	await r.hand_press(() => r.hand.cast(SCREEN, "play", { record: "sopa_lirun", kind: "audio" }))
+	await r.flush()
+	assert.equal(bed_of(r).record, "sopa_lirun", "the bed is the song")
+	assert.equal(get(sound).id, "sopa_lirun", "and the element plays it")
+	assert.equal(r.box.row(SCREEN).show.record, "katu_rup", "the row still holds the picture")
+	assert.equal(get(r.screen.showing$).show?.record, "katu_rup", "so the screen still draws it")
+	assert.equal(get(r.screen.showing$).show?.mode, "image")
+	assert.equal(get(sound).playing, true, "the song plays under it — the picture is not a film")
+
+	// …and a **list** to the bed is the same law
+	await r.hand_press(() => r.hand.cast(SCREEN, "load", { session: { ...SESSION, index: 1 } }))
+	await r.flush()
+	assert.equal(bed_of(r).source, "playlist:ruben/p1", "the list took the bed")
+	assert.equal(bed_of(r).index, 1)
+	assert.equal(get(sound).id, "sopa_lirun")
+	assert.equal(r.box.row(SCREEN).show.record, "katu_rup", "and the picture is still the screen's")
+	assert.equal(get(r.screen.showing$).show?.record, "katu_rup")
+
+	// **the strip a hand attached to this screen reads** (§7.2, §7.3): it names the
+	// picture — its own sleeve and its own name — while the clock and the transport
+	// under it are the song's. This is what the fix does *not* change, and what the
+	// owner will see when he presses play over a picture: a picture's face over a
+	// song's clock.
+	await r.as_hand(() => r.hand.attach(SCREEN))
+	await r.flush()
+	assert.equal(r.bar().id, "katu_rup", "the bar names the picture")
+	assert.equal(r.bar().kind, "raster")
+	assert.equal(r.bar().transport, true, "and the transport it drives is the song's")
+	assert.equal(r.bar().playing, true)
+	assert.equal(r.bar().place, "2 of 2", "with the bed's own place under it")
+})
+
+test("the rest of the stage's states are what they were: a still over a cleared bed, a film over a bed, and the gear", async (t) => {
+	// **The other direction of the same cell** (§7.3): the change above must not
+	// move anything else. A still or a film that is up **stays** when the bed is
+	// emptied under it; a film is exclusive, so a bed item arriving under one
+	// changes the bed and never the screen; and a room with nothing cast is the
+	// gear, drawing neither channel.
+	const r = room({
+		facts: FACTS,
+		// a list of its own (`./lists.js` keeps a resolved list per key for the
+		// process, so another cell's list is another key)
+		playlists: [{ id: "ruben/p2", name: "One song", tracks: [ITEMS[0].id] }],
+	})
+	t.after(() => r.close())
+	const el = r.element()
+	await r.flush()
+	r.play_list({ kind: "playlist", key: "playlist:ruben/p2", title: "One song", items: [ITEMS[0]], index: 0 })
+	await r.flush()
+	el.duration = 190
+	el.fire("loadedmetadata")
+	await r.flush()
+	await r.hand_press(() => r.hand.cast(SCREEN, "present", { record: "katu_rup", kind: "raster" }))
+	await r.flush()
+	assert.equal(get(r.screen.showing$).show.mode, "image", "a still is up over the bed")
+
+	// **the list plays out** — its last item's end empties the bed by name
+	// (`act_of`'s `clear`), which names no `show`: the still stands over a bed that
+	// is simply gone, and the bar has no transport to draw (a still is words)
+	el.end()
+	await r.flush()
+	assert.equal(bed_of(r).source, "", "the bed is emptied")
+	assert.equal(r.box.row(SCREEN).show.record, "katu_rup", "and the still is still up")
+	assert.equal(get(r.screen.showing$).show?.record, "katu_rup")
+	assert.equal(get(r.screen.showing$).bed, null, "with nothing under it")
+
+	// **a film is exclusive**: a bed item arriving under one changes the bed and
+	// never the screen, and the music stays paused while the film is up
+	await r.hand_press(() => r.hand.cast(SCREEN, "present", { record: "babab_dafilm", kind: "video" }))
+	await r.flush()
+	assert.equal(get(r.screen.showing$).show.mode, "video", "the film took the screen")
+	await r.hand_press(() => r.hand.cast(SCREEN, "play", { record: "kama_tulip", kind: "audio" }))
+	await r.flush()
+	assert.equal(bed_of(r).record, "kama_tulip", "the bed changed under the film")
+	assert.equal(r.box.row(SCREEN).show.record, "babab_dafilm", "and the film is still the screen's")
+	assert.equal(get(r.screen.showing$).show.mode, "video")
+	assert.equal(get(sound).playing, false, "a film holds the bed's element down")
+
+	// **a stop empties both channels** — the whole room goes, and the screen draws
+	// neither: what `showing$` holds is the gear (`vidni.js::next_layers`: no layer
+	// live is the gear coming back underneath)
+	await r.hand_press(() => r.hand.cast(SCREEN, "stop"))
+	await r.flush()
+	assert.equal(r.box.row(SCREEN).show, null, "the show is taken down by name")
+	assert.equal(bed_of(r).record, "")
+	assert.deepEqual(get(r.screen.showing$), { bed: null, show: null, session: null, track: null })
 })

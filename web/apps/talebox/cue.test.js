@@ -354,15 +354,16 @@ test("a press becomes an act: each verb's own groups and fields", () => {
 		assert.equal(built.by, "phone", "and its author")
 		return built
 	}
-	// **`load` names two groups in one act** (§7.1): the list the bed becomes,
-	// and the show it clears — a new bed is what a show never survives. Inside the
-	// bed only what a load decides: the list, the item, the clock's zero — and
-	// `record: null`, because a bed names a list **or** a record
+	// **`load` names one group and only one** (§7.1): the list the bed becomes.
+	// The `show` group is **not named at all**, so whatever is on top stands — the
+	// owner's ask (2026-11-28: *"make the screen not change the view to the music
+	// when setting a new bed and instead keep showing the cast (what's on top)"*).
+	// Inside the bed only what a load decides: the list, the item, the clock's zero
+	// — and `record: null`, because a bed names a list **or** a record
 	assert.deepEqual(act("load", { session }), {
 		at,
 		by: "phone",
 		bed: { kind: "album", source: "[\"A\",\"B\"]", record: null, index: 1, position: 0, duration: 0, playing: true },
-		show: null,
 	})
 	// **a reel is not a bed** (§7.3): a load of one is a slideshow, and it clears
 	// the thing it replaced on **both** sides — the bed, and the show's record,
@@ -381,7 +382,8 @@ test("a press becomes an act: each verb's own groups and fields", () => {
 		bed: { kind: null, source: null, record: null, index: 0, position: 0, duration: 0, playing: false },
 	})
 	// **a single record takes the bed's body** — and the list's two fields go by
-	// name, because a patch cannot clear a field it does not name
+	// name, because a patch cannot clear a field it does not name. The show is
+	// not named here either: a song under a picture leaves the picture up
 	assert.deepEqual(act("play", { record: "babab_dabab", kind: "audio" }), {
 		at,
 		by: "phone",
@@ -458,6 +460,34 @@ test("a press becomes an act: each verb's own groups and fields", () => {
 	// §7.10's way out is a pose row, and nothing else is in it — **the wire's own
 	// shape**: `Pose {word, at, by}`, never a pre-migration `pose` field
 	assert.deepEqual(act("pose", { pose: "hand" }), { at, by: "phone", word: "hand" })
+})
+
+test("a bed-setting act names no `show`: a new bed is not a new screen", () => {
+	// **The owner's ask** (2026-11-28): *"make the screen not change the view to
+	// the music when setting a new bed and instead keep showing the cast (what's on
+	// top)"*. The two channels are two groups (§7.3), and an act that does not
+	// name a group cannot touch it — so a `load` of a list and a `play` of a record
+	// leave whatever is up standing. `null` is the show **taken down**, and only
+	// the acts that mean that say it.
+	const session = { kind: "album", key: "album:babab_danote", items: [{ id: "r1" }], index: 0 }
+	for (const [verb, opts] of [
+		["load", { session }],
+		["play", { record: "r1", kind: "audio" }],
+	]) {
+		const act = act_of(verb, { at, by: "phone", ...opts })
+		assert.ok(act, `${verb} asks for something`)
+		assert.equal("show" in act, false, `a ${verb} act leaves the show group alone`)
+	}
+	// **the acts that do take a screen down still say so** — the explicit ones, the
+	// room's own quiet, and a bed's own end (`clear`: a still or a film that is up
+	// stays over a bed that is simply gone)
+	assert.deepEqual(act_of("dismiss", { at, by: "phone" }), { at, by: "phone", show: null })
+	assert.equal(act_of("stop", { at, by: "phone" }).show, null)
+	assert.equal(act_of("release", { at, by: "phone" }).show, null)
+	assert.equal(act_of("pin", { at, by: "phone", home: "gear" }).show, null)
+	assert.equal("show" in act_of("clear", { at, by: "phone" }), false)
+	// …and a `present` values the group: the top channel's own act
+	assert.equal(act_of("present", { at, by: "phone", present: "r1", kind: "raster" }).show.record, "r1")
 })
 
 test("a show changes sides: a record over a reel, and a reel over a record", () => {
@@ -595,7 +625,10 @@ test("an act names the groups it is about, and no other", () => {
 	assert.deepEqual(groups_of("seek", { position: 2 }), ["at", "bed", "by"])
 	assert.deepEqual(groups_of("dismiss"), ["at", "by", "show"])
 	assert.deepEqual(groups_of("present", { present: "r" }), ["at", "by", "show"])
-	assert.deepEqual(groups_of("load", { session }), ["at", "bed", "by", "show"])
+	// **a bed-setting act is about the bed and nothing else** (§7.3): a `load` at a
+	// row with a show up names no `show`, so what is on top is untouched by the new
+	// bed — the group a new bed does not name is the group it cannot clobber
+	assert.deepEqual(groups_of("load", { session }), ["at", "bed", "by"])
 	assert.deepEqual(groups_of("name", { name: "Kitchen" }), ["at", "by", "name"])
 	assert.deepEqual(groups_of("pin", { home: "gear" }), ["at", "bed", "by", "idle", "show"])
 	// and inside a group, only the fields the verb decides: a `skip` never restates

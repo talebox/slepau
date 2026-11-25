@@ -24,11 +24,13 @@
  *   never moved.
  * - **a video is exclusive**: it pauses the bed and hides the cover (no cover
  *   behind it), and it owns the screen until it ends or a hand stops it.
- * - **a bed action never dismisses a note**: skip
- *   advances the bed and the note stays. Two things do clear it — a `dismiss`
- *   (the hand taking it down) and a **new bed** (`load`, or a `play` of a song:
- *   asking for a song is asking for the song), which is the owner's answer of
- *   2026-11-21 — and a `release`/`stop` clears the whole room (§7.3: a cast ends
+ * - **a bed action never dismisses a note** ([`bed_under`]): skip
+ *   advances the bed and the note stays, and **a new bed does not take what is on
+ *   top down either** — a note or a picture stays up over the music that replaced
+ *   the one under it (the owner, 2026-11-28: *"make the screen not change the
+ *   view to the music when setting a new bed and instead keep showing the cast
+ *   (what's on top)"*). Two things do clear it — a `dismiss` (the hand taking it
+ *   down) and a `release`/`stop`, which clears the whole room (§7.3: a cast ends
  *   on `home`). The acts are `cue.js::act_of`'s and the ending is
  *   `screens.js::end_show`'s; this table holds no copy of either.
  * - **the transport under a note is a hairline** ([`drawn`]): the bed's own

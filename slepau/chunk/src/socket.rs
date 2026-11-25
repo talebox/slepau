@@ -4959,9 +4959,12 @@ mod tests {
 			"the note is up"
 		);
 
-		// **the load**: a new bed and `show: null`, one act, one clock. The bed is a
+		// **the load**: a bed patch and a `show: null`, one act, one clock. The bed is a
 		// *patch*, so the lone record it holds is cleared in the same words that name
-		// the list — otherwise the merged bed would be both at once, and refused.
+		// the list — otherwise the merged bed would be both at once, and refused. (A
+		// `load` no longer carries the `show: null`: a new bed names the bed alone, so
+		// what is on top stays up over it — `act_of`'s cell. This act names both
+		// groups, which is what this cell is about: it lands whole.)
 		let mut load = msg("stage/nunup_batum");
 		load.value = Some(
 			json!({
@@ -5092,10 +5095,10 @@ mod tests {
 		assert_eq!(read.get_chunks("john").len(), 1, "a row is not a note");
 	}
 
-	/// **A new bed takes the picture down with it** (`docs/vidni.md` §7.3): `show:
-	/// null` on the same act as the new bed, so nothing is ever drawn under the
-	/// wrong song — and a *bed-only* act leaves the note up, which is why a `load`
-	/// names its own null.
+	/// **A `show: null` takes the picture down, and a bed-only act never does**
+	/// (`docs/vidni.md` §7.2, §7.3): the group an act does not name is the group it
+	/// cannot touch, so a new bed plays on under a note that is up — and the explicit
+	/// null is what a `dismiss`, a `stop` or a `pin` says.
 	#[test]
 	fn an_act_naming_show_null_takes_the_picture_down_with_the_bed() {
 		let (db, ctx, _rx) = test_setup();

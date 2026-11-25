@@ -92,6 +92,11 @@ test("a sample of the body the screen left never lands on the row it moved to", 
 	await r.flush()
 	assert.equal(bed_of(r).index, 2)
 	assert.equal(get(sound).id, "sopa_lirun")
+	assert.equal(
+		get(r.screen.showing$).show,
+		null,
+		"the still the bed itself drew left with the body it belonged to — a bed's drawing, never a cast",
+	)
 	assert.equal(el.currentTime, 0, "the new body starts at its beginning, not near the old one's end")
 	assert.equal(get(sound).position, 0)
 })

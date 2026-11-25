@@ -2597,6 +2597,20 @@ answers "nothing": a hand holding nothing presses the sound slot, which opens
 the same card for the questions a page cannot answer (*this* queue, *which*
 screen, a pin, a reel, the bed's transport — §7.13).
 
+**A press that has a screen is a press that can act — attached or not.** The
+button a record carries is drawn off one word (`cue.js::cast_door_of`), and that
+word exists while **a screen other than this one is up** (§7.13's *no press that
+cannot do anything right now*; a screen another hand holds is offered too — a
+takeover is legal, §7.4). The hand's attachment is deliberately **not** an input
+of it: being on a screen is not *nothing to cast to*, it is the answer to *where
+to?* — so **an attached hand's press on another record replaces what that screen
+shows**, the same send the first press made, no question and no picker. That is
+why the word is re-derived on the roster — `@stores/screens`'
+`hand.js::tell_door` keeps it in `cast.js::door$` — and never poked by a press: the owner, having cast a
+picture from kurji's inspector, found every record page's `Cast` greyed out until
+the hand let go — *"the cast button of the inspector grays out forever
+afterwards making me unable to cast anything else"*.
+
 #### One act, one verb per kind
 
 `stage.js::cast_of(kind)` is the whole decision, and it is derived from the

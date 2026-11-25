@@ -1502,19 +1502,32 @@ test("one row answers what this page has heard and what it has drawn", () => {
 	assert.equal(drawn_row(null, null, last), null)
 })
 
-test("a door exists only if it can act", () => {
+test("a door exists while another screen is up, attached or not", () => {
 	const later = at + 1_000
 	const up = { device: "tv", at, name: "TV" }
 	const other = { device: "tablet", at, name: "Tablet", by: "ruben" }
-	const door = (rows, opts = {}) => cast_door_of(rows, { attached: "", me: "phone", now: later, ...opts })
+	const door = (rows, opts = {}) => cast_door_of(rows, { me: "phone", now: later, ...opts })
 	// **one other screen up**: there is somewhere for a cast to land
 	assert.equal(door([up]), "Cast to a screen")
 	assert.equal(door([up, other]), "Cast to a screen")
+	// **attached is not *cannot act*** (the owner: having cast a picture from a
+	// record's own page, *"the cast button of the inspector grays out forever"*):
+	// another record's press while attached means *put this on the screen
+	// instead*, which is the very act the press performs — `cast.js::ask_cast`
+	// hands the record to the shell, the press claims the screen it is on and
+	// sends `cast_of`'s verb (§7.12). The attachment is not an input at all, so a
+	// caller that still passes one cannot close the door it opened.
+	assert.equal(
+		door([up], { attached: "tv" }),
+		"Cast to a screen",
+		"an attached hand's press replaces what that screen shows",
+	)
+	// …and the attachment never made a door either: no screen up is no door
+	assert.equal(door([], { attached: "tv" }), "", "no screen up, attached or not")
 	// **this hand is never a screen** — its own row is the palm's sound
 	assert.equal(door([{ ...up, device: "phone" }]), "")
 	assert.equal(door([]), "")
-	// **attached answers *where to?*** — the card has nothing left to ask
-	assert.equal(door([up], { attached: "tv" }), "")
+	assert.equal(door([{ ...up, device: "phone" }], { attached: "tv" }), "")
 	// a screen that went quiet is not a door, and one another hand holds is (a
 	// takeover is legal, §7.4)
 	assert.equal(

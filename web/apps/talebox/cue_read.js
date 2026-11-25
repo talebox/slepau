@@ -206,18 +206,24 @@ export function holder_of(row, device = "", now = Date.now()) {
  * The owner, with music playing on this hand: *"why is the cast button still
  * showing for media playing on this hand when there's no screens available"*.
  * A door that cannot act is not a door: with **no other screen up** there is
- * nothing to cast *to*, and with a screen already **attached** the hand has
- * answered *where to?* already (the picker would be the card asking again).
- * `me` is this device: a hand is never offered itself — its own row is the
- * palm's sound, not a screen — and `held_by` screens stay offered (a takeover
- * is legal, §7.4).
+ * nothing to cast *to*. `me` is this device: a hand is never offered itself —
+ * its own row is the palm's sound, not a screen — and `held_by` screens stay
+ * offered (a takeover is legal, §7.4).
+ *
+ * **A screen this hand is already on is still a door.** The owner, having cast
+ * a picture from a record's own page: *"the cast button of the inspector grays
+ * out forever afterwards making me unable to cast anything else"*. Being
+ * attached is not *cannot act*: another record's press means **put this on that
+ * screen instead**, which is exactly the act the press performs (`cast.js::
+ * ask_cast` → the claim → `cast_of`'s verb). So the attachment is not an input
+ * of this fold at all — one less fact to be stale about, and one the store
+ * below re-derives on the roster alone.
  *
  * Pure, so the room's own row, the record pages' buttons and the tests read
  * one answer (`@stores/screens` publishes it as `@stores/talebox/cast.js`'s
  * `door$`).
  */
-export function cast_door_of(rows, { attached = "", me = "", now = Date.now() } = {}) {
-	if (String(attached ?? "")) return ""
+export function cast_door_of(rows, { me = "", now = Date.now() } = {}) {
 	const other = fresh_rows(rows, now).some(
 		(row) => row?.device && String(row.device) !== String(me ?? ""),
 	)

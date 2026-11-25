@@ -165,10 +165,11 @@ export const refresh_screens = () => maybe_request_update(CHUNK.stages)
 /** **Is there a cast door anywhere?** — the one word a press that cannot act
  *  must not wear (`cue.js::cast_door_of`), kept in `@stores/talebox/cast.js`
  *  so a record page can read it without this store's socket. Recomputed on the
- *  two facts that decide it: the screens that are up, and this hand's
- *  attachment. */
-const tell_door = (rows) =>
-	door$.set(cast_door_of(rows, { attached: String(get(attached$) ?? ""), me: get(device$) }))
+ *  one fact that decides it: the screens that are up. **The hand's attachment
+ *  is not one** — attached is not *cannot act*, a press on another record says
+ *  *put this on that screen instead* — so this store is re-derived by every
+ *  roster push (and the freshness tick) and never poked by a press. */
+const tell_door = (rows) => door$.set(cast_door_of(rows, { me: get(device$) }))
 
 /**
  * **Open the hand's room** — the two facts every page that draws a bar or a
@@ -179,10 +180,7 @@ const tell_door = (rows) =>
  * test's room, which opens and closes one.
  */
 export function boot() {
-	const stops = [
-		screens$.subscribe(tell_door),
-		attached$.subscribe(() => tell_door(get(screens$))),
-	]
+	const stops = [screens$.subscribe(tell_door)]
 	return () => {
 		for (const stop of stops.splice(0)) stop()
 	}

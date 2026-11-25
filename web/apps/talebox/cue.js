@@ -91,6 +91,7 @@ export {
 	transport_of,
 	screen_at,
 	press_of,
+	press_of_row,
 	control_of,
 	title_of,
 	poster_of,

@@ -18,6 +18,7 @@
  * writer is `@stores/screens`.
  */
 import { PICTURE_STAGE_Q, POSTER_Q, played_pretty, poster_at } from "../../common/utils/media.js"
+import { press_act } from "../../common/stores/press.js"
 import { BED_KINDS, channel_of as kind_channel, chunk_owned, exclusive_of, present_row, word_of } from "./stage.js"
 import { KINDS as SESSION_KINDS, expected_at } from "./session.js"
 import { GROUPS, num, bed_of, show_of, patched } from "./cue_acts.js"
@@ -374,6 +375,46 @@ export function press_of(row) {
 	const show = show_of(row?.show)
 	if (show && exclusive_of(show.kind)) return { verb: "present_toggle", film: true }
 	return { verb: active_of(row) ? "pause" : "play", film: false }
+}
+
+/**
+ * **One row's press, of any of the four** (`docs/vidni.md` §7.2, §7.3) — the
+ * row → state fold `@stores/press::press_act` wants, beside the room's other row
+ * readings: the transport is `transport_of`'s gate, the channel is
+ * `channel_of`'s (a film wins, §7.3), the second is `screen_at`'s on this page's
+ * clock, and the list a press may step is the one the caller resolved for it
+ * (`of` — `items_of`'s answer; `0` is *not read*, and a list this page has not
+ * resolved names no next item, which is `press_act`'s own refusal).
+ *
+ * **A detached row's ends are live where the fold allows them** (the owner,
+ * 2026-11-29: *"if we're putting the next/prev buttons and its technically able
+ * to do so even while detached don't make them disabled… its clearly on a
+ * playlist and the buttons are there already stealing screenspace so let me
+ * activate them"*): one spelling for the drawn flags and the press itself, so a
+ * row's ←/→ answer exactly what the bar's do at that screen — and never a claim
+ * or an attach (a row's press is `Screens.svelte::press`'s `cast`).
+ */
+export function press_of_row(row, verb, { of = 0 } = {}) {
+	const show = show_of(row?.show)
+	const chan = channel_of(row)
+	const list = listed(chan)
+	return press_act(
+		{
+			at: "screen",
+			transport: transport_of(row),
+			film: !!show && exclusive_of(show.kind),
+			playing: active_of(row),
+			position: screen_at(row) ?? 0,
+			duration: Number(chan?.duration) || 0,
+			list,
+			of: list ? Math.max(0, Math.trunc(Number(of) || 0)) : 0,
+			index: Number(chan?.index) || 0,
+			// a row is a screen's own echo: a pin empties the bed, so the list it
+			// names is never the home's (`press.js::bar_state`'s own rule, one state)
+			pin: false,
+		},
+		verb,
+	)
 }
 
 /**

@@ -8,11 +8,14 @@
 	 * - **a screen with something on it** draws *what* it is playing — its peaks,
 	 *   its title, who it is by and where in the list — and **one pressable
 	 *   control**: play/pause. That glyph is the screen's own transport
-	 *   (`screens_list.js::press_of`), sent at that device with the row it was
+	 *   (`cue.js::press_of`), sent at that device with the row it was
 	 *   read off, so it neither claims nor attaches. **Everything else on the row
 	 *   is the door**: pressing the row attaches to it (`screen_door::take` —
 	 *   claim, then attach), which is the press a person makes by aiming at the
-	 *   screen rather than at its button.
+	 *   screen rather than at its button. **A row's ←/→ are the same fold as the
+	 *   bar's** (`cue.js::press_of_row`): a screen on a list
+	 *   steps it without attaching (the owner, 2026-11-29: *"…even while detached
+	 *   don't make them disabled… let me activate them"*).
 	 * - **a screen holding nothing** is its name and where it rests, dimmer, and
 	 *   the whole line is the same door.
 	 * - **this device's own sound** is a row of its own, the plain pill, and it is
@@ -100,7 +103,7 @@
 		over_said_of,
 		pending_said,
 		poster_of,
-		press_of,
+		press_of_row,
 		QUIET_SAID,
 		rest_of,
 		room_pose,
@@ -284,12 +287,33 @@
 		face[word(row, "record")]?.secs || Number(said[row.device]?.duration) || 0;
 	/** **is a sound coming out of it** (`cue.js::active_of`) — the row's own `live` */
 	const live_of = (row) => active_of(row);
+	/** **the list's length, when the page has read it** — the press fold's `of`, a
+	 *  list this page has not resolved names no next item (`press.js::press_act`) */
+	const of_of = (row) => Number(said[row.device]?.of) || 0;
 
-	/** **The row's own glyph** — the screen's transport, never a cast. */
-	function press(row) {
-		const want = press_of(row);
-		if (!want) return undefined;
-		return cast(row.device, want.verb, { row }).catch(() => {});
+	/** **A row's press is the fold's** (`cue.js::press_of_row`, §7.2, §7.3): the
+	 *  same four presses the bar makes, at the row's own device and carrying the
+	 *  row it was read off — a ←/→ here steps that screen without claiming,
+	 *  attaching or moving this hand (the owner, 2026-11-29). This spells the
+	 *  fold's decision into the one send road a screen this hand is not attached to
+	 *  has (`@stores/screens::cast`). */
+	function press(row, verb) {
+		const act = press_of_row(row, verb, { of: of_of(row) });
+		if (!act) return Promise.resolve();
+		const send = (name, extra = {}) => cast(row.device, name, { row, ...extra }).catch(() => {});
+		switch (act.do) {
+			case "toggle":
+				return send(act.channel === "film" ? "present_toggle" : active_of(row) ? "pause" : "play");
+			case "seek":
+				return send("seek", { position: act.position });
+			case "step":
+				return send("present_step", { position: act.seconds });
+			case "skip":
+				return send("skip", { index: act.index, of: of_of(row) });
+			case "start":
+				return send("seek", { position: 0 });
+		}
+		return Promise.resolve();
 	}
 </script>
 
@@ -474,9 +498,13 @@
 						playing: live_of(row),
 					}
 				: null}
-			toggle={!!press_of(row)}
+			toggle={!!press_of_row(row, "toggle")}
+			prev={!!press_of_row(row, "prev", { of: of_of(row) })}
+			skip={!!press_of_row(row, "skip", { of: of_of(row) })}
 			on:take={() => hold.take(row.device)}
-			on:toggle={() => press(row)}
+			on:toggle={() => press(row, "toggle")}
+			on:prev={() => press(row, "prev")}
+			on:skip={() => press(row, "skip")}
 		/>
 	{/each}
 	{#if all && !rows.length}

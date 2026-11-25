@@ -224,20 +224,23 @@ test("the room is one component under *you*, and home draws only what is on", ()
 	assert.doesNotMatch(src, /BED_KINDS|IMAGE_KINDS|exclusive_of|Date\.now\(\)/, "home spells no clock and no kind table")
 })
 
-test("the row's two presses: the row attaches, the one glyph is that screen's transport", () => {
+test("the row's two presses: the row attaches, the transport is that screen's", () => {
 	// **the row's one control** (the owner: *"only a pressable pause/play button as
 	// a simple crucial control (nothing but this play pause button is pressable)"*):
 	// it is the *screen's* transport — sent at that device with the row it was read
 	// off, so a pause lands at the second the row names — and it neither claims nor
-	// attaches anything.
+	// attaches anything. **The glyph's verb is the fold's** (`cue.js::press_of_row`,
+	// the one `@stores/press::press_act` decides; 4b's predecessor): the room spells
+	// the decision at the row's device, and a row's ends take the same road.
 	assert.match(CUE, /export function press_of\(row\)/)
-	assert.match(CUE, /return \{ verb: "present_toggle", film: true \}/)
+	assert.match(CUE, /export function press_of_row\(row, verb, \{ of = 0 \} = \{\}\)/)
+	assert.match(CUE, /export function press_of\(row\)[\s\S]{0,240}?return \{ verb: "present_toggle", film: true \}/)
 	assert.match(CUE, /return \{ verb: active_of\(row\) \? "pause" : "play", film: false \}/)
-	assert.match(SLOT, /const want = press_of\(row\);\s*if \(!want\) return undefined;/)
-	assert.match(SLOT, /return cast\(row\.device, want\.verb, \{ row \}\)/)
+	assert.match(SLOT, /const act = press_of_row\(row, verb, \{ of: of_of\(row\) \}\);\s*\n?\s*if \(!act\) return Promise\.resolve\(\);/)
+	assert.match(SLOT, /const send = \(name, extra = \{\}\) => cast\(row\.device, name, \{ row, \.\.\.extra \}\)/)
 	// **a press cannot cast**: the hand's own sound is not sent to the screen by
 	// aiming at the row, which is the card's job and the card's alone
-	const press = SLOT.slice(SLOT.indexOf("function press(row)"), SLOT.indexOf("</script>"))
+	const press = SLOT.slice(SLOT.indexOf("function press(row, verb)"), SLOT.indexOf("</script>"))
 	assert.doesNotMatch(press, /\battach\(|\bclaim\(|send_current|send_named/)
 	// **everything the row draws falls through to the door**: the wave, the words
 	// and the readings are ink over it, and only the glyph stands above — the row's

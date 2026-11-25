@@ -32,8 +32,10 @@ import { item_of, place_of } from "./session.js";
  * pill does. **The clock is not here**: a row is a sample, so where it stands is
  * `session.js::bar_at`'s arithmetic at render, on the page's own tick.
  *
- * `{title, by, place, record, kind, duration}`; every field is `""`/`0` rather
- * than missing, so a caller can draw before anything lands. The row's own
+ * `{title, by, place, of, record, kind, duration}`; every field is `""`/`0`
+ * rather than missing, so a caller can draw before anything lands, and `of` is
+ * the resolved list's length (the press fold's own input: a list this page has
+ * not read names no next item, `press.js::press_act`). The row's own
  * questions — *is there something on it*, *which channel*, *which press* — are
  * `cue.js`'s (`holds_of`, `channel_of`, `press_of`), because they are readings of
  * a row and not of a catalogue.
@@ -41,7 +43,7 @@ import { item_of, place_of } from "./session.js";
 export async function row_words(row) {
 	const chan = named_of(row);
 	const duration = Number(chan.duration) || 0;
-	const out = { title: "", by: "", place: "", record: "", kind: "", duration };
+	const out = { title: "", by: "", place: "", of: 0, record: "", kind: "", duration: 0 };
 	if (listed(chan)) {
 		const list = await items_of({ kind: chan.kind, source: chan.source });
 		const item = list ? item_of({ ...list, index: chan.index }) : null;
@@ -50,6 +52,9 @@ export async function row_words(row) {
 			title: String(item?.title ?? ""),
 			by: String(list?.title ?? item?.artist ?? ""),
 			place: list ? place_of({ ...list, index: chan.index }) : "",
+			// **the length the press fold steps within** (`press_act`'s `of`): a list
+			// this page has not read is `0`, and then it names no next item
+			of: list?.items?.length ?? 0,
 			record: String(item?.id ?? chan.record ?? ""),
 			kind: String(item?.kind ?? ""),
 		};

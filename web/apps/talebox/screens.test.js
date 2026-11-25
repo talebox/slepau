@@ -37,6 +37,7 @@ import {
 	LANDING_SAID,
 	over_said_of,
 	press_of,
+	press_of_row,
 	QUIET_SAID,
 	rest_of,
 	room_pose,
@@ -207,7 +208,7 @@ test("the row is the door, and its transport is three glyphs, dimmed where they 
 	assert.match(ROW, /on:click=\{\(\) => dispatch\("toggle"\)\}/);
 	assert.match(ROW, /on:click=\{\(\) => dispatch\("skip"\)\}/);
 	assert.match(row_css, /\.go\[disabled\] \{[^}]*opacity/, "a glyph with nothing to do holds no press and dims");
-	assert.match(ROOM, /on:toggle=\{\(\) => press\(row\)\}/, "the room's press is that screen's transport");
+	assert.match(ROOM, /on:toggle=\{\(\) => press\(row, "toggle"\)\}/, "the room's press is that screen's transport");
 	assert.match(row_css, /\.go \{[^}]*z-index: 2/);
 	// **nothing else is a press on a live row**: a door and three glyphs, an idle row
 	// is a name, the let-go on the bar that has nothing to play (one: the *reading's*
@@ -217,6 +218,44 @@ test("the row is the door, and its transport is three glyphs, dimmed where they 
 	// there, and the transport's two ends came back as disabled glyphs
 	const buttons = ((ROOM + ROW).match(/<button/g) ?? []).length;
 	assert.equal(buttons, 7, "door, three glyphs, idle, let-go, cast");
+});
+
+test("a detached row's ends are the fold's, at its own device, without attaching", () => {
+	// **the owner, 2026-11-29** on the row's transport: *"if we're putting the
+	// next/prev buttons and its technically able to do so even while detached don't
+	// make them disabled.. it reads broken... its clearly on a playlist and the
+	// buttons are there already stealing screenspace so let me activate them"*. So a
+	// row's ←/→ are not a second rule: they are `@stores/press::press_act`'s, on the
+	// state one row folds into (`cue.js::press_of_row`) — the same fold the bar
+	// presses with (`hand.js::bar_act`) — and the glyphs stand enabled exactly where
+	// that fold answers.
+	const list = row({ bed: { kind: "album", source: "kurji:x", index: 2, position: 5, playing: false } });
+	assert.deepEqual(press_of_row(list, "skip", { of: 9 }), { do: "skip", index: 3 }, "the next item");
+	// **the owner's ten-second rule**: inside a song's first ten seconds ← is the
+	// item before; past them it is this song's own `0:00`
+	assert.deepEqual(press_of_row(list, "prev", { of: 9 }), { do: "skip", index: 1 });
+	assert.deepEqual(
+		press_of_row({ ...list, bed: { ...list.bed, position: 30 } }, "prev", { of: 9 }),
+		{ do: "start", channel: "bed" },
+	);
+	assert.equal(press_of_row(list, "skip", { of: 0 }), null, "a list this page has not read names no next item");
+	// a film's ends are its own ±10 s (its unit is the second, §7.3)
+	const film = row({ show: { record: "film", kind: "video", position: 20, duration: 600, playing: false } });
+	assert.deepEqual(press_of_row(film, "skip", { of: 0 }), { do: "step", seconds: 10 });
+	assert.deepEqual(press_of_row(film, "prev", { of: 0 }), { do: "step", seconds: -10 });
+	// …and `null` where the screen has nothing to press: the still's words, not a
+	// transport (the gate is `transport_of`'s, §7.3)
+	assert.equal(press_of_row(row({ show: { record: "pic", kind: "raster" } }), "toggle"), null);
+	// **the room draws the fold's flags and presses with the fold** — the send is
+	// `cast` at the row's own device, the road a screen this hand is not attached to
+	// already had; a row's ends never claim, attach or move the hand (§7.2)
+	assert.match(ROOM, /prev=\{!!press_of_row\(row, "prev", \{ of: of_of\(row\) \}\)\}/);
+	assert.match(ROOM, /skip=\{!!press_of_row\(row, "skip", \{ of: of_of\(row\) \}\)\}/);
+	assert.match(ROOM, /toggle=\{!!press_of_row\(row, "toggle"\)\}/);
+	assert.match(ROOM, /const act = press_of_row\(row, verb, \{ of: of_of\(row\) \}\)/);
+	assert.match(ROOM, /cast\(row\.device, name, \{ row, \.\.\.extra \}\)/);
+	const press = ROOM.slice(ROOM.indexOf("function press(row, verb)"), ROOM.indexOf("</script>"));
+	assert.doesNotMatch(press, /\battach\(|\bclaim\(|send_current|send_named/, "a row's ends do not attach");
 });
 
 test("a row is a sample, two lines, and a thumb's height", () => {

@@ -208,12 +208,18 @@ test("a record's own player draws the bar while a screen stands, and presses whe
 	// runs on `playing`) and the dial did not follow the screen's position. The
 	// player asks the bar's one fold (`strip_of_bar`, the same one rilti's bar
 	// reads), and its presses go where the bar's truth is.
-	has(PLAYER, 'import { bar$ as bar, bar_acts } from "@stores/bar"');
-	has(PLAYER, 'import { strip_of_bar } from "../../apps/talebox/cue.js"');
+	has(PLAYER, 'import { bar$ as bar, bar_acts, playing_on } from "@stores/bar"');
+	has(PLAYER, 'import { strip_of_bar, CLOCK_TICK_MS } from "../../apps/talebox/cue.js"');
 	has(PLAYER, "$: strip = strip_of_bar($bar)");
 	has(PLAYER, "$: room = !!strip && !!rid && String(strip.id) === rid");
-	has(PLAYER, "$: current = room ? strip.position : mine ? $sound.position : 0");
-	has(PLAYER, "$: playing = room ? strip.playing : mine ? $sound.playing : false");
+	has(
+		PLAYER,
+		"$: current = room ? strip.position : following ? follow.position : mine ? $sound.position : 0",
+	);
+	has(
+		PLAYER,
+		"$: playing = room ? strip.playing : following ? follow.playing : mine ? $sound.playing : false",
+	);
 	assert.match(PLAYER, /\$: total = room\s*\?\s*strip\.duration/, "the length is the room's too");
 	assert.doesNotMatch(
 		PLAYER,
@@ -241,6 +247,49 @@ test("a record's own player draws the bar while a screen stands, and presses whe
 	has(HAND, "position: row_at(bed, state, now)");
 	has(HAND, "film ? row_at(show, state, now) : 0");
 	assert.doesNotMatch(HAND, /bar_at\(null, bed, Date\.now\(\)\)/, "never two machines' clocks subtracted");
+});
+
+test("a record's own player follows a screen playing it when this page is not the hand on it", () => {
+	// **the owner's *still*** (2026-11-29): a screen plays the record, the inspector
+	// is opened on a page that is **not attached to that screen** — the bar's echo
+	// is `null` there (`hand.js`'s claim publish), so the face needs the **roster's** fact
+	// (`@stores/bar::playing_on`), never the bar's.
+	has(PLAYER, 'import { screens$ } from "@stores/hand"');
+	has(PLAYER, "if (bar_acts) stop_rows = screens$.subscribe", "the roster is read only where a room is loaded");
+	assert.doesNotMatch(
+		PLAYER,
+		/from "@stores\/screens"/,
+		"a common player never drags the room's socket in (the roster is @stores/hand's)",
+	);
+	// **the fold, on this page's clock** — a row's age becomes an instant here, and
+	// one second between rows is the house's tick (`CLOCK_TICK_MS`, never a literal)
+	has(PLAYER, "let now = Date.now()");
+	has(PLAYER, "$: follow = playing_on(rows, rid, now)");
+	has(PLAYER, "if (following?.playing) now = Date.now()");
+	has(PLAYER, "}, CLOCK_TICK_MS)");
+	// **whose record it is**: a record sounding *in this hand* is the hand's, and a
+	// screen's row must not take its controls; attached, the bar wins too
+	has(PLAYER, "$: following = !room && !!follow && !(mine && $sound.playing)");
+	// **the words**: the face says which screen it is following (`here is where`)
+	has(PLAYER, 'data-follow={following ? follow.device : ""}');
+	has(PLAYER, "data-follow-said");
+	has(PLAYER, 'place={following ? follow.name : ""}');
+	// **no press becomes a second sound**: while following, every press moves
+	// nothing here — never the palm's element under the room's
+	const presses = PLAYER.slice(PLAYER.indexOf("export async function play"), PLAYER.indexOf("export function push("));
+	assert.equal(
+		(presses.match(/if \(following\) return;/g) ?? []).length,
+		5,
+		"play/pause/toggle/seek/tile-seek all stop at a screen this page does not own",
+	);
+	assert.ok(
+		presses.indexOf("if (following) return;") < presses.indexOf("await sound_play({"),
+		"the follow gate stands before the element is started, never after",
+	);
+	// **and the local player is unchanged when there is nothing to follow**: the
+	// element's own road is still there, greased by `mine`
+	has(PLAYER, "await sound_play({", "a hand with no screen still plays its own element");
+	has(PLAYER, "if (mine) sound_toggle();");
 });
 
 test("a cast row's clock is a page clock: a screen whose clock is wrong still moves the strip", () => {

@@ -23,11 +23,17 @@
 	on the last local second under a room that was playing. **The record's own
 	player is a drawing of the bar** — while `@stores/bar`'s fold names this
 	`id`, its clock and `playing` are the face's, and a press is an act at the
-	screen (`bar_acts`); detached, or while the bar names another record, this
-	element is the bar's, as it always was. The bug this is for is the owner's
-	(2026-11-29: *"the same smoothness isn't true of the normal bar for music
-	with peaks … kurji's inspector for music doesn't follow the position of the
-	screen"*) — two states for one sound.
+	screen (`bar_acts`). **…and of the roster, when this page is not the hand on
+	that screen** (`@stores/bar::playing_on`): the bar exists only while this hand
+	is attached to that exact screen, so a page standing beside one drew its own
+	paused element — the owner's *still not tracking* (2026-11-29). A screen
+	playing this record that this page does not own is followed: its clock and
+	`playing` are the face's, its name is the face's words, and a press is inert
+	(never a second sound under the screen's). Detached, with no screen playing
+	it, this element is the bar's, as it always was. The bug this is for is the
+	owner's (2026-11-29: *"the same smoothness isn't true of the normal bar for
+	music with peaks … kurji's inspector for music doesn't follow the position of
+	the screen"*) — two states for one sound.
 
 	**The API, whole.**
 
@@ -106,7 +112,7 @@
 	the shell owns the element and this file owns the chrome.
 -->
 <script>
-	import { onDestroy } from "svelte";
+	import { onDestroy, onMount } from "svelte";
 	import { createEventDispatcher } from "svelte";
 	import Waveform from "./Waveform.svelte";
 	import SoundPill from "./SoundPill.svelte";
@@ -118,11 +124,20 @@
 	// it covers is the shell's element, mapped there.
 	import { media_url } from "@utils/origin";
 	import { dip } from "@utils/dip";
-	// **Which record the room is on** — `@stores/bar`'s one fold, the same one
-	// rilti's bar and the room's own strip read (`strip_of_bar`): while a screen
-	// stands, the reading's record and clock; otherwise this hand's element.
-	import { bar$ as bar, bar_acts } from "@stores/bar";
-	import { strip_of_bar } from "../../apps/talebox/cue.js";
+	// **Which record the room is on** — `@stores/bar`'s folds: `strip_of_bar` is
+	// the bar's (rilti's bar and the room's own strip read it too, so a hand that
+	// is attached and a hand that is not cannot name two records); `playing_on`
+	// is the **roster's** answer to *is this record playing on a screen, and
+	// where*, which the bar cannot give (a bar exists only while this hand is
+	// attached to that exact screen).
+	import { bar$ as bar, bar_acts, playing_on } from "@stores/bar";
+	import { strip_of_bar, CLOCK_TICK_MS } from "../../apps/talebox/cue.js";
+	// **The roster** (`@stores/hand::screens$`, the rows the shell's own picker
+	// draws) is read **only where a room is loaded**: `bar_acts` is `null` until
+	// `@stores/screens` boots, and a page that never did (a chat, a note, the
+	// play room) subscribes to nothing — so a common player never drags the
+	// room's socket in (the rule `@stores/bar` keeps, `cast.js`'s own).
+	import { screens$ } from "@stores/hand";
 	import {
 		sound,
 		measured,
@@ -256,15 +271,50 @@
 	 *  and a paused dial, under a screen that was playing. One fold, one record:
 	 *  the bar's. */
 	$: room = !!strip && !!rid && String(strip.id) === rid;
-	$: current = room ? strip.position : mine ? $sound.position : 0;
+
+	/** **The room's roster, read only where a room is loaded** — see the import.
+	 *  A page with no `@stores/screens` boot has no `bar_acts`, and a roster
+	 *  nobody subscribed to is a room nobody asked (`@stores/hand`'s wire throws
+	 *  where a page pretends, so a player must not pretend). */
+	let rows = [];
+	let stop_rows = null;
+	if (bar_acts) stop_rows = screens$.subscribe((next) => (rows = next ?? []));
+	onDestroy(() => stop_rows?.());
+	/** **The page's own clock**, for the roster's rows: a row is a *sample* whose
+	 *  age becomes an instant here (`cue.js::row_at`), and the seconds between
+	 *  rows are this tick's — one second, the house's (`CLOCK_TICK_MS`), so the
+	 *  clock and the drawing agree. The face repaints on it only while a screen
+	 *  is **playing** the record: a paused row is its own number. */
+	let now = Date.now();
+	/** **A screen playing this record, and where it is** — `null` when none is:
+	 *  then this element is the bar's, exactly as before. */
+	$: follow = playing_on(rows, rid, now);
+	/** **Is this face following a screen it does not own?** — a screen plays this
+	 *  record, this hand is not attached to it (`room` is the bar's own), and the
+	 *  palm's element is not the one sounding the record here (a record playing
+	 *  *in this hand* is the hand's: a screen's row must not take its controls). */
+	$: following = !room && !!follow && !(mine && $sound.playing);
+	$: current = room ? strip.position : following ? follow.position : mine ? $sound.position : 0;
 	// A strip wants its length before anyone presses it: the room's own, the
 	// current item's, or the one this device measured for that record earlier.
 	$: total = room
 		? strip.duration || $measured[rid || src] || 0
-		: mine
-			? $sound.duration || $measured[rid || src] || 0
-			: $measured[rid || src] || 0;
-	$: playing = room ? strip.playing : mine ? $sound.playing : false;
+		: following
+			? follow.duration || $measured[rid || src] || 0
+			: mine
+				? $sound.duration || $measured[rid || src] || 0
+				: $measured[rid || src] || 0;
+	$: playing = room ? strip.playing : following ? follow.playing : mine ? $sound.playing : false;
+
+	onMount(() => {
+		const beat = setInterval(() => {
+			// **only a playing room moves between rows** (`expected_at`): a paused
+			// row is the second its element stopped at, and ticking it would invent
+			// seconds the room has not played
+			if (following?.playing) now = Date.now();
+		}, CLOCK_TICK_MS);
+		return () => clearInterval(beat);
+	});
 
 	/** A refusal is the current item's, and it is said once. */
 	$: if (mine && $sound.error && $sound.error !== told) {
@@ -280,8 +330,9 @@
 	 *
 	 *  **A refusal is the held element's own** — while the bar is a screen's, this
 	 *  element is not what the face is drawing, so its refusal is not this face's
-	 *  fact (the screen's row says its own, `@stores/bar::error`). */
-	$: refused = mine && !room ? $sound.error : null;
+	 *  fact (the screen's row says its own, `@stores/bar::error`) — and neither is
+	 *  it while the face follows a screen playing the record (`following`). */
+	$: refused = mine && !room && !following ? $sound.error : null;
 
 	/** Adopt the one element while this strip is the one playing; give it back
 	 *  when another item takes it. The box stays when the component is destroyed
@@ -344,16 +395,23 @@
 	$: under_name = kind === "audio" && !compact ? label || title : "";
 
 	/** The click ends in sound — **or at the screen**, when the face is the bar's
-	 *  record: the press goes to the bar's own act (`@stores/bar::bar_acts`, the
-	 *  three `@stores/screens` spells once, installed at boot). The store already
-	 *  holds the bytes, so one `play()` is the whole second step. A browser that
-	 *  refuses is a result to read (`on_error`). */
+	 *  record or follows one: the bar's presses go through its own acts
+	 *  (`@stores/bar::bar_acts`, the three `@stores/screens` spells once,
+	 *  installed at boot). **A screen this page does not own is never played
+	 *  over**: while following, a press is inert (`following`) — starting the
+	 *  palm's element there would be a second sound under the screen's, and the
+	 *  face says whose it is (`data-follow-said`). The store already holds the
+	 *  bytes, so one `play()` is the whole second step. A browser that refuses is
+	 *  a result to read (`on_error`). */
 	export async function play() {
 		if (!src) return;
 		if (room) {
 			if (!strip.playing) bar_acts?.toggle();
 			return;
 		}
+		// **a screen is playing it, and this hand is not**: a press here is a
+		// second sound under the room's, so it moves nothing
+		if (following) return;
 		await sound_play({
 			id: rid || "",
 			src,
@@ -373,11 +431,13 @@
 			if (strip.playing) bar_acts?.toggle();
 			return;
 		}
+		if (following) return;
 		if (mine) sound_pause();
 	}
 
 	export function toggle() {
 		if (room) return bar_acts?.toggle();
+		if (following) return;
 		if (mine) sound_toggle();
 		else play();
 	}
@@ -390,6 +450,7 @@
 	 *  keeps (`@stores/screens::bar_seek`). */
 	export function seek(seconds, absolute = true) {
 		if (room) return bar_acts?.seek(absolute ? Number(seconds) : current + Number(seconds));
+		if (following) return;
 		const from = mine ? current : 0;
 		sound_seek(absolute ? Number(seconds) : from + Number(seconds), true);
 	}
@@ -420,6 +481,9 @@
 			bar_acts?.seek(at);
 			return;
 		}
+		// **a screen's record is not this element's to move** (`face_seek` above):
+		// a drag while following scrubs nothing rather than starting a local sound
+		if (following) return;
 		if (!mine && started_for !== src) {
 			started_for = src;
 			play();
@@ -518,7 +582,8 @@
 		class:ring={ring_face}
 		class:picture={kind === "video"}
 		data-play="player"
-		aria-label={label || "audio"}
+		data-follow={following ? follow.device : ""}
+		aria-label={following ? `${label || "audio"} — playing on ${follow.name}` : label || "audio"}
 	>
 		<!-- **The cover, until the element has the picture.** A video's box is a
 		     picture before it is a transport: the record's poster is what a
@@ -571,13 +636,19 @@
 								type="button"
 								on:click={toggle}
 								aria-label={playing ? "pause" : "play"}
-								title={playing ? "pause" : "play"}
+								title={following ? `on ${follow.name}` : playing ? "pause" : "play"}
 							>
 								{#if playing}<span class="pause" aria-hidden="true"></span>{:else}<span class="play" aria-hidden="true"></span>{/if}
 							</button>
-							<span class="clock" class:refused data-play="clock" title={refused?.message ?? ""}
+							<span class="clock" class:refused data-play="clock"
+								title={refused?.message ?? (following ? `playing on ${follow.name}` : "")}
 								>{clock_both}</span
 							>
+							<!-- **Whose record this is** — a screen's, not this page's: the
+							     face says *where* as well as *what* (the owner's *"here is where
+							     it is"*), and the press above is inert rather than a second
+							     sound under the room's. -->
+							{#if following}<span class="where" data-follow-said>on {follow.name}</span>{/if}
 						</div>
 					</Waveform>
 				</div>
@@ -594,6 +665,7 @@
 					position={current}
 					length={total}
 					under={under_name}
+					place={following ? follow.name : ""}
 					{refused}
 					{open}
 					{name}
@@ -720,6 +792,18 @@
 	.ring .clock {
 		font-size: 0.72em;
 		opacity: 0.7;
+	}
+	/* **Whose record it is** — the screen's name under the pair, in the hollow's
+	   own ink: the one word a face following a room it does not own owes a person
+	   (`data-follow-said`, `@stores/bar::playing_on`). It is drawn only in that
+	   state, so every other face of this dial is the shape it was. */
+	.ring .where {
+		max-width: 8em;
+		font-size: 0.62em;
+		opacity: 0.6;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 	/* **No save of its own, by design** (owner, 2026-11-01): the viewer never
 	   offered the body as a download — the workbench does — so the player's

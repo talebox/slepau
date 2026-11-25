@@ -26,6 +26,10 @@ import assert from "node:assert/strict";
 import { get } from "svelte/store";
 
 import { artist_lit, attach$, bar$, bar_acts, lit_key_of, mark_of, on_bar_of, remote$, route_bar } from "./bar.js";
+// the roster's fold, through the module's own namespace: a cell about a name
+// `bar.js` does not yet export fails as *that* cell ("not a function"), never
+// as the file's import.
+import * as bar_all from "./bar.js";
 import { attached$ } from "./queue.js";
 import { sound } from "./sound.js";
 import { attach_row } from "../../apps/talebox/cue.js";
@@ -594,4 +598,106 @@ test("the bar publishes the room's own presses, installed once and null before",
 	assert.equal(bar_acts, acts, "the room installs its three acts");
 	route_bar(null);
 	assert.equal(bar_acts, null, "…and the seam is the room's to give back");
+});
+
+// ── the roster's question: *is this record playing on a screen, and where* ─
+/** one screen's `stage` row, as `@stores/hand::screens$` hands it over: the raw
+ *  row plus this page's `heard_at`, and the device's own `sampled_at` a
+ *  **million** — it is never read (the row's age is turned into a page instant,
+ *  `docs/vidni.md` §6). */
+const screen_row = (patch = {}) => ({
+	device: "tv",
+	name: "Kitchen",
+	at: 50_000,
+	age_ms: 0,
+	heard_at: 10_000,
+	bed: {
+		kind: null,
+		source: null,
+		record: "r1",
+		index: 0,
+		position: 30,
+		duration: 180,
+		playing: true,
+		sampled_at: 1_000_000,
+	},
+	show: null,
+	idle: "gear",
+	...patch,
+});
+const playing_on = (rows, id, now) => bar_all.playing_on(rows, id, now);
+
+test("a screen playing this record: where it is, on this page's clock", () => {
+	// **the owner's "still"** (2026-11-29): the bar is a hand's own while this page
+	// is not attached to that exact screen (`remote$` is null), so the record's own
+	// player asks the **roster** — and a row's clock is an *age turned into a page
+	// instant* (`cue.js::row_at`), never the device's `sampled_at` against this
+	// page's clock (the row's anchor here is a million, deliberately)
+	const a = playing_on([screen_row()], "r1", 10_000);
+	assert.deepEqual(a, { device: "tv", name: "Kitchen", position: 30, duration: 180, playing: true });
+	const b = playing_on([screen_row()], "r1", 11_000);
+	assert.equal(b.position, 31, "a page second later is a second of sound");
+	assert.ok(b.position - a.position === 1, "linear on the page's own clock");
+});
+
+test("a paused screen is its own second and does not tick", () => {
+	const paused = screen_row({ bed: { ...screen_row().bed, playing: false, position: 42 } });
+	const a = playing_on([paused], "r1", 10_000);
+	assert.equal(a.playing, false, "paused is the row's word, not a guess from the clock");
+	assert.equal(a.position, 42);
+	assert.equal(playing_on([paused], "r1", 11_000).position, 42, "a paused row is its own number");
+});
+
+test("a playing row wins over a paused one of the same record", () => {
+	const paused = screen_row({ device: "phone", name: "Phone", bed: { ...screen_row().bed, playing: false } });
+	assert.equal(playing_on([paused, screen_row()], "r1", 10_000).device, "tv");
+	assert.equal(playing_on([screen_row(), paused], "r1", 10_000).device, "tv");
+});
+
+test("a film follows its own clock, and the bed it paused is not the record", () => {
+	const film = screen_row({
+		bed: { kind: null, source: null, record: null, index: 0, position: 0, duration: 0, playing: false },
+		show: { record: "v1", kind: "video", position: 10, duration: 100, playing: true, sampled_at: 1_000_000 },
+	});
+	const fact = playing_on([film], "v1", 10_000);
+	assert.equal(fact.position, 10, "a film's own clock, not the bed's");
+	assert.equal(fact.playing, true);
+	assert.equal(playing_on([film], "r1", 10_000), null, "the paused bed names no record of its own");
+});
+
+test("a still names a picture, not a clock: nothing is followed", () => {
+	// **a photograph over a stopped room** (`cue.js::transport_of`): the row names
+	// the picture, and the record's own player must not follow it
+	const still = screen_row({
+		bed: { kind: null, source: null, record: null, index: 0, position: 0, duration: 0, playing: false },
+		show: { record: "p1", kind: "raster", position: 0, duration: 0, playing: false },
+	});
+	assert.equal(playing_on([still], "p1", 10_000), null, "a still is words, not a clock");
+});
+
+test("a list bed names no record here, and another screen's record is not this one", () => {
+	// **the honest limit**: a bed that is a *list* carries `{kind, source, index}`
+	// and no item ids — those live at the list's owner (kurji's album, rilti's
+	// playlist), so this pure fold cannot say which record an album bed is on
+	const list = screen_row({ bed: { kind: "album", source: "artist/album", record: null, index: 3, position: 12, duration: 200, playing: true } });
+	assert.equal(playing_on([list], "r1", 10_000), null);
+	// **nothing to follow**: no rows, no id, or another record — today's element
+	assert.equal(playing_on([], "r1", 10_000), null, "no screen, no follow");
+	assert.equal(playing_on([screen_row({ bed: { ...screen_row().bed, record: "r2" } })], "r1", 10_000), null);
+	assert.equal(playing_on([screen_row()], "", 10_000), null);
+	assert.equal(playing_on(null, "r1", 10_000), null, "a caller with no roster is not an error");
+});
+
+test("the bar and the roster are two questions: a standing-aside page has one answer each", () => {
+	// **the bug in one state**: this hand holds `r1` (its own element, paused) and is
+	// attached to nothing, so the bar names the **palm's** record — while the
+	// roster says a screen is playing it. The bar cannot answer *where*, and the
+	// roster cannot answer *what this hand is on*.
+	attached$.set(null);
+	remote$.set(null);
+	sound.set({ id: "r1", src: "/kurji/kurji/r1", kind: "audio", title: "Paper", playing: false, position: 0, duration: 180 });
+	assert.equal(bar_now().remote, false, "no screen is this hand's");
+	assert.equal(mark_of(bar_now(), null, get(sound)), "r1", "the bar names the palm's record");
+	assert.equal(playing_on([screen_row()], "r1", 10_000).device, "tv", "the roster names the screen playing it");
+	sound.set({ id: "", src: "", kind: "", title: "", playing: false, position: 0, duration: 0 });
 });

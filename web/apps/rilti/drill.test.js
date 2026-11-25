@@ -29,10 +29,10 @@ import {
 	library_said,
 	lists_said,
 	mine_of,
+	move_of,
 	offset_of,
 	open_album,
 	PLACE_KEY,
-	press_moves,
 	screen_level,
 	same_snapshot,
 	snapshot_of,
@@ -56,6 +56,10 @@ const BAND = {
 	seconds: 209.4,
 };
 const ALBUM = { key: "nf", title: "Night Ferry", artist: "Mira Vane", tracks: [{}, {}, {}] };
+
+/** A place, written the way the page writes it (`snapshot_of`) — so a cell
+ *  reads as the press it is. */
+const S = (place, list = null, query = "") => snapshot_of(place, list, query);
 
 test("a fresh page stands on Play, at the root, in a new object", () => {
 	const a = at_rest();
@@ -343,46 +347,157 @@ test("an entry is ours only when it wears our key, and the shell's flag rides al
 	}
 });
 
-test("a press that changes nothing does not move the place", () => {
-	// **one entry per move, never one per press**: Back from a tab press must
-	// land on the level underneath, so a press that is already that place must
-	// not stack an entry Back would walk through for nothing.
+test("a press that changes nothing is `none`", () => {
+	// **one entry per move, never one per press**: the same place twice stacks
+	// nothing and rewrites nothing — the entry's `at` is beside the place, not
+	// one of its words.
 	const root = at_rest();
-	assert.equal(press_moves(snapshot_of(root), snapshot_of(at_rest())), false, "the same root twice");
-	assert.equal(press_moves(snapshot_of(root), snapshot_of(to_tab(root, "play"))), false, "the tab you are on");
+	assert.equal(move_of(S(root), S(at_rest())), "none", "the same root twice");
+	assert.equal(move_of(S(root), S(to_tab(root, "play"))), "none", "the tab you are on");
 	const album = open_album({ tab: "artists", artist: "Mira Vane" }, ALBUM);
-	assert.equal(press_moves(snapshot_of(album), snapshot_of(album)), false, "a re-press of the same album");
-	// …and the moves that must stack one, including a tab press that resets a
-	// drill on purpose (`drill.js::to_tab`) — a Back returns to the drill
-	assert.equal(press_moves(snapshot_of(root), snapshot_of(to_tab(root, "artists"))), true);
-	assert.equal(
-		press_moves(snapshot_of(album), snapshot_of(to_tab(album, "artists"))),
-		true,
-		"the drill's place stays under it",
-	);
-	assert.equal(
-		press_moves(snapshot_of(to_tab(root, "artists")), snapshot_of({ tab: "artists", artist: "Mira Vane" })),
-		true,
-	);
-	assert.equal(
-		press_moves(
-			snapshot_of({ tab: "artists", artist: null, album_key: null, kind: "albums" }),
-			snapshot_of({ tab: "artists", artist: null, album_key: null, kind: "albums" }, null, "mira"),
-		),
-		true,
-		"a search is a place",
-	);
-	assert.equal(
-		press_moves(snapshot_of({ tab: "playlists" }), snapshot_of({ tab: "playlists" }, "l1")),
-		true,
-		"a list opens",
-	);
+	assert.equal(move_of(S(album), S(album)), "none", "a re-press of the same album");
 	// **where the hand was is not where the hand is**: the entry's offset rides
 	// beside the words (`stamp_of`) and two snapshots of one place are one place
-	const stamped = { ...snapshot_of(album), at: 480 };
-	assert.equal(same_snapshot(stamped, snapshot_of(album)), true);
-	assert.equal(press_moves(stamped, snapshot_of(album)), false);
-	assert.equal(same_snapshot(null, snapshot_of(root)), false);
+	const stamped = { ...S(album), at: 480 };
+	assert.equal(same_snapshot(stamped, S(album)), true);
+	assert.equal(move_of(stamped, S(album)), "none");
+	assert.equal(same_snapshot(null, S(root)), false);
+});
+
+test("a drill pushes exactly one entry — an artist in, an album in, a list's page", () => {
+	// the owner, 2026-12-05: *the only things that drill down are the things like
+	// showing a track in its album or going down into the artists or anything
+	// else that drills through (going to playlist etc…)*. `push` is exactly those
+	// and nothing else: each opens one concrete level below where the hand was.
+	const artists = to_tab(at_rest(), "artists");
+	const band = { tab: "artists", artist: "Mira Vane", album_key: null, kind: "artists" };
+	const album = open_album(band, ALBUM);
+	// an artist in
+	assert.equal(move_of(S(artists), S(band)), "push");
+	// an album in, from the artist's card
+	assert.equal(move_of(S(band), S(album)), "push");
+	// …from the root's flat *Albums* kind / a search's album card
+	assert.equal(
+		move_of(S({ ...artists, kind: "albums" }), S({ ...open_album({ ...artists, kind: "albums" }, ALBUM) })),
+		"push",
+	);
+	// …from the root's flat *Tracks* kind — a track row's *Show “X” in “Y”* reveal
+	// opens the album page with the row marked: the same place, the same push
+	assert.equal(
+		move_of(S({ ...artists, kind: "tracks" }), S({ ...open_album({ ...artists, kind: "tracks" }, ALBUM) })),
+		"push",
+	);
+	// …and from a search at the root (the query goes: the page it opens is the answer)
+	assert.equal(move_of(S(artists, null, "mira"), S(album)), "push");
+	// …from the rail's *Go to the album* on Play
+	assert.equal(
+		move_of(S({ tab: "play", artist: null, album_key: null, kind: "artists" }), S(album)),
+		"push",
+	);
+	// …and from a list's *Go to the album* on its page
+	const list0 = { tab: "playlists", artist: null, album_key: null, kind: "artists" };
+	assert.equal(move_of(S(list0, "l1"), S(album)), "push");
+	// a family list's page open — the sleeve, *Your lists* (the Play tab's desk),
+	// a newly created list: one push from the tab that holds it
+	assert.equal(move_of(S(list0), S(list0, "l1")), "push");
+	assert.equal(
+		move_of(S({ tab: "play", artist: null, album_key: null, kind: "artists" }), S(list0, "l1")),
+		"push",
+		"*Your lists* opens the same page from Play",
+	);
+	// …and a *search* typed at the root is a place written in the entry, never a
+	// level: it is a replace (`go`'s save), not a push
+	assert.equal(
+		move_of(S({ ...artists, kind: "albums" }), S({ ...artists, kind: "albums" }, null, "mira")),
+		"replace",
+		"a search is a place, not a level",
+	);
+});
+
+test("the chip pops one level — and only with an entry of ours behind it", () => {
+	// the owner, 2026-12-05: *make that back button go up a level*. The chip's
+	// target is `up_standing`'s place; with an entry of ours behind, that is a
+	// `pop` (the browser walks the stack), never a push.
+	const artists = to_tab(at_rest(), "artists");
+	const band = { tab: "artists", artist: "Mira Vane", album_key: null, kind: "artists" };
+	const album = open_album(band, ALBUM);
+	const list0 = { tab: "playlists", artist: null, album_key: null, kind: "artists" };
+	const up = (place, level, list = null) => {
+		const next = up_standing(place, level, list);
+		return S(next.place, next.list);
+	};
+	assert.equal(move_of(S(album), up(album, "tracks"), { pushes: 1 }), "pop", "an album to its artist");
+	assert.equal(move_of(S(band), up(band, "albums"), { pushes: 2 }), "pop", "an artist to the root");
+	assert.equal(move_of(S(list0, "l1"), up(list0, "artists", "l1"), { pushes: 1 }), "pop", "a list to its tab");
+	// **never without an entry behind**: the same press with nothing of ours to
+	// walk is a replace (an island mounted deep), and a count that is not one is
+	// no entry at all
+	for (const pushes of [0, -1, undefined]) {
+		assert.equal(move_of(S(album), up(album, "tracks"), { pushes }), "replace", `pushes ${pushes}`);
+		assert.equal(move_of(S(band), up(band, "albums"), { pushes }), "replace", `pushes ${pushes}`);
+		assert.equal(move_of(S(list0, "l1"), up(list0, "artists", "l1"), { pushes }), "replace", `pushes ${pushes}`);
+	}
+	// **the property, over every road the chip has**: no level's chip press is
+	// ever answered `push`, at any count — the chip must never grow the stack
+	for (const [before, level, list] of [
+		[band, "albums", null],
+		[album, "tracks", null],
+		[list0, "artists", "l1"],
+	]) {
+		for (const pushes of [0, 1, 7]) {
+			assert.notEqual(move_of(S(before), up(before, level, list), { pushes }), "push", `chip ${level}/${pushes}`);
+		}
+	}
+});
+
+test("a top-level change and every other jump replace this entry", () => {
+	// the owner, 2026-12-05: *things like changes in the top level aren't
+	// tracked / just replaced like play/artist/playlists*. A tab press and a kind
+	// switch take this entry's place — never a new entry, never a pop.
+	const artists = to_tab(at_rest(), "artists");
+	const band = { tab: "artists", artist: "Mira Vane", album_key: null, kind: "artists" };
+	const album = open_album(band, ALBUM);
+	const list0 = { tab: "playlists", artist: null, album_key: null, kind: "artists" };
+	// a tab press at a root
+	assert.equal(move_of(S(at_rest()), S(artists)), "replace");
+	// a tab press from deep — another tab's root, and the drill's own root
+	assert.equal(move_of(S(album), S(to_tab(album, "play")), { pushes: 2 }), "replace");
+	assert.equal(move_of(S(album), S(to_tab(album, "artists"))), "replace", "the drill's root is two levels up");
+	assert.equal(move_of(S(band), S(to_tab(band, "artists"))), "replace", "an artist press is a top-level change");
+	// the artists' kind switch — the root's lens, not a level
+	assert.equal(move_of(S(artists), S(into_kind(artists, "albums"))), "replace");
+	assert.equal(move_of(S(into_kind(artists, "albums")), S(into_kind(artists, "tracks"))), "replace");
+	// a jump to another branch: a lateral album, an album page to a list's page,
+	// and an album's *keep* landing on the Playlists tab
+	const other = open_album({ tab: "artists", artist: "Other", kind: "artists" }, { ...ALBUM, key: "ot", artist: "Other" });
+	assert.equal(move_of(S(album), S(other), { pushes: 2 }), "replace", "a lateral album");
+	assert.equal(move_of(S(album), S(list0, "l1"), { pushes: 2 }), "replace", "levels of two branches");
+	assert.equal(move_of(S(album), S(list0), { pushes: 2 }), "replace", "*keep* lands on the tab");
+	// the chip with nothing behind — the island mounted deep
+	assert.equal(move_of(S(album), S(up_standing(album, "tracks").place), { pushes: 0 }), "replace");
+	// **the list-deletion fallback**: a delete drops the open list from under its
+	// page, and there is no level to walk back to — the page falls back to the
+	// tab and this entry takes its place (a delete never presses Back; the
+	// debounced save rewrites it, `nav.test.js` pins the road). At the count a
+	// mount has, the shape is the replace it must be.
+	assert.equal(move_of(S(list0, "l1"), S(list0), { pushes: 0 }), "replace");
+	// **the one pair a tab press shares with the chip**: the Playlists tab while
+	// a list's page is open targets exactly `up_standing`'s place, so `move_of`
+	// answers `pop` — it reads places, not presses. The page's rule is that only
+	// the chip pops (`go` treats any other `pop` as a replace), which keeps the
+	// tab press a top-level change; the wire is `nav.test.js`'s.
+	assert.equal(move_of(S(list0, "l1"), S(list0), { pushes: 3 }), "pop");
+});
+
+test("at a root the chip has nowhere to go and nothing to stack", () => {
+	// a second chip press at a root does nothing: there is no level above, so
+	// `up_standing` is `null` (the chip is not even drawn — `can_go_up`) and the
+	// press returns. Nothing is pushed, nothing is popped.
+	for (const tab of TABS) {
+		const root = { tab, artist: null, album_key: null, kind: "artists" };
+		assert.equal(up_standing(root, "artists"), null, `${tab}'s root`);
+		assert.equal(can_go_up(tab, "artists"), false, `${tab} draws no chip`);
+	}
 });
 
 test("the chip is drawn wherever a press up can land", () => {

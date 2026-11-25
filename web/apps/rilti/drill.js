@@ -143,7 +143,7 @@ export const up_word_of = (level, band, opened, list = false) =>
  * shell's launcher (`overlay`) and another island's entries are never mistaken
  * for ours.
  *
- * Pure: the page's `go` asks `snapshot_of` / `press_moves` what to push and
+ * Pure: the page's `go` asks `snapshot_of` / `move_of` what a press does and
  * `up_standing` where a chip goes; `drill.test.js` holds every cell.
  */
 
@@ -227,11 +227,97 @@ const PLACE_WORDS = ["tab", "artist", "album_key", "kind", "list", "query"];
 export const same_snapshot = (a, b) =>
 	PLACE_WORDS.every((word) => (a?.[word] ?? null) === (b?.[word] ?? null));
 
-/** **Does this press move the place?** — the one question a push asks: a tab
- *  press from the tab you are on (at its root, with nothing typed) is a press
- *  and not a move, and so is a re-press of the album already open. A press that
- *  changes nothing must not stack an entry a Back then has to walk through. */
-export const press_moves = (before, after) => !same_snapshot(before, after);
+/** The six words, normalised — a state written by an older build lands whole
+ *  (`standing_of`), and a press can never move a half-place. */
+const words_of = (snapshot) => {
+	const standing = standing_of(snapshot);
+	return snapshot_of(standing.place, standing.list, standing.query);
+};
+
+/** **Is the after place exactly one concrete level below the before?** — the
+ *  drills, and only the drills: an **artist in** (the artists' root → their
+ *  albums), an **album in** (→ its tracks, from every road: the artist's card,
+ *  the root's flat lists, a search result, the rail's and a list's *Go to the
+ *  album*), and a **family list's page** (the Playlists tab → its list). A
+ *  re-press of the album already open is not a level below (it is the same
+ *  place, `none`), and neither is a lateral move. */
+const drills = (before, after) => {
+	const artists = after.tab === "artists";
+	const same = before.tab === after.tab;
+	const artist_in =
+		same &&
+		artists &&
+		before.artist === null &&
+		after.artist !== null &&
+		before.album_key === null &&
+		after.album_key === null &&
+		before.kind === after.kind;
+	const album_in =
+		artists &&
+		after.artist !== null &&
+		after.album_key !== null &&
+		before.album_key === null &&
+		(before.tab !== "artists" || before.artist === null || before.artist === after.artist);
+	const list_in =
+		after.tab === "playlists" &&
+		after.list !== null &&
+		before.list === null &&
+		(before.tab === "play" || before.tab === "playlists");
+	return artist_in || album_in || list_in;
+};
+
+/** **The place one level up**, as a snapshot — the parent a chip press targets
+ *  (`up_standing`), and `null` at a root. A duplicate of the transition, kept
+ *  here because `move_of` must recognise the chip's press without being told
+ *  who pressed it. */
+const parent_of = (snapshot) => {
+	if (snapshot.tab === "playlists" && snapshot.list !== null)
+		return { ...snapshot, list: null };
+	if (snapshot.tab === "artists" && snapshot.album_key !== null)
+		return { ...snapshot, album_key: null };
+	if (snapshot.tab === "artists" && snapshot.artist !== null)
+		return { ...snapshot, artist: null };
+	return null;
+};
+
+/**
+ * **What a press does** — the one question history asks, answered with four
+ *  words (the owner, 2026-12-05: *make that back button go up a level, so that
+ *  things like changes in the top level aren't tracked / just replaced like
+ *  play/artist/playlists*):
+ *
+ * - `none` — the same place (the entry's `at` is not part of it); nothing is
+ *   stacked or rewritten.
+ * - `push` — the press **drills**: a new entry, because Back should walk back
+ *   out of it. Exactly `drills`: an artist in, an album in, a list's page.
+ * - `pop` — the press goes one level **up** (`parent_of`) and this page has an
+ *   entry of its own behind it (`pushes > 0`): the chip's road. The page asks
+ *   the browser to go back (`history.back()`), and `on_pop` adopts the entry it
+ *   lands on — the stack is walked, never grown.
+ * - `replace` — every other move: a tab press (from a root or from deep — the
+ *   new tab's root takes this entry's place), the artists' kind switch, a jump
+ *   to another branch (a list's page → an album, an album → the Playlists
+ *   tab), a deletion that drops the open list out from under its page, and the
+ *   chip at a place with nothing behind it (`pushes === 0`, an island mounted
+ *   deep).
+ *
+ * **`pushes` is the page's, not the entry's**: a reload cannot know how many
+ * entries of ours are behind it, so it mounts at `0` and the chip's first press
+ * replaces instead of popping. That is the rule still being right: the worst a
+ * wrong count can do is make one chip press rewrite this entry (Back then
+ * leaves Rilti) or ask the browser to go back one entry too far — never grow
+ * the stack, never corrupt a place, and never touch the snapshot, the scroll or
+ * the guards.
+ */
+export const move_of = (before, after, { pushes = 0 } = {}) => {
+	const from = words_of(before);
+	const to = words_of(after);
+	if (same_snapshot(from, to)) return "none";
+	if (drills(from, to)) return "push";
+	const up = parent_of(from);
+	if (pushes > 0 && up && same_snapshot(to, up)) return "pop";
+	return "replace";
+};
 
 /** **Is this entry one of ours?** — its snapshot, or `null`. `null` is a
  *  foreign pop: the launcher's own entry, the search's, another island's, or no

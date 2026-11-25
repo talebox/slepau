@@ -283,10 +283,14 @@ test("a record's own player draws the bar while a screen stands, and presses whe
 	// asserted here: a `position:` that skipped `hold` would rewind the bar.
 	assert.match(
 		HAND,
-		/position: hold\(device, "bed", state, drawn, now\)\.held/,
+		/const bed_line = hold\(device, "bed", state, drawn, now\)/,
 		"the bed's second is the page's, held by the box's sample",
 	);
-	assert.match(HAND, /position: film \? hold\(device, "show", state, drawn, now\)\.held : 0/);
+	assert.match(HAND, /const show_line = film \? hold\(device, "show", state, drawn, now\) : null/);
+	// …and the word a play/pause publishes is the same line's, so a sample's echo
+	// cannot flip the glyph back under a press that the box already answered
+	assert.match(HAND, /playing: bed_line\.playing/);
+	assert.match(HAND, /playing: show_line \? show_line\.playing : false/);
 	// …and the number it holds is that arithmetic, read in the mechanism itself
 	assert.match(HAND, /const drawn = row_at\(row\?\.\[slot\], row, now\)/, "the hold reads the page's second");
 	assert.doesNotMatch(HAND, /bar_at\(null, bed, Date\.now\(\)\)/, "never two machines' clocks subtracted");

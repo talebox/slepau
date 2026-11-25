@@ -309,3 +309,160 @@ test("a detached screen's row holds its second: a pause is a word, and the box a
 	Date.now = real
 	await r.flush()
 })
+
+/**
+ * **One play/pause on a screen's bar, walked frame by frame** — `./room.js`'s
+ * whole job: the press is projected, then the two things the box sends back
+ * arrive in the order a socket decides. `channel` is the bed (a song) or a film
+ * (a video on the `show` group); `order` is which the box applies first; `stale`
+ * is the second the element's echo names — it read it **before** it applied the
+ * press, so that row carries the *old* word on a sample that is behind the line
+ * the press drew (a walk-back) or ahead of it (a glyph flip).
+ *
+ * Answers the bar's own publishes — `remote$` is the claim's one line, held by
+ * `hand.js::hold` — in arrival order, each `{label, playing, position}`.
+ */
+async function turned(t, { channel = "bed", order = "answer-then-echo", stale = 102.4 } = {}) {
+	const r = room({ facts: { ...FACTS, babab_dafilm: { kind: "video", name: "A film" } } })
+	// the page's clock is the cell's, so the two samples are exactly 2 s apart
+	const real = Date.now
+	let now = real()
+	// **one reading per document**: the next walk opens its own room, and this one
+	// must let go first — a claim left open would publish the *previous* room's row
+	// into its frames (the hand's stores outlive a room, `./room.js`'s note)
+	let open = true
+	const close = async () => {
+		if (!open) return
+		open = false
+		Date.now = real
+		await r.close()
+	}
+	t.after(close)
+	r.element()
+	await r.flush()
+	await r.as_hand(() => r.hand.attach(SCREEN))
+	await r.flush()
+	Date.now = () => now
+	const frames = []
+	let label = ""
+	const stop = r.hand.remote$.subscribe((one) => {
+		if (!one) return
+		frames.push({
+			label,
+			playing: channel === "film" ? !!one.present?.playing : !!one.playing,
+			position: channel === "film" ? Number(one.present?.position) || 0 : Number(one.position) || 0,
+		})
+	})
+	t.after(stop)
+	const sample = (position, playing) =>
+		channel === "film"
+			? { show: { record: "babab_dafilm", kind: "video", list: null, until: null, position, duration: 190, playing, sampled_at: now } }
+			: { bed: { kind: "audio", record: "kama_tulip", position, duration: 190, playing, sampled_at: now } }
+	// **the screen is at 100 s and playing it** — the row is the box's state, and
+	// the press is made against the bar that draws it
+	await r.as_hand(async () => {
+		label = "heard"
+		r.box.write(SCREEN, { at: now, by: SCREEN, ...sample(100, true) })
+		await r.box.flush()
+		await r.settle()
+		now += 2_000
+		// **the element's own echo of the state before the press** — already on the
+		// wire when the press goes out, and read before it applied anything
+		const echo = sample(stale, true)
+		if (order === "echo-then-answer") r.box.write(SCREEN, { at: now, by: SCREEN, ...echo })
+		label = "press"
+		await r.hand_press(() => r.hand.bar_toggle())
+		if (order === "echo-then-answer") {
+			label = "echo"
+			r.box.step()
+			await r.settle()
+		}
+		label = "answer"
+		r.box.step()
+		await r.settle()
+		if (order === "answer-then-echo") {
+			r.box.write(SCREEN, { at: now, by: SCREEN, ...echo })
+			label = "echo"
+			r.box.step()
+			await r.settle()
+		}
+		label = "reads"
+		while (r.box.pending()) {
+			r.box.step()
+			await r.settle()
+		}
+		// **the screen's real echo of the press** — where its element really was, and a
+		// *new* sample: the element read its clock again after it applied the press
+		now += 1_000
+		r.box.write(SCREEN, { at: now, by: SCREEN, ...sample(102.5, false) })
+		label = "real echo"
+		while (r.box.pending()) {
+			r.box.step()
+			await r.settle()
+		}
+	})
+	stop()
+	await close()
+	return frames
+}
+
+/** The frames from the press on: the bar's word and its drawn second, in order. */
+const pressed_on = (frames) => {
+	const at = frames.findIndex((one) => one.label === "press")
+	assert.ok(at >= 0, "the press is a frame of its own")
+	return frames.slice(at)
+}
+
+/** **A press's word stands until a hand says another, and its second never walks
+ *  back under the press's own answer** — the owner's second report, *"no its not
+ *  just casting a film… it happens whenever it decides to, with anything that can
+ *  play/pause"*.
+ *
+ *  A play/pause is a **word** (`cue_acts.js`: `{bed: {playing:false}}`,
+ *  `{show: {playing:false}}`) and the box merges it onto the screen's **last clock
+ *  sample** (`slepau/chunk/src/db/cue.rs::BedPatch::onto`/`ShowPatch::onto` move
+ *  `playing` and leave `position`/`sampled_at`): the answer says *paused at a
+ *  second the bar has already drawn past*, and the element's own echo is still in
+ *  flight behind it with the word it had **before** the press. Which of the two
+ *  lands first is the socket's, so this cell walks both orders:
+ *
+ *  - the **echo first** (applied before the press): the answer merges onto its
+ *    older sample, and the bar must stand at the second the press drew — the
+ *    already-measured `137.889 → 135.296` walk-back;
+ *  - the **answer first**: the echo lands after it on a *newer* row saying
+ *    `playing:true`, and the bar must not flip — the glyph the owner saw.
+ *
+ *  Both are one line in `hand.js::hold`: the word and the second are held by the
+ *  box's own sample, a device's row may not move a hand's word, and a press's own
+ *  answer is not a new measurement. The frames are the proof.
+ */
+test("a bed's play/pause is held: the answer and the element's echo may not flip the glyph or carry the second back", async (t) => {
+	// ── the echo first: the answer merges onto the older sample ──────────────
+	const behind = pressed_on(await turned(t, { channel: "bed", order: "echo-then-answer", stale: 101.9 }))
+	assert.deepEqual(behind.map((one) => one.playing), behind.map(() => false), "the pause's word stands on every frame")
+	for (let frame = 1; frame < behind.length; frame++)
+		assert.ok(
+			behind[frame].position >= behind[frame - 1].position,
+			`frame ${frame}: ${behind[frame].position} s walked back from ${behind[frame - 1].position} s`,
+		)
+	assert.deepEqual(behind.map((one) => one.position), [102, 102, 102, 102, 102.5], "the press's second stands until the real echo climbs")
+
+	// ── the answer first: the echo lands after it, still saying playing ──────
+	const ahead = pressed_on(await turned(t, { channel: "bed", order: "answer-then-echo", stale: 102.4 }))
+	assert.deepEqual(ahead.map((one) => one.playing), ahead.map(() => false), "the echo's old word never flips the pause")
+	assert.deepEqual(ahead.map((one) => one.position), [102, 102, 102, 102.4, 102.5], "the word is held, the clock still takes a newer sample")
+})
+
+/** The same walk for a **film** — its word and its second live on the `show`
+ *  group (§7.3), and `present_toggle` is the same word with the same merge
+ *  (`ShowPatch::onto`). The bed under it is empty; the bar's clock and glyph are
+ *  the film's. */
+test("a film's play/pause is held: the answer and the element's echo may not flip the glyph or carry the second back", async (t) => {
+	const behind = pressed_on(await turned(t, { channel: "film", order: "echo-then-answer", stale: 101.9 }))
+	assert.deepEqual(behind.map((one) => one.playing), behind.map(() => false), "the pause's word stands on every frame")
+	assert.deepEqual(behind.map((one) => one.position), [102, 102, 102, 102, 102.5], "the press's second stands until the real echo climbs")
+
+	const ahead = pressed_on(await turned(t, { channel: "film", order: "answer-then-echo", stale: 102.4 }))
+	assert.deepEqual(ahead.map((one) => one.playing), ahead.map(() => false), "the echo's old word never flips the pause")
+	assert.deepEqual(ahead.map((one) => one.position), [102, 102, 102, 102.4, 102.5], "the word is held, the clock still takes a newer sample")
+})

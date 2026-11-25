@@ -116,54 +116,116 @@ const stamped$ = writable(0)
 const holds = {}
 
 /**
- * **A published second only stands or climbs while its box sample does** — one
- * hold for both folds that publish a second: the picker's row (`screens$`) and
- * the bar a claim publishes (`open_claim::publish`), over the one arithmetic
- * (`session.js::bar_held`, `docs/ui/rilti.md` §12.19). It was two copies of the
- * same rule in two memories, with the release spelled twice — and the roster's
- * copy exists only because a *detached* screen's row was the fourth fold of that
- * shape and had none (§12.19's frames): a second copy of a rule is a second way
- * to lose it.
+ * **A published second, and the word beside it, only stand while the box's own
+ * sample does** — one hold for both folds that publish a bar: the picker's row
+ * (`screens$`) and the bar a claim publishes (`open_claim::publish`), over the
+ * one arithmetic (`session.js::bar_held`, `docs/ui/rilti.md` §12.19). It was two
+ * copies of the same rule in two memories, with the release spelled twice — and
+ * the roster's copy exists only because a *detached* screen's row was the fourth
+ * fold of that shape and had none (§12.19's frames): a second copy of a rule is
+ * a second way to lose it.
  *
- * A pause is a **word** (`cue_acts.js`: `{bed: {playing: false}}`) and the box
- * merges it onto the screen's **last clock sample** (`db/cue.rs::BedPatch::onto`
- * moves `playing` and leaves `position`/`sampled_at`), so the box's answer to the
- * write says *paused at a second that is already 2.6 s old*. The press's own
- * projection drew the right second and the ink held it (`utils/ink.js` — a pause
- * is a hold), but the answer arrives as a **second paused sample whose number
- * went backwards**, which the ink can only read as a hand on the head. The
- * screen's own echo then brought the real second forward again: back, then
- * forward.
+ * **The second.** A play/pause is a **word** (`cue_acts.js`: `{bed: {playing:
+ * false}}`, `{show: {playing: false}}`), and the box merges it onto the screen's
+ * **last clock sample** (`db/cue.rs::BedPatch::onto`/`ShowPatch::onto` move
+ * `playing` and leave `position`/`sampled_at`), so the box's answer says *paused
+ * at a second that is already 2.6 s old* while the press's own projection drew
+ * the right one. `key` is **the box's own sample** of the channel, read off the
+ * row this page **heard** — never off the answer alone: the answer is that same
+ * merge onto the box's newest sample, which may be a beat this page has not heard
+ * yet, and a key read off it walked a claimed bar back `137.889 → 135.296` for
+ * one publish. A heard sample — a device's echo, another page's seek — is a new
+ * key and is drawn as it is; a merge leaves the heard key alone and is held. The
+ * line still remembers the sample the *answer* named, so the echo that later
+ * carries that same sample is not a second new key.
  *
- * `key` is **the box's own sample** of the row's channel, taken from the row
- * *before* this page's act is projected onto it (`drawn_row` over the raw row and
- * this page's answer): the projection rewrites `sampled_at` to the press instant,
- * so a key read off the drawn row would make every publish a new sample and the
- * hold would never engage. A device echo (another page's seek, a skip) moves the
- * key and is drawn as it is; a merge leaves it alone and is held.
+ * **The word.** The line holds `playing` too, because the race is the same one: a
+ * press projects `playing:false`, the answer merges it onto a stale sample, and
+ * an element echo already in flight can land after the answer and publish
+ * `playing:true` again for one frame — the owner's *"it happens whenever it
+ * decides to, with anything that can play/pause"*. **A row a hand wrote is a
+ * word; a device's row is a sample's word** (`holder_of`'s own comparison, §7.4):
+ * while a hand's word stands, a sample may not flip it; another hand's press —
+ * and this hand's own answer, which is its press said back — is the truth and is
+ * held in its turn. A device's own transport press is written with the device's
+ * id and is indistinguishable from an echo there; the bar is the hand's word, and
+ * the device's clock is still drawn beside it.
+ *
+ * **One memory, folded by two readings** (§7.1): the claim's own row and the
+ * picker's roster are two copies of one device, and the older one folded second
+ * takes the line with it — measured on the picker, the roster's row of the
+ * screen (the beat it wrote before the press) drew `2.008 s` over a claim's
+ * `102 s`, and the claim's own answer then read `101.9` off the line it left.
+ * A row older than the last one the line was folded from is therefore answered
+ * with what stands, never written.
  *
  * **A hand's own act that names a second is a new measurement of that clock**
  * (`cue_acts.js::act_of`'s `seek`, a `start`, a `skip`'s fresh body, a film's
  * ±10 s), so the hold lets go of that channel and the row goes where the press
- * put it, behind or ahead. That release is read here, off `acts` — the act is
- * what the hold is *about*, and a caller made to pass it is a caller that can
- * forget to.
+ * put it, behind or ahead. An act nobody took is not drawn either (§7.2): a lost
+ * flight, or a write `cast` refuses, lets the line go. That release is read here,
+ * off `acts` — the act is what the hold is *about*, and a caller made to pass it
+ * is a caller that can forget to.
  *
  * Answers the second the row **draws** on this page's clock (`cue_age.js::row_at`,
- * `docs/vidni.md` §6) and the one that **stands**: the same number, unless a merge
- * tried to carry the row back inside one sample.
+ * `docs/vidni.md` §6), the one that **stands** (the same number, unless a merge
+ * tried to carry the row back inside one sample), and the word that stands with
+ * it.
  */
 function hold(device, slot, raw, row, now) {
 	const line = (holds[device] ??= { bed: null, show: null })
+	const flight = acts[device]
+	const patch = flight?.patch?.[slot]
+	const named = !!patch && typeof patch === "object"
 	// **a hand's own act that names a second is a new measurement of that clock**
-	const patch = acts[device]?.patch?.[slot]
-	if (patch && typeof patch === "object" && "position" in patch) line[slot] = null
+	if (named && "position" in patch) line[slot] = null
+	// **the row this page heard, and the row it draws** (`drawn_row`: the answer
+	// outranks it): the answer's sample may be a beat this page has not heard, so
+	// the second is compared under the heard one and the line remembers the drawn
+	// one — the echo of that same beat is then no new sample
+	const heard = row_of(raw)
 	const seen = drawn_row(raw ?? null, answered[device] ?? null, null)
-	const key = Number(seen?.[slot]?.sampled_at) || Number(seen?.[slot]?.position) || 0
+	const sample = Number(seen?.[slot]?.sampled_at) || Number(seen?.[slot]?.position) || 0
+	const key = heard ? Number(heard[slot]?.sampled_at) || Number(heard[slot]?.position) || 0 : sample
 	const drawn = row_at(row?.[slot], row, now)
-	const held = bar_held(line[slot], key, drawn)
-	line[slot] = { key, at: held }
-	return { drawn, held }
+	const line_ = line[slot]
+	// **the word, on the same line as the second**: a hand's word stands until a
+	// hand says another; a sample's word may not move it. `owed` is the press still
+	// on its way — its projection is what `drawn_row` folded into `row`, so the
+	// drawn word is the hand's. The answer is this hand's own word said back (a hand
+	// row, and the line's author), so it neither flips nor releases it.
+	const drawn_word = !!row?.[slot]?.playing
+	const from = String(row?.by ?? "")
+	const author = String(line_?.by ?? "")
+	const person = !!from && from !== String(device) && from !== author
+	const owed = named && "playing" in patch && !flight.lost && !flight.stamps
+	let hand = !!line_?.hand
+	let by = author
+	let playing = drawn_word
+	if (flight?.lost) {
+		// **an act nobody took is said, never drawn** (§7.2): the box's word stands
+		line[slot] = null
+		hand = false
+		by = ""
+	} else if (owed || person) {
+		hand = true
+		by = from
+	} else if (hand) {
+		playing = !!line_.playing
+	}
+	// **a row older than the line is not news** (§7.1): the picker's roster and the
+	// claim's own row are two readings of one device, and the older one folded
+	// second — the roster's copy of the screen arriving after the press had drawn —
+	// walked the second back and took the line with it. The answer is what stands.
+	const at_row = heard ? Number(heard.at) || 0 : 0
+	if (!flight?.lost && line_ && at_row < line_.row_at) return { drawn, held: Number(line_.at) || 0, playing: !!line_.playing }
+	// **the sample the line stands on is either one it drew from** — the heard one
+	// it stands on, or the drawn one the box's answer named: the echo that later
+	// carries the answer's own beat is not a new measurement
+	const stood = !!line_ && (sample === line_.sample || key === line_.key)
+	const held = bar_held(stood ? { key, at: line_.at } : line_, key, drawn)
+	line[slot] = { key, sample: sample || key, at: held, playing, hand, by, row_at: at_row }
+	return { drawn, held, playing }
 }
 
 /** **The screens that are up** — the hand's picker, off the box's `stage` rows
@@ -205,13 +267,19 @@ export const screens$ = readable([], (set) => {
 				// **whichever channel the row draws** (`cue.js::channel_of`), held on its own:
 				// a film's `show` is a sample like the bed's, never the same one
 				const slot = exclusive_of(row?.show?.kind) ? "show" : "bed"
-				const { drawn: at, held } = hold(device, slot, heard.get(device) ?? null, row, now)
-				if (held === at) return row
+				const channel = channel_of(row)
+				const { drawn: at, held, playing } = hold(device, slot, heard.get(device) ?? null, row, now)
+				if (held === at && playing === !!channel.playing) return row
 				// **the held second is re-anchored on this page**, exactly as `drawn_row`
 				// re-anchors a clock it moved: the row is as old as this publish, and its
 				// group is the second that stood rather than the older one the merge left
-				const group = { ...channel_of(row), position: held, sampled_at: now }
-				return { ...row, [slot]: group, heard_at: now, age_ms: 0 }
+				if (held !== at) {
+					const group = { ...channel, position: held, sampled_at: now, playing }
+					return { ...row, [slot]: group, heard_at: now, age_ms: 0 }
+				}
+				// **a held word alone** changes no clock: the row keeps its own sample
+				// and its own age, and only the glyph's word is the line that stood
+				return { ...row, [slot]: { ...row[slot], playing } }
 			})
 		set(fresh_rows(list, Date.now()))
 	}
@@ -573,6 +641,9 @@ export function cast(device, verb, opts = {}) {
 	return pressed.catch((why) => {
 		// a write the box would not take is not in flight — the panel says why
 		delete acts[device]
+		// …and a hold its word never landed is no line either: the box's own row is
+		// the truth again, not the word the press projected (`hold`)
+		delete holds[String(device ?? "")]
 		publishers[device]?.()
 		stamped$.update((n) => n + 1)
 		throw why
@@ -608,6 +679,11 @@ export function attach(device) {
 	delete spoke[key]
 	delete mine_at[key]
 	delete mine_seen[key]
+	// **and the bar's own line is fresh too** (`hold`): the word and the second it
+	// held were the previous reading's, and the screen may have moved since — as is
+	// the answer those were folded over, which is a write this reading made
+	delete holds[key]
+	delete answered[key]
 	const row = (get(screens$) ?? []).find((one) => String(one?.device) === key)
 	attach$.set({
 		attached: key,
@@ -939,7 +1015,11 @@ function open_claim(device) {
 		// age of the pause it was drawn over.
 		const now = Date.now()
 		// **the bar's second is the page's arithmetic, held to the box's own sample**
-		// ([`hold`]): the release is that mechanism's, a seek being a new measurement
+		// ([`hold`]): the release is that mechanism's, a seek being a new measurement.
+		// The word beside it is the same line's: a play/pause projects its word, and
+		// an answer or a sample echo may not flip it back (§7.1, §7.2)
+		const bed_line = hold(device, "bed", state, drawn, now)
+		const show_line = film ? hold(device, "show", state, drawn, now) : null
 		remote$.set({
 			device,
 			name: drawn.name || device,
@@ -956,9 +1036,9 @@ function open_claim(device) {
 			artist: String(item?.artist ?? ""),
 			place: list ? place_of({ ...list, index: bed.index }) : "",
 			of: list?.items?.length ?? 0,
-			position: hold(device, "bed", state, drawn, now).held,
+			position: bed_line.held,
 			duration: bed.duration,
-			playing: !!bed.playing,
+			playing: bed_line.playing,
 			// **the merge stamp and the sample anchor are two fields now** (`docs/vidni.md`
 			// §7.1): `at` is the box's order (never a second to extrapolate), and
 			// `sampled_at` is this device's clock beside `position`, the one a surface
@@ -976,9 +1056,9 @@ function open_claim(device) {
 						sampled_at: show.sampled_at,
 						until: show.until,
 						// a film's own clock, extrapolated on this page's tick like the bed's
-						position: film ? hold(device, "show", state, drawn, now).held : 0,
+						position: show_line ? show_line.held : 0,
 						duration: film ? Number(show.duration) || 0 : 0,
-						playing: film ? !!show.playing : false,
+						playing: show_line ? show_line.playing : false,
 					}
 				: null,
 			// **where a released screen lands, and why nothing played** (§7.5,
@@ -1090,6 +1170,8 @@ function open_claim(device) {
 		if (publishers[device] === publish) delete publishers[device]
 		delete rows_of[device]
 		delete heard_of[device]
+		delete holds[device]
+		delete answered[device]
 		// **the claim's own memory goes with it**: an act nobody answered is this
 		// reading's, and a screen this hand let go of owes it no sentence
 		delete acts[device]

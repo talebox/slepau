@@ -128,6 +128,14 @@ export const screens$ = readable([], (set) => {
 	let rows = []
 	const push = () => {
 		const mine = get(device$)
+		// **a lost act is said, never drawn** (§7.2) — the roster's rows obey the
+		// same deadline the claim does (`pending_of`'s one beat): a picker's row
+		// would otherwise wear a press nobody took, and its glyph and the card's
+		// sentence (*the screen didn't take it*) would be two states
+		const now = Date.now()
+		const heard = new Map(rows.map((row) => [String(row?.device ?? ""), row]))
+		for (const [device, act] of Object.entries(acts))
+			if (pending_of(act, heard.get(device) ?? null, now)?.lost) act.lost = true
 		const list = drawn_rows(rows, answered, acts).filter(
 			(row) => row?.device && String(row.device) !== mine,
 		)

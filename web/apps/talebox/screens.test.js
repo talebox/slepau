@@ -440,8 +440,12 @@ test("a row says what is up over the sound, and what kind of thing it is", () =>
 	assert.match(ROOM, /const title_of_row = \(row\) => words_of_row\(row\)\.strong/);
 	assert.equal(title_of(row({ show: { record: "pic", kind: "raster" } }), "tavla_f953e2a2.png"), "a picture");
 	// **a sleeve only where a door can answer** (`cue.js::poster_of`), and the room
-	// never asks a note's id at kurji's facts door (`chunk_owned`)
-	assert.match(ROOM, /const pic_of = \(row\) => poster_of\(word\(row, "record"\), word\(row, "kind"\)\)/);
+	// never asks a note's id at kurji's facts door (`chunk_owned`). **The sleeve is
+	// the words door's answer** (the owner, 2026-11-29: *"detached and attached rows
+	// have different answer for what the cover should be"* — and *"for the picture
+	// its correct for the cover to show the picture"*): one expression for every row,
+	// the picture first, so the attached card cannot wear another one
+	assert.match(ROOM, /const pic_of = \(row\) => words_of_row\(row\)\.cover/);
 	assert.match(LIST, /!chunk_owned\(chan\.kind\) \? await facts_of\(record\) : null/);
 	// …and where there is no transport the row draws no seeker: words, not a clock.
 	// **The gate is the caller's and the row draws the props** (4a, a *location*
@@ -472,7 +476,13 @@ test("the room's bar draws the two channels, and the file name leaves by the fol
 	assert.match(ROOM, /\$: head_title = head_words\.strong/);
 	assert.match(ROOM, /\$: head_line = head_words\.faint/);
 	assert.match(ROOM, /line=\{here \? head_line : line_with_name\(row\)\}/);
-	assert.match(ROOM, /sleeve=\{here \? \$bar\.cover : pic_of\(row\)\}/, "and the sleeve is the fold's (the presentation's while one stands)");
+	// **the sleeve is the row's, attached or not** (the owner, 2026-11-29: *"detached
+	// and attached rows have different answer for what the cover should be"*): one
+	// expression, the picture of the record the row names — the screen's own row, in
+	// the same list, so the attached card cannot get a presentation's sleeve where a
+	// detached row gets the bed's
+	assert.match(ROOM, /sleeve=\{pic_of\(row\)\}/, "the sleeve is the row's");
+	assert.doesNotMatch(ROOM, /sleeve=\{here \?/);
 	// **the retired joins are gone**: no surface builds its own ` · ` line
 	assert.doesNotMatch(ROOM, /\$: bar_(sub|said|faint) =/);
 });

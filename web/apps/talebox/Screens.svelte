@@ -358,7 +358,13 @@
 	 *  row is about; the rest of the line is the door's (`words_of`'s `faint`). */
 	const line_with_name = (row) => words_of_row(row).faint;
 	/** **the sleeve**: kurji's own rung per kind, never a name (`cue.js::poster_of`) */
-	const pic_of = (row) => poster_of(word(row, "record"), word(row, "kind"));
+	/** **the sleeve is the row's, attached or not** (the owner, 2026-11-29: *"detached
+	 *  and attached rows have different answer for what the cover should be"*) — one
+	 *  expression, and it is the words door's answer, because the screen this hand is
+	 *  on *is* a row in the same list. The picture leads (`words_of`'s `cover`): a
+	 *  picture over music wears the picture, the owner's *"for the picture its correct
+	 *  for the cover to show the picture"*. `pic_of` was the second answer. */
+	const pic_of = (row) => words_of_row(row).cover;
 	/** **The row's clock is `cue.js::screen_at`'s** — the one gate for *a still is
 	 *  words, not a clock* (§7.3) — and `now` has to be **said in the expression
 	 *  that draws it**: a helper reading `now` from the closure is invisible to the
@@ -432,7 +438,7 @@
 			{here}
 			quiet={here ? (pose === "bar" ? null : pose === "quiet" ? "1" : "") : null}
 			said={here ? head_said : holds_of(row) ? "" : rest_of(row.idle)}
-			sleeve={here ? $bar.cover : pic_of(row)}
+			sleeve={pic_of(row)}
 			title={here ? head_title : title_of_row(row)}
 			line={here ? head_line : line_with_name(row)}
 			clock={here ? head_clock : transport_of(row) ? clock(screen_at(row, now)) : ""}

@@ -662,7 +662,16 @@ export function words_of({
 		String(held ?? ""),
 		provenance,
 	])
-	return { strong, faint }
+	// **the sleeve is the presentation's first** (the owner, 2026-11-29: *"for the
+	// picture its correct for the cover to show the picture"*; `@stores/bar`'s rung,
+	// `docs/ui/rilti.md` §12.2): a picture's own image, a film's poster — and only
+	// then the record the row names. **A note is chunk's** (`poster_of`'s own gate):
+	// its blank is the honest answer rather than the bed's sleeve, which would say
+	// the music is what is on the screen when the note is.
+	const cover = show?.record
+		? poster_of(show.record, show.kind)
+		: poster_of(record, named_kind)
+	return { strong, faint, cover }
 }
 
 /**

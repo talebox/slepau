@@ -14,6 +14,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { WORDS_SEP, words_line, words_of } from "./cue.js";
+import { poster_at } from "../../common/utils/media.js";
 
 /** a bar's channels, as `@stores/bar::bar$` folds them (only the fields here) */
 const bar = (patch = {}) => ({
@@ -158,10 +159,22 @@ test("faint: the screen's name, the other channel's phrase, then the facts", () 
 		"nothing playing",
 	);
 	// a still over a stopped room says both words the design gives it
-	assert.deepEqual(words_of({ row: row({ show: { record: "pic_1", kind: "raster" } }), screen: "Kitchen" }), {
-		strong: "a picture on the screen",
-		faint: "Kitchen · nothing playing",
-	});
+	const still = words_of({ row: row({ show: { record: "pic_1", kind: "raster" } }), screen: "Kitchen" });
+	assert.equal(still.strong, "a picture on the screen");
+	assert.equal(still.faint, "Kitchen · nothing playing");
+	// **and its sleeve is the picture's** (the owner, 2026-11-29: *"for the picture
+	// its correct for the cover to show the picture"*, §12.2): a presentation leads,
+	// the bed's record is the rung after it, and a note is chunk's — blank, never the
+	// bed's sleeve (`poster_of`'s own gate)
+	assert.equal(still.cover, poster_at("pic_1"), "a still wears its own image");
+	assert.equal(
+		words_of({ row: row({ bed: { record: "song_1" }, show: { record: "pic_1", kind: "raster" } }) }).cover,
+		poster_at("pic_1"),
+		"a picture over music wears the picture, not the music",
+	);
+	assert.equal(words_of({ row: row({ bed: { record: "song_1" } }) }).cover, poster_at("song_1"), "a bed alone wears its record");
+	assert.equal(words_of({ row: row({ show: { record: "note_1", kind: "note" } }) }).cover, "", "a note has no poster");
+	assert.equal(words_of({ row: row() }).cover, "", "nothing to picture is no sleeve");
 });
 
 test("faint: the album·artist provenance only when nothing else is up", () => {

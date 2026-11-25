@@ -451,8 +451,14 @@ test("the card's top channel is its transport's, and one act has one word", () =
 	// and the published second is that number **held by the box's own sample**
 	// (`hand.js::hold`, §7.1's hold: a pause is a word merged onto a sample, and
 	// it must not carry the bar backwards)
-	assert.match(SCREENS, /position: film \? hold\(device, "show", state, drawn, now\)\.held : 0/)
-	assert.match(SCREENS, /position: hold\(device, "bed", state, drawn, now\)\.held/)
+	assert.match(SCREENS, /const bed_line = hold\(device, "bed", state, drawn, now\)/)
+	assert.match(SCREENS, /const show_line = film \? hold\(device, "show", state, drawn, now\) : null/)
+	assert.match(SCREENS, /position: bed_line\.held/)
+	assert.match(SCREENS, /position: show_line \? show_line\.held : 0/)
+	// **the word rides the same line as the second** (the owner's play/pause glitch):
+	// an answer or an element's echo may not flip the glyph back
+	assert.match(SCREENS, /playing: bed_line\.playing/)
+	assert.match(SCREENS, /playing: show_line \? show_line\.playing : false/)
 	assert.match(SCREENS, /const drawn = row_at\(row\?\.\[slot\], row, now\)/, "the hold reads the page's second")
 	assert.match(read("../../apps/talebox/cue_age.js"), /export function row_at\(group, row, now = Date\.now\(\)\)/)
 	assert.match(read("../../apps/talebox/cue_age.js"), /seen_at\(row, now\)/)

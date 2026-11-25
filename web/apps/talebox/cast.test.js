@@ -221,11 +221,12 @@ test("the card lives in the machine's corner, and the sound slot is its door", (
 	// **which screen it is** is the head row's faint line, not a strip under it: a
 	// name and an icon inside the bar pushed the let-go out of the row (the owner,
 	// 2026-11-27), and the name leads the line it shares with the fold's facts
-	// (4b, a *location* change: the room builds the line as `bar_faint` and hands it
-	// to the row)
-	assert.match(SLOT, /\$: bar_faint = \[screen_name, bar_said\]/)
-	// the place in a session rides the head's own second line (`bar_sub`), and a
-	// **film's next is its own +10 s** (`@stores/screens::bar_skip`); a list's
+	// (4b, a *location* change: the room hands the door `screen_name`, and the
+	// door leads the line with it — no surface joins it)
+	assert.match(SLOT, /screen: screen_name/)
+	assert.match(SLOT, /\$: head_line = head_words\.faint/)
+	// **a film's next is its own +10 s** (`@stores/screens::bar_skip`) and the
+	// place in a session rides the head's own second line (the door's `faint`); a list's
 	// next is drawn only where there is one (§7.9 — a list is not a ring, and the
 	// last item's arrow was a press that asked for nothing), and only at a row with
 	// a transport to press at all

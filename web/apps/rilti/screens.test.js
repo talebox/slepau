@@ -602,10 +602,13 @@ test("the place is drawn once, and it is the lane's `.at .place`", () => {
 		"data-place={place}",
 		'<span class="place">{place}</span>',
 		// **the faint line is the other channel's** (§12.1, §12.2): while a
-		// presentation stands it is the phrase (`strip.faint.said`), and with nothing
-		// over the bed it is the loud channel's provenance — the place is still drawn
-		// once, in `.at`
-		"[on_bar?.local?.album, on_bar?.local?.artist || strip.artist]",
+		// presentation stands it is the phrase (`bar.faint.said`), and with nothing
+		// over the bed it is the record's own provenance — the place is still drawn
+		// once, in `.at`, so the bar hands the door no `place`
+		"words_of({",
+		"bar: $bar",
+		"entry: on_bar.local",
+		"sound: $sound",
 	]);
 	assert.doesNotMatch(BAR, /strip\.over_said[^;]*strip\.place/, "the faint line repeats no place");
 	const drawn = BAR.replace(/data-place=\{place\}/g, "");
@@ -614,15 +617,17 @@ test("the place is drawn once, and it is the lane's `.at .place`", () => {
 
 test("the bar's name is the page's tag, and the box's file name only the fallback", () => {
 	// **defect 2**: the box names a record by its file name (`07 Take My Pain
-	// Away.flac`); the row says the tag. The bar asks `on_bar.local` (the hand's
-	// queue, by id) first, and spends the facts door's ask only for a record this
-	// page cannot name.
+	// Away.flac`); the row says the tag. The bar hands `cue.js::words_of` the
+	// hand's queue entry first — its own tag for the record — and spends the facts
+	// door's ask (`named`) only for a record this page cannot name. **The order is
+	// the door's**; the bar only says which facts it has.
 	has_all(BAR, [
-		"on_bar.local?.title || on_bar.title || as_named(named, on_bar.id)",
+		"entry: on_bar.local",
+		"name: named",
+		"$: on_name = words.strong",
 		"name_wanted = !on_bar?.local && on_bar?.id ? on_bar.id : \"\"",
-		"on_bar?.local?.album",
-		"on_bar?.local?.artist || strip.artist",
 	]);
+	assert.doesNotMatch(BAR, /on_bar\.local\?\.title \|\|/, "the ladder is the door's, not a local join");
 });
 
 test("the delete is a confirm, and the honest sentence follows (C11, §5.1)", () => {

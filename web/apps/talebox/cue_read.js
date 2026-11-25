@@ -19,11 +19,12 @@
  */
 import { PICTURE_STAGE_Q, POSTER_Q, played_pretty, poster_at } from "../../common/utils/media.js"
 import { press_act } from "../../common/stores/press.js"
+import { as_named } from "../../common/stores/facts.js"
 import { BED_KINDS, channel_of as kind_channel, chunk_owned, exclusive_of, present_row, word_of } from "./stage.js"
 import { KINDS as SESSION_KINDS, expected_at } from "./session.js"
 import { GROUPS, num, bed_of, show_of, patched } from "./cue_acts.js"
 import { AUTHORITY_MS, contested, fresh_rows, row_at, seen_at } from "./cue_age.js"
-import { POSE_WORDS, ERRORS, bed_said_of, error_said_of, home_said_of, list_said_of, present_said_of, ROOM_POSES, state_said } from "./cue_said.js"
+import { POSE_WORDS, ERRORS, bed_said_of, error_said_of, home_said_of, LANDING_SAID, list_said_of, over_said_of, present_said_of, QUIET_SAID, ROOM_POSES, state_said } from "./cue_said.js"
 
 /**
  * A chunk note's family word. A note is the one record that is not kurji's, so
@@ -461,6 +462,207 @@ export function title_of(row, title = "") {
 	const kind = word_of(named_of(row).kind)
 	if (!transport_of(row)) return kind
 	return String(title ?? "") || kind
+}
+
+/** **The one spelling of the two words' join** (`docs/ui/rilti.md` §12.1) — a
+ *  line is its facts with this between them, and no surface spells it again. */
+export const WORDS_SEP = " · "
+
+/** the parts of a line, in order, without their empties */
+const join = (parts) => parts.map((one) => String(one ?? "").trim()).filter(Boolean).join(WORDS_SEP)
+
+/** **The two words a surface draws, as one string** — for the one place that
+ *  needs the pair together (a pill's tooltip and its reader's name), so the
+ *  join above is still the only spelling of ` · `. */
+export const words_line = (words) => join([words?.strong, words?.faint])
+
+/**
+ * **What this is called, and the faint line under it** (`docs/ui/rilti.md`
+ * §12.1, §12.8; `docs/vidni.md` §7.13) — one door for the two words every
+ * surface draws, so a record, a screen and a still cannot be named three ways.
+ *
+ * **The owner's question was one question:** *why isn't this title logic also
+ * the same one used in rilti's player?* The bar, the room's head and its rows,
+ * and the sound pill each had a ladder of their own — an order and a join
+ * spelled once per surface — and each could answer a different thing about one
+ * record. Here is the one ladder, and a surface only hands it facts.
+ *
+ * **`strong`** — the record's own name first, then the bar's title, then the
+ * kind word:
+ *
+ * 1. **the record's own name** — the hand's own tag for it (the queue `entry`
+ *    that holds the record), else the row's resolved word ([`title_of`]'s fold,
+ *    which is `""` for a still: a still is shown, never named). A row with
+ *    nothing to play and a lone presentation is *shown* by the phrase
+ *    `docs/ui/rilti.md` §12.4.6 gives it (`a picture on the screen`), so the
+ *    bar and the room's row read one word for one screen.
+ * 2. **the bar's title** — `bar$`'s loud word (`bar.loud.name`: a bed's item, a
+ *    still's phrase, a gear screen's name, a list's `reading the list…`). A
+ *    **film's** own title is never here: `$bar.title` under a film is the
+ *    paused bed's word, and the film's name is the facts door's (§12.4.5).
+ * 3. **the record's own name from the facts door** (`name`) — the rung a bar
+ *    spends only for a record the page cannot name.
+ * 4. **the screen's given name** — only where the bar names no record at all
+ *    (the landing and the quiet, a screen at its gear).
+ * 5. **the kind word** — `stage.js::word_of`'s (`a sound`, `a picture`), the
+ *    last word for a record nothing else can name.
+ *
+ * **`faint`** — the screen's name where the surface leads with it, then the
+ * other channel's phrase, then the facts, then the provenance:
+ *
+ * 1. **the screen's name** (`screen`), where the surface leads its line with
+ *    the screen (the room's rows and head) — the bar draws it in its foot
+ *    (`Playing on <screen>`) instead;
+ * 2. **the other channel's phrase** — `over_said_of(row)` on a row, `bar.faint.said`
+ *    on a bar (`a picture over the music`, `the music, paused`), and a still
+ *    over a stopped room says the empty bed's `nothing playing` (§12.4.13);
+ * 3. **who it is by** (`by`) and **where in the session** (`place`) — the row's
+ *    resolved words, or `$bar.artist`/`$bar.place` on a head whose layout keeps
+ *    the place on this line;
+ * 4. **who else is driving the screen** (`held`, `cue.js::held_said_of`);
+ * 5. **the record's own `album · artist` provenance** — only where no phrase and
+ *    no `by` stand: while another channel's phrase is up the sleeve keeps the
+ *    album, and the bar's own rule says the provenance yields to it.
+ *
+ * **The pose's sentence is the whole faint line:** `quiet` and `landing` are
+ * rows about a screen with no reading, and their one sentence is the line.
+ *
+ * **A handle is never glass** (`docs/vidni.md` §7.13): every candidate name is
+ * read through `facts.js::as_named` against the record's id and the device's
+ * id, so a record id or a device id that a caller passes as a "name" falls
+ * through to the next rung. The door is where that rule is kept once for both
+ * words.
+ *
+ * **Three disagreements are deliberately left standing**, because each is a
+ * choice about a fact and not a spelling:
+ *
+ * - **`by` against `artist`** — the room's `by` is the list owner's word (an
+ *   album's title, a playlist's name, else the item's artist,
+ *   `screens_list.js::row_words`), while a bar's `artist` is the record's own
+ *   tag (the screen's echo, or the hand's queue entry). They agree on an album
+ *   and disagree on a playlist: rilti says the queue entry's `album · artist`
+ *   where the room says the list's `by`. Both are supplied and ordered here;
+ *   the owner has to say which one the room's line should carry.
+ * - **the phrase's place in the line** — the room's rows lead with the news
+ *   (`phrase · by · place`, §3's *what is happening, then what is it, then
+ *   who*), while `docs/ui/rilti.md` §12.8 draws the bar's `sub` as
+ *   `artist · place · the phrase` (the loud channel first, the other last).
+ *   This door takes the room's order, because it is the surface with room for
+ *   the whole line; a bar that passes its own facts keeps its own words, and
+ *   the head's fallback (the beat before the roster names the screen) follows
+ *   the rows it is about to become.
+ * - **a film's faint line** — the room's rows (and the cast card) say the
+ *   presentation's phrase, `a video on the screen` (`cue_said.js::over_said_of`),
+ *   while a bar says the *other channel's* one word, `the music, paused`
+ *   (`bed_said_of`). §12.1's own rule — *the faint line is the other channel* —
+ *   is the bar's, but the room's row has kept the presentation's sentence since
+ *   it was written, and the door can only carry the fact each surface hands it.
+ *   The owner has to say which one a film's faint line is.
+ *
+ * Pure, so `words.test.js` holds it: no store state, no DOM, no socket. The
+ * facts arrive as arguments — a **bar state** (a `$bar`/`strip_of_bar` shape),
+ * a **row**, the queue **entry** or the hand's **sound** that holds the record,
+ * the row's resolved **words** (`screens_list.js::row_words`), the facts door's
+ * **name**, the **screen**'s given name, the attachment's **pose**, and the
+ * caller's own **phrase** (the pill's `said`).
+ *
+ * `{strong, faint}` — every other surface draws exactly these two strings.
+ */
+export function words_of({
+	bar = null,
+	row = null,
+	entry = null,
+	sound = null,
+	name = "",
+	title = "",
+	kind = "",
+	id = "",
+	words = null,
+	screen = "",
+	pose = "",
+	by = "",
+	place = "",
+	held = "",
+	phrase = undefined,
+} = {}) {
+	const said = words ?? {}
+	const show = show_of(row?.show)
+	const bed = bed_of(row?.bed)
+	// **does the bed hold a body** — `present_said_of`'s third input (§12.4.6):
+	// `over the music` is a lie when nothing is under it
+	const holds = !!bed.record || listed(bed)
+	// **the record these words are about** — the caller's id (a pill's `rid`), the
+	// bar's transport's, or the one a row names; `""` for a screen at its gear and
+	// for a list (the wire carries the reference, never its items). `handle` is
+	// what no name may *be*.
+	const record = String(id || bar?.id || named_of(row)?.record || "")
+	const handle = record || String(row?.device || bar?.device || "")
+	const transport = row ? transport_of(row) : bar ? !!bar.transport : true
+	const film = row
+		? !!(show && exclusive_of(show.kind))
+		: !!(bar?.film ?? (bar?.over_kind ? exclusive_of(bar.over_kind) : false))
+	const named_kind = film
+		? String(bar?.over_kind ?? bar?.present?.kind ?? show?.kind ?? "")
+		: String(kind || said.kind || named_of(row)?.kind || bar?.kind || sound?.kind || entry?.kind || "")
+	const kind_word = named_kind ? word_of(named_kind) : ""
+
+	// **the record's own name** — the hand's tag for it, else the row's word.
+	// A row with nothing to play is *shown*: a lone presentation is its phrase
+	// (§12.4.6), a reel's item is named by its list, and a gear row's word is the
+	// kind (its sentence slot draws the name and the rest instead).
+	const tag = as_named(entry?.title ?? title, record)
+	const row_word = row
+		? transport
+			? as_named(title_of(row, String(said.title ?? "")), handle)
+			: show?.list
+				? as_named(said.title || title_of(row, ""), handle)
+				: show
+					? present_said_of(show, { transport: true, holds })
+					: as_named(title_of(row, String(said.title ?? "")), handle)
+		: ""
+	// **the bar's title** — the loud channel's word. Under a film `bar.title` is
+	// the paused bed's, so it is skipped and the film's own name is the facts'.
+	const bar_title = film ? "" : as_named(bar?.loud?.name ?? bar?.title ?? "", handle)
+	const own_name = as_named(name, record)
+	const screen_name = as_named(bar?.name, bar?.device ?? "")
+	const strong =
+		row_word || tag || bar_title || own_name || (record ? "" : screen_name) || kind_word || ""
+
+	// **the pose's one sentence is the whole line** (§7.5, §7.14)
+	const told = String(pose || bar?.pose || "own")
+	if (told === "quiet") return { strong, faint: QUIET_SAID }
+	if (told === "landing") return { strong, faint: LANDING_SAID }
+
+	// **the other channel's phrase** — a row's own (a still over nothing says the
+	// empty bed's word, §12.4.13), a bar's `faint.said`, or a caller's `said` (the
+	// pill's `said` prop is the same fact from the surface that folded it).
+	const other =
+		phrase !== undefined
+			? String(phrase ?? "")
+			: row
+				? transport
+					? over_said_of(row)
+					: show && !show.list
+						? state_said(false, 0)
+						: ""
+				: String(bar?.faint?.said ?? "")
+	const by_said = String(by || said.by || "")
+	const place_said = String(place || said.place || "")
+	// **the record's own provenance** — the hand's element only while it holds
+	// *this* record (a palm sound under another screen is another record's tags)
+	const own = sound && (String(sound.id ?? "") === record || told === "own") ? sound : null
+	const album = String(entry?.album ?? own?.album ?? "")
+	const artist = String(entry?.artist || bar?.artist || own?.artist || "")
+	const provenance = other || by_said ? "" : join([album, artist])
+	const faint = join([
+		as_named(screen, handle),
+		other,
+		by_said,
+		place_said,
+		String(held ?? ""),
+		provenance,
+	])
+	return { strong, faint }
 }
 
 /**

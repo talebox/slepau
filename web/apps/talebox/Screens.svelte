@@ -87,7 +87,6 @@
 		held_said_of,
 		holds_of,
 		LANDING_SAID,
-		over_said_of,
 		pending_said,
 		poster_of,
 		press_of_row,
@@ -95,8 +94,8 @@
 		rest_of,
 		room_pose,
 		screen_at,
-		title_of,
 		transport_of,
+		words_of,
 	} from "./cue.js";
 	import { row_words } from "./screens_list.js";
 
@@ -173,18 +172,21 @@
 	 *  none **said**, never drawn — an accessible name needs a subject even where the
 	 *  glass has no word for it. */
 	$: on_name = screen_name || String(ours?.stage?.device || attached);
-	/** **the bar's own second line** — the loud channel's facts first, the other
-	 *  channel last (§12.8, B5): its artist, its place, then the faint channel's
-	 *  phrase (`a picture over the music`), all from the one fold. `present_said_of`
-	 *  is the card's own fold (`strip_of_bar`), so the room and the card cannot
-	 *  describe one screen two ways — and the presentation's file name never rides
-	 *  here, because `$bar.title`/`$bar.id` are the **transport's** record now. */
-	$: bar_sub = [$bar.artist, $bar.place, $bar.faint?.said].filter(Boolean).join(" · ");
-	/** **A bar with nothing to press says what kind of thing is up** — the pill's
-	 *  own bare branch draws one word, so what it is handed is the **loud line**
-	 *  there (`a picture on the screen`, a reel's `Hall`), and the two-line pair
-	 *  while a transport can act (§12.8: which line each surface has room for). */
-	$: bar_said = $bar.transport ? bar_sub : $bar.loud?.name || bar_sub;
+	/** **the bar's two words for the room's head** — `cue.js::words_of`'s one
+	 *  ladder (`docs/ui/rilti.md` §12.1, §12.8): the bar's loud word over the
+	 *  other channel's phrase, with the record's own provenance when nothing else
+	 *  is up (`$bar.faint.said` and `$bar.artist`/`$bar.place` are the facts this
+	 *  layout draws on the line — the bar's own `.at .place` is rilti's, not the
+	 *  room's). **A bar with nothing to press says what kind of thing is up**:
+	 *  the loud line, which for a still is its phrase and for a reel its item's
+	 *  name — the door folds that branch too, so the head cannot spell it again. */
+	$: bar_words = words_of({
+		bar: $bar,
+		screen: screen_name,
+		pose,
+		by: $bar.artist,
+		place: $bar.place,
+	});
 	/** **what the bar owes a hand that just pressed something** — the act on its
 	 *  way, and why nothing played (§7.2, §7.6), in the strip that has room for a
 	 *  sentence */
@@ -201,8 +203,10 @@
 
 	/** **the head's faint line** (§12.8): the screen's name leads, then the fold's
 	 *  own facts — the same order a detached row's line keeps, so letting go does not
-	 *  read as a second component appearing (the owner, 2026-11-25). */
-	$: bar_faint = [screen_name, bar_said].filter(Boolean).join(" · ");
+	 *  read as a second component appearing (the owner, 2026-11-25). The words are
+	 *  `cue.js::words_of`'s; the head only says which facts it has (`$bar.artist`
+	 *  and `$bar.place` are on this line because this layout has no `.at` place). */
+	$: head_words = ours_row ? words_of_row(ours_row) : bar_words;
 	/** the transport's record's face — the pill asked the same record, and the room
 	 *  asks it once for every row it draws, the head included */
 	$: bar_face = $bar.id ? (face[$bar.id] ?? face_of($bar.id)) : null;
@@ -224,10 +228,10 @@
 		? { peaks: bar_face?.peaks ?? null, secs: bar_secs, position: $bar.position, playing: $bar.playing }
 		: null;
 	/** **the head's three words and its next, gated on the reading having a
-	 *  transport** (§3): a screen with nothing to play is one word (`bar_faint`), no
-	 *  faint line, no clock and no glyphs — its sentence is the row's own tail
-	 *  (`head_said`). They are said once here because the room's one list hands every
-	 *  row `here ? <the reading> : <the roster's>`, and these are the reading's half. */
+	 *  transport** (§3): a screen with nothing to play is one sentence (`head_said`),
+	 *  and its line is the door's `faint` — no clock and no glyphs. They are said
+	 *  once here because the room's one list hands every row
+	 *  `here ? <the reading> : <the roster's>`, and these are the reading's half. */
 	/** **the head says what the screen says** (the owner, 2026-11-29: *"one says a video
 	 *  on the screen (detached), attached says Damage I've done with the artist? I'd
 	 *  prefer the unatached's take on it"*) — a row is the screen's own words whether
@@ -236,8 +240,8 @@
 	 *  on the glass. The reading's richer title is only the fallback for the beat
 	 *  before the roster has named the screen this hand is on. */
 	$: ours_row = rows.find((row) => String(row.device) === attached) ?? null;
-	$: head_title = ours_row ? title_of_row(ours_row) : $bar.transport ? $bar.title : bar_faint;
-	$: head_line = ours_row ? line_with_name(ours_row) : $bar.transport ? bar_faint : "";
+	$: head_title = head_words.strong;
+	$: head_line = head_words.faint;
 	$: head_clock = $bar.transport ? bar_clock : "";
 	$: head_skip = $bar.transport && ($bar.film || $bar.index + 1 < $bar.of);
 	/** **the head's one sentence** (`docs/ui/rilti.dedup.md` §3, `ScreenRow`): a
@@ -316,33 +320,43 @@
 
 	const name_of = (row) => String(row.name || row.device);
 	const word = (row, field) => said[row.device]?.[field] ?? "";
-	/** **the row's strong word** — what is on it, or what kind of thing it is where
-	 *  a name would say nothing (`cue.js::title_of`) */
-	const title_of_row = (row) => title_of(row, word(row, "title"));
-	/** **the row's faint line** — what is up over the sound, who it is by, where in
-	 *  the list, and whether another hand is driving the screen. The order is the
-	 *  order a person asks: *what is happening*, then *what is it*, then *who* */
-	const line_of = (row) =>
-		[over_said_of(row), word(row, "by"), word(row, "place"), held_said_of(row, row.device, me(), now)]
-			.filter(Boolean)
-			.join(" · ");
 	/** **the name a row may draw** — the one the screen was given, never its device
-	 *  id (`docs/vidni.md` §7.13, the same rule `screen_name` keeps for the bar): a
-	 *  row with no name leads with the fold's facts alone. `name_of` stays the
-	 *  *handle* a press and a reader get, an id is fine there and is never drawn. */
+	 * id (`docs/vidni.md` §7.13, the same rule `screen_name` keeps for the bar): a
+	 * row with no name leads with the fold's facts alone. `name_of` stays the
+	 * *handle* a press and a reader get, an id is fine there and is never drawn. */
 	const shown_name_of = (row) => String(row.name || "");
+	/** **the row's two words** — `cue.js::words_of`, the one door for the strong
+	 *  line and the faint one under it: the row's resolved word over the other
+	 *  channel's phrase, who it is by, where in the list, and who else is driving
+	 *  it. The screen's name leads the faint line (`docs/ui/rilti.md` §12.8), and
+	 *  a row that holds nothing has no facts to draw (its sentence slot does).
+	 *  **What is happening, then what is it, then who** is the door's order now —
+	 *  this file hands it the facts and never joins them. */
+	const words_of_row = (row) =>
+		words_of({
+			row,
+			words: {
+				title: word(row, "title"),
+				by: word(row, "by"),
+				place: word(row, "place"),
+				kind: word(row, "kind"),
+			},
+			screen: shown_name_of(row),
+			held: held_said_of(row, row.device, me(), now),
+		});
+	/** **the row's strong word** — the record's own name, or the kind where a name
+	 *  would say nothing (the door's first rung) */
+	const title_of_row = (row) => words_of_row(row).strong;
 	/* **an id is a handle, never glass** (`docs/vidni.md` §7.13) — so the row is handed
 	 * the name only where a hand gave one, and the device id stays where it belongs:
 	 * the attach door's label and the `{#each}` key. */
 	/** **the row's faint line, led by the screen's name** — the attached card's own
-	 *  order (`[screen_name, bar_said]`, `docs/ui/rilti.md` §12.8): one object, one
-	 *  order, so letting go does not read as a second component appearing (the owner,
+	 *  order (`[screen_name, …]`, `docs/ui/rilti.md` §12.8): one object, one order,
+	 *  so letting go does not read as a second component appearing (the owner,
 	 *  2026-11-25: *i'm getting a jump of another component appearing when detaching
 	 *  as if they actually weren't the same component*). The name is the fact the
-	 *  row is about; the rest of the line is the fold's. */
-	const line_with_name = (row) => [shown_name_of(row), line_of(row)].filter(Boolean).join(" · ");
-	/** **what kind of thing it is** — the whole of a still's row (`cue.js::title_of`),
-	 *  and the one word a screen with nothing to play owes the person looking */
+	 *  row is about; the rest of the line is the door's (`words_of`'s `faint`). */
+	const line_with_name = (row) => words_of_row(row).faint;
 	/** **the sleeve**: kurji's own rung per kind, never a name (`cue.js::poster_of`) */
 	const pic_of = (row) => poster_of(word(row, "record"), word(row, "kind"));
 	/** **The row's clock is `cue.js::screen_at`'s** — the one gate for *a still is

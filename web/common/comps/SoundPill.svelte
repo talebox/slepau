@@ -48,7 +48,9 @@
 	 * name in the wave and the name a save lands as are the record's own
 	 * (`facts.name`) whenever the caller has no better word — the caller's `under`
 	 * first (a chat's attachment carries a filename), then the record's, then
-	 * today's id. The store is imported here, not plumbed through `Player`: the
+	 * the kind word — **an id is never glass** (`docs/vidni.md` §7.13), and the
+	 * two words themselves are `cue.js::words_of`'s, the same door rilti's bar and
+	 * the room's rows read. The store is imported here, not plumbed through `Player`: the
 	 * shell's launcher and a note's inline embed mount the same pill, and one
 	 * import means one ask.
 	 */
@@ -60,6 +62,7 @@
 	import { id_of, peaks_of } from "@stores/peaks";
 	import { as_named, facts_of } from "@stores/facts";
 	import { played_pretty } from "@utils/media";
+	import { words_line, words_of } from "../../apps/talebox/cue.js";
 
 	/** the whole body — the download's href, and the record the face is asked of */
 	export let src = "";
@@ -171,19 +174,31 @@
 	 *  record's own probe behind both, so a strip whose body is never fetched
 	 *  at all still reads its length instead of `—:—` */
 	$: total = length > 0 ? length : face?.secs || facts?.duration || 0;
+	/** **The pill's two words** — `cue.js::words_of`'s one ladder (§12.1, §12.8),
+	 *  the same one rilti's bar and the room's rows draw: the record's own name
+	 *  (the caller's `under`, then the facts door's, then the kind word — **an id
+	 *  is never glass**, `docs/vidni.md` §7.13) over the faint line (the caller's
+	 *  `place` and `said`, in the door's order). **The words are the door's**: the
+	 *  pill only says which facts its callers handed it, so a sound in a chat and
+	 *  the sound in the bar cannot be named two ways. */
+	$: words = words_of({
+		title: under,
+		name: facts?.name ?? "",
+		id: rid,
+		kind: facts?.kind ?? "",
+		place,
+		phrase: said,
+	});
 	/** **The name in the wave**: the caller's word, then the record's own, then
-	 *  today's id — and an id is never a name (`as_named`), because that is
-	 *  exactly what a note's fallback anchor carries. While a hand is attached,
-	 *  the screen it is playing on and the session's place lead the faint line:
-	 *  the slot says *which screen and where in it*, not only *what* (§7.13). */
-	$: titled = as_named(under, rid) || as_named(facts?.name, rid) || rid;
+	 *  the kind word — an id is never a name (`as_named`), because that is exactly
+	 *  what a note's fallback anchor carries. */
+	$: titled = words.strong;
 	/** **the faint half of the words**: where in a session it is and what kind of
-	 *  thing is up (`2 of 9`, `a picture over the music`) — the caller's, already
-	 *  joined by whoever knows the words (`Screens.svelte` passes the bar's own
-	 *  fold). In the capsule it is the rest of the woven line; in the bar it is the
-	 *  row's second line. */
-	$: sub = [place, said].filter(Boolean).join(" · ");
-	$: on_wall = [titled, sub].filter(Boolean).join(" · ");
+	 *  thing is up (`2 of 9`, `a picture over the music`) — the door's line, so
+	 *  the capsule, the bar and the room's own head read one order. In the capsule
+	 *  it is the rest of the woven line; in the bar it is the row's second line. */
+	$: sub = words.faint;
+	$: on_wall = words_line(words);
 	/** …and the name a save lands as: the caller's own filename, else the
 	 *  record's. **`""` when that is only the id** — `Download` passes nothing
 	 *  then, so the door's own `Content-Disposition` names the file, where an id

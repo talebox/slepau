@@ -224,7 +224,7 @@ test("a bar with nothing to press draws no glyph, no clock and no seek", () => {
 	// **the screen is not the capsule's**: the room draws it as its own strip under
 	// the bar (`Screens.svelte`), so the pill stays a transport and nothing crowds it
 	assert.doesNotMatch(pill, /export let screen\b/);
-	assert.match(pill, /\$: on_wall = \[titled, sub\]/);
+	assert.match(pill, /\$: on_wall = words_line\(words\)/);
 	// …and the row says what *kind* of thing it is, which the caller owns
 	assert.match(pill, /export let said = ""/);
 	// …and the room hands the head's press over the fold's own answer, never a
@@ -257,10 +257,15 @@ test("the pill asks the record for its own name, and an id is not a name", () =>
 	// launcher all mount this component, and one import is one shared answer.
 	assert.match(pill, /from "@stores\/facts"/);
 	assert.match(pill, /facts_of\(rid\)/);
-	// the caller's word, then the record's own, then today's id — and a name that
-	// *is* the id falls through (`as_named`), which is the owner's bug fixed:
-	// a note's embedded sound read `ganud_navuv_nohok_fosug`
-	assert.match(pill, /as_named\(under, rid\) \|\| as_named\(facts\?\.name, rid\) \|\| rid/);
+	// **the words are `cue.js::words_of`'s** (the owner: *why isn't this title
+	// logic also the same one used in rilti's player*): the caller's word, then the
+	// record's own, then the kind word — **an id is never glass** (`as_named`), so
+	// the old `|| rid` fallback is gone (`docs/vidni.md` §7.13).
+	assert.match(pill, /words_of\(\{[\s\S]{0,200}?title: under/);
+	assert.match(pill, /name: facts\?\.name/);
+	assert.match(pill, /id: rid/);
+	assert.match(pill, /\$: titled = words\.strong/);
+	assert.doesNotMatch(pill, /\|\| rid/, "a record id is a handle, never glass");
 	// …and the save chip is named the same way, `""` (nothing) when only an id is
 	// known, so the door's own `Content-Disposition` decides the saved filename
 	assert.match(pill, /name=\{filed\}/);

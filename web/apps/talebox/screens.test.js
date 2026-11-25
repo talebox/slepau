@@ -425,15 +425,19 @@ test("a clock the room draws never changes width as it counts", () => {
 });
 
 test("a row says what is up over the sound, and what kind of thing it is", () => {
-	// **the second line**, in the order a person asks: *what is happening*, then
-	// *what is it*, then *who* — and the two ends of it are pure rules, never markup
-	const line = ROOM.slice(ROOM.indexOf("const line_of"), ROOM.indexOf("const pic_of"));
-	assert.match(line, /over_said_of\(row\)/, "a picture over the music is the row's news");
-	assert.match(line, /word\(row, "by"\)/);
-	assert.match(line, /word\(row, "place"\)/);
-	assert.match(line, /held_said_of\(row, row\.device, me\(\), now\)/, "and who else is driving it");
+	// **the second line**, in the order the door keeps: *what is happening*, then
+	// *what is it*, then *who* — the row hands `cue.js::words_of` its facts and
+	// neither joins nor orders them itself (the owner: *so many things that have
+	// different answers for the same godamn thing*)
+	const words = ROOM.slice(ROOM.indexOf("const words_of_row"), ROOM.indexOf("const pic_of"));
+	assert.match(words, /words_of\(\{/);
+	assert.match(words, /title: word\(row, "title"\)/);
+	assert.match(words, /by: word\(row, "by"\)/);
+	assert.match(words, /place: word\(row, "place"\)/);
+	assert.match(words, /held: held_said_of\(row, row\.device, me\(\), now\)/, "and who else is driving it");
+	assert.doesNotMatch(words, /\.join\(" · "\)/, "the join is the door's, never the room's");
 	// **the strong word** is the title, or the kind where a title would say nothing
-	assert.match(ROOM, /const title_of_row = \(row\) => title_of\(row, word\(row, "title"\)\)/);
+	assert.match(ROOM, /const title_of_row = \(row\) => words_of_row\(row\)\.strong/);
 	assert.equal(title_of(row({ show: { record: "pic", kind: "raster" } }), "tavla_f953e2a2.png"), "a picture");
 	// **a sleeve only where a door can answer** (`cue.js::poster_of`), and the room
 	// never asks a note's id at kurji's facts door (`chunk_owned`)
@@ -450,35 +454,27 @@ test("a row says what is up over the sound, and what kind of thing it is", () =>
 });
 
 test("the room's bar draws the two channels, and the file name leaves by the fold", () => {
-	// **§12.8, B5**: the pill's `strong` is the loud channel's word and its `sub`
-	// is the loud channel's facts (artist, place) then the other channel's phrase
-	// — never the presentation's file name, because `$bar.title`/`$bar.id` are
-	// the **transport's** record now (`cue.js::channels_of`)
+	// **§12.8, B5**: the head's two words are `cue.js::words_of`'s — the loud
+	// channel's word over the other channel's phrase, never the presentation's
+	// file name, because `$bar.title`/`$bar.id` are the **transport's** record now
+	// (`cue.js::channels_of`). The room hands the door the facts its layout draws:
+	// the bar's artist and place ride this line because this head has no `.at`
+	// place of its own (rilti's bar does, and passes neither).
 	assert.match(
 		ROOM,
-		/\$: bar_sub = \[\$bar\.artist, \$bar\.place, \$bar\.faint\?\.said\]\.filter\(Boolean\)\.join\(" · "\)/,
+		/\$: bar_words = words_of\(\{\s*bar: \$bar,\s*screen: screen_name,\s*pose,\s*by: \$bar\.artist,\s*place: \$bar\.place,?\s*\}\)/,
 	);
 	assert.doesNotMatch(ROOM, /present_said_of\(\$bar\.present/, "the phrase is the fold's, never a second call");
-	// **a bar with nothing to press says what kind of thing is up** (the pill's own
-	// bare branch): the loud line, which for a still is its phrase and for a reel
-	// its item's name
-	assert.match(ROOM, /\$: bar_said = \$bar\.transport \? bar_sub : \$bar\.loud\?\.name \|\| bar_sub/);
-	// **the room's bar draws the two channels, and the file name leaves by the fold**
-	// — the row's faint line is that **and the screen's name**, which is the fact the
-	// attached card used to spend a row of its own on (the owner, 2026-11-25: *put the
-	// name and action of letting go as an icon to the left of the prev button … and i
-	// like the fact as a faint line under the controls*). **The join itself is the
-	// caller's fold** (4b, a *location* change): the room builds the line, the row
-	// draws the string it is handed, and the name leads it
-	assert.match(ROOM, /\$: bar_faint = \[screen_name, bar_said\]\.filter\(Boolean\)\.join\(" · "\)/);
-	assert.match(ROOM, /\$: head_line = ours_row \? line_with_name\(ours_row\) : \$bar\.transport \? bar_faint : ""/);
+	// **one head**: the attached screen's own row when the roster has it, the bar's
+	// two words for the beat before it — and **the row's strong is the screen's own
+	// word**, not the page's richer reading (the owner, 2026-11-29)
+	assert.match(ROOM, /\$: head_words = ours_row \? words_of_row\(ours_row\) : bar_words/);
+	assert.match(ROOM, /\$: head_title = head_words\.strong/);
+	assert.match(ROOM, /\$: head_line = head_words\.faint/);
 	assert.match(ROOM, /line=\{here \? head_line : line_with_name\(row\)\}/);
-	assert.match(
-		ROOM,
-		/\$: head_title = ours_row \? title_of_row\(ours_row\) : \$bar\.transport \? \$bar\.title : bar_faint/,
-		"the row's strong is the screen's own word, not the page's richer reading",
-	);
 	assert.match(ROOM, /sleeve=\{here \? \$bar\.cover : pic_of\(row\)\}/, "and the sleeve is the fold's (the presentation's while one stands)");
+	// **the retired joins are gone**: no surface builds its own ` · ` line
+	assert.doesNotMatch(ROOM, /\$: bar_(sub|said|faint) =/);
 });
 
 test("one sound is one row: the screen's bar, or this hand's own", () => {

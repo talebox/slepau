@@ -35,7 +35,7 @@
 	 * corner's pills give back the same claim.
 	 */
 	import { sound, resume } from "@stores/sound";
-	import { as_named, facts_of } from "@stores/facts";
+	import { facts_of } from "@stores/facts";
 	import { peaks_of } from "@stores/peaks";
 	import { bar_prev, bar_seek, bar_skip, bar_toggle, cast, let_go_here, screens$ } from "@stores/screens";
 	import { bar_state, next_meant, prev_meant } from "@stores/press";
@@ -58,10 +58,9 @@
 		act_channel,
 		attach_row,
 		claim_said,
-		LANDING_SAID,
 		pending_said,
-		QUIET_SAID,
 		strip_of_bar,
+		words_of,
 	} from "../talebox/cue.js";
 	import { BACK, CROSS, FORWARD, PAUSE, PLAY, SCREEN } from "@comps/marks.js";
 	import Waveform from "@comps/Waveform.svelte";
@@ -141,42 +140,50 @@
 				if (named_for === name_wanted) named = f?.name ?? null;
 			});
 	}
-	/** **The title the bar says**: the page's own tag for the record
-	 *  (`on_bar.local.title`), then the room's word, then — only for a record the
-	 *  page cannot name — the box's file name (`facts_of`). */
-	$: on_name = on_bar
-		? on_bar.local?.title || on_bar.title || as_named(named, on_bar.id)
-		: "";
+	/** **the bar's two words** — `cue.js::words_of`'s one ladder, the same one the
+	 *  room's head and rows and the sound pill draw, so this player cannot name a
+	 *  record another way. The bar hands the door the facts it alone has — the
+	 *  hand's own **queue entry** for the record (the page's tag, and the record's
+	 *  `album · artist` when nothing else is up), the hand's **element**, and the
+	 *  facts door's name for a record neither can name — and never joins or
+	 *  orders them itself. */
+	$: words = on_bar
+		? words_of({
+				bar: $bar,
+				entry: on_bar.local,
+				sound: $sound,
+				name: named,
+				pose: $bar.pose,
+			})
+		: { strong: "", faint: "" };
+	/** **The title the bar says** — the door's strong word: the page's own tag for
+	 *  the record (`on_bar.local.title`), then the room's word, then — only for a
+	 *  record the page cannot name — the box's file name (`facts_of`), and the kind
+	 *  word for a record nothing can name. **A record id is never a name**
+	 *  (`docs/vidni.md` §7.13): the door reads every rung through `as_named`. */
+	$: on_name = words.strong;
 	/** **A screen that hears nothing has no transport to lend** (§7.1): `landing`
 	 *  and `quiet` are rows about a screen, and a press at them would be a press
 	 *  into the void — the reason rilti used to draw a live bar over a dead
 	 *  television and write into it. */
 	$: live = pose === "own" || (!!strip && strip.transport);
 
-	/** **The line under the title** — the faint channel (§12.1): the other
-	 *  channel's phrase while one stands (`a picture over the music`), and the
-	 *  loud channel's own provenance when nothing else is up (`album · artist`) —
-	 *  **shown, not named** (Q10): a still's uploaded file name is never drawn, and
-	 *  while it stands the album·artist yields to the phrase (the sleeve keeps the
-	 *  fact). The place is not on this line (§3.9): `.at` draws it once.
+	/** **The line under the title** — the door's faint word (§12.1): the other
+	 *  channel's phrase while one stands (`a picture over the music`, a film's
+	 *  `the music, paused`), and the loud channel's own provenance when nothing
+	 *  else is up (`album · artist`) — **shown, not named** (Q10): a still's
+	 *  uploaded file name is never drawn, and while it stands the album·artist
+	 *  yields to the phrase (the sleeve keeps the fact). The place is not on this
+	 *  line (§3.9): `.at` draws it once.
 	 *
 	 *  **A record queued from another album says that album's name** (§7 C12):
 	 *  the queue entry carries its own `artist`/`album` (`menu.js::queued`, the
 	 *  track menu's *Play next*), so a hand that put *Venus* after *Night Ferry*
 	 *  reads *ARTPOP · Lady Gaga* under it — the album the record is from, never
-	 *  the one that ran out. */
-	$: album_line = strip
-		? strip.faint?.said ||
-			[on_bar?.local?.album, on_bar?.local?.artist || strip.artist]
-				.filter(Boolean)
-				.join(" · ")
-		: pose === "quiet"
-			? QUIET_SAID
-			: pose === "landing"
-				? LANDING_SAID
-				: on_bar?.local
-					? [on_bar.local.album, on_bar.local.artist].filter(Boolean).join(" · ")
-					: [$sound.album, $sound.artist].filter(Boolean).join(" · ");
+	 *  the one that ran out. **A screen with no reading is one sentence**
+	 *  (`quiet`, `landing`), and the door draws that too: this bar never spells
+	 *  `waiting for the screen…` or `The screen went quiet.` itself. */
+	$: album_line = words.faint;
 	$: screen_said = claim_said({ quiet: pose === "quiet", taken: $bar.taken, held_by: $bar.held_by });
 	/** **The act on its way** — and **the glyph above it is the same state** (§12.4.9):
 	 *  while a press is in flight the strip is drawn from the projected row (the

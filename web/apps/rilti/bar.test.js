@@ -123,7 +123,14 @@ test("the bar's two lines, one sleeve, and one ✕ (§12.2, §12.4.2, B2/B3)", (
 	assert.match(BAR, /<span>\s*\{#if \$sound\.error\}/);
 	assert.match(BAR, /\{:else if line_said\}/);
 	assert.match(BAR, /\{:else\}\s*\{album_line\}/);
-	assert.match(BAR, /\$: album_line = strip\s*\? strip\.faint\?\.said \|\|/);
+	assert.match(BAR, /\$: album_line = words\.faint/);
+	// **the two words are the door's** (`cue.js::words_of`): the bar hands it the
+	// facts it alone has — the hand's queue entry, its element, the facts door's
+	// name — and never joins or orders them itself (the owner: *why isn't this
+	// title logic also the same one used in rilti's player*)
+	assert.match(BAR, /\$: words = on_bar\s*\n?\s*\? words_of\(\{/);
+	assert.match(BAR, /on_bar\.local/);
+	assert.match(BAR, /\$: on_name = words\.strong/);
 	// **the sleeve is the presentation's while it stands** (§12.2): `same_session`
 	// yields, and a note (chunk's record) wears the blank rather than a broken ask
 	assert.match(BAR, /\$: presenting = !!strip\?\.over/);

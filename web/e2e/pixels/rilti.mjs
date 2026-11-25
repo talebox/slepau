@@ -199,10 +199,26 @@
  *             and mid-seek in both schemes — the dark pass is
  *             `Emulation.setEmulatedMedia`'s `prefers-color-scheme: dark`,
  *             restored to the harness's reduced-motion set before the unit ends.
+ *   picture   **a picture over a playing bed** (run it alone: `--only picture`) —
+ *             the state `docs/ui/rilti.md` §12 was designed from, with no frame
+ *             of it: two channels on one bar, and the owner's question is
+ *             whether they read as one thing. The hand plays the album (the
+ *             `panel` unit's road), a PNG drawn by ffmpeg lands through kurji's
+ *             own upload door, and its record is cast **from the record's own
+ *             Cast** through the picker card to a real screen — the `cast`
+ *             unit's road, exactly. The card's row 2 then gives the screen the
+ *             hand's queue as its bed (a person's press, and the reason the bed
+ *             outlives this corpus' two-second tones). The bar must name the
+ *             picture while the bed plays, and the unit's evidence is **the two
+ *             numbers §12.2 estimated** — `.at`'s and `.what`'s widths, the
+ *             faint line's own cut and the phrase's width in that line's font,
+ *             the bar's height — never the design's verdict. It shoots the bar
+ *             in both schemes and with its head pressed (the panel is
+ *             `own`-only, so what a press does there is the frame's own answer).
  *
  * **`--only <unit>`** runs one unit from a cold page (repeatable; a substring of
- * the unit's name). Today the selectable units are `cast` and `panel`; an
- * unknown word is an error, never a silent full walk.
+ * the unit's name). Today the selectable units are `cast`, `panel` and
+ * `picture`; an unknown word is an error, never a silent full walk.
  *
  * **`--flow rilti-library` is the same drill over the box's own library** —
  * ten albums, each under the artist tag the shelf folded it into, with the
@@ -3833,6 +3849,802 @@ async function drive_panel(page, size, shoot, ctx = {}) {
 }
 
 /**
+ * **A small picture, drawn by ffmpeg and landed through kurji's own door** —
+ * the `picture` unit's one new record, and the only ground it adds.
+ *
+ * ffmpeg draws it for the reason the corpus is written rather than committed
+ * (`shoot.mjs`'s header: a corpus that is code can be read, a binary blob
+ * cannot), and `seed.mjs`'s `upload` lands it for the reason the FLACs do: the
+ * door a browser's drop takes (`POST /kurji/kurji` with a
+ * `Content-Disposition` name), never a row written behind the app's back. A
+ * few hundred pixels of solid field with a mark — a *picture*, not a sleeve, so
+ * the bar's own sleeve box can wear the record itself.
+ *
+ * Drawn and landed **once per run**, not once per size: kurji keys a record by
+ * the hash of its content, so a second identical upload is the same record
+ * anyway, and both sizes must photograph that one. It is written into the
+ * lane's own scratch (`.tmp/pixels/rilti-picture`, beside `.flacs` and
+ * `.uploads`), never `.tmp/dev`.
+ */
+const PICTURE_DIR = join(process.cwd(), ".tmp/pixels/rilti-picture")
+const PICTURE_NAME = "a-picture-over-the-music.png"
+let picture_landed = null
+async function picture_record({ base, token }) {
+	if (picture_landed) return picture_landed
+	mkdirSync(PICTURE_DIR, { recursive: true })
+	const out = join(PICTURE_DIR, PICTURE_NAME)
+	const r = spawnSync(
+		FFMPEG,
+		[
+			"-hide_banner",
+			"-loglevel",
+			"error",
+			"-y",
+			"-f",
+			"lavfi",
+			"-i",
+			"color=c=0x14202e:s=480x300:d=1",
+			"-vf",
+			[
+				"drawbox=x=96:y=56:w=288:h=120:color=0xe8d7ae@1:t=fill",
+				"drawbox=x=96:y=208:w=176:h=14:color=0x93a9b8@1:t=fill",
+				"drawbox=x=96:y=238:w=240:h=14:color=0x93a9b8@1:t=fill",
+			].join(","),
+			"-frames:v",
+			"1",
+			out,
+		],
+		{ encoding: "utf8" }
+	)
+	if (r.status !== 0)
+		throw new Error(
+			`ffmpeg drew no picture (status ${r.status}): ${(r.stderr ?? "").trim().slice(0, 300)}`
+		)
+	const bytes = readFileSync(out)
+	const media = await upload(base, token, PICTURE_NAME, bytes)
+	// **The rungs are built before a screen or the bar asks for them.** kurji
+	// answers `202` for a rung it is still building, and neither the screen's
+	// full-bleed image nor the bar's sleeve has a retry — so the lane waits the
+	// build out here rather than shooting a picture that never arrives. The
+	// screen asks `max=2000_2` (`PICTURE_STAGE_Q`), the bar's sleeve `max=500_2`
+	// (`POSTER_Q`); both are a raster's pre-warmed rungs, so this is quick.
+	const warmed = []
+	for (const q of ["type=image/webp&max=500_2", "type=image/webp&max=2000_2"]) {
+		const url = `${base}/kurji/kurji/${media.id}?${q}`
+		for (let tries = 0; ; tries++) {
+			const got = await fetch(url, { headers: { cookie: `auth=${token}` } })
+			const type = (got.headers.get("content-type") ?? "").split(";")[0]
+			await got.arrayBuffer().catch(() => {})
+			if (got.ok && type.startsWith("image/")) {
+				warmed.push(`${q.split("&")[1]} ${got.status} ${type}`)
+				break
+			}
+			if (tries > 60 || (got.status !== 202 && !got.ok))
+				throw new Error(`warming ${url}: ${got.status} ${type || "no type"}`)
+			await sleep(Number(got.headers.get("x-upgrade-eta") ?? 0) > 0 ? 1000 : 500)
+		}
+	}
+	// **The bar's word for a record its page's queue cannot name is the box's
+	// own** (`@stores/facts`): read the facts door here, so the unit asserts what
+	// a person sees rather than what this file called the file.
+	const facts = await json_at(base, token, `/kurji/kurji/${media.id}/facts`).catch(() => null)
+	picture_landed = {
+		id: media.id,
+		name: facts?.name || PICTURE_NAME,
+		kind: facts?.kind ?? "",
+		file: out,
+		bytes: bytes.length,
+		warmed,
+	}
+	return picture_landed
+}
+
+/**
+ * **The bar in the picture-over-music state, as boxes and words** — the two
+ * numbers `docs/ui/rilti.md` §12.2 wrote from arithmetic (`.at`'s ≈ 100 px at
+ * the hand and ≈ 114 at the desk; `.what`'s ≈ 186 and ≈ 744), the faint line's
+ * own cut (`scrollWidth` against `clientWidth`, the ellipsis `BAR_FIT` already
+ * guards), **the phrase's width in that line's own font** (a `Range` across its
+ * characters, so "does `a picture over the music` fit whole" is the phrase's
+ * question and not whatever else today's bar appends to it), the bar's own
+ * height, and the hooks that say which record the bar thinks it is.
+ */
+const PICTURE = `(() => {
+	const now = document.querySelector(".now")
+	if (!now) return null
+	const box = (el) => {
+		if (!el) return null
+		const r = el.getBoundingClientRect()
+		return { x: +r.x.toFixed(1), y: +r.y.toFixed(1), w: +r.width.toFixed(1), h: +r.height.toFixed(1), right: +(r.x + r.width).toFixed(1) }
+	}
+	const text = (el) => (el?.textContent || "").trim().replace(/\\s+/g, " ")
+	const what = now.querySelector(".what")
+	const at = now.querySelector(".at")
+	const sub = what?.querySelector("span")
+	const im = now.querySelector(".cover img")
+	const PHRASE = "a picture over the music"
+	// **the phrase's own width**, in the faint line's font: the line's text is
+	// a text node under a nested span (Bar.svelte's '{album_line}'), so a tree
+	// walk finds it rather than guessing the markup.
+	let phrase = null
+	if (sub) {
+		const walker = document.createTreeWalker(sub, NodeFilter.SHOW_TEXT)
+		for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+			const at_char = (n.textContent || "").indexOf(PHRASE)
+			if (at_char < 0) continue
+			const range = document.createRange()
+			range.setStart(n, at_char)
+			range.setEnd(n, at_char + PHRASE.length)
+			phrase = { text: PHRASE, w: +range.getBoundingClientRect().width.toFixed(1), at: at_char }
+			break
+		}
+	}
+	return {
+		hooks: {
+			track: now.dataset.track || "",
+			place: now.dataset.place || "",
+			index: Number(now.dataset.index),
+			tracks: Number(now.dataset.tracks),
+			album: now.dataset.album || "",
+			playing: now.dataset.playing || "",
+			position: Number(now.dataset.position),
+			duration: Number(now.dataset.duration),
+		},
+		bar: { box: box(now), height: +now.getBoundingClientRect().height.toFixed(1), viewport: { w: innerWidth, h: innerHeight } },
+		strip: box(now.querySelector(".strip")),
+		what: box(what),
+		at: { ...box(at), text: text(at), clock: text(at?.querySelector(".clock")), place_text: text(at?.querySelector(".place")) },
+		strong: (() => {
+			const el = what?.querySelector("strong")
+			return el && {
+				...box(el),
+				text: text(el),
+				clientW: el.clientWidth,
+				scrollW: el.scrollWidth,
+				cut: el.scrollWidth > el.clientWidth + 1,
+				font: +Number.parseFloat(getComputedStyle(el).fontSize).toFixed(2),
+				weight: getComputedStyle(el).fontWeight,
+			}
+		})(),
+		sub: sub && {
+			...box(sub),
+			text: text(sub),
+			clientW: sub.clientWidth,
+			scrollW: sub.scrollWidth,
+			cut: sub.scrollWidth > sub.clientWidth + 1,
+			overflow: getComputedStyle(sub).overflowX,
+			textOverflow: getComputedStyle(sub).textOverflow,
+			font: +Number.parseFloat(getComputedStyle(sub).fontSize).toFixed(2),
+		},
+		phrase,
+		acts: [...now.querySelectorAll(".acts button")].map((b) => ({
+			label: b.getAttribute("aria-label"),
+			box: box(b),
+			dead: !!b.disabled,
+		})),
+		cover: {
+			box: box(now.querySelector(".cover")),
+			blank: !!now.querySelector(".cover .blank"),
+			img: im && {
+				currentSrc: im.currentSrc,
+				complete: im.complete,
+				naturalW: im.naturalWidth,
+				naturalH: im.naturalHeight,
+				box: box(im),
+			},
+		},
+		head: (() => {
+			const b = now.querySelector("button.what")
+			return { pressable: !!b, expanded: b?.getAttribute("aria-expanded") ?? null, box: box(b) }
+		})(),
+		body: !!now.querySelector(".body"),
+		doc: {
+			scrollW: document.documentElement.scrollWidth,
+			clientW: document.documentElement.clientWidth,
+			overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+		},
+	}
+})()`
+
+/**
+ * **A picture over a playing bed** — the `picture` unit (`--only picture`).
+ *
+ * The owner asked for a design pass on showing **both** channels in the bar
+ * (`docs/ui/rilti.md` §12: the bed and the presentation), and §12 was written
+ * from code and arithmetic — its own header says *"no lane was run for this
+ * section"*. So nobody has seen the state it designs: a picture cast over a
+ * playing bed. The `cast` unit casts a *record* to a screen (`--only cast`);
+ * this unit casts a picture and keeps the music playing under it, then reads
+ * the bar that says both.
+ *
+ * **The road, and what a person presses.** The hand first plays the album the
+ * way the panel unit does — Artists › the artist's card › the album's ▶, then
+ * the bar's own ❚❚ (the corpus' tones are two seconds, and the bed this unit
+ * needs is the whole album, not one tone). A PNG is drawn by ffmpeg and landed
+ * through kurji's own upload door, exactly as the seed's FLACs are. The hand
+ * crosses to kurji (no reload, so the queue stands), opens **that record** in
+ * the viewer and presses **its own Cast** — the `cast` unit's road, which is
+ * the authority here: the page's `[data-cast-page]` opens the picker card
+ * (`Cast.svelte`) with the record nominated, and the card's screen row is the
+ * pick. The pick attaches and sends the picture; the card re-opens for the one
+ * question a pick cannot answer (a screen has no name yet, §7.4), and its row 2
+ * — *Cast: it plays the hand's queue on the screen* — is the second press: the
+ * album becomes the screen's bed (`load`, one act naming the bed and nothing
+ * else, so the picture stays up, §7.3). The hand crosses to rilti without a
+ * reload; the bar it reads is the screen's.
+ *
+ * **What it asserts, and what it refuses to.** Only what a person would see and
+ * a hand would press: the page's Cast bound this picture, the card named it,
+ * the screen's echo is playing the bed with the picture up, the bar names the
+ * picture and its sleeve is a landed picture, the bed's place is drawn, and the
+ * faint line carries the phrase `a picture over the music`. **Whose picture the
+ * sleeve is, it measures rather than assumes**: §12.11's table says the
+ * presentation's while one stands, and this bar's own `same_session` rule draws
+ * the hand's album art instead — the frame and `keep` carry the difference, and
+ * one press at the end (cast the *other* album to the same screen) proves the
+ * branch is the cause by turning the same bar's sleeve into the picture. **The
+ * design's numbers are not assertions** — §12.2's ~100/~186/~114/~744 are
+ * recorded beside the measured ones in `keep`, because a measurement that fails
+ * when it disagrees with a guess is not a measurement.
+ *
+ * **What it refuses to fake.** The panel's body is `own`-only (`Bar.svelte`'s
+ * `{#if open && own && queue_item}`), and this bar is a screen's: the head here
+ * is a `span`, not a button. The unit presses where the button would be, keeps
+ * whether a body opened, and shoots the frame — a finding about §12.7, not a
+ * rewritten state.
+ */
+async function drive_picture(page, size, shoot, ctx = {}) {
+	const { base, token, corpus, browser } = ctx
+	if (!base || !token) throw new Error("rilti-albums needs the stack's base and the lane's token")
+	if (!browser) throw new Error("the picture unit needs the browser (a screen is a second page)")
+	const night = corpus?.albums?.[0]
+	if (!night || !Array.isArray(night.tracks) || !night.tracks.length)
+		throw new Error("the picture unit needs its seeded corpus — shoot.mjs seeds it")
+	const evidence = ctx.evidence ?? (() => {})
+	const bad = []
+	const add = (what, ok, said) => {
+		if (ok) return
+		bad.push(`${what} — ${said}`)
+		console.log(`[pixels] FAIL ${what} — ${said}`)
+	}
+	const keep = (checkpoint, numbers) => evidence(`${checkpoint}-${size.name}`, numbers)
+	const no_overflow = (checkpoint, m) =>
+		add(
+			`${checkpoint}: no_overflow`,
+			m.doc.overflowX <= 1,
+			`documentElement scrollWidth ${m.doc.scrollW} vs clientWidth ${m.doc.clientW} ` +
+				`(overflow ${m.doc.overflowX})`
+		)
+
+	/** The screen this unit casts to: a device id of its own per size, so the
+	 *  two sizes' rows never stand for each other in the box's `stage` list. */
+	const SCREEN = `nunup-picture-${size.width}`
+
+	/** The drill to the album's own card — the two taps `play` and `panel` take. */
+	const into_artist = async (name = ARTIST) => {
+		await page.click_expr(lens("Artists"))
+		await wait_for(
+			page,
+			`(document.querySelector(".rilti")?.dataset.level || "") === "artists"`,
+			"the Artists level"
+		)
+		await wait_for(page, `!!${card_of(name)}`, `the “${name}” card`)
+		await page.click_expr(`${card_of(name)}.querySelector(".open")`)
+		await wait_for(
+			page,
+			`(document.querySelector(".rilti")?.dataset.level || "") === "albums"`,
+			"the artist's albums"
+		)
+	}
+
+	/** **Take the hand off the glass** before a picture (the walk's own rule): a
+	 *  CDP press leaves the pointer where it pressed, and a hover is a state. */
+	const rest = () =>
+		page.cmd("Input.dispatchMouseEvent", {
+			type: "mouseMoved",
+			x: size.width - 3,
+			y: Math.round(size.height / 2),
+		})
+
+	/** What the record page's own Cast bound — the record, its kind and its
+	 *  verb (`cast_of`'s), read before the press so a press that never left is
+	 *  told from a screen that would not draw. */
+	const BOUND = `(() => {
+		const b = document.querySelector("[data-cast-page]")
+		if (!b) return { found: false, said: (document.querySelector(".lightbox")?.innerText || "").slice(0, 300) }
+		return {
+			found: true,
+			disabled: !!b.disabled,
+			record: b.getAttribute("data-cast-record") || "",
+			kind: b.getAttribute("data-cast-kind") || "",
+			act: b.getAttribute("data-cast-act") || "",
+			title: b.getAttribute("data-cast-title") || "",
+			said: b.getAttribute("data-cast-said") || "",
+		}
+	})()`
+
+	let dark = false
+	try {
+		const picture = await picture_record({ base, token })
+		await page.set_viewport(size)
+
+		// ── the hand, named before the bundle boots ──
+		// **A hand of its own, named before the bundle boots** (§1's spelling, the
+		// cast unit's own): the name a cue is addressed to and the pose word, so
+		// this page is never inherited as the screen of the size before it.
+		const HAND = `hahad-picture-${size.width}`
+		await page.cmd("Page.addScriptToEvaluateOnNewDocument", {
+			source: `try {
+				localStorage.setItem("talebox:pose", "hand");
+				localStorage.setItem("talebox:device", ${JSON.stringify(HAND)});
+			} catch (e) {}`,
+		})
+		await page.goto(`${base}${APP}`)
+		await wait_for(page, `!!document.querySelector(".rilti .tabs .lens")`, "the listening's own screen")
+		await page.settle()
+
+		// ── the bed, on this hand's own element: the album's ▶ ──
+		await into_artist()
+		await wait_for(page, `!!${card_of(night.title)}`, `the “${night.title}” card`)
+		await page.click_expr(`${card_of(night.title)}.querySelector(".play")`)
+		await wait_for(
+			page,
+			`document.querySelector(".now")?.dataset.playing === "true"`,
+			"the album to play on the hand",
+			15000
+		)
+		// **The corpus' tones are two seconds**, and this unit's bed must outlast
+		// its presses: the bar's own ❚❚ pauses the hand on its first record, so the
+		// queue it hands the screen is the whole album (the panel unit's road, and
+		// the difference between a bed of eighteen seconds and one of two).
+		await page.click_expr(act("Pause"))
+		await wait_for(
+			page,
+			`document.querySelector(".now")?.dataset.playing === "false"`,
+			"the bar's pause",
+			10000
+		)
+		const paused = await page.eval(QUEUE)
+		add(
+			"picture: the hand holds the album its bed will be",
+			!!paused.track && paused.tracks === night.tracks.length,
+			`the hand's queue is on ${paused.track} of ${paused.tracks} tracks ` +
+				`(“${night.title}” has ${night.tracks.length})`
+		)
+
+		// ── the screen, up and echoing, before the hand casts to it ──
+		const screen = await open_page(browser)
+		await screen.set_viewport({ width: 1200, height: 800, touch: true })
+		await be_virtual(screen, { device: SCREEN, screen: true })
+		await screen.goto(`${base}/app`)
+		await wait_for(screen, `!!document.querySelector(".vidni svg.gear")`, "the screen pose's gear", 45000)
+		await page.cmd("Page.bringToFront")
+
+		// ── the picture, in kurji's viewer, through its own Cast ──
+		await page.eval(cross_to(KURJI))
+		await wait_for(page, `!!document.querySelector(".main .flow")`, "kurji's library")
+		await page.settle()
+		const cell = `(() => [...document.querySelectorAll(".main .flow [title]")].find((c) => (c.getAttribute("title") || "").includes(${JSON.stringify(picture.name)})) ?? null)()`
+		if (!(await page.eval(`!!(${cell})`))) {
+			// a fresh record is at the top of *added*, the view a person opens when
+			// the flow has not caught up with their drop
+			await page.click_expr(
+				`[...document.querySelectorAll(".tabs .lens")].find((t) => (t.textContent || "").trim() === "added")`
+			)
+			await wait_for(page, `!!document.querySelector(".main .flow")`, "the added view", 15000)
+			await page.settle(400)
+			await wait_for(page, `!!(${cell})`, `the “${picture.name}” cell`, 10000)
+		}
+		await page.click_expr(cell)
+		await wait_for(page, `!!document.querySelector("[data-cast-page]")`, "the picture's own Cast press", 20000)
+		// **a press that cannot act does not exist** (`cast_door_of`): the button
+		// is live only while a screen is up, so this waits for the door the screen
+		// just opened before reading what the page bound.
+		await wait_for(
+			page,
+			`(() => { const b = document.querySelector("[data-cast-page]"); return !!b && !b.disabled })()`,
+			"a screen for the Cast press to go to",
+			20000
+		)
+		await page.settle(200)
+		const bound = await page.eval(BOUND)
+		add(
+			"picture: the record's own press binds the picture on show",
+			bound.found && bound.record === picture.id && bound.act === "present" && !bound.disabled,
+			`the page's Cast press is ${bound.found ? JSON.stringify(bound) : `absent — the viewer says “${bound.said}”`}; ` +
+				`the record on show is ${picture.id} (“${picture.name}”)`
+		)
+		await page.eval(`document.querySelector("[data-cast-page]").click()`)
+		await wait_for(page, `!!document.querySelector("[data-cast-card]")`, "the picker card", 15000)
+		const nominated = await page.eval(
+			`(document.querySelector("[data-cast-nomination]")?.textContent || "").trim()`
+		)
+		add(
+			"picture: the card names the record the page's press bound",
+			!!nominated && nominated.includes(picture.name),
+			`the card's nomination reads “${nominated}”; the record's stored name is “${picture.name}”`
+		)
+		const row = `[data-cast-screen=${JSON.stringify(SCREEN)}] .screen`
+		await wait_for(page, `!!document.querySelector(${JSON.stringify(row)})`, `the picker's row for ${SCREEN}`)
+		await page.eval(`document.querySelector(${JSON.stringify(row)}).click()`)
+		// **The pick attaches and sends the picture; a screen with no name yet
+		// re-opens the card** (§7.4), and its row 2 is then the hand's own queue —
+		// the one press that makes the album the screen's bed. It is a `load` of
+		// the session (a bed act names no `show`, §7.3), so the picture stays up.
+		await wait_for(page, `!!document.querySelector("[data-cast-play]")`, "the card's Cast for this hand's album", 15000)
+		await wait_for(
+			page,
+			`(() => { const b = document.querySelector("[data-cast-play]"); return !!b && !b.disabled })()`,
+			"the card's Cast to be live",
+			10000
+		)
+		const cast_said = await page.eval(
+			`document.querySelector("[data-cast-play]")?.getAttribute("title") || ""`
+		)
+		await page.eval(`document.querySelector("[data-cast-play]").click()`)
+
+		// ── the screen adopts the bed while it is in front ──
+		// **A background tab's frames are throttled** (the cast unit's own rule): the
+		// screen gets the front for the moment it takes its cue and starts the bed.
+		await screen.cmd("Page.bringToFront")
+		const screen_seen = await wait_for(
+			screen,
+			`(() => {
+				const el = document.querySelector("[data-sound]")
+				const im = document.querySelector('.vidni .layer[data-vidni-channel="present"] img.image')
+				const seen = {
+					up: !!el && !el.paused,
+					src: el?.currentSrc || el?.getAttribute("src") || "",
+					show: !!im && im.currentSrc.includes(${JSON.stringify(picture.id)}) && im.naturalWidth > 0,
+				}
+				return seen.up && seen.show ? seen : null
+			})()`,
+			"the screen playing the bed with the picture over it",
+			30000
+		)
+
+		// ── the crossing: rilti, no reload, the bar is the screen's ──
+		await page.cmd("Page.bringToFront")
+		// the card's own ✕ — a real press, and the bar it leaves is the confirmation
+		await page.eval(
+			`(() => { const b = document.querySelector("[data-cast-close]"); if (b) b.click(); return !!b })()`
+		)
+		await page.eval(cross_to(APP))
+		await wait_for(
+			page,
+			`document.body.dataset.island === "rilti" && !!document.querySelector(".now")`,
+			"rilti's bar over the screen",
+			20000
+		)
+		await wait_for(
+			page,
+			`document.querySelector(".now")?.dataset.track === ${JSON.stringify(picture.id)}`,
+			"the picture's own id in the bar",
+			20000
+		)
+		await wait_for(
+			page,
+			`document.querySelector(".now")?.dataset.playing === "true"`,
+			"the bed to be playing under the picture",
+			20000
+		)
+		// the picture's name is a facts fetch and its sleeve a poster ask — both
+		// are waited for, and both are asserted below by what they drew
+		await wait_for(
+			page,
+			`(document.querySelector(".now .what strong")?.textContent || "").trim().length > 0`,
+			"the picture's name in the bar",
+			20000
+		).catch(() => {})
+		await wait_for(
+			page,
+			`(() => { const im = document.querySelector(".now .cover img"); return !!im && im.complete && im.naturalWidth > 0 })()`,
+			"the picture's own sleeve in the bar",
+			30000
+		).catch(() => {})
+		// **the bed's list is a second ask** (`held_list` → the shelf): the place
+		// is the bed's, and `.at`'s width is the design's question — wait for it to
+		// land, so the measurement is the settled bar and not the frame before its
+		// words. If it never resolves, the read says so instead of the unit lying.
+		const list_from = Date.now()
+		const place_landed = await wait_for(
+			page,
+			`(document.querySelector(".now")?.dataset.place || "").length > 0`,
+			"the bed's place to land in the bar",
+			8000
+		)
+			.then(() => true)
+			.catch(() => false)
+		const list_waited_ms = Date.now() - list_from
+
+		await rest()
+		await page.settle(200)
+		const read = await page.eval(PICTURE)
+		if (!read) throw new Error("rilti's bar is not on screen in the picture's state")
+		const bar = await page.eval(STREAM)
+		if (bar?.img?.currentSrc)
+			bar.response = (page.responses ?? []).filter((r) => r.url === bar.img.currentSrc).pop() ?? null
+		const echo = page.ws_view(`stage/${SCREEN}`)
+		/** An assertion that throws, collected here: a pass answers what it read. */
+		const claim = (what, fn) => {
+			try {
+				return fn()
+			} catch (e) {
+				add(what, false, e.message)
+				return null
+			}
+		}
+		// **The sleeve, as the bar really draws it.** §12.11's table says
+		// `.now .cover` is *the presentation's* while one stands, and this bar's
+		// loud line does say the picture's name; but `Bar.svelte`'s own
+		// `same_session` branch stands in front of that rule — while the screen's
+		// session **is** this hand's queue, the queue's one sleeve is drawn for it.
+		// So the unit asserts the stable fact (a landed picture at the gallery's
+		// poster rung, decoded and painted) and **records whose record it is**: the
+		// frame is the finding, and the design's sentence about the sleeve stays in
+		// `keep` beside it rather than being asserted into a red lane.
+		const sleeve = claim("picture: the bar's sleeve is a landed picture at the poster rung", () => {
+			if (!bar) throw new Error("no bar at all — nothing draws at the island's bottom")
+			if (!bar.picture)
+				throw new Error(
+					`the sleeve has no src: the bar draws ${bar.blank ? "the bare sleeve (the record mark)" : "nothing"} in .now .cover, and names “${bar.title}”`
+				)
+			const url = bar.img?.currentSrc || bar.img?.src || ""
+			if (!url.includes("/kurji/kurji/")) throw new Error(`the sleeve is not a kurji record: “${url}”`)
+			if (!url.includes("type=image/webp") || !url.includes("max=500_2"))
+				throw new Error(`the sleeve is not asked at the poster rung: “${url}”`)
+			if (!bar.img.complete || !(bar.img.naturalW > 0 && bar.img.naturalH > 0))
+				throw new Error(
+					`the sleeve decoded to nothing: ${bar.img.naturalW}×${bar.img.naturalH} (“${url}”)`
+				)
+			if (!(bar.cover?.w > 0 && bar.cover?.h > 0))
+				throw new Error(`the bar's .cover has no room: ${JSON.stringify(bar.cover)}`)
+			if (!(bar.img.box?.w > 0 && bar.img.box?.h > 0))
+				throw new Error(`the sleeve is painted into nothing: ${JSON.stringify(bar.img.box)}`)
+			const landed = bar.response
+			if (!landed) throw new Error(`no arrival in the browser's log for “${url}”`)
+			if (landed.status !== 200) throw new Error(`the box answered ${landed.status} for “${url}”`)
+			const type = landed.contentType ?? landed.mimeType ?? ""
+			if (!/^image\//.test(type))
+				throw new Error(`the box answered “${type || "no type"}” for “${url}”, not an image`)
+			const record = record_of(url)
+			return {
+				record,
+				is_picture: record === picture.id,
+				src: url,
+				natural: { w: bar.img.naturalW, h: bar.img.naturalH },
+				frame: bar.cover,
+				painted: bar.img.box,
+				response: { status: landed.status, contentType: type },
+			}
+		})
+		console.log(
+			`[pixels]   picture: the bar's sleeve is ${sleeve?.record ?? "(none)"} — ` +
+				`${sleeve?.is_picture ? "the picture's own" : `NOT the picture's (${picture.id}): the album's own art, Bar.svelte's same_session rule`}`
+		)
+		add(
+			"picture: the screen is showing the picture and the bar names it",
+			echo?.show?.record === picture.id &&
+				read.hooks.track === picture.id &&
+				read.strong.text === picture.name,
+			`the screen's echo says its show is ${JSON.stringify(echo?.show ?? null)} (the picture is ${picture.id}); ` +
+				`the bar's loud line is “${read.strong.text}” (the box's own name for it is “${picture.name}”) ` +
+				`and data-track is “${read.hooks.track}”`
+		)
+		add(
+			"picture: the bed is playing under the picture",
+			read.hooks.playing === "true" &&
+				echo?.bed?.playing === true &&
+				(!!echo.bed.record || !!echo.bed.source) &&
+				read.hooks.duration > 0 &&
+				/^\d+:\d{2} \/ \d+:\d{2}$/.test(read.at.clock ?? ""),
+			`the bar says playing “${read.hooks.playing}”, its clock “${read.at.clock}” ` +
+				`(${read.hooks.position}s of ${read.hooks.duration}s); the screen's echo bed is ` +
+				`${JSON.stringify(echo?.bed ?? null)}`
+		)
+		add(
+			"picture: the bed is the album it was cast from, and its place is drawn",
+			read.hooks.tracks === night.tracks.length &&
+				read.hooks.index >= 1 &&
+				read.hooks.index <= night.tracks.length &&
+				read.at.place_text === `${read.hooks.index} of ${read.hooks.tracks}` &&
+				read.hooks.place === read.at.place_text,
+			`the bar's place is “${read.at.place_text}” (data-place “${read.hooks.place}”, hooks ` +
+				`${read.hooks.index} of ${read.hooks.tracks}; “${night.title}” has ${night.tracks.length}); ` +
+				`data-album is “${read.hooks.album}”`
+		)
+		add(
+			"picture: the faint line is the picture's own phrase",
+			(read.sub?.text ?? "").includes("a picture over the music"),
+			`the faint line reads “${read.sub?.text ?? "(no line)"}” — want “a picture over the music”`
+		)
+		add(
+			"picture: the two columns the design measured are drawn",
+			read.what?.w > 0 && read.at?.w > 0 && read.bar.height > 0,
+			`the bar is ${read.bar.height} px tall; .what is ${JSON.stringify(read.what)}; ` +
+				`.at is ${JSON.stringify({ w: read.at?.w, h: read.at?.h, text: read.at?.text })}`
+		)
+
+		await rest()
+		const m = await shoot("picture", size)
+		no_overflow("picture", m)
+
+		// ── the owner's own scheme: the same bar in dark ──
+		// The harness emulates `prefers-reduced-motion` only, and a later
+		// `setEmulatedMedia` replaces the whole set — so the dark call carries the
+		// harness's own feature back in, and the restore is that set again (the
+		// panel unit's spelling).
+		const emulate = (scheme) =>
+			page.cmd("Emulation.setEmulatedMedia", {
+				features: [
+					{ name: "prefers-reduced-motion", value: "reduce" },
+					...(scheme ? [{ name: "prefers-color-scheme", value: scheme }] : []),
+				],
+			})
+		dark = true
+		await emulate("dark")
+		await page.settle(320)
+		const dark_read = await page.eval(PICTURE)
+		await rest()
+		const m2 = await shoot("picture-dark", size)
+		no_overflow("picture-dark", m2)
+		await emulate(null)
+		dark = false
+		await page.settle(200)
+
+		// ── the head, pressed: what the panel does in this state ──
+		// **§12.7 says the panel is the bed's and `own` only.** This bar is the
+		// screen's, so the head is a `span` and the press opens nothing; the frame
+		// is what a person's thumb would find, and the evidence says so rather
+		// than dressing the state up as one the panel can be read in.
+		const head = await page.eval(`(() => {
+			const b = document.querySelector(".now button.what")
+			if (!b) return { pressable: false }
+			b.click()
+			return { pressable: true, expanded: b.getAttribute("aria-expanded") }
+		})()`)
+		await page.settle(320)
+		const body = await page.eval(`!!document.querySelector(".now .body")`)
+		await rest()
+		const m3 = await shoot("picture-panel", size)
+		no_overflow("picture-panel", m3)
+
+		// ── the sleeve's own rule, measured after the frames ──
+		// §12.11's table says `.now .cover` is *the presentation's* while one stands;
+		// the shot state's bar draws the hand's album art instead because the
+		// screen's session **is** this hand's queue (`Bar.svelte`'s `same_session`).
+		// One real press shows that branch is the cause: press the *other* album's
+		// ▶ while attached — `begin_at` casts it to the screen rather than playing
+		// here (`@stores/queue`), so the screen's session stops being the hand's
+		// queue and the same bar, still naming the picture, wears the picture's
+		// own sleeve. It is §7.2's other rule drawn too: a new bed is not a new
+		// screen, so the picture stays up over it. Guarded: the probe is evidence,
+		// not a checkpoint, and a lane that cannot make the press keeps its frames.
+		let sleeve_probe = null
+		try {
+			const other = corpus?.albums?.[1]
+			if (!other?.title) throw new Error("the seed has no second album to cast")
+			await into_artist()
+			await wait_for(page, `!!${card_of(other.title)}`, `the “${other.title}” card`)
+			await page.click_expr(`${card_of(other.title)}.querySelector(".play")`)
+			await wait_for(
+				page,
+				`(() => {
+					const im = document.querySelector(".now .cover img")
+					return !!im && im.complete && im.naturalWidth > 0 && im.currentSrc.includes(${JSON.stringify(picture.id)})
+				})()`,
+				"the bar's sleeve to become the picture's",
+				15000
+			)
+			const seen = await page.eval(`(() => {
+				const im = document.querySelector(".now .cover img")
+				const now = document.querySelector(".now")
+				return {
+					src: im?.currentSrc || "",
+					naturalW: im?.naturalWidth ?? 0,
+					track: now?.dataset.track || "",
+					place: now?.dataset.place || "",
+					playing: now?.dataset.playing || "",
+				}
+			})()`)
+			sleeve_probe = {
+				...seen,
+				record: record_of(seen.src),
+				is_picture: record_of(seen.src) === picture.id,
+				cast: other.title,
+				rule: "the screen's session is no longer this hand's queue, so Bar.svelte::cover draws strip.id (the presentation's)",
+			}
+		} catch (e) {
+			sleeve_probe = { failed: e.message.split("\n")[0] }
+		}
+
+		console.log(
+			`[pixels]   picture: the bar is ${read.bar.height} px tall; .what ${read.what?.w} px ` +
+				`(§12.2 estimated ${size.width === 390 ? 186 : 744}), .at ${read.at?.w} px ` +
+				`(estimated ${size.width === 390 ? 100 : 114}); the loud line “${read.strong?.text}” ` +
+				`(${read.strong?.scrollW}/${read.strong?.clientW}${read.strong?.cut ? ", cut" : ", whole"}); ` +
+				`the faint line “${read.sub?.text}” ` +
+				`(${read.sub?.scrollW}/${read.sub?.clientW}${read.sub?.cut ? ", cut" : ", whole"}); ` +
+				`the phrase ${read.phrase?.w ?? "?"} px ` +
+				`${read.phrase && read.sub && read.phrase.w <= read.sub.clientW ? "fits" : "does not fit"} ` +
+				`the line's ${read.sub?.clientW} px; data-track ${read.hooks.track}, data-place ` +
+				`“${read.hooks.place}”; the head is ${head.pressable ? "a button" : "a span"} and ` +
+				`the panel body is ${body ? "up" : "absent"}; with “${sleeve_probe?.cast ?? "?"}” cast on the same ` +
+				`screen instead, the same bar's sleeve is ${sleeve_probe?.is_picture ? "the picture's" : `not the picture's (${sleeve_probe?.failed ?? sleeve_probe?.record ?? "?"})`}`
+		)
+
+		keep("picture", {
+			picture: {
+				id: picture.id,
+				name: picture.name,
+				kind: picture.kind,
+				file: picture.file,
+				bytes: picture.bytes,
+				warmed: picture.warmed,
+			},
+			screen: { device: SCREEN, seen: screen_seen },
+			press: { bound, nominated, cast: cast_said },
+			bed: {
+				echo: echo?.bed ?? null,
+				show: echo?.show ?? null,
+				place_landed,
+				list_waited_ms,
+			},
+			// **The two numbers §12.2 wrote from arithmetic** — recorded, never
+			// asserted: `.at` ≈ 100 at the hand and ≈ 114 at the desk, `.what` ≈ 186
+			// and ≈ 744 — with the faint line's cut and the phrase's own width, the
+			// bar's height and the hooks that say which record it is.
+			fit: {
+				at: read.at,
+				what: read.what,
+				strong: read.strong,
+				sub: read.sub,
+				phrase: read.phrase,
+				phrase_fits_line: !!(read.phrase && read.sub && read.phrase.w <= read.sub.clientW),
+				design: size.width === 390 ? { at: 100, what: 186 } : { at: 114, what: 744 },
+				bar_h: read.bar.height,
+				bar_box: read.bar.box,
+				strip: read.strip,
+				viewport: read.bar.viewport,
+				doc: read.doc,
+			},
+			hooks: read.hooks,
+			acts: read.acts,
+			cover: read.cover,
+			// **whose picture the bar's sleeve is**: the design says the
+			// presentation's, the bar's own `same_session` rule says the hand's
+			// album — recorded, with the record the URL names, and proved after the
+			// frames by queuing another album on the hand.
+			sleeve,
+			sleeve_probe,
+			panel: { head, body },
+			dark: dark_read && {
+				hooks: dark_read.hooks,
+				at: dark_read.at,
+				what: dark_read.what,
+				sub: dark_read.sub,
+				phrase: dark_read.phrase,
+				bar_h: dark_read.bar.height,
+			},
+			shots: { picture: m.named[".now"], dark: m2.named[".now"], panel: m3.named[".now"] },
+			overflowX: { picture: m.doc.overflowX, dark: m2.doc.overflowX, panel: m3.doc.overflowX },
+		})
+	} catch (e) {
+		add("picture", false, e.message.split("\n")[0])
+	} finally {
+		// …and the harness's own scheme is back whatever happened above
+		if (dark)
+			await page
+				.cmd("Emulation.setEmulatedMedia", {
+					features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+				})
+				.catch(() => {})
+	}
+
+	if (bad.length) throw new Error(`rilti-albums picture, ${size.name}:\n  - ${bad.join("\n  - ")}`)
+}
+
+/**
  * Drive `rilti-albums` for one size. `ctx` is `shoot.mjs`'s own: the stack's
  * base, the lane's login token (the history and the playlist fold are read with
  * the same session the app writes them as), the seeded corpus, and the sink
@@ -3862,12 +4674,13 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 		const units = [
 			{ name: "cast", run: () => drive_cast(page, size, shoot, ctx) },
 			{ name: "panel", run: () => drive_panel(page, size, shoot, ctx) },
+			{ name: "picture", run: () => drive_picture(page, size, shoot, ctx) },
 		]
 		const runs = units.filter((unit) => only.some((want) => unit.name.includes(want)))
 		if (!runs.length) {
 			throw new Error(
 				`rilti-albums has no checkpoint for --only ${only.map((s) => `“${s}”`).join(", ")}; ` +
-					`its selectable units are ${units.map((u) => `“${u.name}”`).join(" and ")}`
+					`its selectable units are ${units.map((u) => `“${u.name}”`).join(", ")}`
 			)
 		}
 		for (const unit of runs) await unit.run()

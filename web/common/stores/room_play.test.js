@@ -191,18 +191,24 @@ test("a new bed plays under what is on top, and never takes the screen", async (
 	assert.equal(r.box.row(SCREEN).show.record, "katu_rup", "and the picture is still the screen's")
 	assert.equal(get(r.screen.showing$).show?.record, "katu_rup")
 
-	// **the strip a hand attached to this screen reads** (§7.2, §7.3): it names the
-	// picture — its own sleeve and its own name — while the clock and the transport
-	// under it are the song's. This is what the fix does *not* change, and what the
-	// owner will see when he presses play over a picture: a picture's face over a
-	// song's clock.
+	// **the strip a hand attached to this screen reads** (§7.2, §7.3, §12): the
+	// **song** is loud — its name, its clock, its place, its transport, because the
+	// pause acts on it — and the picture is the faint line, shown and said, never
+	// named: its own sleeve and `a picture over the music`, plus the one `✕` a
+	// hand may take it down with. This is the state the owner's screenshot came
+	// from, made honest (§12.0, §12.4.2).
 	await r.as_hand(() => r.hand.attach(SCREEN))
 	await r.flush()
-	assert.equal(r.bar().id, "katu_rup", "the bar names the picture")
-	assert.equal(r.bar().kind, "raster")
-	assert.equal(r.bar().transport, true, "and the transport it drives is the song's")
+	assert.equal(r.bar().id, "sopa_lirun", "the bar names the song the transport acts on")
+	// **the faint channel's kind is the presentation's** (the echo's bed item carries
+	// no kind in this fake; the picture's is what a sleeve is drawn of)
+	assert.equal(r.bar().faint.kind, "raster")
+	assert.equal(r.bar().transport, true, "the transport is the song's")
 	assert.equal(r.bar().playing, true)
 	assert.equal(r.bar().place, "2 of 2", "with the bed's own place under it")
+	assert.equal(r.bar().faint.said, "a picture over the music", "the picture is said, never named")
+	assert.match(r.bar().cover, /katu_rup/, "and the sleeve is the picture's while it stands")
+	assert.equal(r.bar().faint.act, "Take the picture down", "one act, where a dismiss can act")
 })
 
 test("the rest of the stage's states are what they were: a still over a cleared bed, a film over a bed, and the gear", async (t) => {

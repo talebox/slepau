@@ -87,39 +87,142 @@ test("a screen holding nothing: no body, no transport, and the stale clock is no
 	assert.equal(bar.name, "TV", "…the screen is still named, as *where*");
 	assert.equal(bar.place, "");
 	assert.equal(bar.cover, "", "nothing to draw a sleeve of");
+	// **the two channels** (§12.4.10): the loud line is the screen's name and the
+	// faint line is where it rests — never the other way round
+	assert.equal(bar.loud.name, "TV");
+	assert.equal(bar.faint.said, "home: the gear");
+	assert.equal(bar.faint.act, "", "nothing is up, nothing to take down");
 });
 
 test("a picture over a stopped room: words, no clock, no seek", () => {
-	const bar = bar_of(echo({ present: { record: "pic_1", kind: "raster", position: 0 } }));
-	assert.equal(bar.id, "pic_1", "the picture names itself");
+	const bar = bar_of(echo({ present: { record: "pic_1", kind: "raster", at: Date.now(), position: 0 } }));
+	// **a still is never the bar's `id`** (§12.1, B1): the id is the transport's
+	// record, and a picture has no clock — nothing is numbered, nothing is marked
+	assert.equal(bar.id, "", "a still with no bed under it names no transport's record");
 	assert.equal(bar.blank, false, "there *is* something up — it is just not a clock");
 	assert.equal(bar.transport, false, "a still has no transport of its own");
 	assert.equal(bar.position, 0);
 	assert.equal(bar.duration, 0);
-	assert.equal(bar.title, "", "`@stores/facts` names a picture, never the row");
 	assert.equal(bar.film, false);
+	// **the loud line is the phrase** (§12.4.6): shown, not named — the uploaded
+	// file name is nowhere, and the bed's channel is empty
+	assert.equal(bar.loud.name, "a picture on the screen");
+	assert.equal(bar.faint.said, "nothing playing");
+	assert.equal(bar.faint.kind, "raster", "what the sleeve is drawn of");
+	assert.equal(bar.faint.act, "Take the picture down", "one act where a dismiss can act");
 	// **the picture itself, at kurji's own rung** — a sleeve identifies a record
 	// faster than its name ever did (the owner: *"can't we just pull the cover/image
 	// whatever from kurji"*)
 	assert.match(bar.cover, /^\/kurji\/kurji\/pic_1\?type=image\/webp&max=/);
 });
 
-test("a picture over a playing bed: the words are the picture's, the transport the bed's", () => {
+test("a picture over a playing bed: the words are the song's, the picture is the faint line", () => {
 	const bar = bar_of(
 		echo({
 			id: "song_1",
 			kind: "audio",
+			title: "Breakwater",
 			playing: true,
 			position: 12,
 			duration: 200,
-			present: { record: "pic_1", kind: "raster" },
+			present: { record: "pic_1", kind: "raster", at: Date.now() },
 		}),
 	);
-	assert.equal(bar.id, "pic_1", "what is up is the picture (§7.3)");
+	// **the song is loud** (§12.2, Q8): the transport and the clock are its, so the
+	// loudest word is the one the buttons act on — the owner's screenshot, honest
+	assert.equal(bar.id, "song_1", "the bar's id is the transport's record, never the picture's");
+	assert.equal(bar.title, "Breakwater", "the song's own word is the loud line");
+	assert.equal(bar.loud.clock.position, 12);
+	assert.equal(bar.loud.clock.duration, 200);
+	assert.equal(bar.loud.playing, true);
 	assert.equal(bar.transport, true, "the music under it is still the bed's to pause");
-	assert.equal(bar.playing, true);
-	assert.equal(bar.position, 12);
-	assert.equal(bar.duration, 200);
+	// **the picture is shown, said, never named** (Q10): the phrase is the faint
+	// line, the sleeve is the picture's, and the act is one ✕
+	assert.equal(bar.faint.said, "a picture over the music");
+	assert.equal(bar.faint.kind, "raster");
+	assert.equal(bar.faint.act, "Take the picture down");
+	assert.match(bar.cover, /^\/kurji\/kurji\/pic_1\?/);
+});
+
+test("the two channels: one row per state §12.4 draws", () => {
+	// **The rule** (§12.1): the loud line is the channel the clock and the
+	// transport belong to; the faint line is the other channel. One named table,
+	// so a state the design drew and the fold does not is a red cell here rather
+	// than a hole in a surface (`common/stores/bar.test.js`'s house shape).
+	const at = Date.now();
+	const rows = [
+		{
+			what: "a bed, playing",
+			echo: { id: "song_1", kind: "audio", title: "Sour Candy", playing: true, position: 47, duration: 158, place: "1 of 6", session: "album:k" },
+			want: { loud: "Sour Candy", said: "", transport: true, id: "song_1", act: "", film: false, place: "1 of 6" },
+		},
+		{
+			what: "a bed, paused",
+			echo: { id: "song_1", kind: "audio", title: "Sour Candy", playing: false, position: 47, duration: 158 },
+			want: { loud: "Sour Candy", said: "", transport: true, id: "song_1", act: "" },
+		},
+		{
+			what: "a picture over a playing bed",
+			echo: { id: "song_1", kind: "audio", title: "Sour Candy", playing: true, position: 12, duration: 200, place: "1 of 6", present: { record: "pic_1", kind: "raster", at } },
+			want: { loud: "Sour Candy", said: "a picture over the music", transport: true, id: "song_1", act: "Take the picture down", kind: "raster", place: "1 of 6" },
+		},
+		{
+			what: "a note over a playing bed",
+			echo: { id: "song_1", kind: "audio", title: "Sour Candy", playing: true, position: 12, duration: 200, present: { record: "note_1", kind: "note", at } },
+			want: { loud: "Sour Candy", said: "a note over the music", act: "Take the note down", kind: "note" },
+		},
+		{
+			what: "a slideshow presented over a playing bed",
+			echo: { id: "song_1", kind: "audio", title: "Sour Candy", playing: true, present: { record: "reel_1", kind: "reel", at } },
+			want: { loud: "Sour Candy", said: "a slideshow over the music", act: "Take the slideshow down", kind: "reel" },
+		},
+		{
+			what: "a film over a bed",
+			echo: { id: "song_1", kind: "audio", playing: false, position: 40, present: { record: "film_1", kind: "video", playing: true, position: 7, duration: 90, at } },
+			want: { loud: "", id: "film_1", said: "the music, paused", film: true, transport: true, act: "Take the video down", place: "" },
+		},
+		{
+			what: "a film over nothing",
+			echo: { present: { record: "film_1", kind: "video", playing: true, position: 7, duration: 90, at } },
+			want: { loud: "", id: "film_1", said: "nothing playing", film: true, transport: true },
+		},
+		{
+			what: "a still over nothing (a cast over a stopped or empty bed)",
+			echo: { present: { record: "pic_1", kind: "raster", at } },
+			want: { loud: "a picture on the screen", id: "", said: "nothing playing", transport: false, act: "Take the picture down", blank: false },
+		},
+		{
+			what: "a pinned picture (the show is the idle)",
+			echo: { home: { record: "pic_1", kind: "raster" }, present: { record: "pic_1", kind: "raster", at } },
+			want: { loud: "a picture on the screen", act: "", said: "nothing playing" },
+		},
+		{
+			what: "a screen at its gear",
+			echo: {},
+			want: { loud: "TV", id: "", said: "home: the gear", blank: true, transport: false, act: "" },
+		},
+		{
+			what: "a slideshow as the bed (a reel: a list whose kind has no clock)",
+			echo: { id: "pic_9", kind: "raster", title: "Hall", place: "2 of 5", session: "reel:album:x", playing: true },
+			want: { loud: "Hall", said: "a slideshow", transport: false, id: "pic_9", place: "2 of 5", act: "", blank: false },
+		},
+	];
+	for (const row of rows) {
+		const bar = bar_of(echo(row.echo), { attached: "tv", name: "TV" });
+		const got = {
+			loud: bar.loud.name,
+			said: bar.faint.said,
+			kind: bar.faint.kind,
+			act: bar.faint.act,
+			transport: bar.transport,
+			id: bar.id,
+			film: bar.film,
+			place: bar.place,
+			blank: bar.blank,
+		};
+		for (const [key, want] of Object.entries(row.want))
+			assert.deepEqual(got[key], want, `${row.what}: ${key}`);
+	}
 });
 
 test("a film owns the clock and the transport whatever the bed is doing", () => {
@@ -162,11 +265,15 @@ test("the bed alone: a record names itself and the row's own title rides it", ()
 	assert.match(bar.cover, /^\/kurji\/kurji\/song_1\?/);
 });
 
-test("a note over a stopped room is a screen's nothing: chunk's id is no bar's body", () => {
-	const bar = bar_of(echo({ present: { record: "note_1", kind: "note" } }));
+test("a note over a stopped room is words: chunk's id is no bar's body, and the phrase is the loud line", () => {
+	const bar = bar_of(echo({ present: { record: "note_1", kind: "note", at: Date.now() } }));
 	assert.equal(bar.id, "", "a note's words are drawn by the screen, not by this bar");
 	assert.equal(bar.transport, false);
-	assert.equal(bar.blank, true);
+	assert.equal(bar.blank, false, "a note *is* something up — it is just not a clock");
+	assert.equal(bar.loud.name, "a note on the screen");
+	assert.equal(bar.faint.said, "nothing playing");
+	assert.equal(bar.faint.act, "Take the note down");
+	assert.equal(bar.cover, "", "a note is chunk's record: no picture at kurji's door, so the blank");
 });
 
 test("detached, the bar is this hand's own element and always a transport", () => {
@@ -376,17 +483,20 @@ test("the record the bar is on: the room's while a cast stands, the element's ot
 	sound.set({ id: "", src: "", title: "", playing: false, position: 0, duration: 0 });
 });
 
-test("a still on the screen names a picture, and no page's row marks it", () => {
+test("a still on the screen names no transport's record, and no page's row marks it", () => {
 	// a reading is not always a transport (§7.3): a picture is words, and the
-	// mark is gated on the room's own `transport` — never on a row being truthy
+	// mark is gated on the room's own `transport` — never on a row being truthy.
+	// **The bar's `id` is the transport's** (§12.1, B1), so a still with no bed
+	// under it names nothing a row could be.
 	const bar = bar_of(echo({ present: { record: "pic_1", kind: "raster", at: Date.now() } }), {
 		attached: "tv",
 		name: "TV",
 	});
 	const on = on_bar_of(bar, queue, element());
-	assert.equal(on.id, "pic_1", "the bar still wears the picture it names");
+	assert.equal(on.id, "", "the picture is shown, never named");
 	assert.equal(on.transport, false);
 	assert.equal(on.local, null);
+	assert.equal(on.title, "a picture on the screen", "the loud line is its phrase");
 	attached$.set(null);
 	remote$.set(null);
 	sound.set({ id: "", src: "", title: "", playing: false, position: 0, duration: 0 });
@@ -411,6 +521,17 @@ test("the mark a page draws: the room's record while a cast stands, the element'
 		name: "TV",
 	});
 	assert.equal(mark_of(still, queue, held), "");
+
+	// **§12.0's last defect**: `mark_of` used to mark the *picture*, so while a
+	// still stood no page's row could mark the song that was playing. The bar's
+	// `id` is the transport's now, so a row and the bar agree about which record
+	// is on — the bed's row wears the mark under the picture.
+	const over = bar_of(
+		echo({ id: "t3", kind: "audio", playing: true, session: "playlist:playlist:anna/favorites", present: { record: "pic_1", kind: "raster", at: Date.now() } }),
+		{ attached: "tv", name: "TV" },
+	);
+	assert.equal(mark_of(over, queue, held), "t3", "the song the transport acts on is the marked row");
+	assert.equal(on_bar_of(over, queue, held).local?.title, "Hate You So Much", "and its own tags name it");
 
 	// **nothing on the bar, nothing marked**: a record that played out is no hold
 	// (the element keeps its last id; the bar does not wear it)
@@ -542,10 +663,11 @@ test("a screen holding a picture — or a film — lights no container", () => {
 	// **a still over a playing bed keeps the bed's list**: the music is still on
 	// under the picture, and the bed is still what the bar names
 	const over = bar_of(
-		echo({ id: "song_1", kind: "audio", playing: true, session: `album:${NIGHT}`, present: { record: "pic_1", kind: "raster" } }),
+		echo({ id: "song_1", kind: "audio", playing: true, session: `album:${NIGHT}`, present: { record: "pic_1", kind: "raster", at: Date.now() } }),
 		{ attached: "tv", name: "TV" },
 	);
-	assert.equal(over.id, "pic_1", "the picture is what is up…");
+	assert.equal(over.id, "song_1", "the bar's record is the bed the transport acts on…");
+	assert.equal(over.faint.said, "a picture over the music", "…and the picture is said");
 	assert.equal(lit_key_of(over, queue), NIGHT, "…and the album playing under it is still on");
 	// **a film owns the screen and the bed is paused under it** (§7.3) — the same
 	// reason its `place` is suppressed: no album is on, so no sleeve is lit

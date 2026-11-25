@@ -33,6 +33,7 @@ import {
 	contested,
 	witness_of,
 	dismissable_of,
+	dismissable_facts,
 	error_said_of,
 	fresh_rows,
 	holder_of,
@@ -74,6 +75,8 @@ import {
 	title_of,
 	over_said_of,
 	present_said_of,
+	bed_said_of,
+	act_channel,
 	held_said_of,
 	poster_of,
 	rest_of,
@@ -1117,6 +1120,9 @@ test("the card reads the bar, and only while the bar is the screen's", () => {
 		home: "gear",
 		error: "",
 		transport: true,
+		// **does the bed hold a body** — `@stores/bar`'s own third input for the
+		// faint line (§12.4.6); a raw bar without it is read off its transport
+		holds: true,
 	}
 	assert.deepEqual(strip_of_bar(bar), {
 		pose: "bar",
@@ -1131,6 +1137,9 @@ test("the card reads the bar, and only while the bar is the screen's", () => {
 		over: "",
 		over_kind: "",
 		over_said: "",
+		// **the two channels** (§12.1): a bed alone is loud and the faint line is the
+		// surface's own provenance (`album · artist`), so the fold says nothing faint
+		faint: { said: "", kind: "", act: "" },
 		error: "",
 		error_said: "",
 		id: "babab_dabab",
@@ -1150,12 +1159,17 @@ test("the card reads the bar, and only while the bar is the screen's", () => {
 		held_by: "",
 	})
 	// **what is up over the bed** is the row's own show, placed by what it did to
-	// the bed: a film owns the screen, everything else is over the music
+	// the bed: a film owns the screen, everything else is over the music — and the
+	// fold's faint line follows the channel rule (§12.4.13): a note is
+	// `a note over the music`, a film leaves the bed `the music, paused`
 	const note = strip_of_bar({ ...bar, present: { record: "babab_danot", kind: NOTE, at } })
 	assert.equal(note.over, "babab_danot")
 	assert.equal(note.over_said, "a note over the music")
+	assert.equal(note.faint.said, "a note over the music")
+	assert.equal(note.faint.kind, NOTE, "the sleeve is drawn of the note's kind (and is blank)")
 	const film = strip_of_bar({ ...bar, present: { record: "babab_dafilm", kind: "video", at } })
 	assert.equal(film.over_said, "a video on the screen")
+	assert.equal(film.faint.said, "the music, paused")
 	// and why nothing played rides the same fold
 	assert.equal(strip_of_bar({ ...bar, error: "media" }).error_said, "won't play: the element refused it")
 })
@@ -1181,10 +1195,14 @@ test("the blank screen is the same word on the bar and on the card", () => {
 	}
 	assert.equal(strip_of_bar(blank).said, "nothing playing")
 	assert.equal(shown_said({ idle: "gear", bed: {}, show: null }), "nothing playing", "the card's own word for the same screen")
-	// a body held past its start is `paused` on both; a still over a stopped room
-	// says what it is, never `paused` (that is the clock of a body nobody has)
+	// **the loud line is the screen's name and the faint one where it rests**
+	// (§12.4.10): the bar no longer draws `home: the gear` as its loudest word
+	assert.equal(strip_of_bar(blank).title, "Kitchen")
+	assert.equal(strip_of_bar(blank).faint.said, "home: the gear")
+	// a body held past its start is `paused` on both — **a still's state word is
+	// `nothing playing` and the phrase says what it is** (§12.4.13)
 	assert.equal(strip_of_bar({ ...blank, id: "babab_dabab", kind: "audio", transport: true, position: 12 }).said, "paused")
-	assert.equal(strip_of_bar({ ...blank, kind: "raster", still: "a picture" }).said, "a picture")
+	assert.equal(strip_of_bar({ ...blank, kind: "raster", still: "a picture" }).said, "nothing playing", "a picture over a stopped room")
 })
 
 test("an error is a closed word, and a hand reads it as a sentence", () => {
@@ -1220,6 +1238,13 @@ test("a dismiss is offered only when something is up that a hand can take down",
 		dismissable_of(state({ idles: { kind: "reel", source: "album:a" }, show: { record: "r", kind: "raster", at } })),
 		true,
 	)
+	// **the bar's entry is the same rule** (`dismissable_facts`, §12.4.2, B3): the
+	// echo's own show/idle/bed in, one answer out — a picture over the gear can be
+	// taken down and a pinned picture cannot
+	assert.equal(dismissable_facts({ record: "p", kind: "raster" }, "gear", null), true)
+	assert.equal(dismissable_facts({ record: "p", kind: "raster" }, { record: "p", kind: "raster" }, null), false)
+	assert.equal(dismissable_facts({ record: "p", kind: "raster" }, { kind: "reel", source: "album:a" }, { kind: "reel", source: "album:a" }), false)
+	assert.equal(dismissable_facts(null, "gear", null), false)
 })
 
 test("a play draws by the fetched kind, and a disagreeing hint draws nothing", () => {
@@ -1367,12 +1392,37 @@ test("a still over a sound says so; a bed alone says nothing", () => {
 	assert.equal(strip_of_bar(bar).over_said, present_said_of(bar.present, { transport: true }))
 	assert.equal(present_said_of(bar.present), "a note over the music")
 	const stopped = strip_of_bar({ ...bar, id: "", kind: "raster", transport: false, present: { record: "p", kind: "raster" } })
-	assert.equal(stopped.over_said, "a picture")
-	assert.equal(stopped.still, "a picture", "and the same word is the still's own")
-	// a bar with no transport says only what kind of thing is up
+	assert.equal(stopped.over_said, "a picture on the screen")
+	assert.equal(stopped.faint.said, "nothing playing", "and the bed's empty channel says so")
+	assert.equal(stopped.title, "a picture on the screen", "the loud line is the phrase: shown, not named")
+	assert.equal(stopped.still, "a picture", "and the kind's own word is still the still's")
+	// a bar with no transport says only what kind of thing is up — and
+	// **`over the music` is a lie with nothing under it** (§12.4.6, B4): the third
+	// input is whether the bed holds a body, so a still over a stopped room is
+	// `on the screen`, the one new string this pass adds
 	assert.equal(present_said_of(bar.present, { transport: false }), "a note")
+	assert.equal(present_said_of(bar.present, { holds: false }), "a note on the screen")
 	assert.equal(present_said_of(null), "")
 })
+
+test("a sentence sits on the channel whose act it was", () => {
+	// **B7's one rule** (§12.4.9): a transport's act is the loud channel's, and a
+	// presentation's is the faint one — a lost `dismiss` said on the song's line is
+	// the same bug in a smaller font
+	for (const verb of ["play", "pause", "skip", "stop", "prev", "seek", "load"])
+		assert.equal(act_channel(verb), "loud", verb);
+	for (const verb of ["present", "dismiss"])
+		assert.equal(act_channel(verb), "faint", verb);
+	assert.equal(act_channel(""), "loud", "nothing in flight is the transport's channel, the bar's own");
+	assert.equal(act_channel("a stack"), "loud", "a verb this table cannot read is never the screen's line");
+});
+
+test("a film leaves the bed one word, and a still with no bed leaves it empty", () => {
+	// **the third input** (§12.4.6, §12.5): `over the music` with nothing under it
+	// is a lie, and a paused channel has no name
+	assert.equal(bed_said_of(true), "the music, paused");
+	assert.equal(bed_said_of(false), "nothing playing");
+});
 
 test("a sleeve is drawn only where a door can answer", () => {
 	// kurji's rung for a record it holds

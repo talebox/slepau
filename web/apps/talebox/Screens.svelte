@@ -105,7 +105,6 @@
 		pending_said,
 		poster_of,
 		press_of,
-		present_said_of,
 		QUIET_SAID,
 		rest_of,
 		room_pose,
@@ -172,16 +171,18 @@
 	/** where the attached bar is: the screen's name, from the reading or from the
 	 *  row it was read off (`landing` has no reading yet) */
 	$: on_name = String($bar.name || ours?.stage?.name || ours?.stage?.device || attached);
-	/** **the bar's own second line** — what is up over it, who by, where in the
-	 *  list. `present_said_of` is the card's own fold (`strip_of_bar`), so the room
-	 *  and the card cannot describe one screen two ways. */
-	$: bar_sub = [
-		present_said_of($bar.present, { transport: $bar.transport }),
-		$bar.transport ? $bar.artist : "",
-		$bar.transport ? $bar.place : "",
-	]
-		.filter(Boolean)
-		.join(" · ");
+	/** **the bar's own second line** — the loud channel's facts first, the other
+	 *  channel last (§12.8, B5): its artist, its place, then the faint channel's
+	 *  phrase (`a picture over the music`), all from the one fold. `present_said_of`
+	 *  is the card's own fold (`strip_of_bar`), so the room and the card cannot
+	 *  describe one screen two ways — and the presentation's file name never rides
+	 *  here, because `$bar.title`/`$bar.id` are the **transport's** record now. */
+	$: bar_sub = [$bar.artist, $bar.place, $bar.faint?.said].filter(Boolean).join(" · ");
+	/** **A bar with nothing to press says what kind of thing is up** — the pill's
+	 *  own bare branch draws one word, so what it is handed is the **loud line**
+	 *  there (`a picture on the screen`, a reel's `Hall`), and the two-line pair
+	 *  while a transport can act (§12.8: which line each surface has room for). */
+	$: bar_said = $bar.transport ? bar_sub : $bar.loud?.name || bar_sub;
 	/** **what the bar owes a hand that just pressed something** — the act on its
 	 *  way, and why nothing played (§7.2, §7.6), in the strip that has room for a
 	 *  sentence */
@@ -322,7 +323,7 @@
 						playing={$bar.playing}
 						position={$bar.position}
 						length={$bar.duration}
-						said={bar_sub}
+						said={bar_said}
 						transport={$bar.transport}
 						prev={true}
 						skip={$bar.film || $bar.index + 1 < $bar.of}

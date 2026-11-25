@@ -447,13 +447,15 @@
 			prev={here ? $bar.transport : !!press_of_row(row, "prev", { of: of_of(row) })}
 			toggle={here ? $bar.transport : !!press_of_row(row, "toggle")}
 			skip={here ? head_skip : !!press_of_row(row, "skip", { of: of_of(row) })}
-			cast={here ? head_door : ""}
+			cast={here && !head_said ? head_door : ""}
+			let_go={here && head_said ? head_door : ""}
 			on:take={() => !here && hold.take(row.device)}
 			on:toggle={() => (here ? bar_toggle() : press(row, "toggle"))}
 			on:prev={() => (here ? bar_prev() : press(row, "prev"))}
 			on:skip={() => (here ? bar_skip() : press(row, "skip"))}
 			on:seek={(e) => here && bar_seek(e.detail)}
 			on:cast={() => (pose === "quiet" ? let_go_here() : hold.leave())}
+			on:leave={() => (pose === "quiet" ? let_go_here() : hold.leave())}
 		/>
 		{#if here && told && pose !== "quiet"}
 			<!-- **the one sentence about the relationship** (§7.4): another hand took

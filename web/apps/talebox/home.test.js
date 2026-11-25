@@ -197,7 +197,13 @@ test("the row is the door, and the let-go is the bar's own last control", () => 
 	// (the owner, 2026-11-29): the head hands it to `ScreenRow` as `cast`, the row
 	// draws it in the accent before the transports and dispatches `cast`, and the room
 	// answers with the one hold — a *location* change, the press is the same
-	assert.match(SLOT, /cast=\{here \? head_door : ""\}/)
+	// **the release is the room's own press** (the owner, 2026-11-29): a reading wears
+	// the screen mark left of the controls (`cast`), a pose — the blank bar, landing,
+	// quiet — wears it as its worded `let_go`, because a sentence row has no controls
+	// to sit beside. Both say `Detach from …` / `Let go …` and both dispatch the one
+	// hold (`on:cast` / `on:leave` are the same press)
+	assert.match(SLOT, /cast=\{here && !head_said \? head_door : ""\}/)
+	assert.match(SLOT, /let_go=\{here && head_said \? head_door : ""\}/)
 	assert.match(SLOT, /on:cast=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/)
 	assert.match(ROW, /dispatch\("leave"\)/, "…and the row's let-go says it")
 	assert.match(SLOT, /`Detach from \$\{on_name\}`/, "the let-go says what it lets go of")

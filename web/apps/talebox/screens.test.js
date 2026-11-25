@@ -526,8 +526,12 @@ test("the room's head is one of four poses, and every one of them is drawn", () 
 	assert.doesNotMatch(sentence, /<SoundPill|\$bar\.(src|under|palm)/, "the head's sentence is the screen's");
 	// …and the release is the one press all of them keep, as the screen's own door
 	assert.equal((head.match(/<ScreenRow/g) ?? []).length, 1, "landing, quiet and the reading are one row");
-	assert.equal((head.match(/cast=\{here \? head_door : ""\}/g) ?? []).length, 1, "the head's release is the screen's own door");
-	assert.equal((head.match(/let_go=/g) ?? []).length, 0, "…and not a second trailing glyph");
+	assert.equal((head.match(/cast=\{here && !head_said \? head_door : ""\}/g) ?? []).length, 1, "the reading's release is the screen's own door");
+	// **a pose has no controls to stand beside**, so its release is the worded
+	// `let_go` with the same word — the blank bar, landing and quiet kept a way out
+	// when the reading's mark moved into the transport (the owner, 2026-11-29: *"when
+	// the screen row is attached and in the gear I can't detach anymore"*)
+	assert.equal((head.match(/let_go=\{here && head_said \? head_door : ""\}/g) ?? []).length, 1);
 	// **the release is the screen mark, left of the controls** (the owner, 2026-11-29:
 	// *"bring back the screen icon / detach action to the left of the controls"*): the
 	// row that is the hand's wears the accent on its own cast door, and its word keeps

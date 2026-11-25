@@ -958,7 +958,8 @@
 		min-width: 0;
 	}
 	.inline .screen-row {
-		padding: 0.55rem 0.6rem;
+		padding: 0.6rem 0.65rem;
+		gap: 0.45rem;
 		border: 1px solid var(--border, rgba(127, 127, 127, 0.25));
 		border-radius: 0.55rem;
 	}
@@ -987,21 +988,56 @@
 		overflow-wrap: anywhere;
 	}
 	.inline .screen-row .screen {
-		padding: 0.35rem 0.1rem;
-		background: none;
-		border-radius: 0.3rem;
+		padding: 0.45rem 0.55rem;
+		background: rgba(127, 127, 127, 0.07);
+		border-radius: 0.45rem;
+	}
+	/* **the row that can take you is a door you can see** (the owner, 2026-11-29:
+	   *"i can't really tell what attaches what doesn't"*) — the press that attaches
+	   is the only `.screen` button a row draws (the screen this hand is on wears the
+	   bar's strip instead), so the caption may be stated once, quietly, at the end of
+	   the line it belongs to */
+	.screen-row .screen::after {
+		content: "Attach";
+		margin-left: auto;
+		font-size: 0.72rem;
+		opacity: 0.5;
+		white-space: nowrap;
 	}
 	.screen:hover,
 	.screen:focus-visible {
 		background: rgba(127, 127, 127, 0.22);
 	}
 	.screen .name {
+		font-size: 0.95rem;
 		font-weight: 600;
+	}
+	/* **one line, punctuated** — state, home and holder are one quiet sentence about
+	   the name, so they carry the middot between them rather than floating as three
+	   separate words in a flex gap */
+	.screen .what::before,
+	.screen .home::before,
+	.screen .held::before {
+		content: "·";
+		margin-right: 0.4em;
+		opacity: 0.6;
 	}
 	.screen .what,
 	.screen .home {
 		font-size: 0.8rem;
 		opacity: 0.65;
+	}
+
+	/* **a sentence is not the row's headline** — the detached note is a state of the
+	   row above it, so it is smaller, quieter and marked with the rule a footnote
+	   carries, instead of reading as the card's own paragraph */
+	.line[data-cast-detached] {
+		margin: 0;
+		padding-left: 0.5rem;
+		border-left: 2px solid var(--border, rgba(127, 127, 127, 0.3));
+		font-size: 0.78rem;
+		font-style: italic;
+		opacity: 0.7;
 	}
 	.screen .held {
 		font-size: 0.75rem;
@@ -1100,7 +1136,8 @@
 	.acts {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.4rem;
+		align-items: center;
+		gap: 0.35rem;
 	}
 
 	/* **The row's transport, first in the row's own vocabulary** — the same shape
@@ -1110,16 +1147,23 @@
 	.pin,
 	.acts button {
 		flex: none;
-		padding: 0.5rem 0.65rem;
-		border-radius: 0.5rem;
-		border: 1px solid var(--border, rgba(127, 127, 127, 0.4));
+		padding: 0.32rem 0.5rem;
+		border-radius: 0.4rem;
+		border: 1px solid var(--border, rgba(127, 127, 127, 0.32));
 		background: transparent;
 		color: inherit;
 		font: inherit;
-		font-size: 0.78rem;
-		opacity: 0.85;
+		font-size: 0.76rem;
+		opacity: 0.78;
 		cursor: pointer;
 		white-space: nowrap;
+	}
+	/* **one press leads** — the transport is what a row that is talking at you is
+	   for, so it wears the only ground; `Pin`, `Switch`, `Dismiss` and the rare acts
+	   stay quiet outlines around it */
+	.control {
+		background: rgba(127, 127, 127, 0.14);
+		opacity: 0.95;
 	}
 	.control:hover,
 	.control:focus-visible,

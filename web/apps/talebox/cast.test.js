@@ -194,13 +194,15 @@ test("the card lives in the machine's corner, and the sound slot is its door", (
 	// **cast door** (`SoundPill`'s `cast`, left of ⏮) — the strip that said *this
 	// hand* and *Cast* in a word is gone (the owner, 2026-12-03: *remove the row
 	// that says this hand + cast button and instead put the cast button on the left
-	// side of the controls like we did in rilti's player*), and the pill's body is
-	// still the same door, so a hand that presses the sound out of habit lands on
-	// the card too
+	// side of the controls like we did in rilti's player*). **The room's own row no
+	// longer hands its element on** (`open` is gone from `ScreenRow`): the cast glyph
+	// is its one way in, and the element it used to carry (`{el: root}`) is read by
+	// nothing (`Shell.svelte`'s `open_overlay` takes no event), so a hand that presses
+	// the sound out of habit presses the glyph.
 	assert.match(PILL, /export let open = ""/)
 	assert.match(PILL, /export let cast = ""/)
 	assert.match(PILL, /on:click=\{\(\) => dispatch\("open", \{ el: root \}\)\}/)
-	assert.match(SLOT, /on:open=\{toggle_card\}/)
+	assert.doesNotMatch(SLOT, /\bopen=|on:open=/, "the room's own row has no element door")
 	assert.match(SLOT, /on:cast=\{toggle_card\}/, "the hand's own pill hands its press to the card")
 	// **a door exists only if it can act** (`cue.js::cast_door_of`): the room's own
 	// row wears the glyph only while another screen is up (attached or not — an
@@ -227,7 +229,7 @@ test("the card lives in the machine's corner, and the sound slot is its door", (
 	// next is drawn only where there is one (§7.9 — a list is not a ring, and the
 	// last item's arrow was a press that asked for nothing), and only at a row with
 	// a transport to press at all
-	assert.match(SLOT, /skip=\{\$bar\.transport && \(\$bar\.film \|\| \$bar\.index \+ 1 < \$bar\.of\)\}/)
+	assert.match(SLOT, /\$: head_skip = \$bar\.transport && \(\$bar\.film \|\| \$bar\.index \+ 1 < \$bar\.of\)/)
 	// **no cast mark bolted onto it**: the pill grows no second control of its own
 	assert.doesNotMatch(PILL, /data-cast/, "the slot names no cast witness")
 })

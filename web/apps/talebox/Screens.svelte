@@ -59,8 +59,15 @@
 	 * this file folds every fact a row draws and the rows ask no store, so the head,
 	 * the poses, the detached screens and this hand's own sound are one markup —
 	 * the paragraphs above about a row's shape and its press are that component's
-	 * now. **What stays here**: the facts (the folds), the verbs (the events), the
-	 * tick, and **which of the five states a row is in**.
+	 * now. **And one list**: every screen the page knows is one keyed item of the
+	 * room's one `{#each}` (the attached one first), so attaching flips that item's
+	 * props instead of moving it between markup branches — the wave keeps its
+	 * element and its ink is not replayed. This hand's own sound is the one row that
+	 * is not a screen: no device to key it by, its facts are the element's own
+	 * (`$bar.cover`, `$bar.under`), and it is the row a later fold may outro (§3: no
+	 * `out:` inside a keyed `{#each}`, ever). **What stays here**: the facts (the
+	 * folds), the verbs (the events), the tick, and **which of the five states a row
+	 * is in**.
 	 */
 	import { onMount } from "svelte";
 	import ScreenRow from "./ScreenRow.svelte";
@@ -142,7 +149,16 @@
 	$: rows = ($screens$ ?? []).filter(
 		(row) => row?.device && (all || holds_of(row) || String(row.device) === attached),
 	);
-	$: others = rows.filter((row) => String(row.device) !== attached);
+	/** **one list, the screen this hand is on first** (`docs/ui/rilti.dedup.md` §3):
+	 *  the row a thumb just pressed stays on top, and a device the roster has stopped
+	 *  naming but the hand is still on keeps a bare row — the row is the only way off
+	 *  a screen (§7.1). The remount this order removes is the markup comment's, below. */
+	$: drawn = attached
+		? [
+				rows.find((row) => String(row.device) === attached) ?? { device: attached },
+				...rows.filter((row) => String(row.device) !== attached),
+			]
+		: rows;
 	/** **this hand's own sound** — and only while it is detached (§7.2) */
 	$: held = pose === "own" && !!$bar.src;
 	/** the one sentence a hand is owed about the screen it is on (§7.4) */
@@ -207,6 +223,15 @@
 	$: bar_wave = $bar.transport
 		? { peaks: bar_face?.peaks ?? null, secs: bar_secs, position: $bar.position, playing: $bar.playing }
 		: null;
+	/** **the head's three words and its next, gated on the reading having a
+	 *  transport** (§3): a screen with nothing to play is one word (`bar_faint`), no
+	 *  faint line, no clock and no glyphs — its sentence is the row's own tail
+	 *  (`head_said`). They are said once here because the room's one list hands every
+	 *  row `here ? <the reading> : <the roster's>`, and these are the reading's half. */
+	$: head_title = $bar.transport ? $bar.title : bar_faint;
+	$: head_line = $bar.transport ? bar_faint : "";
+	$: head_clock = $bar.transport ? bar_clock : "";
+	$: head_skip = $bar.transport && ($bar.film || $bar.index + 1 < $bar.of);
 	/** **the head's one sentence** (`docs/ui/rilti.dedup.md` §3, `ScreenRow`): a
 	 *  screen at its gear says where it rests *and* every word the bar's strip used
 	 *  to have room for — an act on its way, a refusal, how old a silent screen's
@@ -355,81 +380,60 @@
 </script>
 
 <div class="screens" data-screens={rows.length} data-pose={pose} data-attached={attached}>
-	{#if pose !== "own"}
-		<!-- **the head is the same row** (`docs/ui/rilti.dedup.md` §3, 4b): the
-		     screen this hand is on wears the detached row with `here` — the mark in
-		     the accent, the name said once leading the faint line, the let-go as the
-		     row's last glyph — and a screen at its gear, the landing and the quiet are
-		     that same row with one sentence instead of facts. It stands first, so
-		     attaching does not move the row a thumb just pressed to the bottom of a
-		     list. **It has no attach door**: a hand already answered *where to?*.
-
-		     **Every word on it is the fold's** (`$bar`): the reading's strong word,
-		     its faint line (the screen's name, then `bar_sub`), its one clock, the
-		     wave's floor and the transports the pill used to carry. The sentences the
-		     strip had room for — where a blank screen rests, an act on its way, a
-		     refusal, a silent screen's age — are the row's own sentence now, and a
-		     screen holding nothing lends the row nothing else (§7.2: *"it says its in
-		     the gear and after attaching it still lets me seek?"* — no wave, no clock,
-		     no transport at a screen with nothing to play). -->
-		<ScreenRow
-			device={attached}
-			name={screen_name}
-			here={true}
-			quiet={pose === "bar" ? null : pose === "quiet" ? "1" : ""}
-			said={head_said}
-			sleeve={$bar.cover}
-			title={$bar.transport ? $bar.title : bar_faint}
-			line={$bar.transport ? bar_faint : ""}
-			clock={$bar.transport ? bar_clock : ""}
-			wave={bar_wave}
-			prev={$bar.transport}
-			toggle={$bar.transport}
-			skip={$bar.transport && ($bar.film || $bar.index + 1 < $bar.of)}
-			cast={head_door}
-			on:cast={() => (pose === "quiet" ? let_go_here() : hold.leave())}
-			on:toggle={bar_toggle}
-			on:prev={bar_prev}
-			on:skip={bar_skip}
-			on:seek={(e) => bar_seek(e.detail)}
-		/>
-	{/if}
-	{#if told && pose !== "quiet"}
-		<!-- **the one sentence about the relationship** (§7.4): another hand took
-		     it, or one is holding it. Never a restatement of the bar — the bar says
-		     what is playing, this says who else is in the room. -->
-		<p class="told" data-said={told}>{told}</p>
-	{/if}
-	{#each others as row (row.device)}
-		<!-- **a detached screen's row is one component** (`docs/ui/rilti.dedup.md` §3):
-		     the facts it draws are this file's folds, the row asks no store, and every
-		     verb it offers leaves as an event. **`now` is still this page's**, said in
-		     the expressions that draw it — the row owns no clock (§7.3). -->
+	<!-- **one list, one call** (`docs/ui/rilti.dedup.md` §3): every screen the page
+	     knows is one keyed item of one `{#each}` — the screen this hand is on first —
+	     and every item is the same `<ScreenRow>`. `here` is the whole of the head (the
+	     screen mark in the accent, the let-go as the row's last glyph, no attach door,
+	     the reading's facts instead of the roster's) and `said` is its pose's one
+	     sentence, so no screen is drawn twice and **no screen changes identity when it
+	     attaches**. That was the owner's *"why is the peaks re-doing its animation on
+	     attach/detach?"*: the head and the roster were two markup branches, a screen
+	     crossing them was destroyed and re-created, and its wave's intro ink replayed.
+	     A keyed item whose key has not changed keeps its component — attaching flips
+	     props, and `Waveform` keeps its element. -->
+	{#each drawn as row (row.device)}
+		{@const here = String(row.device) === attached}
+		<!-- **the detached half's floor** (§7.3): the face, the length and the second
+		     this page reads off its own tick — or none while the row is words. The head's
+		     is the reading's (`bar_wave`), and the row owns no clock. -->
+		{@const floor = transport_of(row)
+			? {
+					peaks: peaks_of_row(row),
+					secs: secs_of_row(row),
+					position: screen_at(row, now) ?? 0,
+					playing: live_of(row),
+				}
+			: null}
 		<ScreenRow
 			device={row.device}
-			name={shown_name_of(row)}
-			attach={`Attach to ${name_of(row)}`}
-			said={holds_of(row) ? "" : rest_of(row.idle)}
-			sleeve={pic_of(row)}
-			title={title_of_row(row)}
-			line={line_with_name(row)}
-			clock={transport_of(row) ? clock(screen_at(row, now)) : ""}
-			wave={transport_of(row)
-				? {
-						peaks: peaks_of_row(row),
-						secs: secs_of_row(row),
-						position: screen_at(row, now) ?? 0,
-						playing: live_of(row),
-					}
-				: null}
-			toggle={!!press_of_row(row, "toggle")}
-			prev={!!press_of_row(row, "prev", { of: of_of(row) })}
-			skip={!!press_of_row(row, "skip", { of: of_of(row) })}
-			on:take={() => hold.take(row.device)}
-			on:toggle={() => press(row, "toggle")}
-			on:prev={() => press(row, "prev")}
-			on:skip={() => press(row, "skip")}
+			name={here ? screen_name : shown_name_of(row)}
+			{here}
+			quiet={here ? (pose === "bar" ? null : pose === "quiet" ? "1" : "") : null}
+			said={here ? head_said : holds_of(row) ? "" : rest_of(row.idle)}
+			sleeve={here ? $bar.cover : pic_of(row)}
+			title={here ? head_title : title_of_row(row)}
+			line={here ? head_line : line_with_name(row)}
+			clock={here ? head_clock : transport_of(row) ? clock(screen_at(row, now)) : ""}
+			wave={here ? bar_wave : floor}
+			attach={here ? "" : `Attach to ${name_of(row)}`}
+			prev={here ? $bar.transport : !!press_of_row(row, "prev", { of: of_of(row) })}
+			toggle={here ? $bar.transport : !!press_of_row(row, "toggle")}
+			skip={here ? head_skip : !!press_of_row(row, "skip", { of: of_of(row) })}
+			cast={here ? head_door : ""}
+			on:take={() => !here && hold.take(row.device)}
+			on:toggle={() => (here ? bar_toggle() : press(row, "toggle"))}
+			on:prev={() => (here ? bar_prev() : press(row, "prev"))}
+			on:skip={() => (here ? bar_skip() : press(row, "skip"))}
+			on:seek={(e) => here && bar_seek(e.detail)}
+			on:cast={() => (pose === "quiet" ? let_go_here() : hold.leave())}
 		/>
+		{#if here && told && pose !== "quiet"}
+			<!-- **the one sentence about the relationship** (§7.4): another hand took
+			     it, or one is holding it. Never a restatement of the bar — the bar says
+			     what is playing, this says who else is in the room — and it stands under
+			     the row it is about, which is why it rides that screen's item. -->
+			<p class="told" data-said={told}>{told}</p>
+		{/if}
 	{/each}
 	{#if all && !rows.length}
 		<!-- the corner is the *room*, so an empty one says so; home's list is one
@@ -442,11 +446,12 @@
 		     row wearing `data-local` and no `data-screen`. Its **cast door** is
 		     `$door$` — the glyph left of the transports, as rilti's player has it
 		     (the owner, 2026-12-03: *remove the row that says this hand + cast button
-		     and instead put the cast button on the left side of the controls*) — and
-		     the pill's own body is the card's second way in: `open` hands the row's
-		     element on, exactly as the pill hands its own. **No download chip**: the
-		     pill owned the bytes and the row draws no `src` (§3). Attached, one sound
-		     is one row and the row is the screen's (§7.2). -->
+		     and instead put the cast button on the left side of the controls*) — and it
+		     is the card's **only** way in: this row has no body door, so its wave is a
+		     seeker and a hand scrubs its own sound where it always could (the owner,
+		     2026-11-30: *"the hand row should have full control over seek"*). **No
+		     download chip**: the pill owned the bytes and the row draws no `src` (§3).
+		     Attached, one sound is one row and the row is the screen's (§7.2). -->
 		<ScreenRow
 			device=""
 			sleeve={$bar.cover}
@@ -456,12 +461,10 @@
 			toggle={true}
 			prev={true}
 			cast={$door$}
-			open={$door$}
 			on:toggle={bar_toggle}
 			on:seek={(e) => bar_seek(e.detail)}
 			on:prev={bar_prev}
 			on:cast={toggle_card}
-			on:open={toggle_card}
 		/>
 	{/if}
 </div>

@@ -118,23 +118,27 @@ test("the room draws one sound at a time: the screen's bar, or this hand's own",
 	// an attached hand with no reading yet is *landing*, not detached.
 	assert.match(room, /\$: pose = room_pose\(attached, \{ echo: \$bar\.remote, quiet \}\)/);
 	assert.match(room, /\$: held = pose === "own" && !!\$bar\.src/, "the local row is the detached one");
-	assert.match(room, /\{#if pose !== "own"\}[\s\S]*?<ScreenRow/, "the attached screen's row is the one component");
+	// **the attached screen is the room's one list's favourite item** (§3, one call):
+	// `here` is the whole of the head, so no screen is drawn in two places and
+	// attaching cannot move it between components
+	assert.match(room, /\{#each drawn as row \(row\.device\)\}/, "one list, keyed by the device");
+	const attached = room.slice(room.indexOf("{#each drawn"), room.indexOf("{/each}"));
+	assert.match(attached, /<ScreenRow/, "the attached screen's row is the one component");
 	// the attached row is upgraded: back, play, next (a film's next is its own +10 s)
 	// in the row, and **the let-go as the row's last glyph** — one press, the same one
 	// rilti's bar wears, so an attached card is one object
-	const attached = room.slice(room.indexOf('{#if pose !== "own"}'), room.indexOf("{#each others"));
-	assert.match(attached, /prev=\{\$bar\.transport\}/);
+	assert.match(attached, /prev=\{here \? \$bar\.transport/);
 	assert.match(
 		attached,
-		/skip=\{\$bar\.transport && \(\$bar\.film \|\| \$bar\.index \+ 1 < \$bar\.of\)\}/,
+		/skip=\{here \? head_skip/,
 		"a next is drawn only where there is one: a list is not a ring",
 	);
 	assert.match(room, /`Detach from \$\{on_name\}`/);
 	assert.match(attached, /on:cast=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/);
 	// …and a screen with **nothing to play** says its sentence in that same row: no
 	// wave, no clock, no transport at a screen with nothing (§7.2)
-	assert.match(attached, /said=\{head_said\}/);
-	assert.match(attached, /cast=\{head_door\}/);
+	assert.match(attached, /said=\{here \? head_said/);
+	assert.match(attached, /cast=\{here \? head_door : ""\}/);
 	assert.match(read("../../apps/talebox/ScreenRow.svelte"), /class="screen pose"/, "one card, not a card over a strip");
 	// the local row is the same card: no screen, and its cast glyph is the one press
 	// (the owner, 2026-12-03: the row that said *this hand* is gone)
@@ -227,7 +231,7 @@ test("a bar with nothing to press draws no glyph, no clock and no seek", () => {
 	// second guess: a row with no transport is handed no clock and no wave at all
 	// (`ScreenRow` draws the glyphs it is offered, dimmed where the flag is false)
 	const room = slot();
-	assert.match(room, /clock=\{\$bar\.transport \? bar_clock : ""\}/);
+	assert.match(room, /\$: head_clock = \$bar\.transport \? bar_clock : ""/);
 	assert.match(room, /\$: bar_wave = \$bar\.transport\b/);
 	assert.match(room, /\? \$bar\.blank/, "the screen's nothing is a sentence row, not a bar");
 });

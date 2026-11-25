@@ -14,24 +14,32 @@
 	 * holding something (facts, three transport glyphs, the wave as its floor)
 	 * *and* the attached head — `here`: the screen mark in the accent, the let-go
 	 * as the row's last glyph, no attach door — *and* this hand's own sound
-	 * (`device=""`: the cast door and the card's own door). The sentence shape is
-	 * a screen holding nothing (`attach` truthy: the whole line is the door) and
-	 * the poses (`attach=""`: the same row with one sentence, the let-go carrying
-	 * its word). **No state change can move a word, a clock or a wave** because
-	 * they are all this markup with props — the invariant the plan bought.
+	 * (`device=""`: the cast door). The sentence shape is a screen holding nothing
+	 * (`attach` truthy: the whole line is the door) and the poses (`attach=""`: the
+	 * same row with one sentence, the let-go carrying its word). **No state change
+	 * can move a word, a clock or a wave** because they are all this markup with
+	 * props — the invariant the plan bought.
+	 *
+	 * **Only a detached screen's card is a body door** (the owner, 2026-11-30: *"the
+	 * hand row should have full control over seek"*, and of a detached card *"it
+	 * should still behave the same clicking anywhere but the controls attaches"*).
+	 * `class:doored` is drawn from `attach` alone, and it is what lets the ink fall
+	 * through: the head and this hand's own sound have no body door, so their wave is
+	 * a seeker and `Waveform`'s own `seek` reaches the caller.
 	 *
 	 * **The let-go is the row's last glyph**, and it carries its **word** only on
 	 * a row with nothing else to press (§3): the head's transports say what the
 	 * glyph does, a pose has nothing but the release to say — and its word is the
 	 * caller's (`Detach from …`, `Let go and play here`, `Let go`).
 	 *
-	 * **No download chip, and one door for the element** (§3): the pill owns the
-	 * element and its `Download` saves the bytes — this row has neither, so its
-	 * `open` door hands the row's own box on (the cast card's, `$door$`) exactly
-	 * as the pill hands its own.
+	 * **No download chip, and no element door** (§3): the pill owns the element and
+	 * its `Download` saves the bytes — this row has neither, and the cast card's one
+	 * way in here is the `cast` glyph left of the controls (`$door$`). The element
+	 * the pill used to hand on (`{el: root}`) is read by nothing (`Shell.svelte`'s
+	 * `open_overlay` takes no event), so that door went rather than moved.
 	 *
-	 * The one dispatcher carries all eight events: `take`, `leave`, `toggle`,
-	 * `prev`, `skip`, `seek`, `cast`, `open`.
+	 * The one dispatcher carries the row's seven verbs: `take`, `leave`, `toggle`,
+	 * `prev`, `skip`, `seek`, `cast`.
 	 */
 	import { createEventDispatcher } from "svelte";
 	import Waveform from "@comps/Waveform.svelte";
@@ -89,13 +97,6 @@
 	export let let_go = "";
 	/** this hand's own row's cast door (`$door$`), said — "" draws none */
 	export let cast = "";
-	/** **the door that hands the row's element on**, as the pill hands its own:
-	 *  the cast card's second way in, and no door for a row with nowhere to go */
-	export let open = "";
-
-	/** the element an `open` hands on, as the pill hands its own (`SoundPill`) */
-	let root;
-
 	/** **a row with nothing else to press** carries the let-go's word (§3): a
 	 *  pose, or a still with no transport — the glyph alone would be a guess */
 	$: worded = !prev && !toggle && !skip && !cast;
@@ -109,26 +110,26 @@
 	<div
 		class="screen live"
 		class:here
+		class:doored={!!attach}
 		class:paused={!here && !own && !wave?.playing}
 		data-screen={device || null}
 		data-attached={here ? "1" : null}
 		data-local={own ? "1" : null}
 		data-live={own || here ? null : wave?.playing ? "1" : ""}
-		bind:this={root}
 	>
-		<!-- **the row is the door**: aiming at the screen takes it. A sibling under
+		<!-- **a detached screen's card is the door**: aiming anywhere at it takes it,
+		     and its accessible name is where *Attach to Local* is said. A sibling under
 		     everything this row draws, exactly as the pill's own door is, so the wave,
-		     the words and the clock are all the same press — and its accessible name
-		     is where *Attach to Local* is said: the row wears no control of its own,
-		     only the hint below. **The attached head and a pose have no door** (§3): a
-		     hand already answered *where to?*. -->
-		{#if attach || open}
+		     the words and the clock are one press (`doored` is what lets the ink through
+		     to it). **The attached head, a pose and this hand's own sound have no door**
+		     (§3): a hand already answered *where to?*, or is scrubbing its own sound. -->
+		{#if attach}
 			<button
 				class="door"
 				type="button"
-				on:click={() => (attach ? dispatch("take") : dispatch("open", { el: root }))}
-				aria-label={attach || open}
-				title={attach || open}
+				on:click={() => dispatch("take")}
+				aria-label={attach}
+				title={attach}
 			>
 				<!-- **the door says it is one** (the owner, 2026-11-28: *"can we add
 				     (tastefully) a low opacity attach icon behind a detached screen to
@@ -137,15 +138,12 @@
 				     arrow: every row in the room is a screen, so the glyph's job is *what
 				     kind of thing this is*, never the verb. Low and at the card's top
 				     centre, on the door's own layer, so it sits under every word the row
-				     draws and is never a control of its own. -->
-				{#if attach}
-					<svg
-						class="hint"
-						viewBox="0 0 16 16"
-						fill="currentColor"
-						aria-hidden="true"><path d={SCREEN} /></svg
-					>
-				{/if}
+				     draws and is never a control of its own (the owner, 2026-11-30: the
+				     card, not the mark, is what a press attaches — *"clicking anywhere but
+				     the controls attaches"*). -->
+				<svg class="hint" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+					><path d={SCREEN} /></svg
+				>
 			</button>
 		{/if}
 		<div class="top">
@@ -381,12 +379,21 @@
 		background: none;
 		cursor: pointer;
 	}
-	/* everything the row draws is ink over the door and falls through to it */
+	/* everything the row draws is ink above the card's own layer */
 	.wave,
 	.what,
 	.say {
 		position: relative;
 		z-index: 1;
+	}
+	/* **the ink falls through to the door — on a row that has one** (the owner,
+	   2026-11-30): a detached screen's whole card is its attach press (*"clicking
+	   anywhere but the controls attaches"*), while the attached head and this hand's
+	   own sound have no body door — there the wave is a seeker, and `Waveform`'s own
+	   `seek` reaches the caller (*"full control over seek"*). */
+	.screen.doored .wave,
+	.screen.doored .what,
+	.screen.doored .say {
 		pointer-events: none;
 	}
 	/* **the sleeve**: 2.4em of the row's own type — a real thumbnail, not a dot,
@@ -464,7 +471,8 @@
 	   low opacity attach icon behind a detached screen to show that tapping
 	   anywhere in it will attach"*) — the screen's mark at the card's top centre,
 	   low enough to read as the card's own edge and never as a control: it sits on
-	   the door's layer, under every word the row draws, and takes no pointer. */
+	   the door's layer, under every word the row draws, and takes no pointer of its
+	   own (the card does the taking — the mark is the door's *hint*, not the door). */
 	.hint {
 		position: absolute;
 		left: 50%;

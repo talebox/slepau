@@ -189,14 +189,15 @@ test("the row is the door, and the let-go is the bar's own last control", () => 
 	// this page drawing its own song while the row said *On …*.
 	assert.match(SLOT, /const hold = screen_door\(\)/)
 	// **the door's press still lands in the one hold** — the row says `take`, the room
-	// takes the device it is on (4a, a *location* change)
-	assert.match(SLOT, /on:take=\{\(\) => hold\.take\(row\.device\)\}/, "the row's door is the attach")
+	// takes the device its item is on, and the screen this hand is on (`here`) is not
+	// a door at all (4a, a *location* change; §3's one list)
+	assert.match(SLOT, /on:take=\{\(\) => !here && hold\.take\(row\.device\)\}/, "the row's door is the attach")
 	assert.match(ROW, /dispatch\("take"\)/, "…and the row's door says it")
 	// the release is the room's own press, **the screen mark left of the controls**
 	// (the owner, 2026-11-29): the head hands it to `ScreenRow` as `cast`, the row
 	// draws it in the accent before the transports and dispatches `cast`, and the room
 	// answers with the one hold — a *location* change, the press is the same
-	assert.match(SLOT, /cast=\{head_door\}/)
+	assert.match(SLOT, /cast=\{here \? head_door : ""\}/)
 	assert.match(SLOT, /on:cast=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/)
 	assert.match(ROW, /dispatch\("leave"\)/, "…and the row's let-go says it")
 	assert.match(SLOT, /`Detach from \$\{on_name\}`/, "the let-go says what it lets go of")
@@ -246,11 +247,18 @@ test("the row's two presses: the row attaches, the transport is that screen's", 
 	// aiming at the row, which is the card's job and the card's alone
 	const press = SLOT.slice(SLOT.indexOf("function press(row, verb)"), SLOT.indexOf("</script>"))
 	assert.doesNotMatch(press, /\battach\(|\bclaim\(|send_current|send_named/)
-	// **everything the row draws falls through to the door**: the wave, the words
-	// and the readings are ink over it, and only the glyph stands above — the row's
-	// rules moved with its markup (4a, a *location* change)
+	// **everything a detached row draws falls through to its door**: the wave, the
+	// words and the readings are ink over it, and only the glyphs stand above — the
+	// row's rules moved with its markup (4a, a *location* change). **On the head and
+	// on this hand's own sound there is no body door**, so there the wave is a seeker
+	// (the owner, 2026-11-30: *"the hand row should have full control over seek"*);
+	// the rule is scoped to `doored`, which only `attach` sets.
 	const row_css = ROW.slice(ROW.indexOf("<style>"), ROW.indexOf("</style>"))
-	assert.match(row_css, /\.wave,\s*\n\t*\.what,\s*\n\t*\.say \{[^}]*pointer-events: none/)
+	assert.match(
+		row_css,
+		/\.screen\.doored \.wave,\s*\n\t*\.screen\.doored \.what,\s*\n\t*\.screen\.doored \.say \{[^}]*pointer-events: none/,
+	)
+	assert.match(ROW, /class:doored=\{!!attach\}/)
 	assert.match(row_css, /\.go \{[^}]*z-index: 2/)
 })
 

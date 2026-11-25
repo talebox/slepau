@@ -56,15 +56,15 @@ import {
 	STAGE_BEAT_MS,
 	wire_body,
 } from "../../apps/talebox/cue.js"
-import { item_of, next_of, prev_of } from "../../apps/talebox/session.js"
+import { item_of, next_of } from "../../apps/talebox/session.js"
 import {
 	after_of,
 	channel_of,
+	drawn,
 	ERROR_MS,
 	exclusive_of,
 	hold_of,
 	IMAGE_KINDS,
-	left_of,
 } from "../../apps/talebox/stage.js"
 // **Rilti owns the fact, the room owns the element** (`docs/rilti.md` §1): the
 // shape and the one rule (a fact per track *start*, sent when the track is
@@ -72,7 +72,6 @@ import {
 // section below.
 import { plays } from "../../apps/rilti/report.js"
 import {
-	forward,
 	pause as sound_pause,
 	play as sound_play,
 	resume as sound_resume,
@@ -80,6 +79,7 @@ import {
 	sound,
 	stop as sound_stop,
 } from "./sound.js"
+import { press_act } from "./press.js"
 import { finished } from "./queue.js"
 import { items_of, note_of } from "./lists.js"
 import { send, subscribeTo } from "./wire.js"
@@ -833,7 +833,13 @@ async function start_bed_inner(bed, gen) {
 	if (listed(bed)) {
 		const list = await items_of(bed)
 		if (gen !== generation) return false
-		if (!list) return failed("unknown", { kind: "unknown", said: "That list isn't here — nothing is drawn." }, "", "")
+		if (!list) {
+			// **a list that will not resolve is not the last one** (`./press.js`): a
+			// `2 of 9` kept from the bed before this one would let a `skip` name an
+			// index in a list this row does not hold
+			bed_now = null
+			return failed("unknown", { kind: "unknown", said: "That list isn't here — nothing is drawn." }, "", "")
+		}
 		bed_now = { list, index: bed.index }
 		const item = item_of(list, bed.index)
 		if (!item) return failed("unknown", { kind: "unknown", said: "That list has no such item." }, "", "")
@@ -1449,39 +1455,90 @@ async function draw_idle(gen = generation) {
 }
 
 /** **The room's own left arrow, on the bed** (§7.3): this song's beginning — or,
- *  inside the song's first ten seconds, the item before it. The rule is
- *  `stage.js::left_of` (one comparison, pinned at both ends by its own cell);
- *  this is the act, beside [`skip`]'s.
- *
- *  A list with no predecessor — its first item — lands at `0:00`: there is
- *  nothing before the first song, and its beginning is the one true thing left
- *  (never a wrap: a list is not a ring, §7.3). A screen with no list at all is a
- *  single record, whose "previous" is nowhere, so it seeks to 0 too.
+ *  inside the song's first ten seconds, the item before it. The rule is the
+ *  fold's (`./press.js::press_act`, `stage.js::left_of`); this is the name the
+ *  timeline, the strip and the docs already have for that act — a list's first
+ *  item lands at `0:00` (never a wrap, §7.3), and a screen with no list at all
+ *  is a single record whose "previous" is nowhere, so it seeks to 0 too.
  */
-export function rewind() {
-	if (left_of(get(sound).position) === "start") return sound_seek(0)
-	const now = list_now()
-	const before = now ? prev_of(now) : null
-	if (!before) return sound_seek(0)
-	return press_here("skip", { index: before.index })
+export const rewind = () => screen_press("prev")
+
+/** **A `skip` is the list's next item** (§7.9) — the fold's answer, pressed
+ *  here: a **reel**'s items move on `advance_reel`'s own clock, a screen with no
+ *  list steps +10 s (the only thing left to mean, §7.3), and a list's last item
+ *  asks for nothing (§7.9's answered question). The screen's `ArrowRight` is
+ *  this act (`Vidni.svelte::timeline_key`), which is the same one a hand's
+ *  `skip` sends.
+ */
+export const skip = () => screen_press("skip")
+
+/**
+ * **The room's own four presses** (`docs/vidni.md` §7.2, §7.3) — the arrows,
+ * the ring and the film's strip. This is the fold's **screen road**
+ * (`./press.js::press_act`): the device's own facts in, one decision out, and
+ * the act written here or on this page's element — never a cue at itself. A
+ * hand's bar is the same fold's other road (`./hand.js`), so one state cannot
+ * answer two ways (the owner, 2026-12-02: the bar's ⏮ had no ten-second rule,
+ * the room's ← did).
+ *
+ * **`null` is *this press asks for nothing*** — a still over a stopped room, a
+ * list's last item, a film at its own end — and the caller therefore does not
+ * take the key or press the button: a control that cannot act is not a control.
+ * A truthy answer means the press was made.
+ */
+export function screen_press(verb, opts = {}) {
+	const act = press_act(press_state(), verb, opts)
+	if (!act) return null
+	switch (act.do) {
+		case "toggle":
+			if (act.channel === "film") present_toggle_here()
+			else bed_toggle()
+			break
+		case "seek":
+			sound_seek(act.position, true)
+			break
+		case "step":
+			present_step_here(act.seconds)
+			break
+		case "skip":
+			// **the fold names the place** (§7.2 has no `previous` verb): a list's next
+			// item, or a pinned list's first — `press_here` translates the index like any
+			// other act (`cue.js::act_of`'s `step_of`)
+			press_here("skip", { index: act.index })
+			break
+		case "start":
+			sound_seek(0)
+			break
+	}
+	return true
 }
 
 /**
- * **A `skip` is the list's next item** (§7.9) — and for a **reel** it moves the
- * show too, because the reel *is* the show (§7.3). Under an album's skip a note
- * stays where it is: a bed action never dismisses one.
- *
- * **Exported since the room's own arrows became the timeline** (§7.3): the
- * screen's `ArrowRight` is this act (`Vidni.svelte::timeline_key`), which is the
- * same one a hand's `skip` sends, and a screen with no list steps +10 s — the
- * only thing left to mean.
+ * **The state a screen's own press is decided against** — the room's truth, not
+ * a hand's reading of it: the transport the stage draws (`stage.js::drawn`, the
+ * same word `Vidni.svelte` wears, so a film's clock is the film's), the clock of
+ * whichever channel owns it, and the bed's list with the item it stands on.
+ * `pin` is the home's own flag (§7.5): a pinned list's last item has a next, a
+ * cast's does not.
  */
-export function skip() {
-	const now = list_now()
-	if (!now) return forward(10)
-	const at = after_of(now, { pin: on_idle() })
-	if (at == null) return echo()
-	return press_here("skip")
+export function press_state() {
+	const face = drawn({ bed: stage.bed, show: stage.show })
+	const film = !!stage.show && exclusive_of(stage.show.kind)
+	const bed = row?.bed
+	const list = listed(bed)
+	const clock = film ? get(present$) : get(sound)
+	return {
+		at: "screen",
+		transport: face.transport !== "none",
+		film,
+		playing: !!clock.playing,
+		position: Number(clock.position) || 0,
+		duration: Number(clock.duration) || 0,
+		list,
+		of: list && bed_now?.list ? (bed_now.list.items?.length ?? 0) : 0,
+		index: Number(bed?.index) || 0,
+		pin: on_idle(),
+	}
 }
 
 /** **A track that plays out moves the screen's list on** — the hand cast an

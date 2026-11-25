@@ -309,17 +309,19 @@ test("the strip's ⏮/⏭ are the room's skips, not a ten-second step", () => {
 	// **The owner's report** (2026-11-25): *"forward/back on screen still seek
 	// instead of skipping/prev song"* — the arrows had been the timeline since
 	// §7.3, but the strip's two buttons still pressed `@stores/sound`'s `back`/
-	// `forward`, which are ±10 s on the bed and say nothing about a song. A
-	// screen's transport speaks the room's language (`screens.js::skip`/
-	// `rewind`: the session's next/previous item, and with no session +10 s and
-	// the start), and a **video** keeps its own ±10 s (`stage.js`'s lifetime
-	// table: a film's unit is a second, not a song). The hold is the room's
-	// (`Vidni.svelte`); the words are the strip's (`VidniTransport.svelte`).
+	// `forward`, which are ±10 s on the bed and say nothing about a song. Since the
+	// dedup round (2026-12-02) all four controls are **one fold**
+	// (`@stores/screens::screen_press` → `press.js`): the session's next/previous
+	// item, +10 s and the start with no session, and a **video**'s own ±10 s
+	// (`stage.js`'s lifetime table: a film's unit is a second, not a song). The
+	// hold is the room's (`Vidni.svelte`); the words are the strip's
+	// (`VidniTransport.svelte`).
 	const room = readFileSync(new URL("./Vidni.svelte", import.meta.url), "utf8");
 	const strip = readFileSync(new URL("./VidniTransport.svelte", import.meta.url), "utf8");
 	assert.doesNotMatch(room, /\bforward\(\)|\bback\(\)/, "no bare ±10 s seek on the bed");
-	assert.match(room, /present_step\(10\) : skip\(\)/, "the forward button is the session's next");
-	assert.match(room, /present_step\(-10\) : rewind\(\)/, "…and back is the session's previous");
+	assert.match(room, /screen_press\("skip"\)/, "the forward button is the fold's next");
+	assert.match(room, /screen_press\("prev"\)/, "…and back is the fold's previous");
+	assert.doesNotMatch(room, /transport === "video" \?/, "the press spells no `video` branch of its own");
 	// the words follow the act: a session is a song, a single record is seconds
 	assert.match(room, /\$showing\$\.session/, "the strip knows whether it is on a session");
 	assert.match(strip, /songs\s*\n?\s*\? "Next song"/, "and a session's forward says *song*");

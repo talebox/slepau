@@ -59,6 +59,7 @@
 	import { as_named, facts_of } from "@stores/facts";
 	import { peaks_of } from "@stores/peaks";
 	import { bar_prev, bar_skip, bar_toggle, let_go_here, screens$ } from "@stores/screens";
+	import { bar_state, next_meant, prev_meant } from "@stores/press";
 	import {
 		attached$,
 		begin_at,
@@ -318,20 +319,16 @@
 	$: stop_label = on_queue ? "Stop the album" : "Stop the sound";
 
 	/** **Next/previous when there is nowhere to go** — the room's own answer, for
-	 *  every medium (`cue.js::bar_prev`/`bar_skip`): a **film** steps its own ±10 s,
-	 *  bound at its own ends; a **screen's session** steps an item, and its first
-	 *  item's "before" is its own `0:00`; a lone record on the screen has no next
-	 *  but does have a start. Only this hand's own queue knows an end. */
-	$: no_prev = strip
-		? $bar.film
-			? shown_at.position <= 0
-			: false
-		: !on_queue || !previous($queue$);
-	$: no_next = strip
-		? $bar.film
-			? shown_at.duration > 0 && shown_at.position >= shown_at.duration
-			: !strip.session
-		: !on_queue || !next($queue$);
+	 *  every medium, and it is the fold's (`@stores/press`, the same one the four
+	 *  presses run): a **film** steps its own ±10 s and is bound at its own ends; a
+	 *  **screen's session** steps an item, its first item's "before" is its own
+	 *  `0:00`, and its last item has no next (a list is not a ring, §7.9); a lone
+	 *  record on the screen has no next but does have a start; and a still over a
+	 *  stopped room has neither. Only this hand's own queue knows an end, and it is
+	 *  rilti's own. */
+	$: pressed = bar_state($bar);
+	$: no_prev = strip ? !prev_meant(pressed) : !on_queue || !previous($queue$);
+	$: no_next = strip ? !next_meant(pressed) : !on_queue || !next($queue$);
 
 	/** **A transport press goes where the bar's truth is** (§7.2): the room's own
 	 *  three presses (`@stores/screens::bar_toggle`/`bar_prev`/`bar_skip`), which

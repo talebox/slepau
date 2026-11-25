@@ -51,6 +51,7 @@ import {
 } from "../../apps/talebox/cue.js"
 import { bar_at, item_of, place_of, queue_of, session_key, session_of } from "../../apps/talebox/session.js"
 import { exclusive_of } from "../../apps/talebox/stage.js"
+import { bar_state, press_act } from "./press.js"
 import { attach$, bar$, remote$ } from "./bar.js"
 import { attached$, route_music, take } from "./queue.js"
 import { door$ } from "../../apps/talebox/cast.js"
@@ -1058,78 +1059,54 @@ export function present_step(seconds = 10, device = "") {
 
 /**
  * **A transport press goes where the bar's truth is** (`docs/vidni.md` §7.2,
- * §7.3): the screen's echo takes `play`/`pause` and `seek` as cues while
- * attached, and only a detached hand's pill moves its own element. **The top
- * channel wins** (the surface audit, 2026-11-27): while a **film** owns the
- * screen its own clock is the bar's, so the pill's play/pause and the seek are
- * the film's acts — the bed's `play`/`pause` cannot act under a film, which was
- * the phone and the TV disagreeing. A still keeps the bed's transport: the
- * music is still playing under it.
+ * §7.3) — the bar's four presses are **one fold** (`./press.js::press_act`),
+ * and this is its hand's road: a **cue** at the screen while attached (the
+ * device obeys it, `./screen.js::screen_press` is the same fold's other road),
+ * or this hand's own element while detached. **The fold decides; this file only
+ * spells the decision** — which is why one state cannot answer one way on the
+ * phone and another on the television (the owner, 2026-12-02: the bar's ⏮ had
+ * no ten-second rule, the room's ← did).
+ *
+ * **The top channel wins** (the surface audit, 2026-11-27): while a **film**
+ * owns the screen its own clock is the bar's, so the pill's play/pause and the
+ * seek are the film's acts — the bed's `play`/`pause` cannot act under a film,
+ * which was the phone and the TV disagreeing. A still keeps the bed's
+ * transport: the music is still playing under it. And a screen with **no
+ * transport at all** (`bar.transport`: the gear, a still over a stopped room)
+ * has nothing to press — the fold's `null` is the press that is not made.
  *
  * The launcher's corner (`Shell.svelte`) and home's strip (`Home.svelte`) draw
- * the same pill, so the three presses are spelled here — once, beside the acts
+ * the same pill, so the four presses are spelled here — once, beside the acts
  * they name. `@comps/SoundPill` only says a verb.
  */
-export const bar_toggle = () => {
+function bar_act(verb, opts = {}) {
 	const bar = get(bar$)
-	// **a screen holding nothing has no transport to press** (`bar.js::blank`): the
-	// act would land on an empty bed and do nothing where the person is looking
-	if (bar.blank) return Promise.resolve()
-	if (bar.film) return Promise.resolve(present_toggle(bar.device)).catch(() => {})
-	return bar.remote
-		? cast(bar.device, bar.playing ? "pause" : "play").catch(() => {})
-		: sound_toggle()
+	const act = press_act(bar_state(bar), verb, opts)
+	if (!act) return Promise.resolve()
+	switch (act.do) {
+		case "toggle":
+			if (act.channel === "film") return Promise.resolve(present_toggle(bar.device)).catch(() => {})
+			if (act.channel === "own") return Promise.resolve(sound_toggle())
+			return cast(bar.device, bar.playing ? "pause" : "play").catch(() => {})
+		case "seek":
+			if (act.channel === "own") return Promise.resolve(sound_seek(act.position, true))
+			return cast(bar.device, "seek", { position: act.position }).catch(() => {})
+		case "step":
+			return Promise.resolve(present_step(act.seconds, bar.device)).catch(() => {})
+		case "skip":
+			// **the press names the place the fold chose** — a list's next item (a
+			// pinned one's first), with the length the bar draws beside it, so an
+			// index no item holds is refused for every presser (`cue.js::act_of`, §7.9)
+			return cast(bar.device, "skip", { index: act.index, of: bar.of }).catch(() => {})
+		case "start":
+			return act.channel === "own"
+				? Promise.resolve(sound_seek(0))
+				: cast(bar.device, "seek", { position: 0 }).catch(() => {})
+	}
+	return Promise.resolve()
 }
 
-export const bar_seek = (detail) => {
-	const bar = get(bar$)
-	if (bar.blank) return Promise.resolve()
-	if (bar.film) return Promise.resolve(present_step(Number(detail) - bar.position, bar.device)).catch(() => {})
-	return bar.remote
-		? cast(bar.device, "seek", { position: detail }).catch(() => {})
-		: sound_seek(detail, true)
-}
-
-/** **Skip is the session's next item, or a film's own +10 s** (§7.3) — a session
- *  exists only while the hand is attached to one, and a **film** has no next item
- *  but does have somewhere to go: its own `present_step`, the mirror of
- *  [`bar_prev`]'s −10 s. Back and forward are then the same pair of glyphs on
- *  every medium the bar can be, which is the owner's rule for the capsule (*the
- *  same bar does the same job for every medium*) rather than a dead arrow on a
- *  film. A detached palm's skip still asks for nothing: its own sound has no
- *  next. */
-export const bar_skip = () => {
-	const bar = get(bar$)
-	if (bar.blank) return Promise.resolve()
-	if (bar.film) return Promise.resolve(present_step(10, bar.device)).catch(() => {})
-	if (!bar.remote) return Promise.resolve()
-	// **a list is not a ring** (§7.9): the last item's next asks for nothing, so
-	// the press is not made — an index no item holds blanks the room (`unknown`),
-	// and the act refuses the same step behind this (`cue.js::act_of`). `of` is
-	// only known once this page has resolved the list, which is when the bar can
-	// say *2 of 9*; until then the press stands, as it always did.
-	if (bar.of > 0 && bar.index + 1 >= bar.of) return Promise.resolve()
-	return cast(bar.device, "skip", { of: bar.of }).catch(() => {})
-}
-
-/** **Back is the item before, or this one's start** (§7.3) — the mirror of
- *  [`bar_skip`], and the reason the pill's back control is drawn for **every**
- *  medium: a session steps back one item, a **film** steps its own −10 s, and a
- *  detached hand puts its own sound back to the start.
- *
- *  **The first item's "before" is its own `0:00`** — a list is not a ring (§7.3),
- *  the same rule the room's left arrow keeps (`stage.js::left_of`, [`rewind`]) —
- *  and so is a bare record's, which has nothing before it at all.
- *
- *  **A session has no `previous` verb on the wire** (§7.2): the act is a `skip`
- *  that *names* the index it means (`cue.js::act_of`'s `step_of` takes a press's
- *  own place as the target), the same shape the room's own arrow writes. */
-export const bar_prev = () => {
-	const bar = get(bar$)
-	if (bar.blank) return Promise.resolve()
-	if (bar.film) return Promise.resolve(present_step(-10, bar.device)).catch(() => {})
-	if (!bar.remote) return Promise.resolve(sound_seek(0))
-	const at = Math.trunc(Number(get(remote$)?.index) || 0)
-	if (bar.place && at > 0) return cast(bar.device, "skip", { index: at - 1 }).catch(() => {})
-	return cast(bar.device, "seek", { position: 0 }).catch(() => {})
-}
+export const bar_toggle = () => bar_act("toggle")
+export const bar_seek = (detail) => bar_act("seek", { seconds: detail })
+export const bar_skip = () => bar_act("skip")
+export const bar_prev = () => bar_act("prev")

@@ -169,7 +169,10 @@ test("the card's Skip names the list's length, the way the bar's own arrow does"
 	// the one presser that can say it holds the bar, and `$bar.of` is *2 of 9*.
 	// The card's Skip is the bar's own next control, so it passes the same bound.
 	assert.match(CAST, /on:click=\{\(\) => send\("skip", \{ of: \$bar\.of \}\)\}/)
-	assert.match(SCREENS, /cast\(bar\.device, "skip", \{ of: bar\.of \}\)/, "the bar's own arrow resolves it too")
+	// **the bar's own arrow is the same bound, chosen by the fold** (`press.js`):
+	// the index it names is the one the fold decided and the length still rides
+	// beside it, so a step past the end is refused for this presser too
+	assert.match(SCREENS, /cast\(bar\.device, "skip", \{ index: act\.index, of: bar\.of \}\)/, "the bar's own arrow resolves it too")
 	assert.doesNotMatch(CAST, /send\("skip"\)/, "no Skip that leaves the list's bound at home")
 })
 
@@ -396,9 +399,12 @@ test("the card's top channel is its transport's, and one act has one word", () =
 	// the sound slot's own play/pause and seek follow the same truth — and they are
 	// the store's, read by both pages that draw the pill (§7.2, `screens.js`'s
 	// `bar_toggle`/`bar_seek`: one translation, never two copies of which channel
-	// a press belongs to)
-	assert.match(SCREENS, /export const bar_toggle = \(\) => \{/)
-	assert.match(SCREENS, /if \(bar\.film\) return Promise\.resolve\(present_toggle\(bar\.device\)\)/)
+	// a press belongs to). Since 2026-12-02 they are **the fold's**
+	// (`press.js::press_act`): the bar spells the decision over a cue, and the
+	// channel is the fold's `channel`, never a `bar.film` test here
+	assert.match(SCREENS, /export const bar_toggle = \(\) => bar_act\("toggle"\)/)
+	assert.match(SCREENS, /const act = press_act\(bar_state\(bar\), verb, opts\)/)
+	assert.match(SCREENS, /if \(act\.channel === "film"\) return Promise\.resolve\(present_toggle\(bar\.device\)\)/)
 	assert.match(SLOT, /import \{[^}]*\bbar_toggle\b[^}]*\} from "@stores\/screens"/, "the room reads the store's press")
 	// **a pick closes the card** (§7.13): the bar it leaves behind is the
 	// confirmation; only a screen's name and a pin's own `home:` line re-open it

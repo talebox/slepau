@@ -32,6 +32,7 @@ import { artist_lit, attach$, bar$, bar_acts, lit_key_of, mark_of, on_bar_of, re
 // as the file's import.
 import * as bar_all from "./bar.js";
 import { attached$ } from "./queue.js";
+import { back_shelf, forget_list } from "./lists.js";
 import { sound } from "./sound.js";
 import { attach_row } from "../../apps/talebox/cue.js";
 
@@ -798,10 +799,12 @@ test("a still names a picture, not a clock: nothing is followed", () => {
 	assert.equal(playing_on([still], "p1", 10_000), null, "a still is words, not a clock");
 });
 
-test("a list bed names no record here, and another screen's record is not this one", () => {
-	// **the honest limit**: a bed that is a *list* carries `{kind, source, index}`
-	// and no item ids — those live at the list's owner (kurji's album, rilti's
-	// playlist), so this pure fold cannot say which record an album bed is on
+test("an unread list bed names no record yet, and another screen's record is not this one", () => {
+	// **the read is the owner's** (`@stores/bar::bed_at`): a bed that is a *list*
+	// carries `{kind, source, index}` and no item ids — those live with kurji's
+	// album and rilti's playlist. The fold *asks* the owner here, so a list nobody
+	// can resolve names nothing until it lands (the resolved case is the cell
+	// below); a read is never a record the caller guessed.
 	const list = screen_row({ bed: { kind: "album", source: "artist/album", record: null, index: 3, position: 12, duration: 200, playing: true } });
 	assert.equal(playing_on([list], "r1", 10_000), null);
 	// **nothing to follow**: no rows, no id, or another record — today's element
@@ -810,6 +813,182 @@ test("a list bed names no record here, and another screen's record is not this o
 	assert.equal(playing_on([screen_row()], "", 10_000), null);
 	assert.equal(playing_on(null, "r1", 10_000), null, "a caller with no roster is not an error");
 });
+
+// ── the list behind a bed: read at its owner, one word per state ──────────
+/** **A shelf this page can answer** (`@stores/lists::back_shelf` is the seam the
+ *  app backs at boot): one album, three tracks, so a bed's item is a record with
+ *  words and an index. The cache is per page, so each cell names its own album. */
+const SHELF = {
+	key: "Mira Vane/Night Ferry",
+	title: "Night Ferry",
+	artist: "Mira Vane",
+	tracks: [
+		{ id: "n1", title: "First", duration: 180 },
+		{ id: "n2", title: "Second", duration: 200 },
+		{ id: "n3", title: "Third", duration: 210 },
+	],
+};
+back_shelf(async () => ({ albums: [SHELF] }));
+
+/** the page's own turn: the list's read is a promise (`items_of` is cached), and
+ *  the fold is a synchronous read of what landed */
+const settle = async () => {
+	for (let i = 0; i < 8; i++) await Promise.resolve();
+};
+
+/** an attached screen's echo naming that album, at one index */
+const list_echo = (index = 0, patch = {}) =>
+	echo({ list: { kind: "album", source: SHELF.key }, index, playing: true, position: 12, duration: 200, ...patch });
+
+const attached_tv = (echo) => bar_of(echo, { attached: "tv", name: "TV" });
+
+test("a list bed is never blank: not yet is its own word, at every index", async () => {
+	// **the owner's defect**: a hand casts an album, the screen plays a track of it,
+	// and the bar drew the screen's name and its `home` row — *nothing at all* —
+	// while its item was being read. `blank` is the screen's true nothing now; a bed
+	// that names a list is `unresolved` until its item lands.
+	const waiting = attached_tv(list_echo(1));
+	assert.equal(waiting.blank, false, "the screen holds an album — never nothing at all");
+	assert.equal(waiting.unresolved, true, "a bed names a list this page has not read");
+	assert.equal(waiting.gone, false);
+	assert.equal(waiting.title, "reading the list…", "the loud line says *not yet*, never the screen's name twice");
+	assert.equal(waiting.loud.name, "reading the list…");
+	assert.equal(waiting.faint.said, "", "there is no other channel to say");
+	assert.equal(waiting.place, "", "a place needs the list the read has not given yet");
+	assert.equal(waiting.id, "", "no record is named yet — the element must not inherit one");
+	assert.equal(waiting.transport, false, "a list this page cannot name lends no press (`press.js`'s own rule)");
+	assert.equal(waiting.session, `album:${SHELF.key}`, "the reference is the session's key, so the ring follows at once");
+	assert.equal(lit_key_of(waiting, null), SHELF.key, "the list's container is lit (its own shelf key) before its item is read");
+	// **the read lands** — the same echo, one page turn later: the bar names the item
+	await settle();
+	for (const [index, id, title, place] of [
+		[0, "n1", "First", "1 of 3"],
+		[1, "n2", "Second", "2 of 3"],
+		[2, "n3", "Third", "3 of 3"],
+	]) {
+		const bar = attached_tv(list_echo(index));
+		await settle();
+		const read = bar_now();
+		assert.equal(read.unresolved, false, `index ${index} is resolved`);
+		assert.equal(read.blank, false);
+		assert.equal(read.id, id, `index ${index}: the item's record`);
+		assert.equal(read.title, title, `index ${index}: the item's own word`);
+		assert.equal(read.artist, "Mira Vane", "the list's artist rides the item");
+		assert.equal(read.place, place, `index ${index}: where in the list`);
+		assert.equal(read.of, 3);
+		assert.equal(read.transport, true, "a resolved item is a body the bar can press");
+		assert.equal(read.loud.name, title, "the loud line is the item the buttons act on");
+		assert.equal(read.session, `album:${SHELF.key}`);
+	}
+});
+
+test("a list that resolves to nothing is a refusal, never a blank", async () => {
+	// **the honest other edge** (§7.2): a list its owner has not got. The bed still
+	// names a list — the screen is not at its gear — so `blank` may not be the
+	// word; the bar says the refusal instead, and asks again after `LIST_RETRY_MS`
+	// (a list can be created after the page asked).
+	const gone = attached_tv(
+		echo({ list: { kind: "album", source: "nobody/no-such-album" }, index: 0, playing: true }),
+	);
+	await settle();
+	const bar = bar_now();
+	assert.equal(bar.blank, false, "a bed that names a list is not the screen's nothing");
+	assert.equal(bar.gone, true, "the owner answered nothing");
+	assert.equal(bar.unresolved, false);
+	assert.equal(bar.title, "the list is gone", "a refusal is the word, not `home: the gear`");
+	assert.equal(bar.loud.name, "the list is gone");
+	assert.equal(bar.faint.said, "");
+	assert.equal(bar.id, "", "nothing is named to a reader");
+	assert.equal(bar.transport, false, "and nothing can be pressed on a name nobody holds");
+});
+
+test("a screen holding nothing is still blank, and neither of the two words", () => {
+	// **`blank` keeps its one job**: the gear — no presentation, no record, no list.
+	const gear = attached_tv(echo({ position: 294, duration: 294 }));
+	assert.equal(gear.blank, true);
+	assert.equal(gear.unresolved, false, "nothing was named, so nothing is being read");
+	assert.equal(gear.gone, false);
+	assert.equal(gear.title, "", "a screen's name is not a track's title");
+	assert.equal(gear.loud.name, "TV");
+	assert.equal(gear.faint.said, "home: the gear");
+	// …and a lone record is neither word either
+	const record = attached_tv(echo({ id: "r1", kind: "audio", title: "Paper", playing: true }));
+	assert.equal(record.blank, false);
+	assert.equal(record.unresolved, false);
+	assert.equal(record.gone, false);
+});
+
+test("a presentation over a list bed: the picture is the faint line, the item is the song", async () => {
+	// **the two channels over a *list*** (§12.1): the song's name is the list's
+	// item (not the picture's file name), and the faint line is the phrase — the
+	// list being the bed does not move either line.
+	const picture = attached_tv(
+		list_echo(1, { present: { record: "pic_1", kind: "raster", at: Date.now() } }),
+	);
+	await settle();
+	const bar = bar_now();
+	assert.equal(bar.id, "n2", "the transport's record is the item, never the picture");
+	assert.equal(bar.title, "Second");
+	assert.equal(bar.loud.name, "Second", "the song's name is the list's item");
+	assert.equal(bar.faint.said, "a picture over the music");
+	assert.equal(bar.faint.kind, "raster");
+	assert.equal(bar.faint.act, "Take the picture down");
+	assert.equal(bar.place, "2 of 3");
+});
+
+test("data-track marks the item under a cast list — and nothing while it is unread", async () => {
+	// **one fold for the bar and a page's row** (`@stores/bar::mark_of`, which
+	// rilti's bar writes as `data-track={on_bar.id}`): the item the screen is on is
+	// the record a grid tile, an album card and the queue's row mark. **A read
+	// dropped is a read again**: `forget_list` is the page's word that a list moved
+	// (a playlist saved, a re-cast), so the next echo asks — and is unread for a turn.
+	forget_list({ kind: "album", source: SHELF.key });
+	const waiting = attached_tv(list_echo(1));
+	assert.equal(waiting.unresolved, true, "the read was dropped: not yet");
+	assert.equal(mark_of(waiting, null, {}), "", "no row is on while the item is being read");
+	assert.equal(on_bar_of(waiting, null, {}).id, "", "`data-track` names nothing yet");
+	await settle();
+	const read = bar_now();
+	assert.equal(mark_of(read, null, {}), "n2", "the item under the list is marked");
+	assert.equal(on_bar_of(read, null, {}).id, "n2", "and `data-track` is that record");
+	// **a different screen's record is not this one**: the mark is by id
+	assert.equal(mark_of(read, null, {}), "n2");
+	assert.notEqual(mark_of(read, null, {}), "n1", "the item before the screen's own is not marked");
+});
+
+test("playing_on follows a list bed's item — by index, and never a different one", async () => {
+	// **a record's own player follows a track of a cast album** (§7.2): the roster's
+	// row names `{kind, source, index}` and no record, so the fold reads the item at
+	// the **row's** index — the same resolution the bar draws with (`bed_at`), one
+	// read per list for the whole page.
+	const row_at_index = (index, patch = {}) =>
+		screen_row({ bed: { kind: "album", source: SHELF.key, record: null, index, position: 12, duration: 200, playing: true }, ...patch });
+	for (const [index, id] of [
+		[0, "n1"],
+		[1, "n2"],
+		[2, "n3"],
+	]) {
+		const rows = [row_at_index(index)];
+		assert.equal(playing_on(rows, id, 10_000)?.device, "tv", `index ${index} is ${id}`);
+		await settle();
+		const fact = playing_on(rows, id, 10_000);
+		assert.equal(fact?.device, "tv", `index ${index} follows ${id}`);
+		assert.equal(fact?.playing, true);
+		assert.equal(fact?.position, 12, "the row's own second, on this page's clock");
+		// **not another index's item** — a player for a record the list is not on
+		const other = ["n1", "n2", "n3"].find((one) => one !== id);
+		assert.equal(playing_on(rows, other, 10_000), null, `index ${index} is not ${other}`);
+	}
+	// **a paused list row is its own second** — the same preference as any bed
+	await settle();
+	const paused = row_at_index(1, { bed: { ...row_at_index(1).bed, playing: false, position: 42 } });
+	assert.equal(playing_on([paused], "n2", 10_000).position, 42);
+	assert.equal(playing_on([paused, row_at_index(1)], "n2", 10_000).playing, true, "a playing row wins over a paused one");
+	// **and a list nobody can resolve follows nothing** — until it lands
+	const unknown = screen_row({ bed: { kind: "album", source: "nobody/no-such-album", record: null, index: 0, playing: true } });
+	assert.equal(playing_on([unknown], "n1", 10_000), null);
+});
+
 
 test("the bar and the roster are two questions: a standing-aside page has one answer each", () => {
 	// **the bug in one state**: this hand holds `r1` (its own element, paused) and is

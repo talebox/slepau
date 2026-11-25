@@ -42,10 +42,16 @@
  * the note's id, at a door that never had it.
  *
  * **This module imports `@stores/sound`, `@stores/queue` and pure tables** —
- * `stage.js`, `cue.js` and rilti's `browse.js` (one lookup of an album by the
- * key its shelf gave it), none of which holds a store and none a socket, so a
- * login page still does not pull chunk's socket in (`@stores/queue` and its
- * graph hold no socket either; that is the rule this module keeps). `remote$`
+ * `stage.js`, `cue.js`, `session.js` and rilti's `browse.js` (one lookup of an
+ * album by the key its shelf gave it), none of which holds a store and none a
+ * socket, so a login page still does not pull chunk's socket in (`@stores/queue`
+ * and its graph hold no socket either; that is the rule this module keeps). It
+ * also reads `@stores/lists`, which owns the *read* of a bed's list — a cache
+ * and a promise, no socket until an owner is asked (`album_items` is the app's
+ * own shelf seam, `playlist_items` a `fetch`, `note_of` the only wire call and
+ * only for a reel) — because **the bar is the one fold that names a bed**
+ * (§7.2): a list's item is resolved here, once per `(kind, source)`, and the
+ * roster's own question ([`playing_on`]) reads the same copy. `remote$`
  * lives here rather than in
  * `@stores/screens` so a common component (the serration) can read the bar
  * without pulling that store; `@stores/screens` sets it and re-exports it, so
@@ -56,10 +62,12 @@
  */
 import { derived, writable } from "svelte/store"
 import { BED_KINDS, chunk_owned, exclusive_of, word_of } from "../../apps/talebox/stage.js"
-import { channels_of, channel_of, contested, named_of, room_pose, row_at, strip_of_bar, transport_of } from "../../apps/talebox/cue.js"
+import { channels_of, channel_of, contested, listed, list_said_of, named_of, room_pose, row_at, strip_of_bar, transport_of } from "../../apps/talebox/cue.js"
+import { item_of, place_of, session_key } from "../../apps/talebox/session.js"
 import { album_of } from "../../apps/rilti/browse.js"
 import { sound } from "./sound.js"
 import { attached$, finished, track_of } from "./queue.js"
+import { items_of, watch_lists } from "./lists.js"
 import { as_named } from "./facts.js"
 import { poster_url } from "../utils/media.js"
 
@@ -198,9 +206,131 @@ export const empty_bar = () => ({
 	palm: false,
 	// is there anything a transport could act on at all (a still's name is not)?
 	transport: false,
+	// **a bed that names a list this page has not read** (`docs/vidni.md` §7.2):
+	// *not yet* — a second word, so it is never said as `blank`'s *nothing* — and
+	// the refusal the same bed earns when its owner answers nothing (`gone`). The
+	// reference itself is `remote.list`; these are the state words, beside
+	// `blank`. A bar whose list is read has both `false`.
+	unresolved: false,
+	gone: false,
 	home: "gear",
 	error: "",
 })
+
+// ── the list behind a bed, read once and kept ────────────────────────────
+/** **The three words a bed's list can be in** — `""` when the bed names no list,
+ *  `unresolved` while this page has not read it, `gone` when its owner answered
+ *  nothing. `resolved` is not a word a surface reads: the item is.
+ *
+ *  **The one owner of the hand's copy is here** (`docs/vidni.md` §7.2). A bed is
+ *  a reference (`{kind, source}`) and its items live at the list's owner; the
+ *  bar is the fold that names a bed on every surface (the attached screen's echo
+ *  and a record's own face asking [`playing_on`]), so the resolution lives beside
+ *  it, **cached per `(kind, source)`** — a roster of ten screens on one album is
+ *  one read, and a surface never asks per frame (`bed_at` is a synchronous read
+ *  of this cache; only a miss starts a read).
+ *
+ *  The read itself is `@stores/lists::items_of`'s, the page's one resolution of
+ *  a list, and its rules are kept: a **failure is never an answer** (`ask` below
+ *  drops a refusal and re-asks after [`LIST_RETRY_MS`] — a page-long `null` is a
+ *  bed dead until reload), and a list the page forgets (`watch_lists` — a saved
+ *  playlist, a re-cast naming the list, a bed changing shape) is dropped here on
+ *  the same event, so the next read is a new question. */
+const RESOLVED = "resolved"
+const UNRESOLVED = "unresolved"
+const GONE = "gone"
+
+/** **How long a list its owner could not answer is trusted as unresolved**, ms —
+ *  not a page tick (one request a second at a list that cannot answer) and not
+ *  forever (a bed dead until reload). The number `hand.js`'s per-device mirror
+ *  kept, moved to the copy every seam shares. */
+const LIST_RETRY_MS = 5_000
+
+/** **One entry per list this page asked for** — `kind:source` → `{list, state,
+ *  asked, refused}`. Not a store: a surface reads [`bed_at`], and the
+ *  [`beds$`] counter is what a fold subscribes to so it re-reads when one lands. */
+const beds = new Map()
+
+/** **A bed's list moved** — one bump per resolution, forget or refusal, so the
+ *  bar's fold, the roster and the claim repaint when a read lands rather than on
+ *  the next wire beat. A counter, not a catalogue: the cache is [`beds`]. */
+export const beds$ = writable(0)
+let bumps = 0
+const bumped = () => beds$.set(++bumps)
+
+const bed_key = (list) => `${String(list?.kind ?? "")}:${String(list?.source ?? "")}`
+
+/** **Ask the owner, once per list** — the in-flight guard and the retry window
+ *  are this cache's own; the promise is `items_of`'s and is shared with every
+ *  other reader of the same list. */
+function ask_bed(list) {
+	const kind = String(list?.kind ?? "")
+	const source = String(list?.source ?? "")
+	if (!source) return
+	const key = bed_key(list)
+	let entry = beds.get(key)
+	if (!entry) beds.set(key, (entry = { list: null, state: UNRESOLVED, asked: 0, refused: 0 }))
+	const now = Date.now()
+	if (entry.state === UNRESOLVED && entry.asked) return
+	if (entry.state === GONE && now - entry.refused < LIST_RETRY_MS) return
+	entry.asked = now
+	items_of({ kind, source }).then((list) => {
+		// **a forgotten list is not this answer's** (`watch_lists` dropped the
+		// entry while the read was out): the next `bed_at` starts a new question
+		if (beds.get(key) !== entry) return
+		entry.asked = 0
+		entry.list = list ?? null
+		entry.state = list ? RESOLVED : GONE
+		entry.refused = list ? 0 : Date.now()
+		bumped()
+	})
+}
+
+/** **What a bed's list is on, as this page knows it** — the *synchronous* read
+ *  every surface asks (a drain must never wait on a catalogue):
+ *
+ *     {state, list, item}   // state is "", "unresolved", "gone" or "resolved"
+ *
+ *  A miss asks the owner and answers `unresolved`; an owner who answered nothing
+ *  is `gone` (and is asked again after [`LIST_RETRY_MS`]); a read list's index is
+ *  `item_of`'s, so a bed whose index names no item is `gone` too — the list is
+ *  here, the thing it stands on is not. `item` is the record the bed is playing:
+ *  its id, title, artist — **never a copy of the catalogue**, just the one item.
+ *
+ *  `index` is the *bed's* (`bed.index`), never the one this page happened to
+ *  draw: a row that moved and a resolution that has not caught up are two
+ *  answers, and the row's is the one the screen is on. */
+export function bed_at(list, index = list?.index) {
+	const source = String(list?.source ?? "")
+	if (!source) return { state: "", list: null, item: null }
+	const entry = beds.get(bed_key(list))
+	if (!entry || entry.state === UNRESOLVED || entry.state === GONE) {
+		ask_bed(list)
+		return { state: entry?.state ?? UNRESOLVED, list: null, item: null }
+	}
+	const item = item_of(entry.list, index)
+	return item ? { state: RESOLVED, list: entry.list, item } : { state: GONE, list: entry.list, item: null }
+}
+
+// **a forgotten list wakes every reader** (`./lists.js::watch_lists`): dropping
+// the entry is the whole of it, and the bump asks the fold to read again — which
+// is the new question, not a cached answer
+watch_lists((key) => {
+	if (beds.delete(key)) bumped()
+})
+
+/** **The record a row's bed names** — the roster's own lookup, and the reason a
+ *  list bed can be followed at all: a lone record's `record`, else the item the
+ *  list stands on at the row's index (`docs/vidni.md` §7.2). `""` while the list
+ *  is unread — the read is started here, and [`beds$`] repaints the caller when it
+ *  lands (`@stores/hand::screens$` re-emits, so a record's own face asks again). */
+function record_named(row) {
+	const named = named_of(row)
+	if (!named) return ""
+	if (named.record) return String(named.record)
+	if (!listed(named)) return ""
+	return String(bed_at(named, named.index)?.item?.id ?? "")
+}
 
 /**
  * **Is a screen playing this record, and where is it?** (`docs/vidni.md` §7.2)
@@ -218,8 +348,9 @@ export const empty_bar = () => ({
  * `heard_at`). The fold asks each row:
  *
  * - **which record it names** is `named_of` — a film's own `show`, else the
- *   bed's body. A **list** bed names no record here: its item ids live at the
- *   list's owner (kurji's album, rilti's playlist), and this is a pure fold;
+ *   bed's body: a lone record's id, or the **item a list stands on**, read from
+ *   the one bed cache ([`bed_at`], per `(kind, source)`, kicked here and
+ *   repainted by [`beds$`]);
  * - **a still names a picture, not a clock**, so `transport_of` is the row's
  *   own gate: a photograph over a stopped room follows nothing;
  * - **whose seconds they are** is `channel_of` — a film's own clock, else the
@@ -236,7 +367,7 @@ export function playing_on(rows, id, now = Date.now()) {
 	if (!want) return null
 	let paused = null
 	for (const row of Array.isArray(rows) ? rows : []) {
-		if (String(named_of(row)?.record ?? "") !== want) continue
+		if (record_named(row) !== want) continue
 		if (!transport_of(row)) continue
 		const channel = channel_of(row)
 		const fact = {
@@ -296,7 +427,12 @@ export function on_bar_of(bar, queue, sound) {
 				local: null,
 				transport: false,
 				playing: false,
-				session: "",
+				// **a list's ring does not wait for its item** (§7.2): the session is
+				// the reference's `kind:key`, so a bed whose item is still being read
+				// lights the list it names — the two states that reach this branch
+				// with no id and no session (a gear, a still over nothing) name no
+				// list, so `""` is unchanged for them
+				session: strip.session,
 			};
 		return {
 			id: strip.id,
@@ -394,8 +530,11 @@ const screen_stands = (bar) => !!bar?.remote || String(bar?.pose ?? "own") !== "
  * key is never empty, so an empty key lights no card): a picture or a film is
  * not a list (§7.3 — the bed is paused under a film, which is also why its `2 of
  * 9` is suppressed), a screen at its gear names no body, and a lone record has no
- * container at all. The gate is the reading's own `transport`, never a session
- * string being truthy.
+ * container at all. **A list's ring does not wait for its item** (§7.2): the
+ * session is the reference's `kind:key`, so a bed whose item this page has not
+ * read still lights the list it names, and a slideshow with no clock keeps its
+ * ring. The gate is a session existing — only a list bed carries one — never a
+ * clock.
  */
 export const lit_key_of = (bar, queue) => {
 	// **the palm's queue is the ring only while no screen stands** (§7.2)
@@ -403,7 +542,12 @@ export const lit_key_of = (bar, queue) => {
 	const on = on_bar_of(bar, queue);
 	// **a film is not the bed**: its record is no album's row, and the bed under it
 	// is paused (`bar$`'s `place`)
-	if (!on?.transport || bar?.film) return "";
+	if (bar?.film) return "";
+	// **a list's ring does not wait for its item** (§7.2): a bar with no transport
+	// can still name a list — one whose item this page has not read, a slideshow —
+	// and the session is then the reference's `kind:key`. The gate is a session
+	// existing (only a list bed carries one), never a clock.
+	if (!on?.transport && !on?.session) return "";
 	return key_in(on.session);
 };
 
@@ -459,8 +603,16 @@ function named_in(queue, id) {
  * the facts door with the id) and the clock stays the bed's, because the bed is
  * what is playing. A **note** is not kurji's (`stage.js::chunk_owned`), so it
  * names nothing here and the bar keeps the bed.
+ *
+ * **A bed that names a list** (`echo.list`, §7.2) is where the fold spends its
+ * fifth input: [`bed_at`] reads the item at the row's index from the page's one
+ * cache, and the fold says the item's record, its words, its place and its
+ * length. Three words answer for a bed's body and are not one: `blank` (nothing
+ * at all — a gear or an empty bed, no presentation), `unresolved` (a list this
+ * page has not read yet) and `gone` (its owner answered nothing — a refusal).
+ * The bar derives over [`beds$`] so a read landing repaints it at once.
  */
-export const bar$ = derived([remote$, sound, attach$, attached$], ([$remote, $sound, $attach, $on]) => {
+export const bar$ = derived([remote$, sound, attach$, attached$, beds$], ([$remote, $sound, $attach, $on]) => {
 	// **the attachment's own state** (§7.2, §7.4, §7.14): which screen this hand
 	// is on, whether it went quiet, and the two sentences that expire with
 	// authority. The pose is `cue.js::room_pose`'s, so the room's head, the card
@@ -516,11 +668,33 @@ export const bar$ = derived([remote$, sound, attach$, attached$], ([$remote, $so
 		//                A row's `position`/`duration` are samples a screen stops
 		//                writing when it goes quiet, so an empty screen's last second
 		//                is not the bar's to inherit.
-		const bed_body = String($remote.id ?? "")
+		// **the list the bed names, read at its owner** (`docs/vidni.md` §7.2): a bed
+		// is a reference (`{kind, source}`) and its items live at the list's owner, so
+		// this file's one cache ([`bed_at`], per `(kind, source)`) is where a cast
+		// album becomes a name — the item's record, its words, and the state beside
+		// them. The reference rides the claim's echo; the *read* is the fold's, which
+		// is what lets a record's own face follow the same track ([`playing_on`]).
+		const bed_list = $remote.list ?? null
+		const held = bed_list ? bed_at(bed_list, $remote.index) : null
+		const list_state = String(held?.state ?? "")
+		// **the item's own words, read off the one cache** — never a copy the claim
+		// kept: a list's item is the list owner's (its record, its title, its place),
+		// and the fold is where a surface asks.
+		const bed_body = bed_list ? String(held?.item?.id ?? "") : String($remote.id ?? "")
 		const bed_kind = String($remote.kind ?? "")
+		const bed_title = bed_list ? String(held?.item?.title ?? "") : String($remote.title ?? "")
+		const bed_artist = bed_list ? String(held?.item?.artist ?? "") : String($remote.artist ?? "")
+		const bed_place = bed_list
+			? held?.list
+				? place_of({ ...held.list, index: $remote.index })
+				: ""
+			: String($remote.place ?? "")
+		const bed_of = bed_list ? (held?.list?.items?.length ?? 0) : Number($remote.of) || 0
 		// **does the bed hold a body** — `present_said_of`'s third input (§12.4.6):
-		// `over the music` is a lie when nothing is under it
-		const holds = !!bed_body
+		// `over the music` is a lie when nothing is under it. **A list is a body the
+		// bed names**, read or not: the screen is playing a track of an album, and
+		// calling that *nothing* was the defect this word exists for.
+		const holds = !!bed_body || !!bed_list
 		// **the clock's question, not the body's** (§12.1): a kind with no clock —
 		// a picture, a note, a reel — lends no transport, so a slideshow has no
 		// play/pause and a still is never a second thing to press. **A bed with no
@@ -528,7 +702,11 @@ export const bar$ = derived([remote$, sound, attach$, attached$], ([$remote, $so
 		// (`stage.js`), and an echo that names a body and no kind is the record a
 		// screen holds, never a picture (a picture is a `show`).
 		const clocked = !bed_kind || BED_KINDS.includes(bed_kind) || exclusive_of(bed_kind)
-		const transport = film || (holds && clocked)
+		// **the transport is a body this bar can name and press**, so a list whose
+		// item is still being read lends none (§7.2's own rule in `press.js`: a list
+		// this page has not resolved names no item to step to or to pause). It is
+		// not *nothing* — that is `blank`'s word, and the bed names a list.
+		const transport = film || (!!bed_body && clocked)
 		const clock = film ? $remote.present : $remote
 		// **the transport's record** (B1): a film's own, else the bed's body — the
 		// picture is never the bar's `id`, so `mark_of` marks the song under it
@@ -536,14 +714,25 @@ export const bar$ = derived([remote$, sound, attach$, attached$], ([$remote, $so
 		// **nothing at all**: no presentation and no body in the bed (a screen at its
 		// gear) — the bar's row is then the screen's name and its `home`, never a bar.
 		// A *bed* that names a body without a clock (a reel) is not blank: it has a
-		// list's name and place to draw (§12.4.4).
+		// list's name and place to draw (§12.4.4). **And a bed that names a list is
+		// never blank**, whatever the list's page has read: `unresolved` and `gone`
+		// are the two words beside this one (§7.2).
 		const blank = !present && !holds
+		// **the two words `blank` was doing two jobs with** — *not yet* and the
+		// refusal: a bed that names a list this page has not read (`unresolved`) and
+		// one whose owner answered nothing (`gone`). A surface says them instead of
+		// falling back to the screen's own name and its `home` row.
+		const unresolved = list_state === UNRESOLVED
+		const gone = list_state === GONE
 		// **The bar's own word for what it names** — `""` means `@stores/facts`
 		// names it with `id` (a film's own name, a record the screen holds with no
 		// title on the echo). **A screen's name is never a track's title**, which is
 		// how the idle bar came to read `jokik_tajas · jokik_tajas`. A still with no
-		// bed under it names nothing (`loud.name` is its phrase, `channels_of`).
-		const word = film || !id ? "" : String($remote.title ?? "")
+		// bed under it names nothing (`loud.name` is its phrase, `channels_of`). **A
+		// list's item has no title until it is read**: its line is the state's own
+		// word (`reading the list…` / `the list is gone`), which is the thing the
+		// buttons act on, said — never the screen's name a second time.
+		const word = film || id ? (id ? bed_title : "") : list_said_of({ unresolved, gone })
 		const fields = {
 			...attachment,
 			remote: true,
@@ -553,6 +742,11 @@ export const bar$ = derived([remote$, sound, attach$, attached$], ([$remote, $so
 			name: $remote.name || $remote.device || "",
 			id,
 			blank,
+			// **the two words beside `blank`** (§7.2): a bed that names a list this
+			// page has not read, and one whose owner answered nothing — never *nothing*,
+			// which is `blank`'s alone
+			unresolved,
+			gone,
 			// **does this hand have a body of its own paused under the screen?**
 			palm: !!$sound.src,
 			// **does the bed hold a body** (the faint line's third input)
@@ -573,7 +767,7 @@ export const bar$ = derived([remote$, sound, attach$, attached$], ([$remote, $so
 					: "",
 			title: word,
 			under: word,
-			artist: String($remote.artist ?? ""),
+			artist: bed_artist,
 			playing: transport && !!clock.playing,
 			position: transport ? Number(clock.position) || 0 : 0,
 			duration: transport ? Number(clock.duration) || 0 : 0,
@@ -582,7 +776,7 @@ export const bar$ = derived([remote$, sound, attach$, attached$], ([$remote, $so
 			// — the same rule rilti's bar keeps, one fold. **A slideshow keeps its
 			// place without a clock** (§12.4.4): `2 of 5` is the list's fact, not a
 			// second's.
-			place: film ? "" : String($remote.place ?? ""),
+			place: film ? "" : bed_place,
 			pending: $remote.pending ?? null,
 			refused: null,
 			present: $remote.present ?? null,
@@ -595,10 +789,15 @@ export const bar$ = derived([remote$, sound, attach$, attached$], ([$remote, $so
 			// A presentation's kind leads when one stands, because it is the thing up.
 			still: transport || !(present_kind || bed_kind) ? "" : word_of(present_kind || bed_kind),
 			// **the session a bar compares** — `kind:key`, the one spelling both ends
-			// know (`@stores/screens` publishes it so), with its place and length
-			session: String($remote.session ?? ""),
+			// know (`@stores/screens` publishes it so), with its place and length. A
+			// bed that names a list has the word even before its item is read (the
+			// reference is the key): the ring follows the screen, and `press.js` knows
+			// it is a list whose `of` nobody has yet.
+			session: bed_list
+				? session_key(bed_list.kind, bed_list.source)
+				: String($remote.session ?? ""),
 			index: Number($remote.index) || 0,
-			of: Number($remote.of) || 0,
+			of: bed_of,
 			film,
 			// **the home and the echo's refusal** (§7.5, §7.6): the card's own
 			// lines, read off this one derivation rather than off `stage` again
@@ -639,6 +838,9 @@ export const bar$ = derived([remote$, sound, attach$, attached$], ([$remote, $so
 				under: $sound.title || "",
 				artist: "",
 				blank: false,
+				// **no screen, no bed**: a detached bar's element names no list
+				unresolved: false,
+				gone: false,
 				palm: !!$sound.src,
 				// this hand's own element is its transport, always
 				transport: true,

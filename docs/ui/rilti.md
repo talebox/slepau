@@ -2411,6 +2411,15 @@ The three states that look like exceptions and are not:
   `transport` becomes *the clock's* question rather than *the body's*, which is
   the same fix the owner asked for in another place (*"it says its in the gear
   and after attaching it still lets me seek?"*).
+- **A bed whose list this page has not read** is the fourth, and it is not a
+  blank: a screen cast an album is playing a track of it, and the item's words
+  are the list owner's. The loud line says `reading the list…` (or `the list is
+  gone` when the owner answers nothing — a refusal, `cue_said.js::LIST_WORDS`),
+  the session is the reference's `kind:key` so the ring follows at once, and
+  there is **no transport and no place** until the item lands: a press on a name
+  nobody holds is the dead control §8 refuses. `blank` is therefore one job — a
+  gear or an empty bed — and `@stores/bar`'s `unresolved`/`gone` are the two
+  words beside it.
 
 ### 12.2 The two lines at 390
 
@@ -2755,7 +2764,9 @@ and the phrases never appear inside it. The title's *"the panel is the bed's"*
 describes which rows the body draws when it opens — the hand's own bed — not a
 second gate. Nor could a screen's panel be built without a second player: `bar$`
 carries the screen's session, its index and its length, but **not the bed's
-items** (a list's items live at its owner, `hand.js::held_list`), and `$queue$`
+items** (a list's catalogue lives at its owner; the fold caches the one *item*
+the screen stands on, `bar.js::bed_at`, per `(kind, source)` — never the list) —
+and `$queue$`
 is the hand's own queue, which a cast never writes (`@stores/queue::begin_at`
 says so and `lit_key_of` relies on it) — a body drawn from it under a screen's
 head would be the hand's stale album over the screen's song. So the press a

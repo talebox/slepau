@@ -19,6 +19,7 @@ import assert from "node:assert/strict"
 import { get } from "svelte/store"
 
 import { act_of } from "../../apps/talebox/cue.js"
+import { CLOCK_TICK_MS, LOST_SAID, PENDING_SAID, STAGE_BEAT_MS, pending_said } from "../../apps/talebox/cue.js"
 import { bar_state, press_act } from "./press.js"
 import { HAND, SCREEN, room } from "./room.js"
 import { sound } from "./sound.js"
@@ -76,6 +77,42 @@ async function staged(t, { index = 0, position = 0, present = "", film = false, 
 	await r.flush()
 	return { r, el, key }
 }
+
+test("the lost-flight pair: the glyph and the sentence say one state, never two", async (t) => {
+	// **#261's finding 7, named** (`docs/vidni.md` §7.2): the bar's glyph is
+	// `channels_of`'s `playing`, drawn from the row the page **draws** — and a press
+	// is projected on that row at once. Its sentence is `pending_said(pending_of(
+	// …))`, derived from the row the box **holds**. So while an act nobody took kept
+	// its projection, the glyph wore the **wanted** play and the sentence said *the
+	// screen didn't take it* — one bar denying in words what its own button showed.
+	// The fix is the drawing's (`hand.js`: `drawn_row` is handed no lost act): the
+	// glass goes back to the heard row, and `bar_press` reads that state too.
+	const { r } = await staged(t)
+	const bar = () => r.bar()
+	const sentence = () => pending_said(bar().pending)
+	// **a paused screen**, so the press below starts something: the heard row is
+	// the box's, and the projection is the only thing that moves
+	await r.hand_press(() => r.hand.cast(SCREEN, "pause"))
+	await r.flush()
+	assert.equal(bar().playing, false, "the box says paused")
+	assert.equal(sentence(), "", "nothing in flight, nothing said")
+	// **in flight**: the wanted state on the glyph, and the sentence says it is on
+	// its way — the pair a person reads as *the press went out*
+	await r.hand_press(() => r.hand.bar_toggle())
+	assert.equal(bar().playing, true, "the glyph shows the wanted play at once")
+	assert.equal(sentence(), PENDING_SAID, "…and the sentence says it is sending")
+	// **lost**: one beat with no answer. The projection goes, the glyph returns to
+	// the state the box holds, and the sentence is the refusal — one state, twice
+	const real = Date.now
+	Date.now = () => real() + STAGE_BEAT_MS + 1
+	t.after(() => (Date.now = real))
+	await new Promise((done) => setTimeout(done, CLOCK_TICK_MS + 100))
+	assert.equal(bar().playing, false, "no answer: the glyph is the screen's paused bed again")
+	assert.equal(sentence(), LOST_SAID, "and the sentence says the screen didn't take it")
+	// **the reverse never happens either**: the projection is what a press on the
+	// glass reads, so the next press asks the state the glyph shows
+	Date.now = real
+});
 
 /** **The two roads' answer for this one state** — and it must be one answer. */
 const decided = (r, verb, opts) => {

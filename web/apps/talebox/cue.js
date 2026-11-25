@@ -157,6 +157,8 @@ export {
 	PENDING_SAID,
 	pending_said,
 	LOST_SAID,
+	LIST_WORDS,
+	list_said_of,
 	LANDING_SAID,
 	TAKEN_SAID,
 	claim_said,

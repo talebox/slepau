@@ -409,11 +409,17 @@ test("the card's top channel is its transport's, and one act has one word", () =
 	// screen's stale `4:54` and a picture's phantom seek were both a bar
 	// inheriting a clock it had no right to.
 	assert.match(BAR, /const clocked = !bed_kind \|\| BED_KINDS\.includes\(bed_kind\) \|\| exclusive_of\(bed_kind\)/)
-	assert.match(BAR, /const transport = film \|\| \(holds && clocked\)/)
+	// **a bed that names a list holds a body** even before its item is read (§7.2):
+	// the bar says *not yet* (`unresolved`/`gone`) rather than *nothing*, so the
+	// transport is the body it can **name**, and `blank` is the screen's true nothing.
+	assert.match(BAR, /const holds = !!bed_body \|\| !!bed_list/)
+	assert.match(BAR, /const transport = film \|\| \(!!bed_body && clocked\)/)
 	// **`id` is the transport's record** (§12.0's last defect): a page's row marks
 	// the song while a picture stands, and the `✕` acts on the presentation
 	assert.match(BAR, /const id = film \? present : holds \? bed_body : ""/)
 	assert.match(BAR, /const blank = !present && !holds/)
+	assert.match(BAR, /const unresolved = list_state === UNRESOLVED/)
+	assert.match(BAR, /const gone = list_state === GONE/)
 	assert.match(BAR, /playing: transport && !!clock\.playing/)
 	assert.match(BAR, /position: transport \? Number\(clock\.position\) \|\| 0 : 0/)
 	// **the film's clock is a sample on this page's clock too** (`docs/vidni.md` §6):

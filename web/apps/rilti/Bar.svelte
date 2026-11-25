@@ -200,6 +200,12 @@
 					? [on_bar.local.album, on_bar.local.artist].filter(Boolean).join(" · ")
 					: [$sound.album, $sound.artist].filter(Boolean).join(" · ");
 	$: screen_said = claim_said({ quiet: pose === "quiet", taken: $bar.taken, held_by: $bar.held_by });
+	/** **The act on its way** — and **the glyph above it is the same state** (§12.4.9):
+	 *  while a press is in flight the strip is drawn from the projected row (the
+	 *  wanted state) and this says `sending…`; the moment the deadline calls it lost
+	 *  the projection is gone (`@stores/screens` hands `drawn_row` no lost act), so
+	 *  the glyph is the state the screen really holds and this says it did not take
+	 *  it — never a button wearing the wanted state under a sentence denying it. */
 	$: sending = pending_said($bar.pending);
 	/** **The sentence sits on the channel whose act it was** (§12.4.9, B7): a
 	 *  transport act's sentence on the song's line, the presentation's on the

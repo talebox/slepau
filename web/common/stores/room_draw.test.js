@@ -19,6 +19,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { get } from "svelte/store"
 
+import { STAGE_BEAT_MS } from "../../apps/talebox/cue.js"
 import { HAND, SCREEN, room } from "./room.js"
 import { device$ } from "./pose.js"
 
@@ -127,4 +128,49 @@ test("a press is drawn, the answer outranks the roster, and a newer row outranks
 	// still a fetch and a start away, and a promise left in the air would echo
 	// into a wire the teardown has already taken away
 	await r.flush()
+})
+
+test("a picker wears no press nobody took either: the lost act is not drawn at another screen", async (t) => {
+	// **The lost-flight pair, from the picker's side** (`docs/vidni.md` §7.2). The
+	// cell above folds one row for the presser; `screens$` folds the *same* act into
+	// every other screen's row (`cue.js::drawn_rows` over `acts`), so a picker's row
+	// would wear a press the box never took — and its glyph would deny the card's
+	// own sentence (*the screen didn't take it*). The roster obeys the claim's one
+	// deadline instead: an act past the beat is marked lost and the row drawn is the
+	// row the box holds.
+	const r = room({
+		facts: FACTS,
+		playlists: [{ id: "ruben/p1", name: "Kitchen list", tracks: ITEMS.map((one) => one.id) }],
+	})
+	t.after(() => r.close())
+	const el = r.element()
+	await r.flush()
+	r.play_list(SESSION)
+	await r.flush()
+	el.duration = 190
+	el.fire("loadedmetadata")
+	el.currentTime = 30
+	el.fire("timeupdate")
+	await r.flush()
+	await r.as_hand(() => r.hand.attach(SCREEN))
+	await r.flush()
+	// **a paused screen**, so the press below wants a state the box does not hold
+	await r.hand_press(() => r.hand.cast(SCREEN, "pause"))
+	await r.flush()
+	assert.equal(drawn_of(r).bed.playing, false, "the picker draws the box's paused bed")
+	// ── in flight: the picker draws the press at once ────────────────────────
+	await r.hand_press(() => r.hand.bar_toggle())
+	assert.equal(drawn_of(r).bed.playing, true, "the press is drawn at another screen too")
+	assert.equal(r.box.row(SCREEN).bed.playing, false, "…and the box has not been asked")
+	// ── lost: one beat with no answer, and the row goes back to the box's ────
+	const real = Date.now
+	Date.now = () => real() + STAGE_BEAT_MS + 1
+	t.after(() => (Date.now = real))
+	// a roster repaint (`screens$::push`) is what marks the flight lost, and a
+	// pose flip is one: `drawn_of` reads the row across it
+	const lost = drawn_of(r)
+	assert.equal(lost.bed.playing, false, "a press nobody took is not drawn at another screen")
+	assert.equal(lost.bed.index, 0, "…nor does it move the picker's row")
+	assert.equal(lost.bed.at, r.box.row(SCREEN).bed.at, "…and it invents no stamp of its own")
+	Date.now = real
 })

@@ -595,9 +595,16 @@ test("the place is drawn once, and it is the lane's `.at .place`", () => {
 	// **defect 3**: `album_line` joined `strip.place` while the `.at` column drew
 	// it again (the owner: *"the clock and the place are drawn twice"*). The lane
 	// reads `data-place` and `.at .place` (§9), so those stay and the line's copy
-	// goes.
+	// goes. **`.at .place` is a place in the DOM, not a rule** (2026-12-03: the
+	// numbers went up into the peaks and `.at` is one span over them, so the two
+	// numbers are its own children and its own type — the lane's selector still
+	// matches, which is the contract this cell keeps).
+	assert.match(
+		BAR,
+		/<span class="at"[^>]*>[\s\S]{0,200}?<span class="place">\{place\}<\/span>/,
+		"the lane's `.at .place` is nested where the selector reads it",
+	);
 	has_all(BAR, [
-		".at .place",
 		"data-place={place}",
 		'<span class="place">{place}</span>',
 		// **the faint line is the other channel's** (§12.1, §12.2): while a

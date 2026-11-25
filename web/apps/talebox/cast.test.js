@@ -190,32 +190,40 @@ test("the card lives in the machine's corner, and the sound slot is its door", (
 	)
 	// **opened by the sound slot** — `@comps/SoundPill`'s body dispatches `open`
 	// for the bands that have no other press (a chat's row, a note's embed), and
-	// the room's own sound row hands its press to the card from a control that says
-	// what it does (`Cast`), because a room that says *this hand* has room for the
-	// word (the owner: *a row must tell me at a glance what it can do*)
+	// the room's own sound row hands its press to the card from the pill's own
+	// **cast door** (`SoundPill`'s `cast`, left of ⏮) — the strip that said *this
+	// hand* and *Cast* in a word is gone (the owner, 2026-12-03: *remove the row
+	// that says this hand + cast button and instead put the cast button on the left
+	// side of the controls like we did in rilti's player*), and the pill's body is
+	// still the same door, so a hand that presses the sound out of habit lands on
+	// the card too
 	assert.match(PILL, /export let open = ""/)
+	assert.match(PILL, /export let cast = ""/)
 	assert.match(PILL, /on:click=\{\(\) => dispatch\("open", \{ el: root \}\)\}/)
-	assert.match(SLOT, /on:click=\{toggle_card\}/, "the hand's own strip hands its press to the card")
+	assert.match(SLOT, /on:open=\{toggle_card\}/)
+	assert.match(SLOT, /on:cast=\{toggle_card\}/, "the hand's own pill hands its press to the card")
 	// **a door exists only if it can act** (`cue.js::cast_door_of`): the room's own
-	// row wears the word only while another screen is up (attached or not — an
-	// attached hand's press says *put this there instead*)
-	assert.match(SLOT, /aria-label=\{\$door\$\}/)
-	assert.match(SLOT, /\{#if \$door\$\}/)
+	// row wears the glyph only while another screen is up (attached or not — an
+	// attached hand's press says *put this there instead*), and the pill draws no
+	// button for an empty word
+	assert.match(SLOT, /cast=\{\$door\$\}/)
+	assert.match(PILL, /\{#if cast\}/)
 	assert.match(SHELL, /<Screens\b/, "the launcher's corner mounts the room")
 	assert.match(HOME, /<Screens\b/, "…and home mounts the same one")
-	// The slot stays a transport and a state: while attached it says which screen
-	// and where in it, and adds the one transport a session has beyond play.
-	assert.doesNotMatch(PILL, /export let screen = ""/, "the screen is the room's strip, not the capsule's")
+	// The slot stays a transport and a state: while attached its faint line leads
+	// with the screen's name and then says where in it, and adds the one transport a
+	// session has beyond play.
+	assert.doesNotMatch(PILL, /export let screen = ""/, "the screen is the room's faint line, not the capsule's")
 	assert.match(PILL, /export let place = ""/)
 	assert.match(PILL, /export let skip = false/)
-	// **which screen it is** is the room's under-strip, not the capsule's: a name and
-	// an icon inside the bar pushed the let-go out of the row (the owner, 2026-11-27)
-	assert.match(SLOT, /class="strip"[\s\S]{0,400}?\{on_name\}/)
+	// **which screen it is** is the bar's faint line, not a strip under it: a name
+	// and an icon inside the bar pushed the let-go out of the row (the owner,
+	// 2026-11-27), and the name leads the line it shares with the fold's facts
+	assert.match(SLOT, /said=\{\[screen_name, bar_said\]/)
 	// the place in a session rides the bar's own second line (`bar_sub`), and a
 	// **film's next is its own +10 s** (`@stores/screens::bar_skip`); a list's
 	// next is drawn only where there is one (§7.9 — a list is not a ring, and the
 	// last item's arrow was a press that asked for nothing)
-	assert.match(SLOT, /said=\{bar_said\}/)
 	assert.match(SLOT, /skip=\{\$bar\.film \|\| \$bar\.index \+ 1 < \$bar\.of\}/)
 	// **no cast mark bolted onto it**: the pill grows no second control of its own
 	assert.doesNotMatch(PILL, /data-cast/, "the slot names no cast witness")
@@ -433,9 +441,12 @@ test("the card's top channel is its transport's, and one act has one word", () =
 	// extrapolates, never `show.sampled_at` (the device's own clock) against
 	// `Date.now()` — and the room's own row draws the same arithmetic. **The row it
 	// folds is the drawn one** (`cue.js::drawn_row`), which is the box's answer
-	// while the roster is behind and the act on the glass while one is in flight
-	assert.match(SCREENS, /position: film \? row_at\(show, drawn, now\) : 0/)
-	assert.match(SCREENS, /position: row_at\(bed, drawn, now\)/)
+	// while the roster is behind and the act on the glass while one is in flight —
+	// and the published second is that number **held by the box's own sample**
+	// (`hand.js::held_at`, §7.1's hold: a pause is a word merged onto a sample, and
+	// it must not carry the bar backwards)
+	assert.match(SCREENS, /position: film \? held_at\("show", [^\n]*?row_at\(show, drawn, now\)/)
+	assert.match(SCREENS, /position: held_at\("bed", [^\n]*?row_at\(bed, drawn, now\)/)
 	assert.match(read("../../apps/talebox/cue_age.js"), /export function row_at\(group, row, now = Date\.now\(\)\)/)
 	assert.match(read("../../apps/talebox/cue_age.js"), /seen_at\(row, now\)/)
 	assert.doesNotMatch(SCREENS, /bar_at\(null, show, Date\.now\(\)\)/, "never the device's stamp against the page's clock")

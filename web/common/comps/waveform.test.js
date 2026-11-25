@@ -269,8 +269,17 @@ test("a record's own player draws the bar while a screen stands, and presses whe
 	// own list both draw it — never `sampled_at` against `Date.now()`
 	has(AGE, "export function row_at(group, row, now = Date.now())");
 	has(AGE, "seen_at(row, now)");
-	has(HAND, "position: row_at(bed, drawn, now)");
-	has(HAND, "film ? row_at(show, drawn, now) : 0");
+	// …and the second the bar publishes **is that arithmetic, held per clock group**
+	// (`hand.js::held_at`, §7.1's hold, `docs/ui/rilti.md` §12.19): the page's number
+	// is wrapped by the box's own sample, so a pause — a *word* the box merges onto a
+	// last sample — cannot carry the published head backwards. The wrap is the fact
+	// asserted here: a `position:` that skipped `held_at` would rewind the bar.
+	assert.match(
+		HAND,
+		/position: held_at\("bed", [^\n]*?row_at\(bed, drawn, now\)/,
+		"the bed's second is the page's, held by the box's sample",
+	);
+	assert.match(HAND, /position: film \? held_at\("show", [^\n]*?row_at\(show, drawn, now\)/);
 	assert.doesNotMatch(HAND, /bar_at\(null, bed, Date\.now\(\)\)/, "never two machines' clocks subtracted");
 });
 
@@ -292,9 +301,20 @@ test("a record's own player follows a screen playing it when this page is not th
 	has(PLAYER, "$: follow = playing_on(rows, rid, now)");
 	has(PLAYER, "if (following?.playing) now = Date.now()");
 	has(PLAYER, "}, CLOCK_TICK_MS)");
-	// **whose record it is**: a record sounding *in this hand* is the hand's, and a
-	// screen's row must not take its controls; attached, the bar wins too
-	has(PLAYER, "$: following = !room && !!follow && !(mine && $sound.playing)");
+	// **whose record it is**: a record **this hand holds** is the hand's, playing or
+	// paused — `mine`, never `$sound.playing`. The old rule read the *word*, so the
+	// second after a press the palm still held the record and the face had already
+	// handed itself to a screen's row: a clock seconds from the one it drew (the
+	// owner, 2026-11-25: *the backtrack also happens when pausing a detached
+	// screen*). A screen's row is the face's only when this hand holds nothing at
+	// all — the viewer a page opens cold, the case this rule was written for; and
+	// attached, the bar wins too.
+	has(PLAYER, "$: following = !room && !!follow && !mine");
+	assert.doesNotMatch(
+		PLAYER,
+		/following = !room && !!follow && !\(mine && \$sound\.playing\)/,
+		"a held record is the hand's whether or not it is sounding",
+	);
 	// **the words**: the face says which screen it is following (`here is where`)
 	has(PLAYER, 'data-follow={following ? follow.device : ""}');
 	has(PLAYER, "data-follow-said");

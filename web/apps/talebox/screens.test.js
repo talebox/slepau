@@ -139,12 +139,18 @@ test("a screen holding nothing leads with its name and tails with where it rests
 	// the tail — the mark drawn, never typed
 	assert.match(ROOM, /class="where lead" title=\{name_of\(row\)\}/);
 	assert.match(ROOM, /<span class="rest" title=\{rest_of\(row\.idle\)\}>\{rest_of\(row\.idle\)\}<\/span>/);
-	// **a screen's name is worn by every kind of row**: the live one (in `.say`, under
-	// the clock), the attached bar, the landing/quiet pair, and this hand's own — the
-	// same mark, the same size, the same place (the owner: it read as *a stray tag*)
+	// **the mark-and-name is worn by the strips that still draw one**: the blank
+	// bar's — a screen with nothing to play has no pill to carry a name, so that
+	// row keeps its own (the owner, 2026-11-25) — and the landing/quiet pair's. A
+	// **reading's** name is the pill's faint line now (`said={[screen_name,
+	// bar_said]…}`), and the second row under the card went with it: the let-go
+	// rides the pill's own door, so an attached screen's card is one object like a
+	// detached one. **No row says `this hand` any more** — that strip went with the
+	// cast door's move onto the pill (the owner, 2026-12-03: *remove the row that
+	// says this hand + cast button*).
 	const wheres = (ROOM.match(/class="where"/g) ?? []).length;
-	assert.equal(wheres, 3, "a live row, the bar, and the landing/quiet row");
-	assert.match(ROOM, /class="where own"/, "and this hand's own row says what it is not");
+	assert.equal(wheres, 2, "the blank bar's strip, and the landing/quiet row");
+	assert.doesNotMatch(ROOM, /class="where own"/, "the hand's own sound owns no strip");
 });
 
 test("the row is the door, and the only control on it is the glyph", () => {
@@ -367,19 +373,24 @@ test("the bar holding nothing offers the let-go only", () => {
 	assert.match(css, /\.strip \{[^}]*background: var\(--background-alt\)/);
 });
 
-test("the hand's own sound wears the same strip as a screen's", () => {
+test("the hand's own sound is the same card as a screen's, with the cast on its pill", () => {
 	// the owner: the detached pill *"looks related to nothing"*. Same card, same
-	// strip, `this hand` where a screen's name goes — and its one press is the cast
+	// pill, the same faint line a screen's reading wears — and its one act is the
+	// pill's own door. **The strip under it is gone** (the owner, 2026-12-03:
+	// *remove the row that says this hand + cast button and instead put the cast
+	// button on the left side of the controls like we did in rilti's player*):
+	// `this hand` was a second row naming a thing the pill already is, and the
+	// cast moved to the glyph rilti's bar wears.
 	const own = ROOM.slice(ROOM.indexOf('class="screen bar own"'));
-	assert.match(own, /<span class="where own"><span>this hand<\/span><\/span>/);
-	assert.match(own, /class="strip-go cast"/);
-	assert.match(own, /on:click=\{toggle_card\}/);
+	assert.doesNotMatch(own, /class="strip"/, "one object, not a card over a strip");
+	assert.doesNotMatch(own, /class="where own"/, "…and no row says `this hand`");
+	assert.match(own, /cast=\{\$door\$\}/, "the cast is the pill's door");
+	assert.match(own, /on:cast=\{toggle_card\}/);
 	// **a door exists only if it can act** (`cue.js::cast_door_of`): the word and
 	// the press come from the screens, not from a literal (the owner: a Cast button
-	// with no screens available)
-	assert.match(own, /aria-label=\{\$door\$\}/);
-	assert.match(own, /\{#if \$door\$\}[\s\S]{0,400}?class="strip-go cast"/);
+	// with no screens available) — so the pill is handed `""` and draws no glyph
 	assert.match(ROOM, /import \{ toggle_card, door\$ \} from "\.\/cast\.js"/);
+	assert.match(read("../../common/comps/SoundPill.svelte"), /\{#if cast\}/, "the pill draws no door it cannot act with");
 	// …and it is a *bar*, like the screen's: one shape, two owners
 	assert.match(own, /<SoundPill\n\t+bar/);
 });
@@ -417,7 +428,11 @@ test("the bar that is already the screen's is not a door to *where to?*", () => 
 	const own = ROOM.slice(ROOM.indexOf('class="screen bar own"'));
 	assert.match(own, /open=\{\$door\$\}/, "the hand's own pill is the card's door — while there is one");
 	assert.match(own, /on:open=\{toggle_card\}/);
-	assert.match(own, /on:click=\{toggle_card\}/, "…and the strip says the same press in a word");
+	assert.match(own, /on:cast=\{toggle_card\}/, "…and the pill's cast glyph is the same press (the strip's word is gone)");
+	// the attached bar *has* a door, and it is the release: one glyph, one press,
+	// drawn by the same pill (`SoundPill`'s `cast`, left of ⏮)
+	assert.match(head, /cast=\{`Detach from \$\{on_name\}`\}/);
+	assert.match(head, /on:cast=\{hold\.leave\}/);
 });
 
 test("the bar's reading is the attachment's, not the surface's", () => {
@@ -477,16 +492,30 @@ test("a seek that names a second is a sample at once, not a wait for the beat", 
 	// playhead) never echoed, and the bar stood still on the last sample until the
 	// beat. The device echoes the intent it just applied, and that is what makes
 	// the clock resume: `draw_bed`'s intent branch ends in `echo()`.
+	//
+	// **The intent branch owns no stride of its own** (the owner, 2026-12-03: *that
+	// scrubber/peaks in a strip … not moving in subsecond increments*): it borrowed
+	// `sound`'s 1.5 s echo stride and swallowed every fine step of a drag until it
+	// crossed one, then jumped. A second with no anchor *is* a person's press, so it
+	// is applied at face value — `0.05` s, under a frame's worth of audio, is the
+	// rounding below which two numbers are the same second. The 1.5 s stride is the
+	// element's own jump detector's, and stays there.
 	const STORE = room_source();
 	const branch = STORE.slice(
 		STORE.indexOf("if (!mine && !bed.sampled_at) {"),
 		STORE.indexOf("sync_element()", STORE.indexOf("if (!mine && !bed.sampled_at) {")),
 	);
 	assert.match(branch, /sound_seek\(bed\.position\)/, "the element follows a hand's second");
+	assert.match(
+		branch,
+		/Math\.abs\(Number\(clock\.position\) - Number\(bed\.position\)\) > 0\.05/,
+		"…at its face value: no stride borrowed from the element's own echo",
+	);
 	assert.match(branch, /\n\t\techo\(\)/, "…and the row is re-anchored to it at once");
 	// the element's own jump detection is still the other road (a big seek, a
-	// gesture on the television itself) — one stride, `sound`'s own
-	assert.match(STORE, /Math\.abs\(Number\(clock\.position\) - Number\(bed\.position\)\) > 1\.5/);
+	// gesture on the television itself) — one stride, `sound`'s own, on the
+	// element's own tick rather than on a row's second
+	assert.match(STORE, /Math\.abs\(at - was_at\) > 1\.5/);
 	// a film is covered by its element's own `timeupdate` echo (`picture_element`),
 	// so the bed is the only channel that needed this
 	assert.match(STORE, /el\.addEventListener\("timeupdate", \(\) => \{[\s\S]{0,240}?echo\(\)/);
@@ -534,7 +563,9 @@ test("a surface that compiles is not a surface that runs", () => {
  * included), a parameter, a `$:` assignment's own target, a property key or a
  * member's name (those are not names this file owns), or a browser global (a
  * bare `addEventListener` is `window`'s, which is the one loose spelling the
- * platform allows). An identifier that is none of those is a name nothing has.
+ * platform allows — and `new Image()` is the platform's own constructor, which
+ * no import can supply). An identifier that is none of those is a name nothing
+ * has.
  */
 const FREE = new Set(
 	`if else for of in const let var function return new typeof this true false null undefined void do while switch
@@ -547,7 +578,7 @@ const FREE = new Set(
 	Event CustomEvent EventTarget AbortController AbortSignal Blob File FormData Headers Response Request
 	URL URLSearchParams URLPattern localStorage sessionStorage indexedDB location history atob btoa
 	ResizeObserver MutationObserver IntersectionObserver PerformanceObserver
-	HTMLImageElement HTMLVideoElement HTMLCanvasElement HTMLElement Element Node
+	HTMLImageElement HTMLVideoElement HTMLCanvasElement HTMLElement Element Node Image
 	Uint8Array Int8Array Uint16Array Int16Array Uint32Array Int32Array Float32Array Float64Array
 	ArrayBuffer SharedArrayBuffer DataView TextDecoder TextEncoder MediaRecorder MediaSource WebSocket
 	AudioContext webkitAudioContext AudioWorkletNode OffscreenCanvas DOMPoint DOMMatrix CanvasRenderingContext2D

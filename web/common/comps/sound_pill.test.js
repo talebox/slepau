@@ -59,12 +59,18 @@ test("the pill is one component, and the room under *you* is the only place it i
 	assert.match(pill, /class="door"/);
 	// one clock, one rule: the length while paused, the head while playing
 	assert.match(pill, /playing \|\| scrubbing\s*\?\s*duration_pretty\(Math\.floor\(position\)\)/);
-	// …and the room hands the cast card a press that says what it does
-	assert.match(room, /on:click=\{toggle_card\}/);
+	// …and the room hands the cast card a press that says what it does: **the
+	// pill's own cast door** (`SoundPill`'s `cast`, left of ⏮), because the strip
+	// that said *this hand* and *Cast* in a word is gone (the owner, 2026-12-03:
+	// *remove the row that says this hand + cast button and instead put the cast
+	// button on the left side of the controls like we did in rilti's player*)
+	assert.match(room, /on:cast=\{toggle_card\}/);
 	// **a door exists only if it can act** (`cue.js::cast_door_of`): the word the
-	// room's own row wears comes from the screens, not from a literal
-	assert.match(room, /aria-label=\{\$door\$\}/);
-	assert.match(room, /\{#if \$door\$\}/);
+	// room's own row wears comes from the screens, not from a literal, and the pill
+	// draws no button for an empty word
+	assert.match(pill, /export let cast = ""/);
+	assert.match(room, /cast=\{\$door\$\}/);
+	assert.match(pill, /\{#if cast\}/);
 });
 
 test("the clock is the house's, never a spelling of its own", () => {
@@ -108,7 +114,8 @@ test("the room draws one sound at a time: the screen's bar, or this hand's own",
 	assert.match(room, /\$: held = pose === "own" && !!\$bar\.src/, "the local row is the detached one");
 	assert.match(room, /\{#if pose === "bar"\}[\s\S]*?<SoundPill/, "the attached screen's row is the pill");
 	// the attached row is upgraded: back, play, next (a film's next is its own +10 s)
-	// in the bar, and the let-go in the screen's own strip under it
+	// in the bar, and **the let-go as the pill's own door** — one glyph left of ⏮,
+	// the same one rilti's bar wears, so an attached card is one object
 	const attached = room.slice(room.indexOf('{#if pose === "bar"}'), room.indexOf("{#each others"));
 	assert.match(attached, /\bprev=\{true\}/);
 	assert.match(
@@ -116,15 +123,21 @@ test("the room draws one sound at a time: the screen's bar, or this hand's own",
 		/\bskip=\{\$bar\.film \|\| \$bar\.index \+ 1 < \$bar\.of\}/,
 		"a next is drawn only where there is one: a list is not a ring",
 	);
+	assert.match(attached, /cast=\{`Detach from \$\{on_name\}`\}/);
+	assert.match(attached, /on:cast=\{hold\.leave\}/);
+	// …and only a screen with **nothing to play** keeps a strip: there is no pill to
+	// carry a door, and the release is the only control that row has
 	assert.match(attached, /class="strip"/);
 	assert.match(attached, /class="strip-go detach"[\s\S]{0,300}?hold\.leave\(\)/);
-	// the local row is the plain one: no screen, no place, and its strip says *this
-	// hand* with the one press that row can make
+	// the local row is the plain one: no screen, no place, and **no strip at all** —
+	// the pill is the whole row and its cast glyph is the one press (the owner,
+	// 2026-12-03: the row that said *this hand* is gone)
 	const local = room.slice(room.indexOf("{#if held}"));
 	assert.match(local, /<SoundPill/);
+	assert.doesNotMatch(local, /class="strip"/, "one object, not a card over a strip");
 	assert.doesNotMatch(local, /detach=/, "a detached hand has nothing to let go of");
 	assert.doesNotMatch(local, /screen=\{\$bar/, "…and no screen to name");
-	assert.match(local, /<span class="where own"><span>this hand<\/span><\/span>/);
+	assert.match(local, /on:cast=\{toggle_card\}/, "its one act is the cast card's door");
 	// **home mounts the room, and the room is where the list comes from**
 	assert.match(home, /<Screens \/>/);
 	// home keeps only the sound's own end (`$bar.remote` says whether it is this
@@ -148,8 +161,9 @@ test("the pill's transport is one row for every medium, and the wave is its floo
 	const body = pill.slice(pill.indexOf('data-play="pill"'));
 	assert.ok(body.indexOf('dispatch("prev")') < body.indexOf('dispatch("toggle")'), "back sits before play");
 	assert.ok(body.indexOf('dispatch("toggle")') < body.indexOf('dispatch("skip")'), "next sits after play");
-	// **the let-go left the capsule** (`Screens.svelte`'s strip owns it now): a
-	// release beside a name is one press, and the pill is a transport
+	// **the let-go is not a verb of the pill's own**: the room names it as the pill's
+	// `cast` door (*Detach from <screen>*), so the capsule has no release glyph of
+	// its own between the transports
 	assert.doesNotMatch(pill, /export let detach|dispatch\("detach"\)/);
 
 	// **one box for the glyph buttons** — two spellings of one button is how a row

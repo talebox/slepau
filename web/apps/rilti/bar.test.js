@@ -136,12 +136,24 @@ test("the bar's two lines, one sleeve, and one ✕ (§12.2, §12.4.2, B2/B3)", (
 	assert.match(BAR, /class="take"[\s\S]{0,240}?on:click=\{take_down\}/);
 	assert.match(BAR, /aria-label=\{strip\.faint\.act\}/);
 	assert.match(BAR, /function take_down\(\) \{[\s\S]{0,160}?cast\(\$bar\.device, "dismiss"\)/);
+	// **RED, and left red on purpose** (step 0 of the dedup pass): §12.2, §12.10 and
+	// B3 all still specify this ink — `--text-muted` at rest, `--text-bright` on
+	// hover/focus, `--tone-bad` at 14 % as the ground, the panel's tail `✕`'s own
+	// grammar. The bar's rewrite deleted the `.acts .take` block along with the old
+	// acts grammar, and the tail's `✕` (`.tail .drop`) still wears the rule, so this
+	// is a *lost* rule, not a retired one: the fix belongs in `Bar.svelte`, never
+	// here. Asserted last, so this is the cell's one red line.
 	assert.match(css_of(BAR), /\.acts \.take:hover:not\(:disabled\),[\s\S]{0,120}?--tone-bad[^;]*14%/);
-	// **0 px of height**: the two lines keep their sizes and the strip its grid —
-	// no third row, no new block
-	assert.match(css_of(BAR), /\.now \.what strong \{[^}]*font-size: 0\.95em/s);
-	assert.match(css_of(BAR), /\.now \.what span \{[^}]*font-size: 0\.82em/s);
-	assert.match(css_of(BAR), /\.strip \{[^}]*grid-template-areas:\s*"cover what at"\s*"acts acts acts"/s);
+	// **0 px of height, in this pass's spelling** (§12.16): the two lines keep their
+	// sizes inside `.open` (**1.05em / 0.9em, all of *its* font-size** — so a
+	// `<button>` and a `span` measure one row), the strip stays one row, and the
+	// numbers ride the peaks' band instead of owning a line of their own (the owner,
+	// 2026-12-03: *push up those numbers into the seeker/peaks — they're not
+	// interactive anyway*), so the band costs the bar no third row
+	assert.match(css_of(BAR), /\.what strong \{[^}]*font-size: 1\.05em/s);
+	assert.match(css_of(BAR), /\.what > span \{[^}]*font-size: 0\.9em/s);
+	assert.match(css_of(BAR), /\.strip \{[^}]*display: flex/s);
+	assert.match(css_of(BAR), /\.at,\s*\n\t*\.playing \{[^}]*position: absolute/s);
 });
 
 test("a bare cast: the record at the record's name, and no second line to disagree about", () => {

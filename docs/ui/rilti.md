@@ -2910,13 +2910,13 @@ keeps its name on the same object**:
 | the read | today | after |
 |---|---|---|
 | `.now`, `data-playing`, `data-index`, `data-tracks`, `data-album` | the transport's record | **unchanged** — the transport's record is now *also* what `data-track` means, which it was not |
-| `data-track` | the named record (the picture, when one is up) | the **transport's** record — the song. **The `picture` unit now visits this state** (it was written after this section, #266) and its two cells assert the pre-B1 fold (`data-track === picture.id`, `.what strong === picture.name`); they read a *value*, not a selector, and they are the lane's to update (§12.15) |
+| `data-track` | the named record (the picture, when one is up) | the **transport's** record — the song. The `picture` unit (written after this section, #266) visits this state and asserts this **value**; the lane is updated to it — the bed's record, read off the screen's own echo's `bed.index` and the seeded album (§12.15) |
 | `data-position` / `data-duration` / `data-place` | the clock channel's | **unchanged**, and now honest: they are the loud channel's in every state |
-| `.now .what strong` | the named record | the **loud channel's name** — the song in every state a cell visits; the one cell that visits a picture-over-bed state reads the picture's tag today and the song's after B1/B2 (§12.15) |
+| `.now .what strong` | the named record | the **loud channel's name** — the song in every state a cell visits; the one cell that visits a picture-over-bed state read the picture's file name before B1/B2 and **asserts the song's title now** (§12.15) |
 | `.now .what span` | `album · artist` (+ the sentences) | the faint line: the other channel's phrase, the bed's provenance, or one sentence. Same element, first span of `.what`, same ellipsis ⇒ `BAR_FIT`'s `sub` and its red proof read it unchanged |
 | `.now .at .clock` / `.now .at .place` | the clock channel's | **unchanged** |
 | `.now .acts button` | the transport's | **unchanged**, plus one `✕` whose `aria-label` names its own act; `bar_holds` reads the boxes as evidence |
-| `.now .cover`, `.cover img`, `.cover .blank` | the named record's sleeve | the **presentation's** while one stands, else unchanged — the `picture` unit measures this very state and its `sleeve_probe` (§12.15) |
+| `.now .cover`, `.cover img`, `.cover .blank` | the named record's sleeve | the **presentation's** while one stands, else unchanged — the `picture` unit asserts this very state's sleeve is the picture's own poster at the poster rung (§12.15) |
 | `.now .progress > i` | the track's progress | unchanged |
 | the panel's `.end` clocks, `.wave .floor`, `data-played`, `aria-valuenow` | — | unchanged |
 
@@ -2925,12 +2925,14 @@ What changes is a *value*, in one state (`a picture over the music`) — and the
 fold's own cells (`common/stores/bar.test.js`, `apps/talebox/cue.test.js`) grow
 the state table above. **One unit does visit that state**: the `picture` unit
 (#266, written after this section) casts a picture over a playing bed and reads
-the bar. Its frames still shoot and its sleeve, clock, place and phrase cells
-still pass; its two cells that assert the *old* fold — `data-track` is the
-picture and `.what strong` is the picture's file-derived name — go red, because
-that is exactly what B1 and B2 change. No selector moves and no lane file is
-edited by this pass: the two strings are the lane's own next edit. The `cast`
-unit still passes untouched (it never presents anything).
+the bar. Its frames still shoot; its clock, place and phrase cells still pass.
+Its two cells that asserted the *old* fold — `data-track` is the picture and
+`.what strong` is the picture's file-derived name — went red under B1 and B2,
+and **the lane is edited to the shipped truth** (§12.15): `data-track` is the
+bed's record, `.what strong` is the song's title, the sleeve is asserted to be
+the picture's poster, the acts to be five with the `✕` last, and the bar's words
+to hold no file name. No selector moved; two values did. The `cast` unit still
+passes untouched (it never presents anything).
 
 **One thing this reading turned up, not this pass's to fix**: `vidni.mjs`'s `BAR`
 reads `now.classList.contains("remote")`, and `Bar.svelte` never sets
@@ -3035,8 +3037,9 @@ a note is chunk's record and has no face at kurji's door (§12.4.3).
 **B1–B7 are built.** The `picture` unit of the `rilti-albums` lane was run for
 this pass — `node web/e2e/pixels/shoot.mjs --flow rilti-albums --only picture
 --out .tmp/pixels/twochannels` — with its two cells that *wait on and assert the
-old fold* relaxed locally and the file restored afterwards (no lane file is
-edited: `git status web/e2e/pixels` is empty). The shot is a picture cast over a
+old fold* relaxed locally and the file restored afterwards (no lane file was
+edited by that run: `git status web/e2e/pixels` was empty then; the lane's own
+update landed after it, §12.11). The shot is a picture cast over a
 playing bed; the words below are what the bar drew.
 
 | the read | before (#266, the old fold) | after, 390 | after, 1600 (the desk) |
@@ -3065,9 +3068,13 @@ phrase alone has 48.5 px of room, and at the desk 607.1.
 
 The lane's own two stale cells — `data-track` is the picture, `.what strong` is
 the picture's name — went red on the first run and green under the new rule on
-the second; they read the *values* B1/B2 change, not a selector, and the lane is
-where they move (§12.11). The `picture` unit's own panel finding stands: the head
-is a `span` and the body is absent — §12.7's answer.
+the second; they read the *values* B1/B2 change, not a selector. **The lane is
+now edited** (§12.11): the `data-track` cell asserts the **bed's** record (the
+screen's own echo's `bed.index` resolved against the seeded album), the loud
+line the song's title, the sleeve the picture's poster, the acts five with the
+`✕` last, and the bar's words hold no file name. A re-run of the unit on this
+state is the lane's own green. The `picture` unit's own panel finding stands: the
+head is a `span` and the body is absent — §12.7's answer.
 
 **Deviations from §12.4's drawings, as built:**
 

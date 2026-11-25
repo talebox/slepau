@@ -1864,7 +1864,12 @@ Rules the owner settled:
   (10 s, pinned at both ends by its own cell: `10.0` is `prev`, `10.001` is
   `start`; the first item has nothing before it and lands at 0). A **video keeps
   ±10 s**: its unit is the second, not the song, and a presented video is no
-  session's item to step to. The focus walk over the three controls moved to
+  session's item to step to. **The four presses are one fold**
+  (`common/stores/press.js::press_act`): the bar's ⏮/⏭ and the room's arrows are
+  the same act over the same state, so the phone and the television cannot answer
+  one song two ways — a bar's ⏮ that always named the item before (built before
+  this fold) was that divergence, at 1:30 into a song as readily as at 0:02. The
+  focus walk over the three controls moved to
   `ArrowDown`/`ArrowUp`, so nothing became unreachable — and the ring dial keeps
   its own arrows (it is a slider), which stop propagating.
 - **Every change is the 2 s fade** (§5), including a note arriving over a cover
@@ -3137,7 +3142,7 @@ took it* on home; a **holder is also a row's tail** (`held by tablet`, §7.4).
 
 | on the screen | detached row | attached bar |
 |---|---|---|
-| **a bed playing** (album, playlist) | sleeve, item title, artist, `2 of 6`, clock, ■/▶, the wave; the whole row attaches | the bar's clock and place, back (`index − 1`, or `0:00` on the first), next (`index + 1`) |
+| **a bed playing** (album, playlist) | sleeve, item title, artist, `2 of 6`, clock, ■/▶, the wave; the whole row attaches | the bar's clock and place, back (`0:00` this song, or the item before inside its first ten seconds — `press.js::press_act`, `stage.js::left_of`), next (`index + 1`, and nothing at the last item), the same four acts the room's arrows press |
 | **a bed paused** | the same row, the wave quiet, the glyph is ▶ | the bar, paused, the same three presses |
 | **a lone record** | sleeve, its name, its artist, the wave | back is the record's start; **no next** — a record has no list |
 | **a film** | poster, the film's name, `a video on the screen`, the film's own clock, ▶/■ (its own `present_toggle`) | the film's own clock, −10 s / +10 s, no next item |

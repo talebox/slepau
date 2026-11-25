@@ -23,6 +23,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { get } from "svelte/store";
 
 import { artist_lit, attach$, bar$, bar_acts, lit_key_of, mark_of, on_bar_of, remote$, route_bar } from "./bar.js";
@@ -701,3 +702,21 @@ test("the bar and the roster are two questions: a standing-aside page has one an
 	assert.equal(playing_on([screen_row()], "r1", 10_000).device, "tv", "the roster names the screen playing it");
 	sound.set({ id: "", src: "", kind: "", title: "", playing: false, position: 0, duration: 0 });
 });
+
+test("the bar's four presses are one fold, and nothing here decides a medium twice", () => {
+	// **the dedup round** (the owner, 2026-12-02): the bar's ⏮ always named the
+	// item before while the room's ← restarted the song, because each road decided
+	// *where a press goes*. Both are `press.js::press_act` now — the hand's bar
+	// spells the decision as a cue (`hand.js::bar_act`), the room's page as a local
+	// act (`screen.js::screen_press`), and no `bar.film`/`bar.blank` test of its
+	// own is left in the press
+	const hand = readFileSync(new URL("./hand.js", import.meta.url), "utf8");
+	assert.match(hand, /const act = press_act\(bar_state\(bar\), verb, opts\)/);
+	for (const verb of ["toggle", "prev", "skip"])
+		assert.match(hand, new RegExp(`export const bar_${verb} = \\(\\) => bar_act\\("${verb}"\\)`), `bar_${verb} is the fold's`);
+	assert.match(hand, /export const bar_seek = \(detail\) => bar_act\("seek", \{ seconds: detail \}\)/);
+	assert.doesNotMatch(hand, /if \(bar\.(film|blank)\) return/, "a medium decided in the bar's press again");
+	// **a detached hand's ⏮ is still its own record's start** — the fold's `own`
+	// channel, spelled here
+	assert.match(hand, /case "start":[\s\S]{0,120}?sound_seek\(0\)/);
+})

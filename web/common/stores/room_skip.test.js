@@ -67,3 +67,38 @@ test("the last item's skip asks for nothing and the room keeps playing it", asyn
 	assert.equal(get(sound).playing, true)
 	assert.equal(r.box.row(SCREEN).error, undefined, "nothing was refused: no item was ever named")
 })
+
+test("the screen's own ⏭ at the last item asks for nothing too", async (t) => {
+	// **the other road of the same press** (`docs/vidni.md` §7.9): the bar's ⏭ is
+	// `hand.js::bar_act`, the room's own arrow is `screen.js::screen_press`, and
+	// both are `press.js::press_act` over the same state — so the room refuses the
+	// step past the end exactly where the hand's bar does, and names no index no
+	// item holds
+	const r = room({
+		facts: FACTS,
+		playlists: [{ id: "ruben/p1", name: "Kitchen list", tracks: ITEMS.map((one) => one.id) }],
+	})
+	t.after(() => r.close())
+	const el = r.element()
+	await r.flush()
+	r.play_list({ kind: "playlist", key: "playlist:ruben/p1", title: "Kitchen list", items: ITEMS, index: 0 })
+	await r.flush()
+	el.duration = 190
+	el.fire("loadedmetadata")
+	el.currentTime = 30
+	el.fire("timeupdate")
+	await r.flush()
+
+	await r.as_screen(() => r.screen.skip())
+	await r.flush()
+	assert.equal(bed_of(r).index, 1, "the room's own ⏭ walks the list")
+	// …and at the last item it is not a press at all: no act, and the room does
+	// not blank on an index no item holds
+	const wrote = r.box.accepted.length
+	assert.equal(r.screen.skip(), null, "the last item's ⏭ asks for nothing")
+	await r.flush()
+	assert.equal(r.box.accepted.length, wrote, "no act was written")
+	assert.equal(bed_of(r).index, 1, "the row still names the item that is up")
+	assert.equal(bed_of(r).playing, true, "and it is still playing")
+	assert.equal(r.box.row(SCREEN).error, undefined, "nothing was refused: no item was ever named")
+})

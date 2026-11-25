@@ -32,9 +32,11 @@ import { load_shelf } from "../../apps/rilti/shelf.js"
 import { back_shelf } from "./lists.js"
 import { boot } from "./hand.js"
 // **The bar's presses are published where a common surface can reach them**
-// (`@stores/bar::bar_acts`): the three acts stay this store's (`hand.js`), and a
+// (`@stores/bar::bar_acts`): the four acts stay this store's (`hand.js`), and a
 // viewer's player hands its transport here instead of spelling a fourth road to
-// the room (§7.2: attached, a press is an act at the screen).
+// the room (§7.2: attached, a press is an act at the screen). They are one fold
+// (`./press.js`) shared with the screen's own page (`screen.js::screen_press`),
+// so a hand's bar and the room's arrows cannot answer one state two ways.
 import { bar_prev, bar_seek, bar_skip, bar_toggle } from "./hand.js"
 import { route_bar } from "./bar.js"
 
@@ -74,6 +76,7 @@ export {
 	present$,
 	release_picture,
 	rewind,
+	screen_press,
 	showing$,
 	skip,
 	watch,

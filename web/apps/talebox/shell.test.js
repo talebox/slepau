@@ -639,9 +639,9 @@ test("the screen draws the shell's one sound — never a second media element", 
 	// `docs/vidni.md` §7.3 and the owner's 2026-11-25 report), and no
 	// `<audio>`/`<video>` is minted here. The element belongs to `@stores/sound`.
 	assert.match(vidni_stage, /from "@stores\/sound"/, "the one store");
-	assert.match(vidni_stage, /toggle\(\)/, "pause/play is the store's");
-	assert.match(vidni_stage, /rewind\(\)/, "skip back is the room's previous song");
-	assert.match(vidni_stage, /skip\(\)/, "skip forward is the room's next song");
+	assert.match(vidni_stage, /screen_press\("toggle"\)/, "pause/play is the room's own press");
+	assert.match(vidni_stage, /screen_press\("prev"\)/, "skip back is the room's previous song");
+	assert.match(vidni_stage, /screen_press\("skip"\)/, "skip forward is the room's next song");
 	assert.ok(!/<(audio|video)\b/.test(vidni_stage), "no second element in the pose");
 	assert.ok(!/new Audio\b/.test(vidni_stage), "…and no second engine behind it");
 	// …and the two steps are one spelling: the session's handler table presses
@@ -717,9 +717,13 @@ test("the sound slot's three presses are the store's, read by the one room compo
 	const store = code("../../common/stores/hand.js");
 	for (const fn of ["bar_toggle", "bar_seek", "bar_skip", "bar_prev"])
 		assert.match(store, new RegExp(`export const ${fn} =`), `@stores/screens owns \`${fn}\``);
-	// …and the film's own transport is still the top channel's, in the one place
-	assert.match(store, /if \(bar\.film\) return Promise\.resolve\(present_step\(-10, bar\.device\)\)/);
-	assert.match(store, /if \(bar\.film\) return Promise\.resolve\(present_toggle\(bar\.device\)\)/);
+	// …and the channel — a film's own clock, the bed's, or the hand's element —
+	// is the fold's one decision (`press.js::press_act`), which this road only
+	// spells: no `bar.film` test of its own survives in the press
+	assert.match(store, /const act = press_act\(bar_state\(bar\), verb, opts\)/);
+	assert.match(store, /if \(act\.channel === "film"\) return Promise\.resolve\(present_toggle\(bar\.device\)\)/);
+	assert.match(store, /return Promise\.resolve\(present_step\(act\.seconds, bar\.device\)\)/);
+	assert.doesNotMatch(store, /if \(bar\.film\) return/, "a stale `bar.film` branch in the bar's press again");
 });
 
 /**

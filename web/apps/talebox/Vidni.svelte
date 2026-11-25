@@ -37,16 +37,8 @@
 	 * (`stage.js::transport_shown`).
 	 */
 	import { onMount, tick } from "svelte";
-	import {
-		showing$,
-		present$,
-		bed_toggle,
-		present_toggle,
-		present_step,
-		rewind,
-		skip,
-	} from "@stores/screens";
-	import { sound, seek } from "@stores/sound";
+	import { showing$, present$, screen_press } from "@stores/screens";
+	import { sound } from "@stores/sound";
 	import { peaks_of } from "@stores/peaks";
 	import { turn as turn_pose } from "@stores/pose";
 	import { drawn, transport_shown, STRIP_MS } from "./stage.js";
@@ -152,16 +144,15 @@
 	 *  forward, left goes to beginning of song except in first 10s in which case it
 	 *  goes to the previous song*).
 	 *
-	 *  On the **bed** a song is the unit: right is the session's next item — the
-	 *  same act as a hand's `skip` (`@stores/screens::skip`), and with no session a
-	 *  +10 s, which is the only thing left to mean — and left is `stage.js::left_of`'s
-	 *  answer: this song's beginning, or the item before it inside its first ten
-	 *  seconds.
-	 *
-	 *  A **video keeps ±10 s**: §7.3's table gives a film its own transport and its
-	 *  own unit — a second, not a song — and a presented video is not a session's
-	 *  item at all (unless a reel cast it, and then the reel moves on by itself and
-	 *  by picture, not by arrow), so there is no "next item" for it to step to.
+	 *  **Both arrows are the room's one fold** (`@stores/screens::screen_press` →
+	 *  `@stores/press`): right is the session's next item — the same act a hand's
+	 *  `bar_skip` makes, and with no session the +10 s the strip's own label names —
+	 *  and left is `stage.js::left_of`'s answer: this song's beginning, or the item
+	 *  before it inside its first ten seconds. A **film keeps ±10 s** (§7.3's
+	 *  table gives a film its own transport and its own unit — a second, not a
+	 *  song), and a room with no transport takes no key at all. This file spells no
+	 *  branch of its own: it hands the verb over and asks whether the press was
+	 *  made.
 	 *
 	 *  Answering `true` means the key was taken, so the focus walk below only ever
 	 *  runs on the vertical axis: `ArrowDown`/`ArrowUp` walk the three controls,
@@ -172,14 +163,10 @@
 	 *  room's focus starts on the transport, which is where a remote lands.) */
 	function timeline_key(e) {
 		if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return false;
-		if (transport === "none") return false;
+		// **nothing to press is no key taken**: a still over a stopped room, a list's
+		// last item and a film at its own end ask for nothing (`press.js`)
+		if (!screen_press(e.key === "ArrowRight" ? "skip" : "prev")) return false;
 		e.preventDefault();
-		if (transport === "video") {
-			present_step(e.key === "ArrowLeft" ? -10 : 10);
-			return true;
-		}
-		if (e.key === "ArrowRight") skip();
-		else rewind();
 		return true;
 	}
 
@@ -511,10 +498,10 @@
 			present_position={$present$.position}
 			present_duration={$present$.duration}
 			present_title={$showing$.show?.item?.title ?? ""}
-			on:seek={(e) => seek(e.detail)}
-			on:toggle={() => (transport === "video" ? present_toggle() : bed_toggle())}
-			on:back={() => (transport === "video" ? present_step(-10) : rewind())}
-			on:forward={() => (transport === "video" ? present_step(10) : skip())}
+			on:seek={(e) => screen_press("seek", { seconds: e.detail })}
+			on:toggle={() => screen_press("toggle")}
+			on:back={() => screen_press("prev")}
+			on:forward={() => screen_press("skip")}
 		/>
 	{/if}
 

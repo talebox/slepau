@@ -162,17 +162,17 @@ test("the pill's transport is one row for every medium, and the wave is its floo
 	assert.match(pill, /\.thumb \{[^}]*width: 2\.2em/, "the sleeve has a size of its own — a dot was the bug");
 
 	// **back is a `skip` that names its index** (§7.2, §7.3): the wire has no
-	// previous verb, and `cue.js::act_of`'s `step_of` takes a press's own place
-	// as the target — the same shape the room's left arrow writes
-	assert.match(screens, /export const bar_prev = \(\) => \{/);
+	// previous verb, and the index is the place **the fold chose**
+	// (`press.js::press_act` → `{do: "skip", index}`); the bar only spells the
+	// cue, and `cue.js::act_of`'s `step_of` takes that place as the target
+	assert.match(screens, /export const bar_prev = \(\) => bar_act\("prev"\)/);
+	assert.match(screens, /cast\(bar\.device, "skip", \{ index: act\.index, of: bar\.of \}\)/);
 	assert.match(screens, /index: opts\.index \?\? null/);
-	assert.match(screens, /cast\(bar\.device, "skip", \{ index: at - 1 \}\)/);
-	// a film's back is its own −10 s, and **its next is its own +10 s** (no session
-	// to step, but the arrow always means something); a detached hand's is its
-	// record's start
-	assert.match(screens, /if \(bar\.film\) return Promise\.resolve\(present_step\(-10, bar\.device\)\)/);
-	assert.match(screens, /if \(bar\.film\) return Promise\.resolve\(present_step\(10, bar\.device\)\)/);
-	assert.match(screens, /if \(!bar\.remote\) return Promise\.resolve\(sound_seek\(0\)\)/);
+	// a film's back and next are its own ±10 s, and a detached hand's is its
+	// record's start — all of them the fold's `do`s, spelled once in this road
+	assert.match(screens, /return Promise\.resolve\(present_step\(act\.seconds, bar\.device\)\)/);
+	assert.match(screens, /Promise\.resolve\(sound_seek\(0\)\)/);
+	assert.match(screens, /const act = press_act\(bar_state\(bar\), verb, opts\)/);
 });
 
 test("a bar with nothing to press draws no glyph, no clock and no seek", () => {

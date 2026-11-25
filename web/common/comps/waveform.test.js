@@ -39,6 +39,7 @@ const PLAYER = read("./Player.svelte");
 const VIDNI = read("../../apps/talebox/Vidni.svelte");
 const TRANSPORT = read("../../apps/talebox/VidniTransport.svelte");
 const SCREENS = read("../../apps/talebox/Screens.svelte");
+const ROW = read("../../apps/talebox/ScreenRow.svelte");
 
 const has = (src, shown, said = "") => assert.ok(src.includes(shown), `lost ${shown}${said ? ` (${said})` : ""}`);
 const attr = (src, name) => new RegExp(`\\b${name}=\\{`).test(src);
@@ -49,7 +50,9 @@ test("the face and every host that draws it parse and compile, dom and ssr, warn
 		["SoundPill.svelte", PILL],
 		["Player.svelte", PLAYER],
 		["VidniTransport.svelte", TRANSPORT],
-		["Screens.svelte", SCREENS],
+		// **the room's row is a component of its own now** (4a, a *location* change):
+		// the host that draws the strip face is `ScreenRow.svelte`, and the room feeds it
+		["ScreenRow.svelte", ROW],
 	]) {
 		assert.doesNotThrow(() => parse(src, { filename: file }), `${file} parses`);
 		for (const generate of ["dom", "ssr"]) {
@@ -181,7 +184,7 @@ test("a face arrives as ink, and the box a caller gave it leaves as ink", () => 
 	// of home, `#268`). The bar the row leaves
 	// for is an `{#if}`, which Svelte removes at once — so the room's two surfaces
 	// are both cuts, and its cell is `apps/talebox/screens.test.js`'s.
-	assert.doesNotMatch(SCREENS, /\bout:dip\b/, "a row leaves as a cut: its box is the list's");
+	assert.doesNotMatch(ROW, /\bout:dip\b/, "a row leaves as a cut: its box is the list's");
 	// **reduced motion cuts the decoration, and only the decoration**: the query
 	// lives in one place and zeroes the transition there
 	has(DIP, '"(prefers-reduced-motion: reduce)"');
@@ -219,8 +222,10 @@ test("the screen's own player is reached: its ring's clock and its rows' samples
 	// the row asks `cue.js::screen_at`, which is `transport_of` over `row_at`, so a
 	// still's row has no second and no surface re-spells the rule (§7.3)
 	has(SCREENS, "screen_at(row, now)", "the row's clock is the door, on the page's clock");
-	has(SCREENS, "position={screen_at(row, now) ?? 0}", "and the row's strip is drawn from it");
-	has(SCREENS, "playing={live_of(row)}");
+	// **the strip's props are the room's fold, handed to the row** (4a, a *location*
+	// change): the same second and the same live flag, read off the same expressions
+	has(SCREENS, "position: screen_at(row, now) ?? 0", "and the row's strip is drawn from it");
+	has(SCREENS, "playing: live_of(row)");
 	assert.doesNotMatch(SCREENS, /sampled_at: channel_of\(row\)\.sampled_at/, "never the device's stamp");
 	assert.doesNotMatch(SCREENS, /Date\.now\(\) - .*\.at\b/, "never a box stamp subtracted from a page clock");
 	// the row's tick is what moves it between beats, and the component then runs

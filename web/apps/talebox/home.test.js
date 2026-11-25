@@ -25,6 +25,10 @@ const src = readFileSync(new URL("./Home.svelte", import.meta.url), "utf8")
 const HOLD = readFileSync(new URL("../../common/stores/screen_door.js", import.meta.url), "utf8")
 /** **The room under *you*** — one component, both pages (`Screens.svelte`). */
 const SLOT = readFileSync(new URL("./Screens.svelte", import.meta.url), "utf8")
+/** **The room's row** — a component of its own since 4a (`docs/ui/rilti.dedup.md`
+ *  §3, a *location* change): a cell about the row's markup or its ink reads it
+ *  here, and the behaviour it pins is the same one. */
+const ROW = readFileSync(new URL("./ScreenRow.svelte", import.meta.url), "utf8")
 /** the row's own questions — *is there something on it*, *which channel*, *which
  *  press* — are `cue.js`'s, beside `active_of` */
 /** **The barrel and its four subjects, as one text** — the cells below hold where
@@ -184,7 +188,10 @@ test("the row is the door, and the let-go is the bar's own last control", () => 
 	// back — the claim is what writes `remote$`, so attach without it would leave
 	// this page drawing its own song while the row said *On …*.
 	assert.match(SLOT, /const hold = screen_door\(\)/)
-	assert.match(SLOT, /on:click=\{\(\) => hold\.take\(row\.device\)\}/, "the row's door is the attach")
+	// **the door's press still lands in the one hold** — the row says `take`, the room
+	// takes the device it is on (4a, a *location* change)
+	assert.match(SLOT, /on:take=\{\(\) => hold\.take\(row\.device\)\}/, "the row's door is the attach")
+	assert.match(ROW, /dispatch\("take"\)/, "…and the row's door says it")
 	// the let-go is the room's own press, at the right end of the screen's strip:
 	// the pill keeps a transport only (a name and an icon must never crowd it out),
 	// and the strip is where a thumb's release belongs
@@ -233,9 +240,11 @@ test("the row's two presses: the row attaches, the one glyph is that screen's tr
 	const press = SLOT.slice(SLOT.indexOf("function press(row)"), SLOT.indexOf("</script>"))
 	assert.doesNotMatch(press, /\battach\(|\bclaim\(|send_current|send_named/)
 	// **everything the row draws falls through to the door**: the wave, the words
-	// and the readings are ink over it, and only the glyph stands above
-	assert.match(SLOT, /\.wave,\s*\n\t*\.what,\s*\n\t*\.say \{[^}]*pointer-events: none/)
-	assert.match(SLOT, /\.go \{[^}]*z-index: 2/)
+	// and the readings are ink over it, and only the glyph stands above — the row's
+	// rules moved with its markup (4a, a *location* change)
+	const row_css = ROW.slice(ROW.indexOf("<style>"), ROW.indexOf("</style>"))
+	assert.match(row_css, /\.wave,\s*\n\t*\.what,\s*\n\t*\.say \{[^}]*pointer-events: none/)
+	assert.match(row_css, /\.go \{[^}]*z-index: 2/)
 })
 
 test("a guest door mounts no room: the list is the shell's", () => {
@@ -255,7 +264,7 @@ test("a row is two lines and a thumb's height", () => {
 	// than wrap, so a screen's name cannot push the rows under it around; and the
 	// row's top is `44px` — the house's tap target (`kurji/Player`, `kurji/Scrub`),
 	// which is what this row is on a phone.
-	const css = SLOT.slice(SLOT.indexOf("<style>"), SLOT.indexOf("</style>"))
+	const css = ROW.slice(ROW.indexOf("<style>"), ROW.indexOf("</style>"))
 	assert.match(css, /\.top \{[^}]*min-height: 44px/)
 	assert.match(css, /\.what strong \{[^}]*white-space: nowrap/)
 	assert.match(css, /\.what strong \{[^}]*text-overflow: ellipsis/)

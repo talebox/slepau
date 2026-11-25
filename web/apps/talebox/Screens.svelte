@@ -71,10 +71,15 @@
 	 * its own `at`, so the clock here is `cue.js::screen_at` on this page's
 	 * one-second tick, never a stream. The *words* are the list owner's —
 	 * `screens_list.js::row_words` asks `items_of`/`facts_of`, once each.
+	 *
+	 * **A detached screen's row is one component** (`docs/ui/rilti.dedup.md` §3,
+	 * `ScreenRow.svelte`): this file folds every fact that row draws and the row asks
+	 * no store, so the head (4b) and this list can wear one row — the paragraphs
+	 * above about a row's shape and its press are that component's now.
 	 */
 	import { onMount } from "svelte";
-	import Waveform from "@comps/Waveform.svelte";
 	import SoundPill from "@comps/SoundPill.svelte";
+	import ScreenRow from "./ScreenRow.svelte";
 	import { peaks_of } from "@stores/peaks";
 	import { bar$ as bar } from "@stores/bar";
 	import { bar_prev, bar_seek, bar_skip, bar_toggle, cast, claimed$, let_go_here, me, screens$ } from "@stores/screens";
@@ -82,14 +87,6 @@
 	import { screen_door } from "@stores/screen_door";
 	import { SCREEN } from "@comps/marks.js";
 
-	/** **The attach mark** — the let-go drawn the other way round: the let-go is a
-	 *  screen with an arrow *leaving* it, this is the same screen with the arrow
-	 *  going *in* — and, since the owner's second look (2026-11-28), standing at the
-	 *  row's top centre with the arrow facing **up**, so the mark reads as the card's
-	 *  own edge taking the press. It is the door's own hint (a detached row is one
-	 *  press), drawn here beside its twin rather than in `marks.js`, which holds the
-	 *  marks more than one surface says. */
-	const ATTACH = "M4.1 1.6h7.8v7.1H4.1zM8 14.3v-5.6M5.4 10.8 8 8.2l2.6 2.6";
 	import { toggle_card, door$ } from "./cast.js";
 	import {
 		active_of,
@@ -456,132 +453,31 @@
 		<p class="told" data-said={told}>{told}</p>
 	{/if}
 	{#each others as row (row.device)}
-		{#if holds_of(row)}
-			<div
-				class="screen live"
-				class:paused={!live_of(row)}
-				data-screen={row.device}
-				data-live={live_of(row) ? "1" : ""}
-			>
-				<!-- **the row is the door**: aiming at the screen attaches. A sibling
-				     under everything this row draws, exactly as the pill's own door is,
-				     so the wave, the words and the clock are all the same press — and
-				     its accessible name is where *Attach to Local* is said: a screen
-				     whose row already draws every fact it has wears no second mark, and
-				     the low-opacity hint that used to sit behind the ink read as **another
-				     component appearing** the moment a screen was let go (the owner,
-				     2026-11-25). -->
-				<button
-					class="door"
-					type="button"
-					on:click={() => hold.take(row.device)}
-					aria-label={`Attach to ${name_of(row)}`}
-					title={`Attach to ${name_of(row)}`}
-				/>
-				<div class="top">
-					<!-- **the sleeve first** (the owner: *"can't we just pull the
-					     cover/image whatever from kurji and reserve a bit of space on the
-					     left to actually show that instead of this long ugly name?"*) -->
-					{#if pic_of(row)}
-						<span class="pic" aria-hidden="true"
-							><img src={pic_of(row)} alt="" loading="lazy" /></span
-						>
-					{/if}
-					<span class="what">
-					<strong title={title_of_row(row)}>{title_of_row(row)}</strong>
-					<span title={line_with_name(row)}>{line_with_name(row)}</span>
-				</span>
-				<!-- **the row's reading**, at its right end: the clock alone — whose
-				     screen this is has joined the faint line with the words (`line_with_name`),
-				     where the attached card says it too -->
-				<span class="say">
-					{#if transport_of(row)}
-						<span class="clock">{clock(screen_at(row, now))}</span>
-					{/if}
-				</span>
-					<!-- **the one control** (the owner): a press here is that screen's
-					     transport and nothing is claimed or attached. It exists only
-					     where it can act (`cue.js::press_of`) — a screen showing a
-					     photograph over a stopped room gets none. -->
-					{#if press_of(row)}
-						<button
-							class="go"
-							type="button"
-							on:click={() => press(row)}
-							aria-label={live_of(row) ? "Pause" : "Play"}
-							title={live_of(row) ? "Pause" : "Play"}
-						>
-							{#if live_of(row)}<span class="pause" aria-hidden="true"></span>{:else}
-								<span class="play" aria-hidden="true"></span>{/if}
-						</button>
-					{/if}
-				</div>
-				<!-- **the wave is the row's floor**: a seeker only where there is
-				     something to seek (`cue.js::transport_of`) — a picture over a
-				     stopped room is words, and its row says what kind of thing it is
-				     (the owner: *"the seeker is still visible even for an unsekable
-				     media kind? … does the screen state not say what kind of media it
-				     has?"*, 2026-11-27).
-
-				     **The face arrives as ink and is let go as a cut** — the one host
-				     in the family that does not play the outro (`@utils/dip`'s own
-				     roster: `SoundPill`, `Player`, `VidniTransport` all do). This row is
-				     a **keyed `{#each}` item**, and Svelte 4 removes such an item with
-				     `outro_and_destroy_block`: the item's DOM stays in the flow until
-				     every pending outro inside it ends. `DIP_MS` is 170 ms — **ten
-				     frames of a row that no longer exists**, still 86 px tall, under
-				     the bar that replaced it. The camera that found it (the owner's
-				     17.78 s of home, `#268`): the attach at 6.567 s put every strip
-				     below the room **122 px** below where it stood, and let it **93 px**
-				     back up at 6.750 s; the wave is the only thing the outro draws, and
-				     the row's ink is at full strength in the frames it fades over. A
-				     room's row leaving is a *cut*, like the bar's (`{#if}`, which Svelte
-				     removes at once) — `apps/talebox/screens.test.js` holds it. -->
-				{#if transport_of(row)}
-					<span class="wave" aria-hidden="true">
-						<Waveform
-							pose="strip"
-							peaks={peaks_of_row(row)}
-							secs={secs_of_row(row)}
-							position={screen_at(row, now) ?? 0}
-							playing={live_of(row)}
-						/>
-					</span>
-				{/if}
-			</div>
-		{:else}
-			<!-- **a screen holding nothing** is which screen it is and where it
-			     rests (§7.5), dimmer, and the whole line is the door: the name leads
-			     because the name is the whole of what there is to choose between,
-			     and the rest is the quiet tail (the owner: *"this row of screen
-			     seems… invisible with just an id and no background?"*) -->
-			<button
-				class="screen idle"
-				type="button"
-				data-screen={row.device}
-				on:click={() => hold.take(row.device)}
-				aria-label={`Attach to ${name_of(row)}`}
-				title={`Attach to ${name_of(row)}`}
-			>
-				<!-- the same door, the same hint (`hint`'s rule: the mark bled off the
-				     card's edge, under the ink) -->
-				<svg
-					class="hint"
-					viewBox="0 0 16 16"
-					fill="none"
-					stroke="currentColor"
-					stroke-width="1.4"
-					aria-hidden="true"><path d={ATTACH} /></svg
-				>
-				<span class="where lead" title={name_of(row)}>
-					<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-						><path d={SCREEN} /></svg
-					>
-					<span>{name_of(row)}</span>
-				</span>
-				<span class="rest" title={rest_of(row.idle)}>{rest_of(row.idle)}</span>
-			</button>
-		{/if}
+		<!-- **a detached screen's row is one component** (`docs/ui/rilti.dedup.md` §3):
+		     the facts it draws are this file's folds, the row asks no store, and every
+		     verb it offers leaves as an event. **`now` is still this page's**, said in
+		     the expressions that draw it — the row owns no clock (§7.3). -->
+		<ScreenRow
+			device={row.device}
+			name={name_of(row)}
+			attach={`Attach to ${name_of(row)}`}
+			said={holds_of(row) ? "" : rest_of(row.idle)}
+			sleeve={pic_of(row)}
+			title={title_of_row(row)}
+			line={line_with_name(row)}
+			clock={transport_of(row) ? clock(screen_at(row, now)) : ""}
+			wave={transport_of(row)
+				? {
+						peaks: peaks_of_row(row),
+						secs: secs_of_row(row),
+						position: screen_at(row, now) ?? 0,
+						playing: live_of(row),
+					}
+				: null}
+			toggle={!!press_of(row)}
+			on:take={() => hold.take(row.device)}
+			on:toggle={() => press(row)}
+		/>
 	{/each}
 	{#if all && !rows.length}
 		<!-- the corner is the *room*, so an empty one says so; home's list is one
@@ -688,96 +584,6 @@
 		--pill-fill: none;
 		--pill-radius: 0;
 	}
-	.door {
-		position: absolute;
-		inset: 0;
-		z-index: 0;
-		width: 100%;
-		height: 100%;
-		padding: 0;
-		border: 0;
-		border-radius: inherit;
-		background: none;
-		cursor: pointer;
-	}
-	/* **the door says it is one** (the owner, 2026-11-28: *"can we add (tastefully)
-	   a low opacity attach icon behind a detached screen to show that tapping
-	   anywhere in it will attach"*, then *"make that icon be at the top center with
-	   the arrow facing up"*): the attach mark, at the card's top centre and far
-	   under the ink — a row is a press before it is a list of facts. On the door's
-	   own layer, so it is under everything the row draws and is never a control:
-	   `pointer-events: none`, and no state of it is a door. */
-	/* everything the row draws is ink over the door and falls through to it */
-	.wave,
-	.what,
-	.say {
-		position: relative;
-		z-index: 1;
-		pointer-events: none;
-	}
-	/* **the sleeve**: 2.4em of the row's own type — a real thumbnail, not a dot,
-	   and never bigger than the row's line. A record's picture is what a hand
-	   recognises across a room. */
-	.pic {
-		position: relative;
-		z-index: 1;
-		flex: 0 0 auto;
-		width: 2.4em;
-		height: 2.4em;
-		border-radius: 0.28em;
-		overflow: hidden;
-		background: color-mix(in srgb, var(--text-main) 10%, transparent);
-		pointer-events: none;
-	}
-	.pic img {
-		display: block;
-		width: 100%;
-		height: 100%;
-		object-fit: cover;
-	}
-	/* **the words are the elastic part**, never the wave: a title gives way with an
-	   ellipsis rather than being squeezed by a graphic (the owner's row was a wave
-	   with a truncated name in it) */
-	.what {
-		flex: 1 1 auto;
-		display: flex;
-		flex-direction: column;
-		gap: 0.05em;
-		min-width: 0;
-	}
-	.what strong {
-		font-size: 0.86em;
-		font-weight: 600;
-		line-height: 1.25;
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-	.what > span {
-		font-size: 0.75em;
-		line-height: 1.25;
-		opacity: 0.58;
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-	/* **the right end of the row**: the clock over the screen's name. Both are
-	   readings of the same edge, so they are one column and one alignment */
-	.say {
-		flex: 0 0 auto;
-		display: flex;
-		flex-direction: column;
-		align-items: flex-end;
-		gap: 0.1em;
-		min-width: 0;
-		max-width: 40%;
-	}
-	.clock {
-		font-size: 0.78em;
-		opacity: 0.7;
-		font-variant-numeric: tabular-nums;
-		white-space: nowrap;
-	}
 	/* **which screen it is** — the family's screen mark and the name a hand gave it
 	   (§7.13), at every row's right end: *what* on the left, *where* on the right.
 	   It is a label, not a tag: the same size, the same ink and the same place on
@@ -805,42 +611,6 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-	}
-	/* **the wave is the row's floor** — the full width, under the words, the height
-	   of a shape rather than of a hairline: a sound's outline at a glance, and the
-	   part already played drawn brighter by `@comps/Waveform` itself */
-	.wave {
-		flex: 0 0 auto;
-		height: 1.1em;
-		margin: 0 0.45em 0.3em;
-		opacity: 0.75;
-	}
-	/* a paused screen's shape is still drawn, quieter: the row is *still* what it
-	   is playing, it is just not coming out of it (the owner's rule for the row:
-	   a paused screen is owed a play button, not a name) */
-	.screen.paused .wave {
-		opacity: 0.45;
-	}
-	/* the row's one control, above the door — the pill's own bare glyph */
-	.go {
-		position: relative;
-		z-index: 2;
-		flex: 0 0 auto;
-		display: grid;
-		place-items: center;
-		width: 1.9em;
-		height: 1.9em;
-		padding: 0;
-		border: 0;
-		border-radius: 50%;
-		background: none;
-		color: inherit;
-		cursor: pointer;
-		pointer-events: auto;
-	}
-	.go:focus-visible {
-		outline: 2px solid currentColor;
-		outline-offset: 1px;
 	}
 	/* **an attached screen is one object**: the bar on top, and the screen's own
 	   strip fused to it — square where it meets the bar, rounded on its bottom
@@ -954,65 +724,5 @@
 		padding: 0.4em 0.3em;
 		font-size: 0.76em;
 		opacity: 0.6;
-	}
-	.play {
-		width: 0;
-		height: 0;
-		border-left: 0.6em solid currentColor;
-		border-top: 0.38em solid transparent;
-		border-bottom: 0.38em solid transparent;
-		margin-left: 0.14em;
-	}
-	.pause {
-		width: 0.52em;
-		height: 0.68em;
-		border-left: 0.19em solid currentColor;
-		border-right: 0.19em solid currentColor;
-	}
-	/* **a screen holding nothing** is a row of its own: the name leading (it is the
-	   whole of what there is to choose between), where it rests as the tail — and
-	   *still a row*, because a door nobody can see is the one thing a door may not
-	   be (the owner: *"this row of screen seems… invisible with just an id and no
-	   background?"*). The surface is the row's and only the ink is quiet: a dimmed
-	   *fill* is what made a quiet screen look like a faded box. */
-	.screen.idle {
-		flex-direction: row;
-		align-items: center;
-		gap: 0.5em;
-		min-height: 44px;
-		padding: 0.35em 0.5em;
-		font: inherit;
-		text-align: left;
-		cursor: pointer;
-		opacity: 0.72;
-		transition:
-			opacity var(--speed, 0.2s) ease,
-			border-color var(--speed, 0.2s) ease;
-	}
-	.screen.idle:hover,
-	.screen.idle:focus-visible {
-		opacity: 1;
-		border-color: color-mix(in srgb, var(--text-main) 24%, transparent);
-	}
-	.screen.idle:focus-visible {
-		outline: 2px solid currentColor;
-		outline-offset: 2px;
-	}
-	.screen.idle .where.lead {
-		flex: 1 1 auto;
-		font-size: 0.82em;
-		opacity: 0.95;
-	}
-	/* where it rests is the tail, and the tail is what gives way */
-	.screen.idle .rest {
-		position: relative;
-		z-index: 1;
-		flex: 0 1 auto;
-		min-width: 0;
-		font-size: 0.75em;
-		opacity: 0.6;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
 	}
 </style>

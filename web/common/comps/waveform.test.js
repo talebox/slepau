@@ -244,8 +244,8 @@ test("a record's own player draws the bar while a screen stands, and presses whe
 	// own list both draw it — never `sampled_at` against `Date.now()`
 	has(AGE, "export function row_at(group, row, now = Date.now())");
 	has(AGE, "seen_at(row, now)");
-	has(HAND, "position: row_at(bed, state, now)");
-	has(HAND, "film ? row_at(show, state, now) : 0");
+	has(HAND, "position: row_at(bed, drawn, now)");
+	has(HAND, "film ? row_at(show, drawn, now) : 0");
 	assert.doesNotMatch(HAND, /bar_at\(null, bed, Date\.now\(\)\)/, "never two machines' clocks subtracted");
 });
 

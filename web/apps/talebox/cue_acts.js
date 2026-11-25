@@ -184,6 +184,11 @@ export function act_of(verb, { at = Date.now(), by = "", row = null, record = ""
 		// `show` group is not named here either** — a song asked for under a picture
 		// leaves the picture up, with the song playing beneath it (`load` says why)
 		case "play":
+			// **a play is the intent alone, and the drawing starts at the bar's own
+			// second**: the device resumes from where its element was paused, so the
+			// hand draws *that* second and climbs from the press (`patched`) — a start
+			// extrapolated from the paused row's age read `0:28` over a paused `0:23`
+			// (the owner's recording, 2026-11-30)
 			if (!record) return { ...act, bed: { playing: true } }
 			return {
 				...act,
@@ -320,28 +325,35 @@ export function act_of(verb, { at = Date.now(), by = "", row = null, record = ""
  *  rule (`db/cue.rs::BedPatch::onto`): a field the act names is set, a field it
  *  names as `null` is cleared, and a field it leaves alone keeps what it had.
  *
- *  Two rules of the one-clock pass live here, and both are **drawings**, never
- *  wire values: a second the act names with no sample anchor is an intent and
- *  does not tick (`sampled_at: 0`); and a pause (`playing: false`, no position)
- *  freezes the bar at the second this page extrapolated at the press — the
- *  device will pause where its own element is, so the hand is not left reading
- *  a fifteen-second-old sample until the echo lands. Neither is sent: the act
- *  carries only `{playing: false}` (`cue.js::act_of`).
+ *  **The group a clocked act draws is the group at the act's own instant**
+ *  (`docs/vidni.md` §7.1): a second the act names is where the body will be
+ *  when it lands (a `seek`'s target), and an act that names only the word
+ *  (`playing`) says the second the bar read at the press — [`expected_at`] over
+ *  the row's age turned into a page instant (`anchor`, `cue_age.js::seen_at`),
+ *  **never** the device's `sampled_at` against this page's clock, which is two
+ *  machines' clocks subtracted. The drawing's anchor is the act's `at` (a
+ *  *page* instant), so the read that follows (`cue_age.js::row_at`) ticks the
+ *  drawn second from the press: a play on a paused row starts at the second a
+ *  person can see and climbs, a pause freezes where it stood, and neither jumps
+ *  when the box's echo lands on the same number.
+ *
+ *  **An anchor the act names is the act's** (`sampled_at: 0` is the wire's own
+ *  "an intent, not a sample", `present`'s new body): a drawing does not tick a
+ *  second the writer said has no measurement behind it. None of this is sent:
+ *  the act carries only what `cue.js::act_of` wrote.
  *
  *  The group's `at` is **not** touched: it is the box's merge stamp, and a
  *  drawing must not invent one — `drawn_row` decides "already drawn" from the
  *  box's own stamp of the act (`last.stamps`), never from a clock this page
  *  made up. */
-export function patched(before, patch, at) {
+export function patched(before, patch, at, anchor = 0) {
 	const next = { ...(before && typeof before === "object" ? before : {}) }
 	for (const [field, value] of Object.entries(patch ?? {})) {
 		if (value === null) delete next[field]
 		else next[field] = value
 	}
-	if (patch && "position" in patch && !("sampled_at" in patch)) next.sampled_at = 0
-	if (patch && patch.playing === false && !("position" in patch)) {
-		next.position = expected_at(before, at)
-		next.sampled_at = 0
-	}
+	if (!patch || !("position" in patch || "playing" in patch)) return next
+	if (!("position" in patch)) next.position = expected_at(anchor ? { ...before, sampled_at: anchor } : before, at)
+	if (!("sampled_at" in patch)) next.sampled_at = at
 	return next
 }

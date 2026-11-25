@@ -20,7 +20,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { get } from "svelte/store"
 
-import { SCREEN, room } from "./room.js"
+import { HAND, SCREEN, room } from "./room.js"
 import { sound } from "./sound.js"
 
 const ITEMS = [
@@ -259,4 +259,71 @@ test("the rest of the stage's states are what they were: a still over a cleared 
 	assert.equal(r.box.row(SCREEN).show, null, "the show is taken down by name")
 	assert.equal(bed_of(r).record, "")
 	assert.deepEqual(get(r.screen.showing$), { bed: null, show: null, session: null, track: null })
+})
+
+test("a press that starts a clock anchors it at the press, and the echo does not move it", async (t) => {
+	// **The owner's recording, frame by frame** (2026-11-30): pressing play on a
+	// paused screen flipped the glyph in one frame, and the bar's clock read `0:28`
+	// for two frames before snapping back to `0:23` — a projected start
+	// extrapolating from the *paused* row's stale sample. The rule (`docs/vidni.md`
+	// §7.1): a press that starts a clock anchors it at the press; the box's echo
+	// then lands on the same number.
+	const r = room({
+		facts: FACTS,
+		playlists: [{ id: "ruben/p9", name: "Kitchen list", tracks: ITEMS.map((one) => one.id) }],
+	})
+	t.after(() => r.close())
+	const el = r.element()
+	await r.flush()
+	r.play_list({ ...SESSION, key: "playlist:ruben/p9" })
+	await r.flush()
+	el.duration = 190
+	el.fire("loadedmetadata")
+	el.currentTime = 23
+	el.fire("timeupdate")
+	await r.flush()
+	await r.as_hand(() => r.hand.attach(SCREEN))
+	await r.flush()
+	// the screen plays at 23, and a hand pauses it: the element stops where it is
+	// and the echo says where that was
+	await r.hand_press(() => r.hand.bar_toggle())
+	await r.flush()
+	assert.equal(r.bar().playing, false)
+	assert.ok(Math.abs(r.bar().position - 23) < 0.1, "the pause froze on the element's second")
+	// **the page's clock runs five seconds past the pause** — the row is now as old
+	// as the paused interval, and a start drawn from that sample would jump by it
+	t.mock.timers.enable({ apis: ["Date"], now: Date.now() })
+	t.mock.timers.tick(5_000)
+	await r.hand_press(() => r.hand.bar_toggle())
+	// **the glyph flips with the press, and the number is the second the bar was
+	// showing** — not position + (now − the pause) = 28
+	assert.equal(r.bar().playing, true, "the glyph flips in one frame")
+	assert.equal(r.bar().position, 23, "the clock starts at the second the bar drew")
+	// the box's echo (the element resumed at 23) lands on the same number, so
+	// nothing jumps in either direction
+	await r.flush()
+	assert.equal(r.bar().playing, true)
+	assert.ok(Math.abs(r.bar().position - 23) < 0.1, "the echo does not move the number")
+})
+
+test("a detached hand is its own element: no row, no projection", async (t) => {
+	// **The other direction** (§7.2): the projection is a *claimed* reading's, so a
+	// hand with no screen keeps its own element — the bar's clock is `@stores/sound`'s,
+	// and a press of its transport writes no act at any screen.
+	const r = room({ facts: FACTS })
+	t.after(() => r.close())
+	await r.flush()
+	assert.equal(r.attached(), null, "this hand is on no screen")
+	assert.equal(r.claimed(), null, "no reading, so no projection to draw")
+	sound.set({ id: "kama_tulip", src: "/kurji/kurji/kama_tulip", kind: "audio", title: "Kama", playing: false, position: 7, duration: 190 })
+	await r.flush()
+	assert.equal(r.bar().remote, false, "no screen is this hand's bar")
+	assert.equal(r.bar().position, 7, "the bar is the palm's own clock")
+	assert.equal(r.bar().playing, false)
+	const wrote = r.box.accepted.filter((one) => one.act.by === HAND).length
+	await r.hand_press(() => r.hand.bar_toggle())
+	await r.flush()
+	assert.equal(get(sound).playing, true, "the palm's element is the one that moved")
+	assert.equal(r.attached(), null, "…and no screen was attached by it")
+	assert.equal(r.box.accepted.filter((one) => one.act.by === HAND).length, wrote, "a detached press writes no act")
 })

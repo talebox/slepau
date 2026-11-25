@@ -1498,6 +1498,20 @@ The row, in full — this is the whole of what a client may read:
   record}` with the half a shape does not use said empty, the box's
   `Body`/`Body::plain` are those four fields, and `cue.test.js` reads the Rust
   struct's own field names so the two cannot drift in silence.
+- **A press is drawn before the box answers, and a clock it moves is anchored at
+  the press** (§7.15, `cue_read.js::drawn_row`). The hand folds its in-flight act
+  over the row it read, and the drawn row is **as old as the act** (`heard_at:
+  at`, `age_ms: 0`), so `cue_age.js::row_at` reads the drawn second from the
+  press and not from the sample it was drawn over. A press that **starts** a
+  clock draws the second the bar was showing and climbs from the press (a `play`
+  on a paused row, a `skip`); one that **stops** it freezes where the bar stood
+  (a `pause`, a film's toggle); a **`seek`** draws its target, ticking from the
+  press on a playing row and frozen on a paused one. A clock the act did **not**
+  name is carried to the same instant (§7.3), and an anchor the act names is the
+  act's own (`sampled_at: 0` — `present`'s new body — never ticks). The box's
+  echo is what lands next, on the number the glass already shows: no jump in
+  either direction (the owner's recording, 2026-11-30: play drew `0:28` for two
+  frames over a paused `0:23`).
 - **`show` is what is up over it** (§7.3): a note, a picture or a film, or a
   **reel** stepping through a list it names. `null` is nothing up, and it is
   said by the field being there — a reader never tells absence from silence.
@@ -1590,6 +1604,13 @@ is true of a film's `present_toggle` (`{show: {playing: false}}`);
 a sample (the device draws that second and anchors `sampled_at` on its next
 echo).
 
+**The glass is not the wire, and its clock is anchored at the press** (§7.1's
+drawing): a `play` on a paused row draws the row's own paused second and climbs
+from the press, a `pause` freezes the second the bar read, and a `skip`/`seek`
+draws its target from the press — so the echo lands on the number the glass
+already shows and the projection is never a jump the echo has to correct. None
+of that drawing is sent: the act carries only the word (and a seek's target).
+
 **The merge rule, and it is the whole of the law.** For each group an act names,
 the box merges the patch into the group that stands and remembers **that group's
 `{at, by}`** — **its own clock**, the instant it accepted the act, and the
@@ -1627,7 +1648,9 @@ as `sampled_at` (`bed.sampled_at`, `show.sampled_at`). The two are not
 interchangeable: `at` **orders**, `sampled_at` **ticks** (a bar extrapolates
 from it, `session.js::bar_at`). A patch that moves a position without a sample
 of its own is an **intent** and does not tick: `BedPatch::onto` clears the anchor
-(`sampled_at: 0`), and the device re-anchors on its next beat. `show`'s absence
+(`sampled_at: 0`), and the device re-anchors on its next beat. **The page's own
+drawing is not that wire value** (§7.1): a drawing anchors the second it draws at
+the press, on *this page's* clock, and never sends that anchor. `show`'s absence
 and `show: null` are two different words: untouched, and taken down.
 
 **A clock sample names the body it was read from** (§7.1): `bed.body` — and a
@@ -1728,6 +1751,14 @@ channel, never a pick of its own: a film's own clock while a film owns the
 screen, the bed's under a still (the music is still playing under it), and a
 picture alone follows nothing — a still has no clock, so its row's `transport`
 is false and the record's player is its own element again.
+
+**A drawing moves one channel and carries the other** (§7.1's projection). An
+act names the group it changes, but a row is drawn at the act's instant — so
+when the drawing re-ages the row at the press, a clock the act did **not** name
+is carried to that same instant: a picture arriving over a playing bed leaves
+the bed's clock at the second the bar was drawing (and running from there), and
+a film's toggle leaves the bed under it at its own. A paused channel is its own
+number already and is left as it stands.
 
 Rules the owner settled:
 
@@ -3145,7 +3176,12 @@ drawn)`: a row, what this page has **heard** back about it, and what it has
   its group values are projected over the row until the row's group carries the
   box's stamp of the act (`stamps`, from the answer). The moment it does, the
   projection is a **no-op** — a press is on the glass at the speed of a press,
-  and never newer than the truth for longer than one round trip.
+  and never newer than the truth for longer than one round trip. **A clock it
+  moves is anchored at the act** (§7.1): the drawn row is as old as the press
+  (`heard_at: at`, `age_ms: 0`), `patched` draws the second the press starts
+  (the row's own paused second), the second it stops (the bar's extrapolation),
+  or the target a `seek` names — and the row's other clock is carried to the
+  same instant. So the echo's own number is the number the glass already shows.
 - **one comparison, spelled once**: `cue.js::outranks(at, than)` is `at >=
   than`, and it is both questions — the answer outranking the row, and the row's
   witness reaching the act's stamp. Both sides are **the box's** clock (§7.2),

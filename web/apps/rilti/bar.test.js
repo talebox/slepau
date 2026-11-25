@@ -136,13 +136,12 @@ test("the bar's two lines, one sleeve, and one ✕ (§12.2, §12.4.2, B2/B3)", (
 	assert.match(BAR, /class="take"[\s\S]{0,240}?on:click=\{take_down\}/);
 	assert.match(BAR, /aria-label=\{strip\.faint\.act\}/);
 	assert.match(BAR, /function take_down\(\) \{[\s\S]{0,160}?cast\(\$bar\.device, "dismiss"\)/);
-	// **RED, and left red on purpose** (step 0 of the dedup pass): §12.2, §12.10 and
-	// B3 all still specify this ink — `--text-muted` at rest, `--text-bright` on
-	// hover/focus, `--tone-bad` at 14 % as the ground, the panel's tail `✕`'s own
-	// grammar. The bar's rewrite deleted the `.acts .take` block along with the old
-	// acts grammar, and the tail's `✕` (`.tail .drop`) still wears the rule, so this
-	// is a *lost* rule, not a retired one: the fix belongs in `Bar.svelte`, never
-	// here. Asserted last, so this is the cell's one red line.
+	// **the ✕'s ink is the panel's tail `✕`'s own grammar** (§12.2, §12.10, B3):
+	// `--text-muted` at rest, `--text-bright` on hover/focus, `--tone-bad` at 14 %
+	// as its ground. The bar's rewrite dropped the rule with the old acts block,
+	// and the one destructive act read as the transport beside it; it is worn by
+	// the *live* ✕ again (`{#if strip?.faint?.act}` above), and the tail's own
+	// `.drop` keeps the same ink one surface over.
 	assert.match(css_of(BAR), /\.acts \.take:hover:not\(:disabled\),[\s\S]{0,120}?--tone-bad[^;]*14%/);
 	// **0 px of height, in this pass's spelling** (§12.16): the two lines keep their
 	// sizes inside `.open` (**1.05em / 0.9em, all of *its* font-size** — so a

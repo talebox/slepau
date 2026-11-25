@@ -161,11 +161,6 @@
 	/** The bar's own height, in px — measured by the bar, worn by the corner
 	 *  door above it (`ScreenDoor`). */
 	let bar_h = 0;
-	/** **The player's panel is up** — bound from the bar (`Bar.svelte`), and the
-	 *  reason the corner door goes away: the pill is fixed, and a fixed pill over
-	 *  the album's list is a row nobody can press. The sheet carries the same
-	 *  press, named, at its foot instead (the owner, 2026-11-28). */
-	let player_open = false;
 	/** **The bar is on screen** — bound from the bar (`Bar.svelte`), the room's
 	 *  own `on_bar`. The corner's pills are drawn only while it is not
 	 *  (`docs/ui/rilti.md` §7 C6): the owner asked for them *"when rilti doesn't
@@ -1346,33 +1341,27 @@
 		     for while the page is scrolling, or when nothing is playing here at
 		     all. It reads the picker's own list and presses the page's one hold.
 
-		     **And never over the player.** Two conditions, and they are the
-		     owner's own two: the panel is up (a fixed pill over a list is a row
-		     nobody can press, 2026-11-28, with the screenshot), or the bar is on
-		     screen at all — *"when rilti doesn't have its player out"* (§7 C6).
-		     While the bar is up it carries the same door (`Bar.svelte`'s
-		     `.attach`): one press, one home — and that door exists for **every**
-		     screen since the owner's 2026-12-03 word, so the corner no longer keeps
-		     a press the bar cannot draw. -->
-		{#if !player_open}
-			<!-- **the corner's mark, and the bar's question lands here** (`@comps/
-			     ScreenDoor`, the owner's 2026-12-03 word): the bar carries the same
-			     door while it is on screen, so the corner's mark stands down then —
-			     `ScreenDoor`'s own `quiet` — and the player being *open* is the one
-			     reason to take it off the page (a fixed thing over a list is a thing
-			     over a row nobody can press). The bar's press with more than one
-			     screen calls `ask_screen` (`ScreenDoor`'s `ask`), which opens the list
-			     here — one question, one list, whichever door a hand reached for. -->
-			<!-- **The pill stands on the page, not on a bar that is not there** (§7
-			     C6): it is drawn only while `on_air` is false, so the height it would
-			     have cleared is zero — a remembered `bar_h` would float it over a list
-			     the bar has already left. -->
-			<ScreenDoor bar_h={on_air ? bar_h : 0} {hold} quiet={on_air} bind:this={corner} />
-		{/if}
+		     **Drawn whenever the bar is not** — the owner's own condition (*"when
+		     rilti doesn't have its player out"*, §7 C6): while the bar is up it
+		     carries the same door (`Bar.svelte`'s `.attach`), and that door exists
+		     for **every** screen since the owner's 2026-12-03 word, so the corner
+		     keeps no press the bar cannot draw. **The player has no panel to be
+		     open any more** (the owner retired the expansion, 2026-12-03): there is
+		     no second reason to take the corner's door off the page. -->
+		<!-- **the corner's mark, and the bar's question lands here** (`@comps/
+		     ScreenDoor`, the owner's 2026-12-03 word): the bar carries the same
+		     door while it is on screen, so the corner's mark stands down then —
+		     `ScreenDoor`'s own `quiet`. The bar's press with more than one screen
+		     calls `ask_screen` (`ScreenDoor`'s `ask`), which opens the list here —
+		     one question, one list, whichever door a hand reached for. -->
+		<!-- **The pill stands on the page, not on a bar that is not there** (§7
+		     C6): it is drawn only while `on_air` is false, so the height it would
+		     have cleared is zero — a remembered `bar_h` would float it over a list
+		     the bar has already left. -->
+		<ScreenDoor bar_h={on_air ? bar_h : 0} {hold} quiet={on_air} bind:this={corner} />
 
 		<Bar
 			bind:bar_h
-			bind:open={player_open}
 			bind:on_air
 			bind:door
 			{hold}

@@ -187,24 +187,19 @@ test("the corner door joins the bar (C6)", () => {
 	// casting button always be there if there's any screen (active or inactive)*),
 	// so the corner hands the same question to its list (`ScreenDoor`'s `ask`)
 	// instead of keeping a press the bar cannot draw.
-	has(INDEX, "{#if !player_open}");
+	//
+	// **The player's panel is retired** (the owner, 2026-12-03), so the
+	// `{#if !player_open}` gate that used to take the corner's door off the page
+	// is gone with it: the mark is simply drawn, and `quiet={on_air}` — the bar's
+	// own door standing in its place — is the one thing that stands it down.
+	has(INDEX, "<ScreenDoor bar_h={on_air ? bar_h : 0} {hold} quiet={on_air}");
+	assert.doesNotMatch(INDEX, /player_open/, "the player has no panel to be open any more");
 	has(INDEX, "const ask_screen = () => corner?.ask()");
 	has(INDEX, "bind:on_air");
 	has(INDEX, "bind:door");
 	has(INDEX, "on_door={ask_screen}");
 	has(BAR, '$: on_air = !!on_bar');
 	has(BAR, '$: door = door_row');
-});
-
-test("the panel says what is after the album (C7)", () => {
-	// **F5**: the two sections and the album's own end, in the design's words.
-	has_all(BAR, ["What's on", "After this", "Then it ends — the album runs out.", 'class="section"']);
-	// **§11.3's shape** (the tuning pass): *What's on* is the queue in its own
-	// scroller, *After this* is the tail pinned under it — one column on the hand,
-	// the queue two columns (`columns: 2`) beside the dial's column at a desk, and
-	// still no second scroller for the page.
-	has_all(BAR, ['class="panel"', 'class="list"', 'class="after"', "columns: 2", "grid-template-areas"]);
-	has(BAR, ".list.more {");
 });
 
 test("the places row is marked, counted and plated (C14)", () => {
@@ -437,10 +432,9 @@ test("the small inconsistencies are taken one at a time (row 19)", () => {
 	// number a screen reader never hears (`Artists, 0 artists`).
 	assert.match(INDEX, /Artists, \$\{artists_said\(artists\.length\)\}/);
 	assert.match(INDEX, /Playlists, \$\{lists_said\(\$lists\.lists\.length\)\}/);
-	// **the panel's section lines are an `h2`** under the page's `h1`: a panel
-	// with `h3`s and no `h2` is a heading level with nothing above it.
-	assert.doesNotMatch(BAR, /<h3 class="section"/);
-	assert.equal((BAR.match(/<h2 class="section">/g) ?? []).length, 2, "two section lines, both h2");
+	// (`row 19` also counted the bar's two `h2.section` lines — the panel those
+	// lines headed is retired, and a heading level with nothing above it cannot
+	// come back without a surface to stand on.)
 	// **the field the picker opens is focused** — it opens through the same
 	// `open_field()` the *New list…* row uses, so the caret is in it.
 	assert.match(PICKER, /offered = true;\s*open_field\(\);/);
@@ -659,27 +653,17 @@ test("＋ Add tracks acts: the library sheet writes one change (C11, §3.8b)", (
 	]);
 });
 
-test("the panel's After this is the queue's tail, and every row drops with a ✕ (C12)", () => {
-	// **F5's second half** (`docs/ui/rilti.md` §3.9, §4.5): the section was
-	// honest about the empty case only. A record a hand put after the album is
-	// drawn with the album it came from and a ✕ that drops it — and when nothing
-	// is queued the album's own end is still the line the lane's `through` pins.
-	has_all(BAR, [
-		'aria-label="Queued after the album"',
-		"$queue$.after",
-		"drop_after(i)",
-		"Drop “${one.title}”",
-		"d={CROSS}",
-		"waiting_of($queue$)",
-	]);
-	// the tail is drawn only over rows; the album's end is the line under it
-	assert.match(
-		BAR,
-		/\{#if \$queue\$\.after\?\.length\}[\s\S]*?\{:else\}[\s\S]{0,300}?Then it ends — the album runs out\./,
-		"the empty case is still the album's own end",
-	);
+test("a queue that runs past the album says where it waits (C12)", () => {
+	// **F5's second half** (`docs/ui/rilti.md` §3.9, §4.5): a hand can put a
+	// record after the album (`Play next`, the track menu's own act) and the bar
+	// still says where that leaves the queue. **The panel's *After this* list is
+	// retired with the panel** (the owner, 2026-12-03), so what the bar owes the
+	// fact is its place: the index clamped to the album's last record, then `+ n`
+	// over the records that wait — never a second album's numbering, and never a
+	// blank where the tail used to be.
+	has(BAR, "waiting_of($queue$)");
 	// **the bar's place stays the album's** (§3.9): the index clamp and the
-	// `+ n` over what waits — never a second album's numbering
+	// `+ n` over what waits
 	has(BAR, "Math.min($queue$.index, $queue$.tracks.length - 1) + 1");
 	has(BAR, "${place_of($queue$)}${waiting ? ` + ${waiting}` : \"\"}");
 });
@@ -822,13 +806,6 @@ test("Escape clears both search fields, and the sheet's keeps its ticks (rows 6�
 	has_all(INDEX, ["on:keydown={find_esc}", "function find_esc(e)"]);
 	has_all(LIBRARY, ["on:keydown={find_esc}", "e.preventDefault()"]);
 	assert.match(LIBRARY, /function find_esc\(e\) \{[\s\S]{0,220}?query = ""/);
-});
-
-test("one Escape closes one level of the ladder (row 8)", () => {
-	// **Audit row 8**: the bar's window listener ran before the menu's, so a
-	// press with a surface up closed the panel *and* the surface. The bar
-	// ignores Escape while a surface stands (`docs/ui/chrome.md` §The ladder).
-	has_all(BAR, ["const surface_up", '".surface, .modal"', "!surface_up() && shut()"]);
 });
 
 test("a list's h1 is a rename press (row 9, §3.6, §4.4)", () => {

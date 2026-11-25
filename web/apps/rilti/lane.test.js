@@ -24,7 +24,8 @@
  *   `.now[data-playing|data-track|data-index|data-tracks|data-album|
  *   data-position|data-duration|data-place]`, `.now .what strong`,
  *   `.now .at .clock`, `.now .at .place`, `.now .acts button[aria-label]`,
- *   `.now .cover (img|.blank)`, `.now .progress i`.
+ *   `.now .cover (img|.blank)`, `.now .progress [data-scrub][data-played]` (the
+ *   wave's played fraction — the `<i>` hairline it replaced is gone).
  *
  * The lane's own selector list (`RILTI_NAMED`) is the source of truth; this
  * file restates it because a `.mjs` lane imports the CDP driver and cannot be
@@ -123,6 +124,10 @@ test("the playlists' rows: a name, its sleeve, its play press and its ⋯", () =
 });
 
 test("the bar's hooks are the queue's numbers and the element's clock", () => {
+	// **the played ink is the wave's own dash** (2026-12-03: the `<i>` hairline with
+	// its `style:width` was the old fill, and it went with it). The band the lane
+	// measures is the one holding the drawing, and the fraction it reads is the
+	// strip's own `data-played` — one hook, in the wave's own scrub region.
 	has_all(BAR, [
 		'class="now"',
 		"data-playing={playing}",
@@ -134,7 +139,6 @@ test("the bar's hooks are the queue's numbers and the element's clock", () => {
 		"data-duration={Math.round(shown_at.duration)}",
 		"data-place={place}",
 		'class="progress"',
-		'<i style:width=',
 		'class="what"',
 		"{on_name}",
 		'class="at"',
@@ -144,11 +148,21 @@ test("the bar's hooks are the queue's numbers and the element's clock", () => {
 	]);
 	// the transports say what they do to a screen reader first (the lane reads
 	// the `aria-label`s, never the glyphs)
+	assert.match(
+		BAR,
+		/class="progress"[\s\S]{0,400}?<Waveform\b/,
+		"the band the lane measures holds the wave whose dash is the played window",
+	);
 	has_all(BAR, [
 		'"Back 10 seconds" : "Previous track"',
 		'"Forward 10 seconds" : "Next track"',
 		'playing ? "Pause" : "Play"',
-		"aria-label={stop_label}",
+		// the presentation's one act is a labelled press, not a glyph the lane has
+		// to guess at (`aria-label={strip.faint.act}` — the fold's own words, and it
+		// is drawn only where a dismiss can act). **No ■ stop**: a screen keeps
+		// playing when this hand lets go, and the button that wrote it went with the
+		// panel.
+		"aria-label={strip.faint.act}",
 	]);
 });
 
@@ -168,80 +182,16 @@ test("the corner's one mark is the door, and the bar hands it the question", () 
 	// door** (the owner, 2026-11-28: the corner's `▭ jokik_tajas` floating over
 	// the album's last row; and the owner's *"when rilti doesn't have its player
 	// out"*, §7 C6). It is `position: fixed`, so only the page can take it away —
-	// and the player being *open* is now the whole gate (the owner, 2026-12-03):
-	// the bar's own row exists for **every** screen, so a corner door is never the
-	// only door. **The bar's >1 press is the corner's list** (`ask_screen`): one
-	// question, one list, whichever door a hand reached for.
+	// and **the bar is the one thing that stands it down**: `quiet={on_air}`. The
+	// panel that used to be the other reason is retired (the owner, 2026-12-03),
+	// so the mark is drawn on every page state the bar is not on. **The bar's >1
+	// press is the corner's list** (`ask_screen`): one question, one list,
+	// whichever door a hand reached for.
 	has_all(INDEX, [
-		"{#if !player_open}",
-		"bind:open={player_open}",
+		"<ScreenDoor bar_h={on_air ? bar_h : 0} {hold} quiet={on_air}",
 		"bind:on_air",
 		"const ask_screen = () => corner?.ask()",
 		"on_door={ask_screen}",
 	]);
-});
-
-/**
- * **The panel is the bar, expanded** (`docs/rilti.md` §5) — the owner's rule, and
- * the six things he counted on the panel this replaces: the record's name three
- * times, two transports, the clock and the place twice, a dead band, the corner's
- * fixed pill over the list, and the family player standing where a sheet's own
- * wave belongs.
- *
- * A surface's proof is its markup (there is no store to drive here: the numbers
- * are `@stores/bar`'s, held in `bar.test.js`): **one of each thing**, counted, so
- * a second copy is a red cell and not a screenshot.
- */
-test("the panel is the bar expanded: one sleeve, one name, one clock, one transport", () => {
-	const count = (re) => (BAR.match(re) || []).length;
-	// **one of each** — the strip's row *is* the panel's head, so nothing it draws
-	// may be written twice: the sleeve, the name, the reading's two numbers and the
-	// three transport glyphs are each here once
-	assert.equal(count(/<Cover /g), 1, "one sleeve");
-	assert.equal(count(/\{on_name\}/g), 1, "the name once");
-	assert.equal(count(/class="clock"/g), 1, "one clock");
-	assert.equal(count(/class="place"/g), 1, "one place");
-	assert.equal(count(/class="main"/g), 1, "one play/pause");
-	// …and the family `Player` is gone from the sheet: the wave is the family's own
-	// drawing — **the strip on the hand, the dial at the desk** (`docs/ui/rilti.md`
-	// §11.1), one component in its own two poses, chosen once at mount by
-	// `matchMedia` (the house's road) so a resize never re-poses a panel under a
-	// finger — and the panel's layout follows that choice (`.now.desk`), not a
-	// second media query
-	assert.doesNotMatch(BAR, /from "@comps\/Player\.svelte"/);
-	assert.doesNotMatch(BAR, /class="sheet-acts"|class="sheet-player"|class="shade"/);
-	has_all(BAR, [
-		'<Waveform',
-		'pose="strip"',
-		'pose="ring"',
-		"on:seek={(e) => seek(e.detail)}",
-		'window.matchMedia?.("(min-width: 40rem)")',
-		"class:desk",
-		".now.desk .queue {",
-	]);
-	// **the two clocks are the drawings' own ends** (§11.1): two `.end` spans in
-	// `.wave` at both poses — the strip's grid ends on a hand, the dial's hollow at
-	// a desk — so `wave.ends` reads two numbers wherever the panel is. Written
-	// once per pose in the source (four), two drawn.
-	assert.equal(
-		count(/class="end(?: here)?"/g),
-		4,
-		"two clocks (one wears `.here`) in each of the two poses"
-	);
-	// **the one new press this slice adds** (§11.2): `＋ Play next` on every queue
-	// row, a sibling of the row's play button, writing the store's own `queue_after`
-	// through `play_next` — the same act the track menu's *Play next* has, and its
-	// undo is the tail's ✕ one section down
-	has_all(BAR, ['class="next"', 'aria-label="Play next"', "play_next(queued(track"]);
-	// **one transport, and every glyph able to act**: no second acts row in the
-	// sheet, no ■ at a screen (a screen keeps playing when the hand lets go, so its
-	// row ends with the let-go)
-	assert.doesNotMatch(BAR, /class="sheet-acts"/);
-	has_all(BAR, ["{#if !strip}", "on:click={stop_bar}"]);
-	// **the album's rows are the album page's rows**: the number cell, the meter in
-	// it while that row is on (`Tracks.svelte`'s mark), the length tabular at the
-	// right, and no hairline between rows fighting the panel's edges
-	has_all(BAR, ['class="queue"', 'class="no"', 'class="title"', 'class="time"', "d={HEARD}"]);
-	// the sheet's own door, in words, where the floating pill used to be
-	has_all(BAR, ['class="toward"', "{door_name}"]);
+	assert.doesNotMatch(INDEX, /player_open/, "the player has no panel to be open any more");
 });

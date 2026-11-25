@@ -86,9 +86,9 @@
  *             assertion run on the blank tile must throw (the red proof, so
  *             a green run shows the line that would have failed). The now
  *             bar's own cover, its two numbers (the track's clock, the
- *             album's place), `.acts`, `.what strong` and its hairline
- *             `.progress > i` are read while a track plays, and the strip's
- *             box is held to the island's bottom edge
+ *             album's place), `.acts`, `.what strong` and the played fraction the
+ *             strip's wave draws (`.progress [data-played]`) are read while a
+ *             track plays, and the strip's box is held to the island's bottom edge
  *   background the album keeps playing and stays in sync off its own island:
  *             its ▶ starts it, a crossing to chunk and back finds the bar on
  *             the track the shell's element is really holding (never a fresh
@@ -328,7 +328,10 @@ export const RILTI_NAMED = [
 	".now .cover img",
 	".now .cover .blank",
 	".now .progress",
-	".now .progress i",
+	// **the played ink is the wave's dash** (2026-12-03): the `<i>` hairline this
+	// list used to name went with the bar's rewrite, so the hook is the strip's own
+	// `data-played` on its scrub region — the same read the viewer's dial has.
+	".now .progress [data-scrub][data-played]",
 	// the playlists: one list, its head, and every track row
 	".rilti .lists",
 	".rilti .lists > li",
@@ -991,7 +994,8 @@ const NOW = `(() => {
 	const cover = now.querySelector(".cover")
 	const im = cover?.querySelector("img")
 	const progress = now.querySelector(".progress")
-	const fill = progress?.querySelector("i")
+	const scrub = progress?.querySelector("[data-scrub][data-played]")
+	const played = scrub?.dataset.played != null ? Number(scrub.dataset.played) : null
 	const box = (el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height } }
 	const el = document.querySelector("[data-sound]")
 	return {
@@ -1022,8 +1026,8 @@ const NOW = `(() => {
 		},
 		progress: progress && {
 			box: box(progress),
-			fills: progress.querySelectorAll("i").length,
-			fill: fill ? box(fill) : null,
+			scrubs: progress.querySelectorAll("[data-scrub][data-played]").length,
+			played,
 		},
 		// the strip's own box, and the screen it is standing on: a player's place
 		// is the bottom edge, and that is a claim about boxes
@@ -1132,6 +1136,8 @@ const STREAM = `(() => {
 	const cover = now.querySelector(".cover")
 	const im = cover?.querySelector("img")
 	const progress = now.querySelector(".progress")
+	const scrub = progress?.querySelector("[data-scrub][data-played]")
+	const played = scrub?.dataset.played != null ? Number(scrub.dataset.played) : null
 	const el = document.querySelector("[data-sound]")
 	const box = (e) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height } }
 	return {
@@ -1164,7 +1170,7 @@ const STREAM = `(() => {
 		},
 		progress: progress && {
 			box: box(progress),
-			fill: progress.querySelector("i") ? box(progress.querySelector("i")) : null,
+			played,
 		},
 		bar: box(now),
 		viewport: { w: innerWidth, h: innerHeight },
@@ -5433,23 +5439,24 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 			Array.isArray(bar?.acts) && bar.acts.filter(Boolean).length >= 3,
 			`the bar's buttons are ${JSON.stringify(bar?.acts)}`
 		)
-		// **The hairline is a fraction of its own bar, never a spillage** — and it
-		// is *this track's* fraction now (`sound.position / sound.duration`), so
-		// the only honest zero is the start of a track. One `<i>`, drawn, inside
-		// the bar it fills, no wider than it. The percentage is in the numbers for
-		// the reader.
-		const frac = bar?.progress?.fill ? bar.progress.fill.w / Math.max(1, bar.progress.box.w) : null
+		// **The played ink is the wave's own dash** (2026-12-03: the `<i>` hairline
+		// this used to measure went with the bar's rewrite, and there is no box to
+		// divide any more). The strip publishes the fraction it draws at
+		// (`data-played`, six decimals) on its scrub region — *this track's* fraction
+		// (`sound.position / sound.duration`), so the only honest zero is the start
+		// of a track. One scrub region, drawn inside the band it fills.
+		const played = bar?.progress?.played
 		add(
-			"cover: the hairline fills a fraction of its bar",
+			"cover: the played ink is a fraction of its own band",
 			!!bar?.progress &&
-				bar.progress.fills === 1 &&
-				!!bar.progress.fill &&
-				(frac > 0 || bar?.hooks?.position === 0) &&
-				frac <= 1.002 &&
-				bar.progress.fill.x >= bar.progress.box.x - 1,
-			`${JSON.stringify(bar?.progress)} — the fill is ` +
-				`${frac == null ? "missing" : `${Math.round(frac * 1000) / 10}%`} of the bar, ` +
-				`at ${bar?.hooks?.position}s of ${bar?.hooks?.duration}s`
+				bar.progress.scrubs === 1 &&
+				Number.isFinite(played) &&
+				played >= 0 &&
+				played <= 1 &&
+				(played > 0 || bar?.hooks?.position === 0),
+			`${JSON.stringify(bar?.progress)} — the wave draws ` +
+				`${played == null ? "nothing" : `${Math.round(played * 1000) / 10}%`} at ` +
+				`${bar?.hooks?.position}s of ${bar?.hooks?.duration}s`
 		)
 		// **The strip is the island's bottom edge, not a float in the column.** It
 		// used to sit wherever its content happened to end — under the shelf, with
@@ -5499,7 +5506,7 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 				tile_img: m.named[".rilti .shelf li .cover img"],
 				bar_cover: m.named[".now .cover"],
 				bar_progress: m.named[".now .progress"],
-				bar_fill: m.named[".now .progress i"],
+				bar_fill: m.named[".now .progress [data-scrub][data-played]"],
 			},
 			overflowX: m.doc.overflowX,
 		})
@@ -5727,7 +5734,7 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 			shots: {
 				bar: m.named[".now"],
 				clock: m.named[".now .at"],
-				progress: m.named[".now .progress i"],
+				progress: m.named[".now .progress [data-scrub][data-played]"],
 			},
 			overflowX: m.doc.overflowX,
 		})

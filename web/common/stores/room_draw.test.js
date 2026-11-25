@@ -185,7 +185,7 @@ test("a picker wears no press nobody took either: the lost act is not drawn at a
 test("a detached screen's row holds its second: a pause is a word, and the box answers with an older sample", async (t) => {
 	// **The roster's own §12.19** (`docs/ui/rilti.md` §12.19, `session.js::bar_held`).
 	// The attached bar has held its second since the bar's own bug (`@stores/hand`'s
-	// `open_claim::held_at`); a **detached screen's row** in the shell's room is the
+	// `hold`); a **detached screen's row** in the shell's room is the
 	// *fourth* fold of the same shape and had no hold. A pause is a **word**
 	// (`apps/talebox/cue_acts.js`: `{bed: {playing: false}}`), and the box merges it
 	// onto the screen's **last clock sample** (`slepau/chunk/src/db/cue.rs::BedPatch::
@@ -299,8 +299,9 @@ test("a detached screen's row holds its second: a pause is a word, and the box a
 	// ── a hand's own seek is a new measurement: the hold lets go ─────────────
 	// a real `bar_seek` folds through `@stores/bar` (`hand.js::bar_act`), which names
 	// the *attached* screen's bar — this page is not attached to `sala_tv`, so the
-	// press is the `cast` that fold ends in. The hold's release asks the same
-	// question of the same flight either way (`publish`'s `seeks`)
+	// press is the `cast` that fold ends in. The hold's release reads the same
+	// flight either way (`hand.js::hold` lets a channel go when this page's own act
+	// names a second, so no seek map of its own is kept)
 	await r.hand_press(() => page.cast(DEVICE, "seek", { position: 12 }))
 	assert.equal(seen.at(-1), 12, "a seek names its second, and the row goes where the press put it")
 	await r.flush()

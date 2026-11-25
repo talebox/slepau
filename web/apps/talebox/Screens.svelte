@@ -168,9 +168,16 @@
 	$: held = pose === "own" && !!$bar.src;
 	/** the one sentence a hand is owed about the screen it is on (§7.4) */
 	$: told = claim_said(ours);
-	/** where the attached bar is: the screen's name, from the reading or from the
-	 *  row it was read off (`landing` has no reading yet) */
-	$: on_name = String($bar.name || ours?.stage?.name || ours?.stage?.device || attached);
+	/** **The screen's name — the one it was given, or nothing at all** (`docs/vidni.md`
+	 *  §7.13, rilti's bar's own rule: *a device id is not a name, and small letters
+	 *  are not something the room should say*). It used to fall back to the device id,
+	 *  which is how this card came to print `nunup_batum` where a person expected a
+	 *  room's name. */
+	$: screen_name = String($bar.name || ours?.stage?.name || "");
+	/** …and the handle a press and a reader get: a name, else the device that has
+	 *  none **said**, never drawn — an accessible name needs a subject even where the
+	 *  glass has no word for it. */
+	$: on_name = screen_name || String(ours?.stage?.device || attached);
 	/** **the bar's own second line** — the loud channel's facts first, the other
 	 *  channel last (§12.8, B5): its artist, its place, then the faint channel's
 	 *  phrase (`a picture over the music`), all from the one fold. `present_said_of`
@@ -253,6 +260,18 @@
 		[over_said_of(row), word(row, "by"), word(row, "place"), held_said_of(row, row.device, me(), now)]
 			.filter(Boolean)
 			.join(" · ");
+	/** **the name a row may draw** — the one the screen was given, never its device
+	 *  id (`docs/vidni.md` §7.13, the same rule `screen_name` keeps for the bar): a
+	 *  row with no name leads with the fold's facts alone. `name_of` stays the
+	 *  *handle* a press and a reader get, an id is fine there and is never drawn. */
+	const shown_name_of = (row) => String(row.name || "");
+	/** **the row's faint line, led by the screen's name** — the attached card's own
+	 *  order (`[screen_name, bar_said]`, `docs/ui/rilti.md` §12.8): one object, one
+	 *  order, so letting go does not read as a second component appearing (the owner,
+	 *  2026-11-25: *i'm getting a jump of another component appearing when detaching
+	 *  as if they actually weren't the same component*). The name is the fact the
+	 *  row is about; the rest of the line is the fold's. */
+	const line_with_name = (row) => [shown_name_of(row), line_of(row)].filter(Boolean).join(" · ");
 	/** **what kind of thing it is** — the whole of a still's row (`cue.js::title_of`),
 	 *  and the one word a screen with nothing to play owes the person looking */
 	/** **the sleeve**: kurji's own rung per kind, never a name (`cue.js::poster_of`) */
@@ -318,7 +337,24 @@
 					<!-- **a next is drawn only where there is a next** (§7.9): a list is not
 					     a ring, and at its last item the arrow was a press that asked for
 					     nothing. A film's next is its own +10 s, which always has somewhere
-					     to go. -->
+					     to go.
+
+					     **The let-go rides the pill's own door**, left of ⏮ — the same glyph,
+					     the same place and the same one press rilti's bar wears (the owner,
+					     2026-11-25: *put the name and action of letting go as an icon to the
+					     left of the prev button like we did in rilti's player*), and the
+					     fact it acts on — **whose screen this is** — is the pill's faint
+					     line. What left with it: the second row under the card (the name and
+					     the word *Let go* on a line of their own), which made the attached
+					     card two objects where the detached one is one. A screen with
+					     **nothing to play** keeps that row: there is no pill to carry a
+					     door, and the release is the only control the row has. -->
+					<!-- **The screen's name leads the faint line**, then the fold's own
+					     facts (artist, place, the other channel's phrase). It leads because the
+					     line ellipsises on a narrow bar, and the name is the fact a person is
+					     looking for — the artist is on the sleeve's own record. **A screen with
+					     no name gets no word here** (`screen_name`, rilti's bar's own rule): a
+					     device id is the press's handle, never the glass's. -->
 					<SoundPill
 						bar
 						cover={$bar.cover}
@@ -328,10 +364,13 @@
 						playing={$bar.playing}
 						position={$bar.position}
 						length={$bar.duration}
-						said={bar_said}
+						said={[screen_name, bar_said].filter(Boolean).join(" · ")}
 						transport={$bar.transport}
 						prev={true}
 						skip={$bar.film || $bar.index + 1 < $bar.of}
+						cast={`Detach from ${on_name}`}
+						cast_on={true}
+						on:cast={hold.leave}
 						on:toggle={bar_toggle}
 						on:seek={(e) => bar_seek(e.detail)}
 						on:prev={bar_prev}
@@ -342,13 +381,20 @@
 			<!-- **which screen this bar is** — the strip fused under it, and the
 			     let-go at its right end, where a thumb releases a thing it holds.
 			     The strip is the *screen's*, so it is also where a sentence about
-			     the screen goes: an act on its way, or why nothing played. -->
+			     the screen goes: an act on its way, or why nothing played. **Only a
+			     screen with nothing to play draws one**: a reading's door rides the
+			     pill (`SoundPill`'s `cast`, left of ⏮) and its name is the pill's faint
+			     line, so the attached card is one object like the detached one. -->
+			{#if $bar.blank}
 			<div class="strip">
+				<!-- **the glyph and the name it was given**: a screen with none draws
+				     the mark alone — the handle is the title's (`on_name`), never a word
+				     on the glass (`docs/vidni.md` §7.13, rilti's bar's own rule). -->
 				<span class="where" title={on_name}>
 					<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
 						><path d={SCREEN} /></svg
 					>
-					<span>{on_name}</span>
+					<span>{screen_name}</span>
 				</span>
 				{#if bar_aside}
 					<span class="aside" title={bar_aside}>{bar_aside}</span>
@@ -373,6 +419,7 @@
 					<span>Let go</span>
 				</button>
 			</div>
+			{/if}
 		</div>
 	{:else if pose === "landing" || pose === "quiet"}
 		<!-- **the two attachments with no reading to draw** (§7.2, §7.1): an echo
@@ -390,7 +437,7 @@
 					<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
 						><path d={SCREEN} /></svg
 					>
-					<span>{on_name}</span>
+					<span>{screen_name}</span>
 				</span>
 				<button
 					class="strip-go detach"
@@ -432,28 +479,19 @@
 			>
 				<!-- **the row is the door**: aiming at the screen attaches. A sibling
 				     under everything this row draws, exactly as the pill's own door is,
-				     so the wave, the words and the clock are all the same press. -->
+				     so the wave, the words and the clock are all the same press — and
+				     its accessible name is where *Attach to Local* is said: a screen
+				     whose row already draws every fact it has wears no second mark, and
+				     the low-opacity hint that used to sit behind the ink read as **another
+				     component appearing** the moment a screen was let go (the owner,
+				     2026-11-25). -->
 				<button
 					class="door"
 					type="button"
 					on:click={() => hold.take(row.device)}
 					aria-label={`Attach to ${name_of(row)}`}
 					title={`Attach to ${name_of(row)}`}
-				>
-					<!-- **the door says it is one** (the owner, 2026-11-28: *"can we add
-					     (tastefully) a low opacity attach icon behind a detached screen to
-					     show that tapping anywhere in it will attach"*) — the attach mark,
-					     bled off the card's right edge on the door's own layer, so it sits
-					     under every word the row draws and is never a control of its own -->
-					<svg
-						class="hint"
-						viewBox="0 0 16 16"
-						fill="none"
-						stroke="currentColor"
-						stroke-width="1.4"
-						aria-hidden="true"><path d={ATTACH} /></svg
-					>
-				</button>
+				/>
 				<div class="top">
 					<!-- **the sleeve first** (the owner: *"can't we just pull the
 					     cover/image whatever from kurji and reserve a bit of space on the
@@ -464,23 +502,17 @@
 						>
 					{/if}
 					<span class="what">
-						<strong title={title_of_row(row)}>{title_of_row(row)}</strong>
-						{#if line_of(row)}<span title={line_of(row)}>{line_of(row)}</span>{/if}
-					</span>
-					<!-- **the row's readings**, at its right end: the clock over the
-					     screen's name, both of them asking the same question of the same
-					     edge — *how far in*, then *which screen* -->
-					<span class="say">
-						{#if transport_of(row)}
-							<span class="clock">{clock_of(row, now)}</span>
-						{/if}
-						<span class="where" title={name_of(row)}>
-							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-								><path d={SCREEN} /></svg
-							>
-							<span>{name_of(row)}</span>
-						</span>
-					</span>
+					<strong title={title_of_row(row)}>{title_of_row(row)}</strong>
+					<span title={line_with_name(row)}>{line_with_name(row)}</span>
+				</span>
+				<!-- **the row's reading**, at its right end: the clock alone — whose
+				     screen this is has joined the faint line with the words (`line_with_name`),
+				     where the attached card says it too -->
+				<span class="say">
+					{#if transport_of(row)}
+						<span class="clock">{clock_of(row, now)}</span>
+					{/if}
+				</span>
 					<!-- **the one control** (the owner): a press here is that screen's
 					     transport and nothing is claimed or attached. It exists only
 					     where it can act (`cue.js::press_of`) — a screen showing a
@@ -592,34 +624,14 @@
 					length={$bar.duration}
 					refused={$bar.refused}
 					prev={true}
+					cast={$door$}
 					open={$door$}
 					on:toggle={bar_toggle}
 					on:seek={(e) => bar_seek(e.detail)}
 					on:prev={bar_prev}
+					on:cast={toggle_card}
 					on:open={toggle_card}
 				/>
-			</div>
-			<div class="strip">
-				<span class="where own"><span>this hand</span></span>
-				<!-- **a door exists only if it can act** (`cue.js::cast_door_of`): with no
-				     other screen up the card has nothing to ask, and the press the strip
-				     would offer is one that cannot land (the owner: *"why is the cast button
-				     still showing for media playing on this hand when there's no screens
-				     available"*) -->
-				{#if $door$}
-					<button
-						class="strip-go cast"
-						type="button"
-						on:click={toggle_card}
-						aria-label={$door$}
-						title={$door$}
-					>
-						<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-							><path d={SCREEN} /></svg
-						>
-						<span>Cast</span>
-					</button>
-				{/if}
 			</div>
 		</div>
 	{/if}
@@ -709,18 +721,6 @@
 	   under the ink — a row is a press before it is a list of facts. On the door's
 	   own layer, so it is under everything the row draws and is never a control:
 	   `pointer-events: none`, and no state of it is a door. */
-	.hint {
-		position: absolute;
-		left: 50%;
-		top: 0.15em;
-		width: 2.2em;
-		height: 2.2em;
-		transform: translateX(-50%);
-		opacity: 0.12;
-		pointer-events: none;
-		stroke-linecap: round;
-		stroke-linejoin: round;
-	}
 	/* everything the row draws is ink over the door and falls through to it */
 	.wave,
 	.what,
@@ -874,11 +874,6 @@
 		flex: 0 1 auto;
 		max-width: 60%;
 		opacity: 0.85;
-	}
-	/* …and the hand's own row names no screen: `this hand` is the same label in a
-	   quieter ink, because it is where the sound is *not* a screen's */
-	.strip .where.own {
-		opacity: 0.55;
 	}
 	/* the sentence the screen owes the hand: an act on its way, or a refusal */
 	.aside {

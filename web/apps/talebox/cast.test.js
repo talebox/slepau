@@ -221,7 +221,7 @@ test("the card lives in the machine's corner, and the sound slot is its door", (
 	assert.doesNotMatch(PILL, /data-cast/, "the slot names no cast witness")
 })
 
-test("the card's row and home's attach row read one derivation of *playing*", () => {
+test("the card's row asks one derivation of *playing*, and the attach row asks for a screen", () => {
 	// one named place owns *is this screen making a sound* (`cue.js::active_of`),
 	// and the three words are a fold of it (`cue.js::state_said`, which
 	// `shown_said` and rilti's bar both read) — so a film is `playing` in both,
@@ -239,7 +239,13 @@ test("the card's row and home's attach row read one derivation of *playing*", ()
 	assert.doesNotMatch(RILTI_BAR, /state_said\(/)
 	assert.doesNotMatch(RILTI_BAR, /"nothing playing"/, "the bar spells no fourth state")
 	assert.match(CUE, /export function attach_row\(rows, attached = ""\)/)
-	assert.match(CUE, /\.filter\(\(row\) => row\?\.device && active_of\(row\)\)/)
+	// **the door is not a question about playing** (the owner, 2026-12-03: *the
+	// casting button always be there if there's any screen (active or inactive)*):
+	// `attach_row` offers every screen the picker holds, and `active_of` decides
+	// only what rides beside it (`control_of`) and whether the corner's mark
+	// breathes
+	assert.match(CUE, /\.filter\(\(row\) => row\?\.device\)/)
+
 	assert.doesNotMatch(HOME, /BED_KINDS|IMAGE_KINDS|exclusive_of/, "home spells no kind table")
 	// **a picker's row asks that same question** (the owner: *"active are the ones
 	// actually playing some form of audio"*): a screen whose *film* was playing read

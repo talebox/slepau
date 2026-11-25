@@ -390,8 +390,8 @@ const filename_of = (index, title) => `${String(index + 1).padStart(2, "0")}. ${
 /**
  * **The one sleeve**, drawn by ffmpeg at seed time: 512×512, about two kB, a
  * night sky over a horizon, one lantern and three rules of type — a record
- * sleeve, which still reads at the size the shelf draws it (a tile is `10em`
- * wide at its smallest, `Index.svelte`'s `.shelf` grid). Deterministic on
+ * sleeve, which still reads at the size a card draws it (§12.17: a card's
+ * sleeve is its `2.9em` leading slot). Deterministic on
  * purpose (no random, no committed binary — a corpus that is code can be read,
  * `shoot.mjs`'s header), so the picture this run asserts is the picture the
  * next run draws.
@@ -799,9 +799,12 @@ export async function rilti_library({ base, token, log = console.log }) {
 
 // ── the app's own shapes, as expressions ────────────────────────────────
 
-/** One tab, by the word it wears. */
+/** One tab, by the word it wears. **The word, not the button's whole text**
+ *  (`docs/ui/rilti.md` §12.16): the rilti places row draws the count inside the
+ *  press, so a lens's `textContent` is “Artists8” and a text match would find no
+ *  place at all. */
 const lens = (name) =>
-	`[...document.querySelectorAll(".rilti .tabs .lens")].find((t) => (t.textContent || "").trim() === ${JSON.stringify(name)})`
+	`[...document.querySelectorAll(".rilti .tabs .lens")].find((t) => ((t.querySelector(".word")?.textContent) || "").trim() === ${JSON.stringify(name)})`
 
 /** One album card, by its album tag. */
 const card_of = (title) =>
@@ -913,8 +916,8 @@ const HEAD = `(() => {
 		h1: text(main?.querySelector("header h1")),
 		lede: text(main?.querySelector("header p")),
 		back: back ? { text: text(back), box: box(back) } : null,
-		tabs: [...(main?.querySelectorAll(".tabs .lens") ?? [])].map((t) => text(t)),
-		active: text(main?.querySelector(".tabs .lens.active")),
+		tabs: [...(main?.querySelectorAll(".tabs .lens") ?? [])].map((t) => text(t.querySelector(".word"))),
+		active: text(main?.querySelector(".tabs .lens.active .word")),
 	}
 })()`
 
@@ -2297,12 +2300,12 @@ async function drive_library(flow, page, size, shoot, ctx = {}) {
  * clock.
  *
  * **The corner door is not this road, and that is a finding.** The redesign's
- * *attach* door — `@comps/ScreenDoor`'s `.screen-mark` pills, and rilti's own
- * bar `.attach` — claims a screen and pauses the palm (§7.2: *attaching joins,
- * casting asks*); it neither opens the picker card nor sends a record, and its
- * pill is drawn only on rilti's page, which holds no record's own press. So the
- * presses driven here are the three a hand really has: the album's ▶, the
- * record's `Cast`, and the picker's screen row.
+ * *attach* door — `@comps/ScreenDoor`'s one circular `.screen-mark`, and rilti's
+ * own bar `.attach` — claims a screen and pauses the palm (§7.2: *attaching
+ * joins, casting asks*); it neither opens the picker card nor sends a record,
+ * and the corner mark is drawn only on rilti's page, which holds no record's own
+ * press. So the presses driven here are the three a hand really has: the album's
+ * ▶, the record's `Cast`, and the picker's screen row.
  *
  * **What the words changed to** (`@stores/bar::on_bar_of` + `named_in`, two
  * commits tonight): the screen's echo carries the record and its kind, never
@@ -2545,11 +2548,12 @@ async function drive_cast(page, size, shoot, ctx = {}) {
 		// (`hold.take` → `send_named`).
 		//
 		// **What is *not* on the page, said as a finding** (see the header): rilti's
-		// corner door (`ScreenDoor`'s `.screen-mark` pills) and the bar's `.attach`
-		// are the *attach* door — one press joins a screen and pauses the palm, and
-		// neither opens this card nor sends a record — and the pill only exists on
-		// rilti's page while its bar is not on screen. So the record's own press is
-		// the door a hand at a record has, and it is the one driven here.
+		// corner door (`ScreenDoor`'s one circular `.screen-mark`) and the bar's
+		// `.attach` are the *attach* door — one press joins a screen and pauses the
+		// palm, and neither opens this card nor sends a record — and the corner mark
+		// stands down while the bar is up (the bar's own button is the door there).
+		// So the record's own press is the door a hand at a record has, and it is
+		// the one driven here.
 		const bound = await page.eval(`(() => {
 			const b = document.querySelector("[data-cast-page]")
 			if (!b) return { found: false, said: (document.querySelector(".lightbox")?.innerText || "").slice(0, 300) }
@@ -2944,11 +2948,12 @@ async function drive_cast(page, size, shoot, ctx = {}) {
  *  of the fraction the ink is *drawn* at — on the strip the `<svg>` itself *is*
  *  the scrub region, on the dial it is the ring's grip `<g>`, so the read is the
  *  same `[data-scrub][data-played]` in both poses and the old clip `<rect>` whose
- *  width this walk used to divide is gone. The *paint* is pose-specific (a
- *  `scaleX` window on the strip, the mask's sweep on the dial) and is read as the
- *  fraction each one draws. The head is one fixed mark moved by one transform (a
- *  `translateX` on the strip, a `rotate` on the dial), so its place is read off
- *  that transform, never off `x1` (which is a constant `0` now).
+ *  width this walk used to divide is gone. The *paint* is the same law in both
+ *  poses since §12.19 — **one dash on a mask**, the strip's across the band and
+ *  the dial's round the rim — read as `1 − dashoffset / dasharray`. The head is one
+ *  fixed mark, and where it stands is read off the one number a frame writes: the
+ *  dial's a `rotate(...)`, the strip's its own `x1` (a paint, which no engine
+ *  rounds to a pixel — the reason it is not a transform).
  *
  *  **The slider's own numbers** (`aria-valuenow`/`aria-valuemax`) are read too —
  *  they are the ring's legal contract — but they are **whole seconds**: on this
@@ -2983,34 +2988,30 @@ const PANEL = `(() => {
 	// number the drawing is painted at, which the rounded 'aria' pair is not.
 	const scrub = wave?.querySelector("[data-scrub][data-played]")
 	const played = scrub?.dataset.played != null ? Number(scrub.dataset.played) : null
-	// …and the paint itself: the strip's window is a 'scaleX' group in a static
-	// clip, the dial's is the mask's one-dash sweep ('stroke-dashoffset' of the
-	// band's whole rim) — the same fraction by the mark each pose has.
-	const window_el = svg?.querySelector("g.played")
-	const window_style = window_el?.getAttribute("style") || ""
-	const window_at = window_style.indexOf("scaleX(")
-	const swept = svg?.querySelector("circle.swept")
-	const sweep_len = Number(swept?.getAttribute("stroke-dasharray"))
-	const sweep_off = Number(swept?.getAttribute("stroke-dashoffset"))
-	const ink_fraction =
-		window_at >= 0
-			? +Number.parseFloat(window_style.slice(window_at + 7)).toFixed(3)
-			: sweep_len > 0
-				? +(1 - sweep_off / sweep_len).toFixed(3)
-				: null
+	// …and the paint itself: **both poses paint their played stretch as one dash on
+	// a mask** — the strip's across the band ('line.window'), the dial's round the
+	// rim ('circle.swept') — so the drawn fraction is '1 − dashoffset / dasharray'
+	// in either ('docs/ui/rilti.md' §12.19). A clip would be the wrong read: its
+	// edge is rounded to whole device pixels and it cannot say what fraction it cut.
+	const stencil = svg?.querySelector("mask .window, mask .swept")
+	const dash_len = Number(stencil?.getAttribute("stroke-dasharray"))
+	const dash_off = Number(stencil?.getAttribute("stroke-dashoffset"))
+	const ink_fraction = dash_len > 0 ? +(1 - dash_off / dash_len).toFixed(3) : null
 	const vb = (svg?.getAttribute("viewBox") || "").split(/\\s+/).map(Number)
 	const head = svg?.querySelector("line.head")
-	// **where the head is drawn**, off its one composed transform: the strip's line
-	// is fixed at x1=0 and moved by 'translateX(f · W)'; the dial's is fixed and
-	// turned by 'rotate(f · 360deg)'. Reading either is reading the same fraction.
+	// **where the head is drawn**, off the one number a frame writes: the strip's
+	// line is moved by its own 'x1' (drawing units, over the viewBox's width), the
+	// dial's is turned by 'rotate(f · 360deg)'. Reading either is reading the same
+	// fraction. The strip's 'x1' is tried second on purpose: the dial's head keeps a
+	// fixed x1="0" beside its rotation, so the rotation is the word when it is there.
 	const head_style = head?.getAttribute("style") || ""
-	const head_at = head_style.indexOf("translateX(")
+	const head_x = Number(head?.getAttribute("x1"))
 	const turn_at = head_style.indexOf("rotate(")
 	const head_fraction =
-		head_at >= 0 && vb.length === 4 && vb[2] > 0
-			? +(Number.parseFloat(head_style.slice(head_at + 11)) / vb[2]).toFixed(3)
-			: turn_at >= 0
-				? +(Number.parseFloat(head_style.slice(turn_at + 7)) / 360).toFixed(3)
+		turn_at >= 0
+			? +(Number.parseFloat(head_style.slice(turn_at + 7)) / 360).toFixed(3)
+			: vb.length === 4 && vb[2] > 0 && Number.isFinite(head_x)
+				? +(head_x / vb[2]).toFixed(3)
 				: null
 	const el = document.querySelector("[data-sound]")
 	const head_btn = now.querySelector("button.what")
@@ -3063,9 +3064,10 @@ const PANEL = `(() => {
 			ink: ink_fraction,
 			head: head
 				? {
-						// the one number a frame writes: translateX(f · W) in the
-						// drawing's own units, read back as the fraction it stands at
-						transform: head.getAttribute("style") || "",
+						// the one number a frame writes: 'x1' in the drawing's own units on
+						// the strip, 'rotate(f · 360deg)' on the dial, read back as the
+						// fraction it stands at
+						mark: head_style || "x1=" + head.getAttribute("x1"),
 						fraction: head_fraction,
 						y1: +Number(head.getAttribute("y1")).toFixed(2),
 						y2: +Number(head.getAttribute("y2")).toFixed(2),
@@ -3462,7 +3464,7 @@ async function drive_panel(page, size, shoot, ctx = {}) {
 				`${seeked.bar.duration}s (want ${want}s ± ${tol}), the played ink is ` +
 				`${seeked.wave.played} of the ${open.wave.dial ? "dial" : "strip"} (data-played, want 0.6) ` +
 				`and the face's own paint draws ${seeked.wave.ink}, the head stands at ` +
-				`${seeked.wave.head?.fraction} of it (its ${seeked.wave.head?.transform ?? "(none)"}), the ` +
+				`${seeked.wave.head?.fraction} of it (its ${seeked.wave.head?.mark ?? "(none)"}), the ` +
 				`element is at ${seeked.element?.time}s (paused ${seeked.element?.paused})`
 		)
 		// **the slider's own numbers** (§11.5's edit, honestly): `aria-valuenow`/

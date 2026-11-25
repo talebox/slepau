@@ -33,9 +33,29 @@
  * stopped — and is shown as it is: a person who drags the head expects the ink
  * to go where they put it.
  *
- * **Paused is a number, not a clock.** `playing` is the caller's fact
- * (`@stores/sound`'s element, or the row's own state), and a paused sample does
- * not advance: the face costs no frames at all, exactly as it did before.
+ * **Paused is a hold, not a clock — and never a rewind.** `playing` is the
+ * caller's fact (`@stores/sound`'s element, or the row's own state), and a paused
+ * sample does not advance: the face costs no frames at all, as before. But the
+ * *number* a paused row carries can be older than the line this page has already
+ * drawn: a screen's row is a beat, and while it played the ink ran past the beat
+ * — so the beat that says *paused* would drop the head a beat behind, and the
+ * next one would pull it forward again (the owner, 2026-11-25: *the cursor jumps
+ * back then forward again*). **A pause therefore holds the line it drew**: only a
+ * number that went *backwards* moves it (a hand dragging the head — a scrub),
+ * and a number that stands still or lands ahead leaves the drawing alone.
+ *
+ * **And the row that says *paused* is two facts of two ages** (`docs/vidni.md`
+ * §7.1): a pause is a *word* a hand writes, and the clock the box merges beside it
+ * is the screen's **last written sample** — the media played on between that
+ * sample and the act landing, so the number arrives *behind* the drawn line by
+ * however long the sample was old. Measured (2026-11-25, the bar: 297 frames at
+ * 40 ms): the row said `122.07 s` while the page had drawn `127.25 s`, the head
+ * fell the whole 5.35 s for one publish, and the screen's own echo brought it back
+ * 40 ms later — the same *back then forward again*, from a number that was never a
+ * hand on the head. So **a number that is behind on the very sample the word flips
+ * on is not a scrub**: it is the sample the word arrived on, and the drawing keeps
+ * its line. From the next paused sample on, a backwards number is a hand again —
+ * which is what keeps a paused drag following the finger.
  */
 
 /** **How long the clock takes to close a small disagreement**, ms — the gap
@@ -87,17 +107,39 @@ export function ink_at(sample, now, was = null) {
 	const line = (p) => clamp01(p / secs);
 	/** where this sample alone puts the head at `now` */
 	const sample_at = line(position + span(sampled_at));
-	// nothing to carry, or a paused sample: the number *is* the answer
-	if (!was || !playing) return { frac: sample_at, at, position, sampled_at, playing };
+	// nothing to carry: the sample's own line *is* the answer
+	if (!was) return { frac: sample_at, at, position, sampled_at, playing };
 	// the clock's own line, continued from the last frame at the same rate —
 	// only from a *playing* answer: a pause is a hold, not a head start
 	const carried = clamp01(
 		Number(was.frac) + (was.playing ? span(was.at) : 0) / secs,
 	);
+	// **a pause is a hold, never a rewind** — and there are no frames while paused,
+	// so it is decided here, at once, not worked out over `INK_TAU_MS`. A screen's
+	// row is a beat: while it played, this page's ink ran past the beat's number,
+	// so the beat that says *paused* is behind the drawing — and drawing it would
+	// drop the head a beat back and then pull it forward again on the next one
+	// (the owner, 2026-11-25: *the cursor jumps back then forward again*).
+	if (!playing) {
+		const was_at = Number(was.position) || 0;
+		// **a number that went *backwards* is a hand on the head** — a scrub shows
+		// itself — **but not on the sample the word flipped on**: that row is a pause
+		// *word* the box merged onto the screen's last clock sample, which is behind
+		// the drawing by however old it was (measured: 5.35 s), and drawing it is the
+		// back-then-forward the owner saw. The flip is the one sample where the word is
+		// fresh and the number is not; from the next one on, a hand is a hand again.
+		if (!was.playing && position < was_at) return { frac: sample_at, at, position, sampled_at, playing };
+		// …a number that stands still, or lands ahead, leaves the line where it was
+		// drawn: the drawing is never carried back to a beat that is older than it
+		return { frac: clamp01(Math.max(carried, sample_at)), at, position, sampled_at, playing };
+	}
 	// **is this sample even the same run?** — asked sample to sample, on the
 	// samples' own instants, so a beat that lands a touch early or late, or an
 	// element whose events trail its clock, is not read as a scrub
-	const gap = was.sampled_at > 0 && sampled_at > was.sampled_at ? ((sampled_at - was.sampled_at) / 1000) * rate : 0;
+	// the media only moved in the gap if it was *playing* through it: a beat after a
+	// pause is not a run that ought to have advanced, and reading it as one would
+	// turn the resume into a scrub back to where the sound stopped
+	const gap = was.playing && was.sampled_at > 0 && sampled_at > was.sampled_at ? ((sampled_at - was.sampled_at) / 1000) * rate : 0;
 	const expected = (Number(was.position) || 0) + gap;
 	if (Math.abs(position - expected) >= INK_SEEK_S) return { frac: sample_at, at, position, sampled_at, playing };
 	// …and otherwise it *pulls*: close the gap over `INK_TAU_MS`, forwards only

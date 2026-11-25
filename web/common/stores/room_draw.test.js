@@ -19,7 +19,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { get } from "svelte/store"
 
-import { STAGE_BEAT_MS } from "../../apps/talebox/cue.js"
+import { STAGE_BEAT_MS, channel_of, row_at } from "../../apps/talebox/cue.js"
 import { HAND, SCREEN, room } from "./room.js"
 import { device$ } from "./pose.js"
 
@@ -58,6 +58,12 @@ const drawn_of = (r) => {
 		device$.set(was)
 	}
 }
+
+/** **The second a picker draws for a row** — `Screens.svelte::at_of`, the one
+ *  arithmetic (`channel_of` + `row_at`), never the row's raw `position`: a row is
+ *  a *sample*, and the second a person sees is that sample on this page's clock. */
+const second_of = (row) =>
+	row ? Math.round(row_at(channel_of(row), row, Date.now()) * 1000) / 1000 : NaN
 
 test("a press is drawn, the answer outranks the roster, and a newer row outranks the answer", async (t) => {
 	const r = room({
@@ -173,4 +179,131 @@ test("a picker wears no press nobody took either: the lost act is not drawn at a
 	assert.equal(lost.bed.index, 0, "…nor does it move the picker's row")
 	assert.equal(lost.bed.at, r.box.row(SCREEN).bed.at, "…and it invents no stamp of its own")
 	Date.now = real
+})
+
+test("a detached screen's row holds its second: a pause is a word, and the box answers with an older sample", async (t) => {
+	// **The roster's own §12.19** (`docs/ui/rilti.md` §12.19, `session.js::bar_held`).
+	// The attached bar has held its second since the bar's own bug (`@stores/hand`'s
+	// `open_claim::held_at`); a **detached screen's row** in the shell's room is the
+	// *fourth* fold of the same shape and had no hold. A pause is a **word**
+	// (`apps/talebox/cue_acts.js`: `{bed: {playing: false}}`), and the box merges it
+	// onto the screen's **last clock sample** (`slepau/chunk/src/db/cue.rs::BedPatch::
+	// onto` moves `playing` and leaves `position`/`sampled_at`), so the box's answer
+	// to the write says *paused at a second that is already 2.6 s old* — and the
+	// row's played cursor walked back to it, then forward again when the screen's own
+	// echo said where it really was.
+	//
+	// **A page of its own** (`./room.js`'s note: a page's stores outlive a room, and
+	// the roster is bound to the box that first read it — this process has already
+	// drawn two rooms' rows): a hand that has heard nothing, whose roster is *this*
+	// room, and whose `acts`/`answered` are this cell's own. `?fresh` is a second
+	// module instance, and what this cell is about is that module's `screens$`
+	const page = await import("./hand.js?fresh")
+	// **The screen is not this room's device**: the room's device half watches its
+	// own row, so a row it does not hold is the box's own rule — which is the bug: a
+	// *detached* screen's row in this page's roster. Its clock samples are written
+	// through the box's merge (`r.box.write`, as `room_listing.test.js` writes a
+	// device's beats): the element is a stub here, and whose clock a sample is
+	// anchored on is not this cell's subject
+	const DEVICE = "sala_tv"
+	const r = room({
+		facts: FACTS,
+		playlists: [{ id: "ruben/p1", name: "Kitchen list", tracks: ITEMS.map((one) => one.id) }],
+	})
+	t.after(() => r.close())
+	// **This page's clock is the cell's** (`./room.js`): a row's age is the box's own
+	// `age_ms` plus the time this page has held it, and the fake box's clock steps one
+	// millisecond per accepted act — so it cannot make a sample 2.6 s old by itself.
+	// Freezing `Date.now` and moving it is still one clock: the sample arrives at one
+	// instant of it and the row is read at another (`cue.js::seen_at`)
+	const real = Date.now
+	let now = real()
+	Date.now = () => now
+	t.after(() => (Date.now = real))
+	// **every second the row publishes, in arrival order** — the picker's own
+	// subscription, so an entry is what `screens$` said and never this cell's guess.
+	// It also keeps the roster reading while the frames are delivered: a page asks
+	// the box again only while somebody listens (`./wire.js`)
+	const seen = []
+	const stop = page.screens$.subscribe((list) => {
+		const row = list.find((one) => String(one?.device) === DEVICE)
+		if (row) seen.push(second_of(row))
+	})
+	t.after(stop)
+	/** the row as it stands, drawn at this instant — what `Screens.svelte` would
+	 *  paint on its next frame, between two publishes */
+	const at_now = () => second_of(get(page.screens$).find((one) => String(one?.device) === DEVICE))
+	// ── the screen's last clock sample: 132.616 s, a playing bed ─────────────
+	r.box.write(DEVICE, {
+		at: 1_000,
+		by: DEVICE,
+		bed: { kind: "audio", record: "kama_tulip", position: 132.616, duration: 190, playing: true, sampled_at: now },
+	})
+	await r.flush()
+	assert.equal(at_now(), 132.616, "the row draws the sample it holds")
+	// ── 2.657 s of nothing said: the page draws 135.273 off that sample ──────
+	now += 2657
+	assert.equal(at_now(), 135.273, "…and a second its sample is old for")
+
+	// ── the press: the pause is on the glass before the box answers ──────────
+	await r.hand_press(() => page.cast(DEVICE, "pause"))
+	assert.equal(seen.at(-1), 135.273, "the press is drawn at the second the row was showing")
+	// ── the answer, one frame: the box merged the word onto its last sample ──
+	r.box.step()
+	assert.equal(r.box.row(DEVICE).bed.position, 132.616, "the box says 132.616 s: a pause is a word, merged onto the sample")
+	assert.equal(seen.at(-1), 135.273, "…and the row does not walk back to it")
+	// ── the screen's own echo: a real sample, and the row may follow it ──────
+	// the element had played 23 ms more by the time the pause reached it, so its
+	// sample names 135.296 s — a *new* sample (`sampled_at`), not the merged one
+	r.box.write(DEVICE, {
+		at: 2_000,
+		by: DEVICE,
+		bed: { position: 135.296, duration: 190, playing: false, sampled_at: now },
+	})
+	for (let frame = 0; frame < 40 && r.box.pending(); frame++) {
+		r.box.step()
+		await r.settle()
+	}
+	// **never 132.616 once the press is drawn**: that is the sample the row started
+	// on, and the box's answer to the pause must not put it back on the glass
+	assert.ok(!seen.slice(seen.indexOf(135.273)).includes(132.616), "the answer's 132.616 s is never published again")
+	assert.deepEqual([...new Set(seen)], [132.616, 135.273, 135.296], "the row stood at the press's second until the echo moved the sample")
+
+	// ── play again: a playing clock climbs, and the hold lets it climb ───────
+	await r.hand_press(() => page.cast(DEVICE, "play"))
+	await r.flush()
+	assert.equal(at_now(), 135.296, "the play is drawn at the second the paused row stood")
+	// **2.593 s of playing, in the row's own terms**: the sample still names 135.296 s
+	// and it is this page's clock that moved
+	now += 2593
+	assert.equal(at_now(), 137.889, "a playing row's second climbs off its sample")
+	// ── the second pause, over the same older sample ─────────────────────────
+	await r.hand_press(() => page.cast(DEVICE, "pause"))
+	assert.equal(seen.at(-1), 137.889, "the second pause is drawn where the row stood")
+	r.box.step()
+	assert.equal(r.box.row(DEVICE).bed.position, 135.296, "the box merged this word onto the sample it still held")
+	assert.equal(seen.at(-1), 137.889, "…and the row does not walk back to 135.296")
+	const before_echo = seen.length
+	r.box.write(DEVICE, {
+		at: 3_000,
+		by: DEVICE,
+		bed: { position: 137.746, duration: 190, playing: false, sampled_at: now },
+	})
+	for (let frame = 0; frame < 40 && r.box.pending(); frame++) {
+		r.box.step()
+		await r.settle()
+	}
+	assert.deepEqual([...new Set(seen.slice(before_echo))], [137.889, 137.746], "…it stands until the echo, at the second the screen was really at")
+
+	// ── a hand's own seek is a new measurement: the hold lets go ─────────────
+	// a real `bar_seek` folds through `@stores/bar` (`hand.js::bar_act`), which names
+	// the *attached* screen's bar — this page is not attached to `sala_tv`, so the
+	// press is the `cast` that fold ends in. The hold's release asks the same
+	// question of the same flight either way (`publish`'s `seeks`)
+	await r.hand_press(() => page.cast(DEVICE, "seek", { position: 12 }))
+	assert.equal(seen.at(-1), 12, "a seek names its second, and the row goes where the press put it")
+	await r.flush()
+	assert.equal(r.box.row(DEVICE).bed.position, 12, "…and the box took the intent")
+	Date.now = real
+	await r.flush()
 })

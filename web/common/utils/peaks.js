@@ -170,12 +170,14 @@ export function ring_used(width, dpr = 1, buckets = 0) {
 }
 
 /**
- * The strip, as data: **one point per column**, `{x, y}` in the SVG's user
- * units. `w` and `h` are the *drawing's* units, not the box's — the element is
- * stretched to whatever the layout gives it (`preserveAspectRatio="none"`), so
- * the column count is the caller's to choose ([`columns_used`]: the box's ask,
- * capped by the payload), and the same drawing at a wider column count is the
- * same sound drawn finer.
+ * The strip, as data: **one point per column**, `{x, y}` in the drawing's own
+ * units — and for the strip those *are* its box's pixels: `Waveform` measures
+ * the box and hands it back as the strip's `viewBox`, so a `stroke-width` is a
+ * weight in pixels and nothing is stretched. `w` is the column count, the
+ * caller's to choose ([`columns_used`]: the box's ask, capped by the payload),
+ * and `x` is a column index the caller spreads across the box (a column per two
+ * device pixels). The same drawing at a wider column count is the same sound
+ * drawn finer.
  *
  * A column is centred in its own unit (`x = i + 0.5`); its height is the
  * amplitude, measured **the full height of the drawing and up from the floor**,
@@ -199,13 +201,11 @@ export function strip_columns(peaks, w, h, floor = FLOOR) {
 
 /** The strip's `d`: **one open polyline**, column to column.
  *
- * A line, stroked — never filled. The strip's whole trick is that its units are
- * stretched to whatever the layout gives it (`preserveAspectRatio="none"`), so
- * the stroke is drawn with `vector-effect: non-scaling-stroke` (the component's
- * own business): the path is the *shape*, and its weight is a pixel on every
- * screen rather than a width nobody chose. Columns drawn as separate strokes
- * were the stripy version of this — a comb of gaps at one size and slabs at the
- * next.
+ * A line, stroked — never filled. Its weight is the drawing's own
+ * `stroke-width`, which is a pixel because the strip's units are its box's
+ * pixels (see [`strip_columns`]): the path is the *shape* and the rule is the
+ * weight. Columns drawn as separate strokes were the stripy version of this — a
+ * comb of gaps at one size and slabs at the next.
  */
 export function strip_path(columns) {
 	if (!columns?.length) return "";

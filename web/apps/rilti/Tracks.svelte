@@ -198,57 +198,67 @@
 		transform: scale(0.97);
 	}
 
-	/* ── the drill's track list: number, title, length ───────────────────── */
+	/* ── the album's records: one card each, the family's grammar ─────────── */
 
-	/* A reading column of rows, one play each: the number, the title, the
-	   length — the album's own order down the page — and the row's `⋯` beside
-	   the play button, never inside it (§3.4). */
+	/* **The card's list** (`docs/ui/rilti.md` §12.17): one column on a hand, two
+	   at the house's desk line in the page's own column — row-major, so the
+	   album's order still reads 1–5 down the left, 6–9 down the right. */
 	.songs {
 		display: flex;
 		flex-direction: column;
-		max-width: 46em;
+		gap: 0.6em;
 		margin: 0;
 		padding: 0;
 		list-style: none;
 	}
+	@media (min-width: 40rem) {
+		.songs {
+			display: grid;
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+			gap: 0.6em 1.1em;
+		}
+	}
+	/* **The plate** — `Lists.svelte`'s row to the pixel (§12.17). A record's
+	   leading slot is its number, not a sleeve, so the card is the press's own
+	   2.6rem floor tall rather than a sleeve's 4em. */
+	.songs li {
+		display: flex;
+		align-items: center;
+		gap: 0.2em;
+		min-width: 0;
+		/* **the thumb floor** (§6, §7 C16): 2.6rem ≈ 44px, the height of a press */
+		min-height: 2.6rem;
+		padding: 0.55em 0.65em;
+		border-radius: 10px;
+		background: var(--background-alt);
+		box-shadow: inset 0 0 0 1px var(--border);
+	}
+	.songs li.on {
+		box-shadow: inset 0 0 0 1px var(--serration);
+	}
 	/* **the row a search opened on** (§3.2b): a ring in the selection ink, and
 	   it stays while the hand is on the page — it is the reason they are here,
-	   and nothing about it plays. */
+	   and nothing about it plays. Drawn after the on-ring so a row that is both
+	   still says why it was opened. */
 	.songs li.found {
-		border-radius: 8px;
 		box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--selection) 70%, transparent);
 	}
-	.songs li {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr) auto;
-		align-items: center;
-		border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
-	}
-	.songs li:first-child {
-		border-top: 0;
-	}
+	/* the press is the card's body: the number's 1.8em column, the title and the
+	   length, with no padding of its own — the plate already holds them (§3.4) */
 	.songs .song {
 		display: grid;
-		grid-template-columns: 1.9em minmax(0, 1fr) auto;
+		grid-template-columns: 1.8em minmax(0, 1fr) auto;
 		align-items: center;
-		gap: 0.7em;
-		width: 100%;
-		min-height: 2.8em;
-		padding: 0.5em 0.4em;
+		gap: 0.55em;
+		flex: 1;
+		min-width: 0;
+		padding: 0;
 		border: 0;
-		border-radius: 8px;
 		background: none;
 		color: inherit;
 		font: inherit;
 		text-align: left;
 		cursor: pointer;
-		transition: background 0.12s ease;
-	}
-	.songs .song:hover {
-		background: color-mix(in srgb, var(--text-muted) 9%, transparent);
-	}
-	.songs .song:active {
-		background: color-mix(in srgb, var(--text-muted) 16%, transparent);
 	}
 	/* The number is the place in the album; the track that is on wears the
 	   meter in the accent instead, which is the same mark a sleeve wears. */
@@ -263,15 +273,20 @@
 		width: 0.95em;
 		height: 0.95em;
 	}
+	/* the card's primary line, ellipsized rather than widening the card */
 	.songs .title {
 		overflow: hidden;
+		color: var(--text-bright);
+		font-size: 1.02em;
+		font-weight: 600;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
 	.songs .time {
 		color: var(--text-muted);
-		font-size: 0.8em;
+		font-size: 0.82em;
 		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
 	}
 	/* **A row's verbs**: the `⋯`, 44×44, at the row's right end and outside the
 	   play button — the lane clicks at a button's own centre, and a nested
@@ -302,36 +317,5 @@
 	}
 	.songs li.on .no {
 		color: var(--serration);
-	}
-	.songs li.on .title {
-		color: var(--text-bright);
-		font-weight: 600;
-	}
-	.songs li.on {
-		background: color-mix(in srgb, var(--serration) 7%, transparent);
-	}
-
-	/* **At the desk the album is two columns** (`docs/ui/rilti.md` §11.6 T4): a
-	   single 874px row held a 710px title cell for a 90px word and put the time
-	   600px from the title. Two columns of the same 46em measure (2 × 418 at
-	   1600) halve the page's height, and `columns` lays out column-major — 1–5
-	   down the left, 6–9 down the right — so DOM order is untouched: `ol.songs`
-	   with its `li[data-id]`, `.song`, `.no`, `.title` and `.time` read the same
-	   list they read at the hand. `break-inside: avoid` keeps a press whole. */
-	@media (min-width: 40rem) {
-		.songs {
-			display: block;
-			columns: 2;
-			column-gap: 2em;
-		}
-		.songs > li {
-			break-inside: avoid;
-			/* **no row rules at the desk** (`docs/ui/rilti.md` §11.6 T4): in a
-			   multi-column flow the first row of the second column is not
-			   `:first-child`, so its `border-top` drew a 1px line across the top of
-			   the right column and nothing across the left — a rule that says
-			   "column" when the design's drawing says no rules between records. */
-			border-top: 0;
-		}
 	}
 </style>

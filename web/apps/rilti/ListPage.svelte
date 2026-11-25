@@ -163,8 +163,8 @@
 			{#each page as track (track.id + ":" + track.at)}
 				<li class:on={!!on_id && on_id === track.id} data-id={track.id}>
 					{#if track.missing}
-						<!-- A record the library no longer names: the row is kept, it is
-						     not a press (there are no bytes to play), and the album cell
+						<!-- A record the library no longer names: the card is kept, it is
+						     not a press (there are no bytes to play), and the facts line
 						     says the one true thing about it. -->
 						<div class="song gone">
 							<span class="no">{track.at + 1}</span>
@@ -348,37 +348,56 @@
 		transform: scale(0.97);
 	}
 
-	/* ── the list's records: the album page's grammar ─────────────────────── */
+	/* ── the records: one card each, the family's grammar ────────────────── */
 
-	/* A reading column of rows, one play each: the number, the title, the album
-	   it came from — and the row's `⋯` beside the play button (§3.4, §3.6). */
+	/* **The card's list** (`docs/ui/rilti.md` §12.17): one column on a hand, two
+	   at the house's desk line in the page's own column — row-major, so the
+	   records read down then across exactly as the list is stored. */
 	.songs {
 		display: flex;
 		flex-direction: column;
-		max-width: 46em;
+		gap: 0.6em;
 		margin: 0;
 		padding: 0;
 		list-style: none;
 	}
+	@media (min-width: 40rem) {
+		.songs {
+			display: grid;
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+			gap: 0.6em 1.1em;
+		}
+	}
+	/* **The plate** — `Lists.svelte`'s row to the pixel (§12.17): the same
+	   padding, radius, ground and ring, and the on-state is the ring swapped to
+	   the serration. A record's leading slot is its number, not a sleeve. */
 	.songs li {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr) auto auto;
+		display: flex;
 		align-items: center;
-		border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+		gap: 0.2em;
+		min-width: 0;
+		padding: 0.55em 0.65em;
+		border-radius: 10px;
+		background: var(--background-alt);
+		box-shadow: inset 0 0 0 1px var(--border);
 	}
-	.songs li:first-child {
-		border-top: 0;
+	.songs li.on {
+		box-shadow: inset 0 0 0 1px var(--serration);
 	}
+	/* the press is the card's body: the number's 1.8em column and the words',
+	   with no padding of its own — the plate already holds both (§3.4, §3.6) */
 	.songs .song {
 		display: grid;
-		grid-template-columns: 1.9em minmax(0, 1fr) auto;
+		grid-template-columns: 1.8em minmax(0, 1fr);
+		grid-template-areas:
+			"no title"
+			"no album";
 		align-items: center;
-		gap: 0.7em;
-		width: 100%;
-		min-height: 2.8em;
-		padding: 0.5em 0.4em;
+		gap: 0 0.55em;
+		flex: 1;
+		min-width: 0;
+		padding: 0;
 		border: 0;
-		border-radius: 8px;
 		background: none;
 		color: inherit;
 		font: inherit;
@@ -386,17 +405,11 @@
 	}
 	button.song {
 		cursor: pointer;
-		transition: background 0.12s ease;
-	}
-	button.song:hover {
-		background: color-mix(in srgb, var(--text-muted) 9%, transparent);
-	}
-	button.song:active {
-		background: color-mix(in srgb, var(--text-muted) 16%, transparent);
 	}
 	/* the number is the place in the list; the record that is on wears the
 	   meter in the accent instead, which is the same mark a sleeve wears */
 	.songs .no {
+		grid-area: no;
 		display: grid;
 		place-items: center;
 		color: var(--text-muted);
@@ -407,16 +420,22 @@
 		width: 0.95em;
 		height: 0.95em;
 	}
+	/* the name is the card's primary line and the album its facts line, both
+	   ellipsized rather than widening the card (§12.17) */
 	.songs .title {
+		grid-area: title;
 		overflow: hidden;
+		color: var(--text-bright);
+		font-size: 1.02em;
+		font-weight: 600;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
 	.songs .album {
-		max-width: 12em;
+		grid-area: album;
 		overflow: hidden;
 		color: var(--text-muted);
-		font-size: 0.8em;
+		font-size: 0.82em;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
@@ -504,13 +523,6 @@
 	}
 	.songs li.on .no {
 		color: var(--serration);
-	}
-	.songs li.on .title {
-		color: var(--text-bright);
-		font-weight: 600;
-	}
-	.songs li.on {
-		background: color-mix(in srgb, var(--serration) 7%, transparent);
 	}
 	.said {
 		margin: 0;

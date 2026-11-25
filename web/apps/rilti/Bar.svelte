@@ -55,10 +55,10 @@
 	 * corner's pills give back the same claim.
 	 */
 	import { tick } from "svelte";
-	import { sound, resume, seek, stop as sound_stop } from "@stores/sound";
+	import { sound, resume } from "@stores/sound";
 	import { as_named, facts_of } from "@stores/facts";
 	import { peaks_of } from "@stores/peaks";
-	import { bar_prev, bar_skip, bar_toggle, cast, let_go_here, screens$ } from "@stores/screens";
+	import { bar_prev, bar_seek, bar_skip, bar_toggle, cast, let_go_here, screens$ } from "@stores/screens";
 	import { bar_state, next_meant, prev_meant } from "@stores/press";
 	import {
 		attached$,
@@ -76,7 +76,7 @@
 		waiting_of,
 	} from "@stores/queue";
 	import { bar$ as bar, on_bar_of } from "@stores/bar";
-	import { duration_pretty, time_readout } from "@utils/media";
+	import { POSTER_Q, VIDEO_POSTER_Q, duration_pretty, time_readout } from "@utils/media";
 	import { session_key } from "../talebox/session.js";
 	import { chunk_owned } from "../talebox/stage.js";
 	import {
@@ -88,7 +88,7 @@
 		QUIET_SAID,
 		strip_of_bar,
 	} from "../talebox/cue.js";
-	import { BACK, CROSS, FORWARD, HEARD, PAUSE, PLAY, PLUS, SCREEN, STOP } from "@comps/marks.js";
+	import { BACK, CROSS, FORWARD, HEARD, PAUSE, PLAY, PLUS, SCREEN } from "@comps/marks.js";
 	import Waveform from "@comps/Waveform.svelte";
 	import { queued } from "./menu.js";
 	import Cover from "./Cover.svelte";
@@ -106,14 +106,22 @@
 	 *  have its player out"* is the owner's condition, not a second rule. */
 	export let on_air = false;
 	/** **The bar's own door row** (`cue.js::attach_row`), bound up to the page
-	 *  (audit row 3): the bar draws `.attach` only when exactly one screen is
-	 *  *active*, so a passive screen — or two playing ones, the card's question —
-	 *  has no door here at all. The page keeps the corner's pill while this is
-	 *  `null` or `act: "card"`; the bar's own screen list is a later slice. */
+	 *  (audit row 3). Since the owner's 2026-12-03 word it is drawn for **any**
+	 *  screen, playing or not, and its `card` act (more than one screen) is not a
+	 *  reason to hide it but the question itself: the press asks the page's
+	 *  chooser (`on_door`, `@comps/ScreenDoor`'s list). */
 	export let door = null;
+	/** **The question handed up** — the page's chooser (`@comps/ScreenDoor`'s
+	 *  `ask`) owns the list of screens; the bar has room for one glyph. */
+	export let on_door = () => {};
 	/** the page's hold on a screen (`@stores/screen_door`) — the same one the
 	 *  corner's pills take, so there is never a second claim */
 	export let hold;
+	/** **A press on the sleeve or the words** — the page's own drill, handed in
+	 *  as a callback so this bar never decides where a page goes (the owner,
+	 *  2026-11-24: *the album cover/artist name area can become tappable to
+	 *  navigate to the album*). `null` where there is nothing to open. */
+	export let on_open = null;
 
 	$: current = $queue$ ? track_of($queue$) : undefined;
 
@@ -308,8 +316,28 @@
 					door_row.device,
 			)
 		: "";
+	/** **The room this bar is playing on, said by name** (the owner, 2026-12-03:
+	 *  *Playing on <screen name> IF the screen has a name, not an id with small
+	 *  letters*). `@stores/bar`'s `attach$` falls back to the device id
+	 *  (`row?.name || row?.device`), so the id is filtered out here: a screen
+	 *  nobody named gets no sentence rather than a machine word. */
+	$: playing_on = (() => {
+		const device = String($attached$ ?? "");
+		if (!device) return "";
+		const named = String(
+			($screens$ ?? []).find((one) => String(one?.device) === device)?.name ||
+				$bar.name ||
+				"",
+		);
+		return named && named !== device ? `Playing on ${named}` : "";
+	})();
 	function door_press() {
-		if (!door_row || door_row.act === "card") return;
+		if (!door_row) return;
+		// **more than one screen is a question, not a silence** (the owner,
+		// 2026-12-03: *if there's more than one screen … it should always ask the
+		// caster component to see where to attach to*): the page owns that list
+		// (`@comps/ScreenDoor`'s `ask`), so the bar hands the question up.
+		if (door_row.act === "card") return on_door();
 		// **a quiet screen is one press from the music that was always this hand's**
 		// (§7.1): `attach` paused the palm's element, so the room's let-go at a dead
 		// screen is *let go and play here* — one act, not two. The same press here,
@@ -327,13 +355,6 @@
 		door_row?.act === "detach" && pose === "quiet" && $bar.palm
 			? "Let go and play here"
 			: String(door_row?.say ?? "");
-
-	/** What the ■ stops: an album or a playlist while the bar is a queue's, and
-	 *  one sound when it is a record's — the button says which, to a screen
-	 *  reader first. **A screen's ■ is gone** (§7.3): a screen keeps playing when
-	 *  this hand lets go, so the screen's row ends with the let-go, exactly as the
-	 *  room's own bar does. */
-	$: stop_label = on_queue ? "Stop the album" : "Stop the sound";
 
 	/** **Next/previous when there is nowhere to go** — the room's own answer, for
 	 *  every medium, and it is the fold's (`@stores/press`, the same one the four
@@ -374,17 +395,6 @@
 		return step(by);
 	};
 
-	/** **Stop, whichever thing the bar is on.** The queue's stop writes the `stop`
-	 *  fact and puts the album down (`@stores/queue`), and the element then lets
-	 *  go of the item (`@stores/sound::stop`) — otherwise the track the album
-	 *  left would come straight back as a "record played on its own" and the bar
-	 *  would have stopped nothing. A sound streamed on its own has no queue to
-	 *  stop, so the element's own stop is the whole of it. */
-	function stop_bar() {
-		stop();
-		sound_stop();
-	}
-
 	/** **The presentation's one act** (§12.13 Q9, §12.4.2): the `✕` takes what is
 	 *  up on the screen down, and it exists only where `strip.faint.act` says a
 	 *  dismiss can act (`cue.js::dismissable_of`'s rule) — a pinned picture wears
@@ -408,9 +418,151 @@
 	/** …and the same reading the corner needs to know whether the door it stands
 	 *  in for exists (audit row 3). */
 	$: door = door_row;
-	/** The queue's own item, in the family player's shape (`@stores/queue::
-	 *  item_of` is the one place a track becomes a URL). */
+	/** **The wave follows the bar's record, not this hand's queue** — the bug
+	 *  the owner caught on a cast (2026-12-03: *why does our player have no peaks
+	 *  when attached and playing a song?*): the ask was `queue_item.id`, and
+	 *  while a hand is attached its own queue is **untouched** (`@stores/queue::
+	 *  begin_at`: the start is the screen's, not the palm's), so `own` is false
+	 *  and the item is `null` — no ask, a hairline. `on_bar.id` is the record the
+	 *  room is on (`@stores/bar::on_bar_of`, which is also the bar's
+	 *  `data-track`), the bed's own item when the bed is a list (§7.2), so the
+	 *  peaks are the song the bar is drawing whether the element is this hand's
+	 *  or a screen's. The hand's queue item stays as the fallback for a page that
+	 *  has not bound the bar yet. */
 	$: queue_item = own && current ? item_of($queue$, current) : null;
+	/** **The bar wears the sleeve's own hue** (the owner, 2026-11-24: *make the
+	 *  player's background hue a representative colour from the cover, with
+	 *  fading*): the cover is drawn into an 8×8 canvas, the opaque pixels are
+	 *  averaged, and the average's hue fades down the bar into the page's own
+	 *  ground (`--bar-tint` is the hue alone, so the CSS owns the ink and the
+	 *  fade). A cover from another origin taints the canvas and a refusal is not
+	 *  a failure: no hue, and the bar is the plain ground it always was.
+	 *
+	 *  **Two bugs, both of which kept this from ever working** (the owner,
+	 *  2026-12-03: *fix hue on player background from cover thumb image once and
+	 *  for all… its never worked properly*):
+	 *
+	 *  - the stale guard compared the remembered **id** (`tint_for = cover`) with
+	 *    the sampler's **path** (`src`) — they can never be equal, so every
+	 *    sample returned before the hue was computed and `--bar-tint` stayed
+	 *    empty for the bar's whole life;
+	 *  - the hue was the **HSL** angle of the averaged RGB while `--bar-tint` is
+	 *    spent as an **OKLCH** hue (`oklch(0.55 0.08 var(--bar-tint) / …)`) —
+	 *    different scales (a yellow sleeve's 60° is orange in OKLCH, a warm
+	 *    orange's 30° is red), so even a sample that landed would wear the wrong
+	 *    colour. The pixels are averaged in **Oklab** now: two chroma vectors,
+	 *    their own angle is the number the CSS wants.
+	 *
+	 *  …and the empty value: `style:--bar-tint={tint}` with a `""` tint defines
+	 *  the property as *empty*, and `var(--bar-tint, 250)` then substitutes
+	 *  nothing — the whole `background` became invalid at computed-value time
+	 *  and the bar lost its ground. The inline is written only when there is a
+	 *  hue now (`tint || null`), so the fallback is the fallback.
+	 */
+	let tint = "";
+	let tint_for = "";
+	/** sRGB channel (0–255) → linear light */
+	const lin = (v) => {
+		const s = v / 255;
+		return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+	};
+	/** linear sRGB → Oklab's two chroma axes (Ottosson's matrices) */
+	function chroma_of(r, g, b) {
+		const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+		const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+		const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+		return [
+			1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+			0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+		];
+	}
+	function sample_tint(id) {
+		if (!id || typeof document === "undefined") return;
+		// `cover` is a **record's id**, not a URL (`Cover.svelte` builds the sleeve
+		// from it). The sampler asks the same door, by the raw same-origin path —
+		// the loopback origin (`media_url`) is another origin, and a canvas over it
+		// is tainted and can read nothing.
+		const src = /^([a-z][\w+.-]*:|\/)/i.test(id)
+			? id
+			: `/kurji/kurji/${id}?${cover_kind === "video" ? VIDEO_POSTER_Q : POSTER_Q}`;
+		// the id this sample is *for*: the stale guard compares like with like
+		const want = id;
+		const img = new Image();
+		img.crossOrigin = "anonymous";
+		img.onload = () => {
+			try {
+				const n = 8;
+				const cv = document.createElement("canvas");
+				cv.width = n;
+				cv.height = n;
+				const cx = cv.getContext("2d", { willReadFrequently: true });
+				if (!cx) return;
+				cx.drawImage(img, 0, 0, n, n);
+				const d = cx.getImageData(0, 0, n, n).data;
+				let a = 0,
+					b = 0,
+					seen = 0;
+				for (let i = 0; i < d.length; i += 4) {
+					if (d[i + 3] < 40) continue;
+					const [A, B] = chroma_of(lin(d[i]), lin(d[i + 1]), lin(d[i + 2]));
+					a += A;
+					b += B;
+					seen++;
+				}
+				if (!seen || tint_for !== want) return;
+				a /= seen;
+				b /= seen;
+				// a grey sleeve has no hue to lend
+				if (Math.hypot(a, b) < 0.015) return;
+				// **the average's own angle, in OKLCH degrees** — the one number the
+				// ink does not own: the CSS decides how much of it the bar wears
+				tint = String(Math.round(((Math.atan2(b, a) * 180) / Math.PI + 360) % 360));
+			} catch {
+				/* a tainted canvas is no tint, not a failure */
+			}
+		};
+		img.onerror = () => {};
+		img.src = src;
+	}
+	$: if (cover !== tint_for) {
+		tint_for = cover;
+		tint = "";
+		if (cover) sample_tint(cover);
+	}
+
+
+	/** **The sleeve and the name are a door at every pose** — the owner,
+	 *  2026-12-03: *detached the album/title is tappable and attached it isn't…
+	 *  fix that both should be tappable*. The key is the bar's own: this hand's
+	 *  queue while the bar is its, else the room's session — `queue_key` above
+	 *  already spells both (`strip.session` is `kind:key`), and `Index.svelte`'s
+	 *  `bar_open` is the one reader that turns a key into a page (an album's, or
+	 *  a list's own). Where it goes is still the page's call, handed in as
+	 *  `on_open`; a record streamed alone and a film have no key, and the box
+	 *  stays a `span` there. */
+	$: open_at = own ? ($queue$?.key ?? "") : session_open_of(queue_key);
+	$: open_say = on_open && open_at
+		? `Go to ${
+				own
+					? $queue$?.title || "the album"
+					: session_open_kind(queue_key) === "playlist"
+						? "the list"
+						: "the album"
+			}`
+		: "";
+	function open_press() {
+		if (!open_at) return;
+		on_open(open_at);
+	}
+	/** a session's `kind:key` → the key alone, and its kind: the spelling is
+	 *  `apps/talebox/session.js::session_key`'s, never a second one */
+	const session_open_of = (session) => {
+		const text = String(session ?? "");
+		const at = text.indexOf(":");
+		return at < 0 ? "" : text.slice(at + 1);
+	};
+	const session_open_kind = (session) => String(session ?? "").split(":")[0];
+
 	/** **The wave's numbers** — `@stores/peaks` answers one ask per record for the
 	 *  whole page session, so the panel and a note's strip cost the same ask. `null`
 	 *  is an answer, not a wait: the drawing falls back to a hairline and the panel
@@ -423,7 +575,7 @@
 	let face = null;
 	let face_for = "";
 	$: {
-		const want = queue_item?.id ?? "";
+		const want = on_bar?.id || queue_item?.id || "";
 		if (want && want !== face_for) {
 			face_for = want;
 			face = null;
@@ -437,36 +589,32 @@
 	}
 	$: wave_secs = face?.secs > 0 ? face.secs : shown_at.duration;
 
-	/** **Scrubbing the strip's edge.** The top hairline already *is* the track's
-	 *  position, so that is where a hand grabs it — the family pill's own idea
-	 *  (`@comps/Waveform`'s wave is a seek surface), at the size a bar has room
-	 *  for. Only while the element is this hand's (`own`): a screen's clock is the
-	 *  screen's to move (§7.2), and a record played on its own has no queue to be
-	 *  a position in. */
-	let gripping = null;
-	function seek_to(e) {
-		const length = Number($sound.duration) || 0;
-		if (!(length > 0)) return;
-		const box = e.currentTarget.getBoundingClientRect();
-		if (!(box.width > 0)) return;
-		const at = Math.min(1, Math.max(0, (e.clientX - box.left) / box.width));
-		seek(at * length);
+	/** **Scrubbing the strip is a press** (`@stores/press::press_act`'s `seek`, the
+	 *  same fold the room's arrows use): this hand's element when the bar is its
+	 *  own, **an act at the screen when the bar is the screen's**. The rewrite's
+	 *  `own && seek(...)` gate was the bug the owner kept hearing
+	 *  (2026-12-03: *that scrubber/peaks in a strip … not moving in subsecond
+	 *  increments*): dragging the peaks of a *cast* bar dropped every seek on the
+	 *  floor, and the wave only moved when the screen's own echo landed — one
+	 *  second at a time. **A drag is not sixty writes**: one act per 90 ms, and the
+	 *  last position always lands (the wave says `scrub` false when the finger
+	 *  lifts). */
+	let scrub_at = 0;
+	let scrub_want = null;
+	function scrub_seek(seconds) {
+		scrub_want = Math.max(0, Number(seconds) || 0);
+		// this hand's element is local: every move is free, and the wave must sit
+		// under the finger
+		if (own) return bar_seek(scrub_want);
+		const now = Date.now();
+		if (now - scrub_at < 90) return;
+		scrub_at = now;
+		bar_seek(scrub_want);
 	}
-	function scrub_down(e) {
-		if (!own) return;
-		if (e.pointerType === "mouse" && e.button !== 0) return;
-		gripping = e.pointerId;
-		e.currentTarget.setPointerCapture?.(e.pointerId);
-		seek_to(e);
-	}
-	function scrub_move(e) {
-		if (gripping !== e.pointerId) return;
-		seek_to(e);
-	}
-	function scrub_up(e) {
-		if (gripping !== e.pointerId) return;
-		gripping = null;
-		e.currentTarget.releasePointerCapture?.(e.pointerId);
+	function scrub_end(active) {
+		if (active || scrub_want == null) return;
+		bar_seek(scrub_want);
+		scrub_want = null;
 	}
 
 	/** **The panel's pose, chosen once** (`docs/ui/rilti.md` §11.1): the strip on
@@ -538,8 +686,8 @@
 	     `""`, and `data-track` is that record's own id. -->
 	<div
 		class="now"
-		class:desk
 		bind:clientHeight={bar_h}
+		style:--bar-tint={tint || null}
 		data-playing={playing}
 		data-track={on_bar.id}
 		data-index={in_queue}
@@ -549,85 +697,55 @@
 		data-duration={Math.round(shown_at.duration)}
 		data-place={place}
 	>
-		<!-- The strip's own top edge is **this track's** clock: a hairline that fills
-		     from the left as the song plays, so where you are in the song is the
-		     bar's edge. It used to be the album's place — nine songs' worth of
-		     progress instead of one song's, which told a reader nothing they could
-		     act on (the owner's report). **It is the panel's top edge too**: the
-		     panel is this bar grown upward, so its edge keeps meaning the same
-		     thing. -->
-		<span
-			class="progress"
-			class:grip={own}
-			aria-hidden="true"
-			on:pointerdown={scrub_down}
-			on:pointermove={scrub_move}
-			on:pointerup={scrub_up}
-			on:pointercancel={scrub_up}
-			><i style:width={`${played}%`} /></span
-		>
-		<!-- **The strip** — the whole of the collapsed bar, and the panel's head when
-		     it is open. Written once, here, because a head drawn twice is exactly what
-		     the owner had to look at. -->
+		<!-- **The row**: the sleeve and its two words are ONE press — the album's
+		     own page, the door the rail's *Go to the album* opens — and the
+		     transport is the row's right end, where the numbers used to sit (the
+		     owner, 2026-11-24: *move controls to the right… the album cover/artist
+		     name area can become tappable to navigate to the album*). -->
 		<div class="strip">
-			<Cover src={cover} kind={cover_kind} lazy={false} />
-			<svelte:element
-				this={own ? "button" : "span"}
-				class="what"
-				class:peek={own}
-				class:up={own && open}
-				role={own ? "button" : undefined}
-				on:click={own ? () => (open = !open) : undefined}
-				aria-label={own ? (open ? "Close the player" : "Open the player") : undefined}
-				aria-expanded={own ? open : undefined}
-				aria-live="polite"
-			>
-				<strong
-					>{on_name}{#if loud_said}<i class="sending"> · {loud_said}</i>{/if}</strong
-				>
-				<!-- **one line, and every sentence on it is its own channel's** (§12.4.9,
-				     B7): a transport's sentence rides the loud line (the name stays), and a
-				     sentence about the screen — a `present` on its way, a lost `dismiss`, a
-				     takeover (`claim_said`), a refusal (`strip.error_said`) — takes the
-				     faint line, where **the phrase yields to it** (the sleeve still holds
-				     the picture). A sound that stopped is the loud channel's failure and
-				     replaces the line, as it always did (§5.3, C18). -->
-				<span>
-					{#if $sound.error}
-						<!-- **The sound stopped is the whole line** (`docs/ui/rilti.md` §5.3,
-						     C18; audit row 11): it used to nest at the end of the album line —
-						     a second ellipsis inside an ellipsis, clipped on a phone — and was
-						     drawn only for this hand's own queue (`own`), so a record
-						     streamed on its own failed silently. It replaces the line now, for
-						     every bar, and the ▶ retries the body (`bar_press`). -->
-						<span class="stopped">{STOPPED_SAID}</span>
-					{:else if line_said}
-						<span class={line_tone}>{line_said}</span>
-					{:else}
-						{album_line}
-					{/if}
-			</svelte:element>
-			<!-- **Two numbers, and they are not the same number.** The clock is where
-			     the element is in the song (`0:07 / 0:44`); the place is which song of
-			     the album (`2 of 9`), quieter and its own line, because a hand looking
-			     for "how long is this" and a hand looking for "how far in the album"
-			     are asking two questions.
+			<!-- **The sleeve and its two words are ONE press — when there is a door.**
+			     The album's own page is what the press opens, and while this hand is
+			     attached its queue is the screen's (`@stores/queue::begin_at`), so there
+			     is no page to open and the element is a `span`.
 
-			     **One drawing each, at both sizes.** Open, the wave's two ends carry the
-			     clock (`0:01 … 2:38`) and this column keeps the place, so the panel does
-			     not say a number twice (the owner: *"the clock and the place are drawn
-			     twice"*). -->
-			<span class="at">
-				{#if !open && live && (strip ? strip.transport : true)}<span class="clock">{clock}</span>{/if}
-				<span class="place">{place}</span>
-			</span>
+			     **Not a `disabled` button**: a `<button disabled>` dims everything inside
+			     it — the sleeve and both lines at the UA's own opacity — which is what
+			     made the bar look washed out on a cast (the owner, 2026-12-03: *why is
+			     the name/cover lower opacity when attached?*). The shape is `HEAD`'s own
+			     (`<svelte:element this={…}>`), and the honest one: a control that cannot
+			     act is not a control. -->
+			<svelte:element
+				this={open_say ? "button" : "span"}
+				class="open"
+				on:click={open_say ? open_press : undefined}
+				role={open_say ? "button" : undefined}
+				aria-label={open_say || undefined}
+				title={open_say || undefined}
+			>
+				<Cover src={cover} kind={cover_kind} lazy={false} />
+				<span class="what" aria-live="polite">
+					<strong
+						>{on_name}{#if loud_said}<i class="sending"> · {loud_said}</i>{/if}</strong
+					>
+					<span>
+						{#if $sound.error}
+							<span class="stopped">{STOPPED_SAID}</span>
+						{:else if line_said}
+							<span class={line_tone}>{line_said}</span>
+						{:else}
+							{album_line}
+						{/if}
+					</span>
+				</span>
+			</svelte:element>
 			<span class="acts">
-				<!-- **the door to a screen**: one glyph while the bar is collapsed, and
-				     the sheet's own named line (`▭ <screen>`) while it is open — never
-				     both, so one act is drawn once. -->
-				{#if door_row && door_row.act !== "card" && !open}
+				<!-- **the door**, and it is here whenever a screen is (the owner,
+				     2026-12-03): one glyph, the accent while this hand is on a screen,
+				     and a press that asks which when there is more than one. -->
+				{#if door_row}
 					<button
 						class="attach"
+						class:on={door_row.act === "detach"}
 						on:click={door_press}
 						aria-label={door_say}
 						title={door_say}
@@ -637,10 +755,6 @@
 						>
 					</button>
 				{/if}
-				<!-- **a screen that hears nothing has no transport to lend** (§7.1):
-				     `landing` and `quiet` are rows about a screen, and a press at them
-				     would be a press into the void. The door above stays — letting go is
-				     this hand's own act and needs no wire. -->
 				{#if live}
 					<button
 						on:click={() => go(-1)}
@@ -672,23 +786,7 @@
 							><path d={FORWARD} /></svg
 						>
 					</button>
-					<!-- **The hand's own album, and only its own** (§7.3): ■ is a queue's
-					     stop. A screen keeps playing when this hand lets go, so a screen's
-					     row ends with the let-go and grows no dead stop. -->
-					{#if !strip}
-						<button on:click={stop_bar} aria-label={stop_label} title={stop_label}>
-							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-								><path d={STOP} /></svg
-							>
-						</button>
-					{/if}
 				{/if}
-				<!-- **the presentation's one act** (§12.13 Q9): one `✕` at the row's end,
-				     44.2 px like every other press, drawn only where `strip.faint.act`
-				     says a dismiss can act — a pinned picture wears no dead press (the
-				     title is the fold's own: `Take the picture down`). It is not inside
-				     `live`: a picture over a stopped bed has nothing to play and still has
-				     this one press. -->
 				{#if strip?.faint?.act}
 					<button
 						class="take"
@@ -703,168 +801,37 @@
 				{/if}
 			</span>
 		</div>
-		<!-- **The panel's body** — the bar grown upward: the face, then the album's
-		     own records and the hand's tail. It is one state of the strip above, not
-		     a second surface, and it sits in the page's own flow (the column above
-		     shrinks), so there is no shade and no floating sheet. -->
-		{#if open && own && queue_item}
-			<div class="body">
-				<!-- **The face** (`docs/ui/rilti.md` §11.1): the family's one drawing, in
-				     its own two poses. **The strip on the hand** — 250×104 of drawing that
-				     costs the album no record at all, and a thumb seeks across a rectangle
-				     (the gesture the whole world uses). **The dial at the desk** — 319×319
-				     in the column that was the dead third, its hollow holding the two
-				     clocks and no transport (the head already has one: two play buttons on
-				     one surface are the owner's “two transports”). Neither pose overrides
-				     the drawing's ink: its colour is its level, in both schemes. -->
-				<div class="wave">
-					{#if desk}
-						<span class="floor">
-							<Waveform
-								pose="ring"
-								peaks={face?.peaks ?? null}
-								secs={wave_secs}
-								position={shown_at.position}
-								playing={playing}
-								on:seek={(e) => seek(e.detail)}
-							>
-								<span slot="centre" class="ends">
-									<span class="end here"
-										>{duration_pretty(shown_at.position) ?? "0:00"}</span
-									>
-									<span class="end">{duration_pretty(shown_at.duration) ?? "—:—"}</span>
-								</span>
-							</Waveform>
-						</span>
-					{:else}
-						<span class="end here">{duration_pretty(shown_at.position) ?? "0:00"}</span>
-						<span class="floor">
-							<Waveform
-								pose="strip"
-								peaks={face?.peaks ?? null}
-								secs={wave_secs}
-								position={shown_at.position}
-								playing={playing}
-								on:seek={(e) => seek(e.detail)}
-							/>
-						</span>
-						<span class="end">{duration_pretty(shown_at.duration) ?? "—:—"}</span>
-					{/if}
-				</div>
-				<!-- **What's on** (`docs/ui/rilti.md` §11.3): the queue, and it is the only
-				     thing in the panel that scrolls. A row is 44 px at a 46 px pitch, the
-				     number becomes a PLAY mark under a mouse, the row that is on wears the
-				     plate and the mark, and every row carries the one new press this slice
-				     adds — `＋ Play next` (44×44, a sibling of the row's play button, never
-				     inside it). Nine records fit whole at a 390 hand; a tenth starts the
-				     scroller and the 1.2em fade above its last visible row. -->
-				<div class="panel">
-					<h2 class="section">What's on</h2>
-					<div class="list" class:more={more_below} bind:this={list_el}>
-						<ol class="queue" aria-label="The album's records">
-							{#each $queue$?.tracks ?? [] as track, i (track.id)}
-								<li class:on={i === $queue$.index} class:past={i < $queue$.index}>
-									<button
-										class="row"
-										on:click={() => begin_at($queue$, i)}
-										title={`Play from “${track.title}”`}
-									>
-										<span class="no">
-											{#if i === $queue$.index}
-												<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-													><path d={HEARD} /></svg
-												>
-											{:else}
-												<!-- **the row says it plays** (§11.3): the order at rest, the
-												     PLAY mark under a pointer or the focus — the album page's
-												     own swap (`Tracks.svelte`'s `.no`), so a mouse learns on
-												     the first row that the row is a press. -->
-												<span class="num">{i + 1}</span>
-												<svg class="go" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-													><path d={PLAY} /></svg
-												>
-											{/if}
-										</span>
-										<span class="title">{track.title}</span>
-										<span class="time">{duration_pretty(track.duration) ?? ""}</span>
-									</button>
-									<button
-										class="next"
-										on:click={() => queue_next(track)}
-										aria-label="Play next"
-										title="Play next"
-									>
-										<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-											><path d={PLUS} /></svg
-										>
-									</button>
-								</li>
-							{/each}
-						</ol>
-					</div>
-				</div>
-				<!-- **After this** (§11.3): pinned to the panel's bottom, never scrolled
-				     away with the queue — the queue is *what is on*, the tail is *what is
-				     after*, and the second question is only useful at 0:02 of the last
-				     record. It keeps its three-row cap and scrolls inside itself past
-				     three, so a five-record tail cannot eat the queue; empty, it says the
-				     album's own end, verbatim (the lane's `through` fact). -->
-				<div class="after">
-					<h2 class="section">After this</h2>
-					{#if $queue$.after?.length}
-						<!-- **The hand's tail** (§3.9, §4.5, §7 C12): each record the hand put
-						     after the album, with the album it came from and a ✕ that drops it.
-						     The one the queue is standing on wears the meter's ink, the ones it
-						     has left are quiet — the same marks *What's on* uses one column over. -->
-						<ul class="tail" aria-label="Queued after the album">
-							{#each $queue$.after as one, i (one.id + ":" + i)}
-								<li class:on={i === tail_at} class:past={tail_at !== null && i < tail_at}>
-									<span class="title">{one.title}</span>
-									<span class="over">{one.album}</span>
-									<!-- **the row's place, not the record's id** (§4.5): *Play next* does not
-									     dedupe, so the same record can stand twice in the tail — the ✕ drops the
-									     row it belongs to, never the first copy of its id (which may be the one
-									     playing). -->
-									<button
-										class="drop"
-										on:click={() => drop_after(i)}
-										aria-label={`Drop “${one.title}”`}
-										title={`Drop “${one.title}”`}
-									>
-										<svg
-											viewBox="0 0 16 16"
-											fill="currentColor"
-											aria-hidden="true"><path d={CROSS} /></svg
-										>
-									</button>
-								</li>
-							{/each}
-						</ul>
-					{:else}
-						<p class="nothing">Then it ends — the album runs out.</p>
-					{/if}
-				</div>
-				<!-- **The corner's door, said in words where it used to float.** The pill
-				     is hidden while the panel is up (a fixed thing over a list is a row
-				     nobody can press); the panel owes the same press, and a name a hand
-				     gave the screen — which a glyph cannot say. -->
-				{#if door_row && door_row.act !== "card"}
-					<div class="foot">
-						<button
-							class="toward"
-							on:click={door_press}
-							aria-label={door_say}
-							title={door_say}
-						>
-							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-								><path d={SCREEN} /></svg
-							>
-							<span>{door_name}</span>
-						</button>
-					</div>
-				{/if}
+		<!-- **The foot is the peaks, and the numbers ride on them** (the owner,
+		     2026-12-03: *push up those numbers into the seeker/peaks — they're not
+		     interactive anyway*): the seek is the one thing a thumb reaches for,
+		     and information that cannot be pressed does not get a line of its own.
+		     **Playing on <screen>** takes the line the numbers left, and only when
+		     the screen has a name — a device id is not a name, and small letters
+		     are not something the room should say. -->
+		<div class="foot">
+			<div class="progress" aria-hidden={own ? undefined : "true"}>
+				<Waveform
+					pose="strip"
+					peaks={face?.peaks ?? null}
+					secs={wave_secs}
+					position={shown_at.position}
+					playing={playing}
+					on:seek={(e) => scrub_seek(e.detail)}
+					on:scrub={(e) => scrub_end(e.detail)}
+				/>
+				<!-- **The numbers are information, never a press** — over the peaks,
+				     centred while they are the band's only sentence, and **sliding to
+				     the right end** when *Playing on* takes the left one (the owner,
+				     2026-12-03: *the numbers only look good on the right with the
+				     playing on text there*): one move on attach and detach, no line,
+				     no second layout. -->
+				<span class="at" class:side={!!playing_on}>
+					{#if live && (strip ? strip.transport : true)}<span class="clock">{clock}</span>{/if}
+					{#if place}<span class="place">{place}</span>{/if}
+				</span>
+				{#if playing_on}<span class="playing">{playing_on}</span>{/if}
 			</div>
-		{/if}
+		</div>
 	</div>
 {/if}
 
@@ -872,296 +839,250 @@
 	/* ── the now bar: the room's one player strip ─────────────────────────── */
 
 	/* It does not float in the column and it does not scroll away: the page
-	   scrolls, the strip stays at the island's bottom edge. Its top hairline is
-	   **this track's** progress, so the strip's edge is the one place the
-	   position in the *song* is drawn; the bottom pays the home indicator
-	   (`env(safe-area-inset-bottom)`, the house's bottom discipline — `.doc`'s
-	   mirror of the notch's top).
-
-	   **The panel is this box, taller.** `open` adds the body under the strip and
-	   the box grows upward — the column above it gives way, the page keeps
-	   scrolling, and there is nothing floating over anything. */
+	   scrolls, the strip stays at the island's bottom edge. **It wears the
+	   sleeve's own hue** (the owner, 2026-11-24): `--bar-tint` is one number
+	   sampled from the cover, spent as a wash that gives the page's own ground
+	   back before the words start, so the ink is always the ink. */
 	.now {
 		position: relative;
 		display: flex;
 		flex: none;
 		flex-direction: column;
 		box-sizing: border-box;
-		/* **The panel's ceiling is the machine's corner, not a percentage**
-		   (`docs/ui/rilti.md` §11.3, §11.0's second rule): a panel may not cover the
-		   gear whose notch the shell reserves (`--gear-notch-h`, the machine's own
-		   number, 99.5 px at 390) plus the house's 12 px of breath. That is 86.6 %
-		   of the island at 390 — against the arbitrary 78 % — and it is *why* the
-		   album's nine records fit whole. Below that line the panel is as tall as
-		   its content, and only its list scrolls. */
-		max-height: calc(100% - var(--gear-notch-h, 44px) - var(--notch-clear-gap, 12px));
 		padding-bottom: env(safe-area-inset-bottom, 0px);
-		background: var(--background);
-		box-shadow: 0 -1px 0 0 var(--border);
+		background:
+			linear-gradient(
+				to bottom,
+				oklch(0.55 0.08 var(--bar-tint, 250) / 0.55),
+				var(--background) 78%
+			),
+			var(--background);
 	}
-	.progress {
-		position: absolute;
-		inset: 0 0 auto;
-		height: 2px;
-		background: color-mix(in srgb, var(--border) 80%, transparent);
-	}
-	/* A hairline is where the position is, not a target — so the *hit* area is
-	   grown around it without moving the line (`::before`, invisible), and the
-	   cursor says the edge is grabbable. */
-	.progress.grip {
-		cursor: pointer;
-		touch-action: none;
-	}
-	.progress.grip::before {
-		content: "";
-		position: absolute;
-		inset: -7px 0 -5px;
-	}
-	.progress i {
-		display: block;
-		height: 100%;
-		background: var(--serration);
-		transition: width 0.25s ease;
-	}
-	/* The row the owner approved in the room (`Screens.svelte`'s bar, the pill's
-	   `bar` pose): a real sleeve, the title over one faint line, the reading as a
-	   quiet column on the right, one glyph per act. The hand has no room for one
-	   row, so the transport takes its own under the words; the desk has. */
+	/* **The row**: the sleeve and the words are one press (the album's page), the
+	   transport is the row's right end, where the numbers used to sit. */
 	.strip {
-		display: grid;
-		flex: none;
-		grid-template-columns: auto minmax(0, 1fr) auto;
-		grid-template-areas:
-			"cover what at"
-			"acts acts acts";
+		display: flex;
 		align-items: center;
-		gap: 0.4em 0.75em;
-		/* the same measure and padding the page's column wears (`Index.svelte`'s
-		   `.page`): the strip's facts sit under the column they belong to, while
-		   its hairline still runs the screen's whole width */
+		gap: 0.5em;
 		box-sizing: border-box;
 		width: 100%;
 		max-width: 68em;
 		margin: 0 auto;
-		padding: 0.55em 1.15em;
+		padding: 0.45em 0.7em 0.2em;
 	}
-	@media (min-width: 40rem) {
-		.strip {
-			grid-template-columns: auto minmax(0, 1fr) auto auto;
-			grid-template-areas: "cover what at acts";
-		}
-	}
-	/* the bar's sleeve is `Cover.svelte`'s box, smaller and on the strip's ground.
-	   **It has a size of its own** (2.35em): an `<img>` with none is drawn at the
-	   picture's pixels, which is a bar eaten by its sleeve. */
-	.now :global(.cover) {
-		grid-area: cover;
-		width: 2.35em;
-		border-radius: 6px;
-		background: var(--background-alt);
-		box-shadow: inset 0 0 0 1px var(--border);
-	}
-	.now :global(.blank svg) {
-		width: 1.15em;
-		height: 1.15em;
-	}
-	.now .what {
-		grid-area: what;
-		position: relative;
-		display: grid;
-		gap: 0.08em;
+	.open {
+		flex: 1 1 auto;
 		min-width: 0;
-	}
-	/* **The title area is the door to the panel.** A press there opens the panel
-	   and closes it again — a hand that has just found the record's name finds the
-	   rest of the album — and it is a button only while there is a queue to lay
-	   out (`own`), because a record played on its own has nothing to open and a
-	   screen's row is the screen's. The chevron is drawn (`@comps/marks.js` has no
-	   chevron; the corner is the mark) and it turns over when the panel is up, so
-	   the same press reads the same way both times. */
-	.now button.what {
-		padding: 0 0.95em 0 0;
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr);
+		align-items: center;
+		gap: 0.6em;
+		padding: 0.25em 0.35em;
 		border: 0;
+		border-radius: 8px;
 		background: none;
 		color: inherit;
+		/* **the font is inherited, like every other box here** — the sleeve is
+		   `2.35em` and the two lines `1.05em`/`0.9em` of it, and a `<button>` does
+		   not inherit a font (the UA's 13.33px would shrink the sleeve, the name and
+		   the row). That is the 59.8 against 64.5 the owner measured between the
+		   detached and attached bar: `font: inherit` is on `HEAD`'s `button.what`
+		   and it went missing in this pass's rewrite. */
 		font: inherit;
 		text-align: left;
+	}
+	/* the press is a control only where a page can open (`svelte:element` in the
+	   markup): a `span` there is the same box with no cursor and no wash */
+	button.open {
 		cursor: pointer;
 	}
-	.now button.what:focus-visible {
+	button.open:hover {
+		background: color-mix(in srgb, var(--text-muted) 12%, transparent);
+	}
+	button.open:focus-visible {
 		outline: 2px solid var(--focus);
-		outline-offset: 2px;
-		border-radius: 4px;
+		outline-offset: -2px;
 	}
-	.now .what.peek::after {
-		content: "";
-		position: absolute;
-		right: 0.25em;
-		top: 50%;
-		width: 0.42em;
-		height: 0.42em;
-		margin-top: -0.32em;
-		border-top: 1.5px solid var(--text-muted);
-		border-right: 1.5px solid var(--text-muted);
-		/* `┐` turned −45° is `^`: the panel is above, and it is where this goes */
-		transform: rotate(-45deg);
-		transition: transform 0.16s ease;
-		pointer-events: none;
+	.open :global(.cover) {
+		width: 2.35em;
+		height: 2.35em;
 	}
-	/* open, the same corner points down: the press puts it back */
-	.now .what.peek.up::after {
-		transform: rotate(135deg);
-		margin-top: -0.1em;
+	/* **The two words** — the loud line, then the faint one under it: a column,
+	   so a name and its sentence never run into one row. */
+	.what {
+		display: flex;
+		flex-direction: column;
+		justify-content: center;
+		gap: 0.1em;
+		min-width: 0;
 	}
-	.now button.what:hover::after {
-		border-color: var(--text-bright);
-	}
-	.now .what strong {
+	.what strong {
 		overflow: hidden;
 		color: var(--text-bright);
-		font-size: 0.95em;
+		font-size: 1.05em;
 		font-weight: 600;
-		line-height: 1.25;
-		text-overflow: ellipsis;
+		line-height: 1.15;
 		white-space: nowrap;
+		text-overflow: ellipsis;
 	}
-	.now .what span {
+	.what .sending {
+		color: var(--text-muted);
+		font-style: normal;
+		font-weight: 400;
+	}
+	.what > span {
 		overflow: hidden;
 		color: var(--text-muted);
-		font-size: 0.82em;
-		line-height: 1.25;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	/* **The request, in flight** (§7.2): the echoed item stays the bar's, and the
-	   thing the hand just asked for is said here until an echo confirms it. */
-	.now .what .sending {
-		color: var(--accent, var(--text-main));
-		font-style: italic;
-	}
-	/* …and a press the screen refused: the screen's own sentence (§7.6), said
-	   where the press was (it used to replace the whole shelf with an error line). */
-	.now .what .refused {
-		color: var(--tone-bad, var(--text-main));
-		font-style: italic;
-	}
-	/* **The sound stopped** (`docs/ui/rilti.md` §5.3, §7 C18): the box is not
-	   answering the body, and silence is not an answer — the bar's faint line
-	   says it in `--tone-bad`, and the ▶ is the retry (`bar_press`). */
-	.now .what .stopped {
-		color: var(--tone-bad, var(--text-main));
-	}
-	.at {
-		grid-area: at;
-		display: grid;
-		gap: 0.05em;
-		justify-items: end;
-		color: var(--text-muted);
-		/* **The bar's two numbers were its smallest type** (F15): `.at` was 0.78em
-		   (13.26px) while the title was 0.95em (16.15px), and the number a hand
-		   checks was the quietest word in the player. It is 0.86em now, and the
-		   clock inside it 1.14em of that (≈16.7px at 390) — the second-loudest
-		   word after the title (`docs/ui/rilti.md` §3.9, §9's first small change).
-		   The lane's `.at .clock` / `.at .place` hooks are its own (§9). */
-		font-size: 0.86em;
-		font-variant-numeric: tabular-nums;
-		line-height: 1.25;
-		text-align: right;
-		white-space: nowrap;
-	}
-	/* The track's own clock — the bar's live number, so it is the louder of the
-	   two, in the brightest ink. */
-	.at .clock {
-		font-size: 1.14em;
-		color: var(--text-bright);
-	}
-	/* …and the album's or playlist's place, its own quieter line: a second fact,
-	   never a second reading of the first (they were `1 / 9` and nothing else). */
-	.at .place {
-		color: color-mix(in srgb, var(--text-muted) 78%, transparent);
 		font-size: 0.9em;
+		line-height: 1.2;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+	.what .stopped {
+		color: var(--tone-bad, var(--text-main));
 	}
 	.acts {
-		grid-area: acts;
+		flex: none;
 		display: flex;
 		align-items: center;
-		justify-content: center;
-		gap: 0.15em;
+		gap: 0.2em;
 	}
-	@media (min-width: 40rem) {
-		.acts {
-			justify-content: flex-end;
-		}
-	}
-	/* Quiet at rest, ink under the finger: the transport's own weight is the
-	   hand's, never a row of coloured buttons. One box for every glyph, and a
-	   glyph at the room's size rather than four tiles competing with the sleeve
-	   (the owner: *"one glyph per act"*). */
 	.acts button {
 		display: grid;
 		place-items: center;
-		/* **the bar's five acts are 44px** (`docs/ui/rilti.md` §6, §7 C16; audit row
-		   15): 2.1em was ≈35.7px at 390 — the smallest press in the room was the
-		   one a thumb needs most. The number is in rem so it is the floor at both
-		   sizes (2.6rem ≈ 44px at 390, ≈49px at 1600), never a size in a font. */
 		width: 2.6rem;
 		height: 2.6rem;
 		padding: 0;
 		border: 0;
-		border-radius: 999px;
+		border-radius: 50%;
 		background: none;
-		color: var(--text-muted);
+		color: var(--text-main);
 		cursor: pointer;
-		transition:
-			color 0.12s ease,
-			background 0.12s ease,
-			transform 0.12s ease;
 	}
-	.acts button svg {
-		width: 1.2em;
-		height: 1.2em;
-	}
-	.acts button:hover:not(:disabled) {
+	.acts button:hover {
 		color: var(--text-bright);
 		background: color-mix(in srgb, var(--text-muted) 12%, transparent);
 	}
-	.acts button:active:not(:disabled) {
-		color: var(--text-bright);
-		background: color-mix(in srgb, var(--text-muted) 22%, transparent);
-		transform: scale(0.92);
-	}
 	.acts button:disabled {
-		opacity: 0.28;
+		opacity: 0.35;
 		cursor: default;
 	}
-	/* The one control that is always ink: play/pause. */
-	.acts .main {
-		color: var(--text-main);
+	.acts button:disabled:hover {
+		background: none;
+	}
+	.acts button:focus-visible {
+		outline: 2px solid var(--focus);
+		outline-offset: 2px;
+	}
+	/* **the door is the accent's while this hand is on a screen** (the owner,
+	   2026-12-03: *make that screen icon button in the player … highlighted in a
+	   different colour when attached*) — and, since his second look at it
+	   (2026-11-25: *can we make this screen icon … not be a background and instead
+	   be a color on the stroke of the icon itself*), the colour is the **mark's**
+	   and nothing sits behind it: `--serration` is the same ink the lit sleeve and
+	   the corner's own mark wear, so one glyph carries the state. */
+	.acts button.attach.on {
+		color: var(--serration);
+	}
+	.acts button.attach.on:hover {
+		color: color-mix(in srgb, var(--serration) 80%, var(--text-bright));
+	}
+	.acts svg {
+		width: 1.05em;
+		height: 1.05em;
 	}
 	.acts .main svg {
-		width: 1.4em;
-		height: 1.4em;
+		width: 1.3em;
+		height: 1.3em;
 	}
-	/* **the presentation's one act** (§12.10, §12.13 Q9): the panel's tail `✕`'s
-	   pixel-for-pixel grammar — `--text-muted` at rest, `--text-bright` on
-	   hover/focus, `--tone-bad` at 14 % as the ground — in the acts row's own
-	   2.6rem box, so the press is born at the 44 px floor and no hit area is
-	   grown. Nothing new: the same ink as the ✕ that drops a queued row. */
-	.acts .take svg {
-		width: 0.95em;
-		height: 0.95em;
+	/* **The foot is the seek band itself** (the owner, 2026-12-03): the numbers
+	   used to own a line under the wave; they are information, not a press, so
+	   they ride on the peaks and the bar gives that line back. */
+	.foot {
+		box-sizing: border-box;
+		width: 100%;
+		max-width: 68em;
+		margin: 0 auto;
+		padding: 0 1.15em 0.3em;
 	}
-	.acts .take:hover:not(:disabled),
-	.acts .take:focus-visible {
-		color: var(--text-bright);
-		background: color-mix(in srgb, var(--tone-bad, var(--text-main)) 14%, transparent);
+	/* **The numbers and the room's name ride on the peaks**: absolutely, so
+	   they take none of the band's height, at the bottom edge where the wave's
+	   floor leaves the quiet. */
+	.at,
+	.playing {
+		position: absolute;
+		bottom: 0.15em;
+		color: var(--text-muted);
+		font-size: 0.72em;
+		font-variant-numeric: tabular-nums;
+		line-height: 1;
+		pointer-events: none;
+		/* the peaks pass under the words: a soft ground-coloured halo keeps them
+		   readable without a plate of their own */
+		text-shadow:
+			0 0 5px var(--background),
+			0 1px 2px var(--background);
 	}
-	.acts .take:focus-visible {
-		outline: 2px solid var(--focus);
-		outline-offset: -2px;
+	/* **centred while it is alone, to the right when the room is named** (the
+	   owner, 2026-12-03): the same element, two ends of the band, and the move
+	   between them is the attach/detach the numbers belong to. `left` and the
+	   translate are both percentages, so the slide keeps the numbers' own width
+	   and lands flush with the peaks' right end. */
+	.at {
+		left: 50%;
+		transform: translateX(-50%);
+		display: flex;
+		justify-content: flex-end;
+		gap: 0.6em;
+		/* **the box is its own width, not the band's left-over**: an absolutely
+		   positioned element shrinks to fit what is left of the containing block
+		   from `left`, so at `left: 100%` that room is zero and the numbers wrapped
+		   into a stack (the owner's screenshot: *they're all bunched up on the
+		   right*). `max-content` sizes it once and the translate slides it. */
+		width: max-content;
+		white-space: nowrap;
+		transition:
+			left 0.3s ease,
+			transform 0.3s ease;
 	}
-	.acts .take:active:not(:disabled) {
-		background: color-mix(in srgb, var(--tone-bad, var(--text-main)) 24%, transparent);
+	.at.side {
+		left: 100%;
+		transform: translateX(-100%);
+	}
+	.playing {
+		left: 0;
+		max-width: 45%;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		/* it arrives with the slide, not before it */
+		animation: settle 0.3s ease both;
+	}
+	@keyframes settle {
+		from {
+			opacity: 0;
+		}
+	}
+	/* **The seek is a finger tall** (the owner, 2026-11-24: *the tappable area of
+	   that seeker is too small — only 20px of height*): the whole band is the
+	   press — the house's 44 px floor — and the wave is drawn across all of it,
+	   so the peaks are the target and the target says so. */
+	.progress {
+		position: relative;
+		display: block;
+		box-sizing: border-box;
+		width: 100%;
+		/* a fixed band, not a minimum: the drawing has its own aspect, so a
+		   `min-height` let it grow to 80 px (the owner, 2026-11-24: *make it 40 or
+		   so*) — a definite height is what `height: 100%` on the svg resolves
+		   against. */
+		height: 2.4rem;
+		padding-bottom: 0.1em;
+	}
+	.progress :global(svg) {
+		display: block;
+		width: 100%;
+		height: 100%;
 	}
 
 	/* ── the panel's body: the wave, then the album ───────────────────────── */
@@ -1186,6 +1107,13 @@
 	}
 	@media (prefers-reduced-motion: reduce) {
 		.body {
+			animation: none;
+		}
+		/* the numbers change ends without travelling, and the room's name lands */
+		.at {
+			transition: none;
+		}
+		.playing {
 			animation: none;
 		}
 	}

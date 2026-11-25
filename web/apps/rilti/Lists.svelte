@@ -212,20 +212,17 @@
 		padding: 0;
 		list-style: none;
 	}
-	/* On a desk a list is a row of its own: two columns of rows (the tab's
-	   existing `column-count: 2` habit, §3.5; `docs/ui/rilti.md` §11.6 T5 puts
-	   the boundary at 40rem, the house's desk line, and the columns are 613.5px
-	   each of the tab's 1248 with a 1.1em gap), so a family's lists read as a
-	   shelf and not one tall ribbon. */
+	/* **The family's one grid** (`docs/ui/rilti.md` §12.17): at the house's desk
+	   line (40rem, §11.6 T5) a block in the page's own column is two columns of
+	   cards — row-major, so the reading order is the DOM's order and the tab
+	   keeps reading down then across. A block in a side column (Play's *Lately*
+	   and *Your lists*) stays one column at every width; the `column-count: 2`
+	   this replaces laid the rows out column-major. */
 	@media (min-width: 40rem) {
 		.lists {
-			display: block;
-			column-count: 2;
-			column-gap: 1.1em;
-		}
-		.lists > li {
-			break-inside: avoid;
-			margin-bottom: 0.6em;
+			display: grid;
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+			gap: 0.6em 1.1em;
 		}
 	}
 	.lists > li {
@@ -255,8 +252,13 @@
 		background: none;
 		cursor: pointer;
 	}
+	/* **the sleeve's innards at a card's size** (§12.17): `Cover.svelte`'s blank
+	   disc (2.6em) and heard-meter (1.9em) are em-sized for a tile; at 2.9em the
+	   box takes a smaller font, so the disc sits in the sleeve and the meter
+	   reads as a corner badge rather than a second picture. */
 	.head .sleeve :global(.cover) {
 		border-radius: 7px;
+		font-size: 0.55em;
 	}
 	.head .sleeve:hover :global(.cover) {
 		transform: translateY(-1px);

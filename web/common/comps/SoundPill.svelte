@@ -112,6 +112,20 @@
 	 *  the screen* (the owner: *"does the screen state not say what kind of media
 	 *  it has?"*, 2026-11-27). */
 	export let said = "";
+	/** **The cast door, before the transports** — the owner, 2026-12-03: *remove the
+	 *  row that says this hand + cast button and instead put the cast button on the
+	 *  left side of the controls like we did in rilti's player*. The caller names it
+	 *  (`""` draws none — a door that cannot act is not a control) and hears the
+	 *  press as `cast`. */
+	export let cast = "";
+	/** **Is the door the accent's?** — true while this hand *is* on a screen, so the
+	 *  one glyph says which way it will act (the owner, 2026-11-25: *that screen
+	 *  icon … as a screen with zero colour it just looks like the act of attaching
+	 *  to it as u press it*). rilti's bar wears the same state on the same glyph
+	 *  (`Bar.svelte`'s `.attach.on`): one mark, one hue, one meaning —
+	 *  `--serration`, the lit sleeve's own, on a faint plate so the state reads at
+	 *  rest as well as under a thumb. */
+	export let cast_on = false;
 	/** the capsule's size, in em — `1` is the shell's pill, and a body in a
 	 *  conversation is sized by its own length (`@utils/media::strip_scale`) */
 	export let scale = 1;
@@ -221,6 +235,23 @@
 	     previous item, a film's −10 s, a record's start. -->
 	{#if cover}
 		<span class="thumb" aria-hidden="true"><img src={cover} alt="" loading="lazy" /></span>
+	{/if}
+	<!-- **the door leads the transports** (`@comps/marks.js`'s screen, the same glyph
+	     rilti's bar wears): one press, the cast card, before ⏮/▶/⏭ — the order the
+	     room's own player settled on. -->
+	{#if cast}
+		<button
+			class="go"
+			class:on={cast_on}
+			type="button"
+			on:click={() => dispatch("cast")}
+			aria-label={cast}
+			title={cast}
+		>
+			<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+				><path d={SCREEN} /></svg
+			>
+		</button>
 	{/if}
 	{#if transport && prev}
 		<button
@@ -452,6 +483,17 @@
 	.go:focus-visible {
 		outline: 2px solid currentColor;
 		outline-offset: 1px;
+	}
+	/* **the door is the accent's while this hand is on a screen** — and it is the
+	   mark's colour, never a plate behind it (the owner, 2026-11-25: *can we make
+	   this screen icon … not be a background and instead be a color on the stroke
+	   of the icon itself*). `--serration` is the lit sleeve's own, so the one glyph
+	   says which way it will act without growing a second button. */
+	.go.on {
+		color: var(--serration);
+	}
+	.go.on:hover {
+		color: color-mix(in srgb, var(--serration) 80%, var(--text-bright));
 	}
 	/* a triangle against the bar it skips to — `▷|` read left to right */
 	.skip {

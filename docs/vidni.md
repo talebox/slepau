@@ -3140,6 +3140,21 @@ at the same place on every kind of row.
 control on a live row is that screen's own transport (`cue.js::press_of`), sent
 at the device and attaching nothing.
 
+**The door is always there, playing or not** (the owner, 2026-12-03: *"make the
+casting button always be there if there's any screen (active or inactive) as long
+as the player is open… when hitting on it to attach if there's more than one
+screen active or inactive it should always ask the caster component to see where
+to attach to"*). `cue.js::attach_row` reads **every** screen the picker's own
+list holds, not only a playing one: an idle screen is where the *next* play
+lands, and the `active_of` filter it replaces is why the button vanished
+whenever nothing was audible. Four readings, one row: **no screen** → `null`;
+**one** → `Attach to <its name>`, and the press attaches there (that screen's own
+transport rides beside it, `control_of`, when it is making a sound); **more than
+one** → `<n> screens` and `act: "card"`, because *which* screen is a question a
+one-line row may not answer — the press opens the one picker this house has
+(`@comps/ScreenDoor`'s `ask`) instead of guessing or going quiet; **attached** →
+the same row, named after the screen it is on, and the press lets go.
+
 **A row that leaves leaves in one frame** (`#268`, the owner's 17.78 s of home at
 60 fps). The bar and the row are two surfaces of one slot, and the room plays no
 outro on either: the bar is an `{#if}` (Svelte removes it at once) and the row is
@@ -3172,6 +3187,14 @@ with `this hand` on its strip and the cast card as its one press — the owner:
 the detached pill *"looks related to nothing"*. The let-go has left the capsule
 (`@comps/SoundPill` is a transport again); the pill keeps one door, on the hand's
 own sound, because the pill is the door wherever it stands.
+
+**No foot on the hand's own card** (the owner, 2026-12-03: *remove the row that
+says this hand + cast button and instead put the cast button on the left side of
+the controls like we did in rilti's player*). The strip under the pill that said
+`this hand` on one end and *Cast* on the other is gone: the cast door is the
+**first control** in the pill's row now (`@comps/SoundPill`'s `cast`, the screen
+glyph, drawn only when there is a door to open), before ⏮/▶/⏭ — the order
+rilti's bar settled on.
 
 **The bar has two shapes, one component.** `SoundPill`'s `bar` pose: the words
 out of the wave and into the layout, the sleeve with a size of its own, the wave

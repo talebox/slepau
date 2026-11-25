@@ -1,6 +1,6 @@
 /**
  * **The sound's face, pinned where nothing can be watched** — the drawing clock
- * it now follows, the composited painting both poses use, the ink it arrives
+ * it now follows, the one-dash window both poses paint with, the ink it arrives
  * and leaves by, and the one hook the pixel lane samples.
  *
  * Two kinds of cell here, and the house splits them the same way
@@ -9,8 +9,9 @@
  *   - **it runs**: every surface parses *and* compiles as `dom` and as `ssr`
  *     with no warning — a `.svelte` that compiles is not one that runs;
  *   - **it is the shape the owner asked for**: the played ink advances from
- *     `@utils/ink` (never from a per-frame `d` or `width`), the strip and the
- *     ring both paint with a composited transform, both say `data-played` beside
+ *     `@utils/ink` (never from a per-frame `d` or `width`), the strip's window
+ *     and the ring's arc are both one dash on a mask (a clip would cut at whole
+ *     pixels — `docs/ui/rilti.md` §12.19), both say `data-played` beside
  *     `data-scrub`, both keep the slider roles a keyboard and the lane use, and
  *     both poses reach the *screen's* player with a page-clock sample.
  *
@@ -93,35 +94,50 @@ test("the played ink is a drawing clock, computed in one place, at the frame rat
 	);
 });
 
-test("neither pose rebuilds geometry on the clock: one transform, no width, no d", () => {
+test("neither pose rebuilds geometry on the clock: no d, and a cursor is not a shape", () => {
 	// the paths belong to the payload and the box (`$: columns`/`$: band_d`)…
 	for (const line of WAVE_BODY.split("\n")) {
 		if (/\b(strip_path|ring_path)\(/.test(line)) {
 			assert.match(line, /^\s*\$: (strip_d|band_d) =/, `only the shape statements build a path: ${line.trim()}`);
 		}
 	}
-	// …and the per-frame value is never allowed into one
+	// …and the per-frame value is never allowed into one. **Both heads are cut out
+	// first**: a cursor is not a shape, and the strip's is moved by its own
+	// `x1`/`x2` on purpose (a transform is slid as a layer, which gecko rounds to
+	// whole device pixels — `docs/ui/rilti.md` §12.19)
+	const SHAPE = WAVE_BODY.replace(/<line\s+class="head"[\s\S]*?\/>/g, "");
+	assert.doesNotMatch(SHAPE, /class="head"/, "both heads were cut out of the shape's text");
 	for (const attribute of ["d", "width", "x1", "x2", "y1", "y2", "r"]) {
 		assert.doesNotMatch(
-			WAVE_BODY,
+			SHAPE,
 			new RegExp(`\\b${attribute}=\\{[^}]*\\bplayed\\b`),
 			`${attribute}= must not be recomputed from the clock`,
 		);
 	}
-	// the strip: a static clip rect, a window scaled from its first column, and
-	// the drawn copy counter-scaled so the wave does not stretch
-	has(WAVE_BODY, '<clipPath id={clip}><rect x="0" y="0" width={W} height={H} /></clipPath>');
-	has(WAVE_BODY, 'class="played" clip-path="url(#{clip})" style="transform: scaleX({played})"');
-	has(WAVE_BODY, 'class="copy" style="transform: scaleX({played > 0 ? 1 / played : 1})"');
+	// the strip: one dash on a mask, like the dial — a painted stencil, because a
+	// clip's edge is rounded to whole device pixels and a played window that can
+	// only move a column at a time is a judder the eye reads at once
+	// (`docs/ui/rilti.md` §12.19)
+	has(WAVE_BODY, '<mask id={window} maskUnits="userSpaceOnUse" x="0" y="0" width={view_w} height={view_h}>');
+	has(WAVE_BODY, 'class="window"');
+	has(WAVE_BODY, 'stroke-dasharray={view_w}');
+	has(WAVE_BODY, 'stroke-dashoffset={view_w * (1 - played)}');
+	has(WAVE_BODY, 'mask="url(#{window})"');
+	assert.doesNotMatch(WAVE_BODY, /clipPath id=\{clip\}/, "a clip would cut the window at whole pixels");
+	assert.doesNotMatch(WAVE_BODY, /scaleX\(\{played/, "neither pose fakes the fraction by scaling the drawing");
 	// the ring: a dash sweep on a mask, not a wedge path; the mask is static
 	has(WAVE_BODY, "const SPAN = 2 * Math.PI * BAND");
 	has(WAVE_BODY, "stroke-dashoffset={SPAN * (1 - played)}");
 	has(WAVE_BODY, 'class="loud"\n\t\t\t\t\td={band_d}\n\t\t\t\t\tmask="url(#{sweep})"');
 	assert.doesNotMatch(WAVE_BODY, /wedge/i, "the wedge path is gone");
 	assert.doesNotMatch(WAVE_BODY, /clipPath id=\{wedge\}/);
-	// both heads are one fixed mark moved by a transform
-	has(WAVE_BODY, 'style="transform: translateX({played * W}px)"');
+	// both heads are one fixed mark: **the dial's by a rotation, the strip's by its
+	// own two x numbers** — never a translate, which is a layer gecko rounds
+	// (`docs/ui/rilti.md` §12.19)
+	has(WAVE_BODY, "x1={played * view_w}");
+	has(WAVE_BODY, "x2={played * view_w}");
 	has(WAVE_BODY, 'style="transform: rotate({played * 360}deg)"');
+	assert.doesNotMatch(WAVE_BODY, /translateX\(\{played/, "the strip's head is a paint, not a layer");
 });
 
 test("both poses keep the scrub surface, the slider roles, and say how much is played", () => {

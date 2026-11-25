@@ -58,35 +58,50 @@ test("every rilti surface parses and compiles, dom and ssr, warning-free", () =>
 	}
 });
 
-test("the rail's rows carry their identity, their mark and their sentence (C1)", () => {
+test("the rail's rows carry their identity, and the row is the press (C1)", () => {
 	// **F2**: every row says `artist · N tracks · length`, not only the lead.
 	has(PLAY, "identity_said(pick)");
-	// **F4's other half**: every row's sleeve wears the ▶, not only the lead's.
-	has(PLAY, 'class="go"');
-	assert.doesNotMatch(PLAY, /\{#if i === 0\}\s*<span class="go"/, "the mark is on every row");
-	// **F3**: the reason is a sentence in the reading ink, and the row's sleeve,
-	// name and reason are the design's sizes (§3's scale).
+	// **The row is the press, and no second one stands on the sleeve** (the
+	// owner, 2026-11-24: *hitting the row already plays it… so? no need*): the
+	// play disc that stood on every row's sleeve is gone, so a hand is offered
+	// one way in rather than a mark that repeats the row's own verb.
+	assert.doesNotMatch(PLAY, /class="go"/, "no play disc on the rail's sleeves");
+	has_all(PLAY, ['class="open"', "on:click={() => begin(pick)}"]);
+	// **F3**: the reason is a sentence in the reading ink, and every card — the
+	// lead's and the rows behind it — is the family's one card (§12.17): the
+	// 1.02em name, the `Lists.svelte` row's 2.9em sleeve in the leading slot, and
+	// the 0.92em reason. The lead's reason is no larger than the rows': its
+	// difference is the sentence, not the box.
 	has_all(PLAY, [
-		"font-size: 1.02em", // the row's name, 700
-		"3.25em", // the row's sleeve
-		"font-size: 0.92em", // the row's reason
-		"font-size: 0.95em", // the lead's reason
-		"color: var(--text-main)", // …both in the reading ink
+		"font-size: 1.02em", // the card's name, 600
+		"2.9em", // the card's sleeve — the playlists row's own number
+		"font-size: 0.92em", // the card's reason
+		"color: var(--text-main)", // …in the reading ink
 	]);
 });
 
-test("a row's ⋯ opens the album menu, and the card is heard whole (C2, C17)", () => {
-	// **F4/F7**: the row's one other press, 44×44 at its right end, named for a
-	// screen reader as §5.1 says (*More about “ART POP”*).
-	has_all(PLAY, ['class="more"', "More about “${pick.title}”", "on_more(subject_of(pick), e.currentTarget)"]);
+test("a rail card's two acts are two buttons, and the card is heard whole (C2, C17)", () => {
+	// **F4/F7→“no i mean WITHOUT the …”** (2026-12-03, §3.7): the card's `⋯`
+	// opened a menu of exactly two rows — *Add to a list…* and *Go to the album* —
+	// so the menu went and the card wears the two acts itself, 44×44 at its
+	// right end, each named for a screen reader with the album it acts on.
+	has_all(PLAY, [
+		'on:click={() => on_picker(album_subject(pick))}',
+		'on:click={() => on_album(pick)}',
+		'aria-label={add_label(pick)}',
+		'aria-label={go_label(pick)}',
+		"Add “${pick.title}” to a list",
+		"Go to “${pick.title}”",
+	]);
+	assert.doesNotMatch(PLAY, /class="more"|on_more|MORE/, "no ⋯ on the rail's cards");
 	// **F16**: the card's label carries the reason — an `aria-label` still
 	// replaces the content, so it must *be* the content: the press, the artist,
 	// the count, and the ranker's sentence.
 	assert.match(PLAY, /label_of = \(pick\) =>[\s\S]*?pick\.why/s, "the label names the reason");
 	has(PLAY, "aria-label={label_of(pick)}");
-	// …and the `⋯` never sits inside the play button (a press at the button's
-	// own centre — the lane's click — must not open a menu).
-	assert.match(PLAY, /<\/button>\s*<button\s+class="more"/, "the more is a sibling");
+	// …and no act sits inside the play button (a press at the button's own
+	// centre — the lane's click — must not land on a verb).
+	assert.match(PLAY, /<\/button>\s*<button\s+class="act"/, "the acts are siblings of the press");
 });
 
 test("the album page has a face and its own two verbs (C5)", () => {
@@ -104,9 +119,12 @@ test("the album page has a face and its own two verbs (C5)", () => {
 	// the records keep the lane's `ol.songs`, and a row's `⋯` is its sibling
 	has_all(TRACKS, ['class="songs"', 'class="song"', 'class="more"', "More for “${track.title}”"]);
 	assert.match(TRACKS, /<\/button>\s*<button\s+class="more"/, "never a button in a button");
-	// **F21/C16**: the sleeve's ▶ is 44px on the card, and the foot's ＋ is the
-	// same floor (`docs/ui/rilti.md` §11.6 T1 — it was an 85×25.7 pill).
-	has(DRILL, "2.75em");
+	// **F21/C16**: the ＋ and the record's reveal are the 44px floor (§11.6 T1 —
+	// the ＋ was an 85×25.7 pill, the reveal a 25.7px chevron), and the card's
+	// other presses are the card's own size (§12.17): the album card's ▶ is a
+	// corner disc on the 2.9em sleeve, because a 44px disc would be the whole
+	// sleeve.
+	has_all(DRILL, ["2.9em", "1.5em"]);
 	has_all(DRILL, ["width: 2.6rem;", "height: 2.6rem;"]);
 });
 
@@ -164,14 +182,16 @@ test("the picker writes one Change and names its states (C3, C4)", () => {
 });
 
 test("the corner door joins the bar (C6)", () => {
-	// the pill only while the bar is not on screen — the owner's own condition —
-	// **and while the bar has no door of its own** (audit row 3): `.attach` is
-	// drawn only for exactly one active screen, so a passive screen or a
-	// multi-screen set keeps the corner's press until the bar's screen list is
-	// its own slice.
-	has(INDEX, '{#if !player_open && (!on_air || !door || door.act === "card")}');
+	// the mark only while the bar is not on screen — the owner's own condition —
+	// **and the bar's own door is there for every screen since 2026-12-03** (*the
+	// casting button always be there if there's any screen (active or inactive)*),
+	// so the corner hands the same question to its list (`ScreenDoor`'s `ask`)
+	// instead of keeping a press the bar cannot draw.
+	has(INDEX, "{#if !player_open}");
+	has(INDEX, "const ask_screen = () => corner?.ask()");
 	has(INDEX, "bind:on_air");
 	has(INDEX, "bind:door");
+	has(INDEX, "on_door={ask_screen}");
 	has(BAR, '$: on_air = !!on_bar');
 	has(BAR, '$: door = door_row');
 });
@@ -188,25 +208,30 @@ test("the panel says what is after the album (C7)", () => {
 });
 
 test("the places row is marked, counted and plated (C14)", () => {
-	// **F13**: marks, words, counts and a plate — never an underline.
+	// **F13**: marks, words, counts and a plate — never an underline — and the
+	// plate is the button itself (§12.16): a target you cannot see until you
+	// stand on it is a target the eye has to guess at.
 	has_all(INDEX, [
 		'class="tabs"',
-		'class="lens-box"',
 		'class="count"',
+		'class="word"',
 		"aria-label={one.said}",
 		"d={PLAY}",
 		"d={DISC_OUT}",
 		"d={LIST}",
 		".lens.active {",
 		"background: var(--background-alt)",
+		"background: color-mix(in srgb, var(--text-muted) 7%, transparent)",
 	]);
-	// the lane finds a lens by its own word (§9): the count is a sibling, never
-	// text inside the button (a count inside would make the button's text
-	// “Artists2” and `lens("Artists")` would find no place at all)
+	// no wrapper: the drawn plate is the press, so its target is its size
+	assert.doesNotMatch(INDEX, /class="lens-box"/, "the press is the plate");
+	// the count is inside the button, and the walk reads a lens by `.word` (§9):
+	// a count read as text would make the lens's `textContent` “Artists8” and
+	// `lens("Artists")` would find no place at all
 	assert.match(
 		INDEX,
-		/<\/button>\s*\{#if one\.count !== null\}\s*<span class="count"/,
-		"the count is outside the button",
+		/<span class="word">\{one\.name\}<\/span>\s*\{#if one\.count !== null\}\s*<span class="count"/,
+		"the count rides inside the button, after the word",
 	);
 	// …and the nav draws no full-width rule of its own (§3.0)
 	assert.doesNotMatch(INDEX, /\.tabs \{[^}]*border-bottom/s);
@@ -693,7 +718,12 @@ test("the library's search and its kind switch are the screen at 100 albums (C13
 	// the switch is drawn only while the field is empty, and it stands on the h1's
 	// line, not in a band of its own (`docs/ui/rilti.md` §11.6 T6)
 	assert.match(INDEX, /\{#if [^}]*!searching[^}]*\}[\s\S]{0,700}?class="kinds"/, "the switch goes while searching");
-	assert.match(INDEX, /class="head"[\s\S]{0,2000}?class="kinds"/, "the kinds are the h1's line");
+	assert.match(INDEX, /<\/nav>[\s\S]{0,1200}?class="kinds"/, "the switch stands under the places row");
+	assert.doesNotMatch(
+		INDEX,
+		/class="head"[\s\S]{0,2000}?class="kinds"/,
+		"…and not on the h1's line (the owner, §12.16): “put it underneath of the play/artists/playlists nav”",
+	);
 	// **its h1 is the kind and its level says `all-`** (§3.2, §9)
 	has(INDEX, "title_of(place.tab, level, opened, band, kind)");
 	has(INDEX, 'screen_level("artists", level, kind)');

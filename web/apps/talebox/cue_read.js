@@ -421,36 +421,36 @@ export const poster_of = (id, kind) =>
 
 /**
  * **The attach row's one line** — the door home draws under *you* while an
- * **active** screen is up (the owner: *"when there's a screen available
- * shouldn't the player … have a button to attach to it"*, and then *"only IF
- * there's something actually playing on any of those devices"*). The list is the
- * picker's own — `@stores/screens::screens$`, already filtered by [`fresh_rows`]
- * — and the row is a reading of the **active** ones ([`active_of`]) and nothing
- * else:
+ * **One door, and every screen is one** (the owner, 2026-12-03: *make the
+ * casting button always be there if there's any screen (active or inactive) as
+ * long as the player is open*). The list is the picker's own —
+ * `@stores/screens::screens$`, already filtered by [`fresh_rows`] — and the row
+ * is a reading of **all** of them:
  *
- * - **no active screen** → `null`: a row about nothing is a row that takes up a
- *   line, and a passive screen keeps the quieter door every screen already has
- *   (the pill's, then the card's, §7.13).
+ * - **no screen** → `null`: a row about nothing is a row that takes up a line.
  * - **one** → `Attach to <its name>` (plus that screen's own transport,
- *   [`control_of`]) and `act: "attach"`: the name press, and the bar is that
- *   screen's (§7.2). The name is the row's, then the device's — the house's habit
- *   wherever a screen is named (`Cast.svelte::name_of`, `@stores/bar`). **Not
- *   *what* it plays**: the row carries no title (§7.2 — the words belong to the
- *   list's owner), and a door does not ask a catalogue to name itself.
- * - **more than one** → `<n> screens are playing` and `act: "card"`: *which*
- *   screen, and which of them to pause, is a question a one-line row may not
- *   answer — home does not grow into a list, it opens the one list this house has
- *   (§7.13), where every active row carries its own transport.
- * - **attached** → `null`, deliberately: the pill below already leads with the
- *   screen's name and the place in its session (`@comps/SoundPill`'s `on_wall`,
- *   off `@stores/bar`), so a second line would be one fact said twice.
+ *   [`control_of`], when it is making a sound) and `act: "attach"`: the name
+ *   press, and the bar is that screen's (§7.2). The name is the row's, then the
+ *   device's — the house's habit wherever a screen is named
+ *   (`Cast.svelte::name_of`, `@stores/bar`). **Not *what* it plays**: the row
+ *   carries no title (§7.2 — the words belong to the list's owner), and a door
+ *   does not ask a catalogue to name itself.
+ * - **more than one** → `<n> screens` and `act: "card"`: *which* screen is a
+ *   question a one-line row may not answer, so the press opens the one picker
+ *   this house has (§7.13) instead of guessing or going quiet.
+ * - **attached** → the same row, named after the screen it is on, and its press
+ *   lets go (`act: "detach"`).
+ *
+ * **A paused screen is a screen**: it used to be filtered out on the grounds
+ * that only something playing is worth a line, and that is exactly the press the
+ * owner was looking for — an idle screen is where the *next* play lands.
  *
  * `{say, act, device, control}` or `null` — `device` is `""` whenever the press is
- * the card's, and `control` is `null` when there is nothing audible to pause.
+ * the picker's, and `control` is `null` when there is nothing audible to pause.
  */
 
 export function attach_row(rows, attached = "") {
-	const all = Array.isArray(rows) ? rows : []
+	const all = (Array.isArray(rows) ? rows : []).filter((row) => row?.device)
 	const name_of = (row) => String(row.name || row.device)
 	// **the row is also where you let go** (the owner: *"once a screen is
 	// attached i can't detach from the same place i just attached?"*): while a
@@ -466,17 +466,19 @@ export function attach_row(rows, attached = "") {
 			control: null,
 		}
 	}
-	const list = all.filter((row) => row?.device && active_of(row))
-	if (list.length === 1)
+	// **every screen is a door, playing or not** (the owner, 2026-12-03): a
+	// passive screen is where the next press will play, so it is offered like any
+	// other — the `active_of` filter this replaces is why the button went away
+	// whenever nothing was audible.
+	if (!all.length) return null
+	if (all.length === 1)
 		return {
-			say: `Attach to ${name_of(list[0])}`,
+			say: `Attach to ${name_of(all[0])}`,
 			act: "attach",
-			device: String(list[0].device),
-			control: control_of(list[0]),
+			device: String(all[0].device),
+			control: control_of(all[0]),
 		}
-	if (list.length > 1)
-		return { say: `${list.length} screens are playing`, act: "card", device: "", control: null }
-	return null
+	return { say: `${all.length} screens`, act: "card", device: "", control: null }
 }
 
 /**

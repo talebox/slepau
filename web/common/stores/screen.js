@@ -772,7 +772,15 @@ async function draw_bed(bed, gen) {
 	// while a second with **no anchor** is a hand's seek and the element follows it.
 	if (!mine && !bed.sampled_at) {
 		const clock = get(sound)
-		if (Math.abs(Number(clock.position) - Number(bed.position)) > 1.5) sound_seek(bed.position)
+		// **a hand's seek is applied at its face value** (the owner, 2026-12-03: *that
+		// scrubber/peaks in a strip … not moving in subsecond increments*): this used
+		// to insist on a **1.5 s** difference — the sound store's own *echo* stride,
+		// borrowed where it does not belong — so a drag of fine steps was swallowed
+		// until it crossed 1.5 s and then jumped half a song. A second with an anchor
+		// is this page's own history (above); a second **without** one is a person's
+		// intent, and the element goes where it was put. `0.05` is under a frame's
+		// worth of audio: smaller than that is not a seek, it is the same second.
+		if (Math.abs(Number(clock.position) - Number(bed.position)) > 0.05) sound_seek(bed.position)
 		// **applying a seek is itself a sample** (§7.1): the row names a second and
 		// no anchor, and the element is now *at* that second — but the row's anchor
 		// is only restored by the element's own jump detection (`sound`'s 1.5 s

@@ -9,20 +9,17 @@
 	 * "now playing"** — the bar is on the same screen and is the room's one
 	 * player.
 	 *
-	 * Its shape is deliberately not a list: **one lead** with room for its
-	 * reason, and the few behind it as rows.
+	 * Its shape is the family's: **a list of one card**, the ranker's sentence in
+	 * each. The rail used to be one hero lead over smaller rows; the owner's
+	 * call is *make everything a list of cards of the same rough size*, so the
+	 * lead is the same card as the picks behind it and its difference is its
+	 * sentence, not its box (`docs/ui/rilti.md` §12.17).
 	 *
-	 * **The lead is the tab's point.** A rail of equal rows made every offer
-	 * look equally offered, and the ranker's one line — the whole reason this
-	 * screen is not a shelf — was the smallest type on it. So the first pick
-	 * gets a card: its sleeve, its name, the identity line
-	 * (`artist · N tracks · length`, `docs/ui/rilti.md` §7 C1 — F2's fix, and
-	 * today only the lead said the count), and the sentence the arithmetic
-	 * earned it, in the reading ink. One tap anywhere on the card is the album
-	 * into the queue and playing (`@stores/queue::begin`, the shell's queue, so
-	 * it outlives the island). The rows behind it are the same object at rail
-	 * size, because a person scanning for a second choice reads names, and a
-	 * second hero would only argue with the first.
+	 * **Every card says its reason.** The identity line
+	 * (`artist · N tracks · length`, `docs/ui/rilti.md` §7 C1 — F2's fix) and
+	 * the sentence the arithmetic earned it, in the reading ink. One tap
+	 * anywhere on the card is the album into the queue and playing
+	 * (`@stores/queue::begin`, the shell's queue, so it outlives the island).
 	 *
 	 * **Every row carries the mark and the facts** (§3.1): the `▶` on the
 	 * sleeve, so a row's meaning is not guesswork, and `artist · N tracks ·
@@ -51,7 +48,7 @@
 	 */
 	import { bar$ as bar, lit_key_of } from "@stores/bar";
 	import { begin, queue$ } from "@stores/queue";
-	import { CHEVRON, MORE, PLAY } from "@comps/marks.js";
+	import { CHEVRON, DISC_HOLE, DISC_OUT, PLUS } from "@comps/marks.js";
 	import { artist_name } from "./browse.js";
 	import { count_said, identity_said } from "./drill.js";
 	import { album_subject } from "./menu.js";
@@ -63,11 +60,11 @@
 	/** **Nothing stood out** (`suggest.js::quiet_of`): every candidate scored
 	 *  zero or a brake, so there is no offer to draw and the tab says so. */
 	export let quiet = false;
-	/** The page's `⋯` (`Menu.svelte`): the subject and the `⋯` that was pressed.
-	 *  The page owns the surface because the album's own list opens the same
-	 *  one (`Index.svelte`). */
-	export let on_more = () => {};
-	/** A way to the album's page — the menu's *Go to the album* row. */
+	/** **The card's `＋`** — the picker's one question, asked for this album
+	 *  (`Index.svelte`'s `open_picker`: the same surface the album page's own
+	 *  `＋ Add tracks` opens, §3.8). */
+	export let on_picker = () => {};
+	/** The card's `◎` — the album's own page. */
 	export let on_album = () => {};
 	/** **The box refused the rank** — the page says it above the board, and the
 	 *  rail draws no *no pick right now* over it (`docs/ui/rilti.md` §6). */
@@ -92,10 +89,15 @@
 	 */
 	$: on_key = lit_key_of($bar, $queue$);
 
-	/** The album menu's subject: the record, all its ids, and the way to its
-	 *  page (`docs/ui/rilti.md` §3.7 — a rail row's own press plays, so opening
-	 *  the album is the `⋯`'s job). */
-	const subject_of = (pick) => ({ ...album_subject(pick), go: () => on_album(pick) });
+	/** **The card's two acts are its own two buttons** (`docs/ui/rilti.md` §3.7,
+	 *  2026-12-03): the rail's `⋯` opened a menu of exactly two rows — *Add to a
+	 *  list…* and *Go to the album* — for a card that can wear both. The menu is
+	 *  gone and the card draws a `＋` and a `◎` beside its play press (the owner:
+	 *  *this can be collapsed to two buttons instead… no i mean WITHOUT the …*).
+	 *  A rail row's own press plays, so the album's page and its lists are
+	 *  these two presses' jobs and nothing else's. */
+	const add_label = (pick) => `Add “${pick.title}” to a list`;
+	const go_label = (pick) => `Go to “${pick.title}”`;
 
 	/** What the card says to a screen reader (§7 C17): the press, the artist,
 	 *  the count, and the ranker's own sentence — never a label that swallows
@@ -104,20 +106,20 @@
 		`Play “${pick.title}”, by ${artist_name(pick.artist)}, ${count_said(
 			pick.tracks?.length ?? 0,
 		)}. ${pick.why}`;
-
-	const more_label = (pick) => `More about “${pick.title}”`;
 </script>
 
 <!-- **The board** (`docs/ui/rilti.md` §3.1, §7 C10): the rail is the page's
      left column and *Lately* + *Your lists* its right one at a desk; at 390 it
-     is one column, and *Lately* sits under the rail. The rail's own markup is
-     untouched — the lane's `.shelf li` is still the card it always was. -->
+     is one column, and *Lately* sits under the rail. The rail is the family's
+     card list (§12.17) and stays one column at every width — a ranking reads
+     top to bottom — while the lane's `.shelf li` is the same card it reads
+     everywhere else. -->
 <div class="board">
 	<div class="rail-col">
 		{#if picks.length}
 			<ol class="shelf rail">
 				{#each picks as pick, i (pick.key)}
-					<li class:lead={i === 0} class:on={on_key === pick.key}>
+					<li class:on={on_key === pick.key}>
 						<button
 							class="open"
 							on:click={() => begin(pick)}
@@ -126,22 +128,29 @@
 						>
 							<span class="art">
 								<Cover src={pick.cover} lit={on_key === pick.key} lazy={i > 1} />
-								<span class="go" aria-hidden="true">
-									<svg viewBox="0 0 16 16" fill="currentColor"><path d={PLAY} /></svg>
-								</span>
 							</span>
 							<span class="name">{pick.title}</span>
 							<span class="by">{identity_said(pick)}</span>
 							<span class="why">{pick.why}</span>
 						</button>
 						<button
-							class="more"
-							on:click={(e) => on_more(subject_of(pick), e.currentTarget)}
-							aria-label={more_label(pick)}
-							title={more_label(pick)}
+							class="act"
+							on:click={() => on_picker(album_subject(pick))}
+							aria-label={add_label(pick)}
+							title={add_label(pick)}
 						>
 							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-								><path d={MORE} /></svg
+								><path d={PLUS} /></svg
+							>
+						</button>
+						<button
+							class="act"
+							on:click={() => on_album(pick)}
+							aria-label={go_label(pick)}
+							title={go_label(pick)}
+						>
+							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+								><path d={DISC_OUT} /><path d={DISC_HOLE} /></svg
 							>
 						</button>
 					</li>
@@ -209,7 +218,7 @@
 </div>
 
 <style>
-	/* ── the Play rail: one lead card, then rows of the same object ───────── */
+	/* ── the Play rail: every pick the family's one card ─────────────────── */
 
 	/* **The rail's other silence** — *nothing stands out* — said in the tab's
 	   own voice, the way the heading's cold lede says where a thin history's
@@ -221,141 +230,86 @@
 		font-size: 0.95em;
 	}
 
-	/* The lane reads `.rilti .shelf` on this list too, so the class stays; the
-	   card grid's own rules are the drill's, and a scoped `.shelf` never reaches
-	   this list — so the reset it used to inherit is said here. */
+	/* **The card's list — one column at every width** (`docs/ui/rilti.md`
+	   §12.17): a ranking reads top to bottom, so the rail never takes the desk's
+	   two columns the other blocks take. The lane reads `.rilti .shelf` on this
+	   list too, so the class stays; a scoped `.shelf` never reaches it, so the
+	   reset is said here. */
 	.shelf.rail {
 		display: flex;
 		flex-direction: column;
-		gap: 0.5em;
-		max-width: 52em;
+		gap: 0.6em;
 		margin: 0;
 		padding: 0;
 		list-style: none;
 	}
+	/* **The plate** — `Lists.svelte`'s row, the same five numbers (§12.17): the
+	   padding, the radius, the ground and the ring, and the on-state is the ring
+	   swapped to the serration. **The lead is the same card as the rows behind
+	   it** — its difference is the sentence the ranker wrote for it, which every
+	   pick carries, not a bigger box. */
 	.rail li {
-		position: relative;
+		display: flex;
+		align-items: center;
+		gap: 0.4em;
 		min-width: 0;
+		padding: 0.55em 0.65em;
+		border-radius: 10px;
+		background: var(--background-alt);
+		box-shadow: inset 0 0 0 1px var(--border);
 	}
+	.rail li.on {
+		box-shadow: inset 0 0 0 1px var(--serration);
+	}
+	/* the card is the press (§3.1): the sleeve in the leading slot, then the
+	   name, the identity line and the reason — one grid, the text centred
+	   against the sleeve */
 	.rail .open {
 		display: grid;
-		width: 100%;
-		border: 0;
-		color: inherit;
-		font: inherit;
-		text-align: left;
-		cursor: pointer;
-		transition:
-			box-shadow 0.16s ease,
-			background 0.16s ease;
-	}
-
-	/* ── the row's one other press: its `⋯` (44×44, §7 C2/C16) ───────────── */
-
-	/* It sits at the row's right end, outside the row's play button and never
-	   over it: a press at a row's centre (the lane clicks at an element's own
-	   centre) must never land on the verbs. */
-	.rail .more {
-		position: absolute;
-		top: 50%;
-		right: 0.2em;
-		display: grid;
-		place-items: center;
-		width: 2.6rem;
-		height: 2.6rem;
-		padding: 0;
-		border: 0;
-		border-radius: 999px;
-		background: none;
-		color: var(--text-muted);
-		cursor: pointer;
-		transform: translateY(-50%);
-		transition:
-			color 0.12s ease,
-			background 0.12s ease;
-	}
-	.rail .more svg {
-		width: 1.05em;
-		height: 1.05em;
-	}
-	.rail .more:hover {
-		color: var(--text-bright);
-		background: color-mix(in srgb, var(--text-muted) 14%, transparent);
-	}
-	.rail .more:active {
-		background: color-mix(in srgb, var(--text-muted) 22%, transparent);
-	}
-	/* …on the lead card it is the card's own corner, under the name's air */
-	.rail .lead .more {
-		top: 0.55em;
-		right: 0.55em;
-		transform: none;
-	}
-
-	/* ── the lead: a card, and the reason is the point of it ─────────────── */
-
-	.rail .lead .open {
-		grid-template-columns: 6.2em minmax(0, 1fr);
+		grid-template-columns: 2.9em minmax(0, 1fr);
 		grid-template-areas:
 			"art name"
 			"art by"
 			"art why";
-		gap: 0.1em 1em;
 		align-content: center;
-		padding: 0.85em 3.2em 0.85em 0.85em;
-		border-radius: 14px;
-		background: var(--background-alt);
-		box-shadow: inset 0 0 0 1px var(--border);
+		align-items: center;
+		gap: 0.05em 0.6em;
+		flex: 1;
+		min-width: 0;
+		padding: 0;
+		border: 0;
+		background: none;
+		color: inherit;
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
 	}
-	.rail .lead .open:hover {
-		box-shadow:
-			inset 0 0 0 1px var(--border),
-			0 14px 26px -20px oklch(0 0 0 / 0.55);
-	}
-	.rail .lead .open:active {
-		background: color-mix(in srgb, var(--text-muted) 6%, var(--background-alt));
-	}
-	.rail .lead .open:focus-visible {
+	.rail .open:focus-visible {
 		outline: 2px solid var(--focus);
 		outline-offset: 2px;
 	}
+
+	/* ── the card's leading slot, its lines, and its `⋯` ──────────────────── */
+
+	/* **the leading slot**: the family's one sleeve at the card's 2.9em, lit on
+	   the pick that is playing (`Cover`'s own meter). **No play disc on it**:
+	   the whole card is the button (§3.1) and a press on it plays the pick, so a
+	   mark that says *press me to play* is a second way in that says nothing the
+	   row does not (the owner, 2026-11-24: *hitting the row already plays it…
+	   so? no need*). */
 	.rail .art {
 		grid-area: art;
-		position: relative;
+		align-self: center;
 		display: block;
-		min-width: 0;
+		width: 2.9em;
 	}
-	/* the quick press, drawn on the sleeve: the whole card is the button, and
-	   this is the mark that says so without a second way in. **Every** row's
-	   sleeve wears it (§3.1) — a row whose meaning had to be guessed was F4's
-	   other half. */
-	.rail .go {
-		position: absolute;
-		right: 0.4em;
-		bottom: 0.4em;
-		display: grid;
-		place-items: center;
-		width: 2.1em;
-		height: 2.1em;
-		border-radius: 999px;
-		background: color-mix(in srgb, var(--background-body) 88%, transparent);
-		box-shadow:
-			inset 0 0 0 1px color-mix(in srgb, var(--text-muted) 22%, transparent),
-			0 1px 4px oklch(0 0 0 / 0.3);
-		color: var(--text-bright);
-	}
-	.rail .go svg {
-		width: 0.9em;
-		height: 0.9em;
-	}
+	/* the card's primary line, ellipsized rather than widening the card */
 	.rail .name {
 		grid-area: name;
 		overflow: hidden;
 		color: var(--text-bright);
-		font-size: 1.15em;
-		font-weight: 700;
-		letter-spacing: -0.005em;
-		line-height: 1.2;
+		font-size: 1.02em;
+		font-weight: 600;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
@@ -365,93 +319,71 @@
 		grid-area: by;
 		overflow: hidden;
 		color: var(--text-muted);
-		font-size: 0.86em;
+		font-size: 0.82em;
 		font-variant-numeric: tabular-nums;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	/* **The sentence the arithmetic earned** — in the reading size and the
-	   reading ink, because it is the tab's answer to *why this*, not a caption
-	   under an album's name. The lead gets the larger of the two sizes (§3's
-	   scale) and every row the row's. */
+	/* **The sentence the arithmetic earned** — in the reading ink, because it is
+	   the tab's answer to *why this*, not a caption under an album's name. It is
+	   the one third line a card carries here (§12.17), and the only thing the
+	   lead has that the cards behind it do not. */
 	.rail .why {
 		grid-area: why;
-		margin-top: 0.15em;
+		margin-top: 0.1em;
 		color: var(--text-main);
-		font-size: 0.95em;
+		font-size: 0.92em;
 		font-style: italic;
 		line-height: 1.35;
 	}
-	/* The desk has the room for a bigger sleeve; the hand does not. */
-	@media (min-width: 42rem) {
-		.rail .lead .open {
-			grid-template-columns: 8em minmax(0, 1fr);
-			gap: 0.12em 1.15em;
-			padding: 1em 3.4em 1em 1em;
-		}
-	}
-
-	/* ── …and the rows behind it: the same object at rail size ───────────── */
-
-	.rail li:not(.lead) .open {
-		grid-template-columns: 3.25em minmax(0, 1fr);
-		grid-template-areas:
-			"art name"
-			"art by"
-			"art why";
-		gap: 0.08em 0.75em;
-		align-content: center;
-		padding: 0.45em 3em 0.45em 0.55em;
-		border-radius: 10px;
-		background: transparent;
-	}
-	.rail li:not(.lead) .open:hover {
-		background: color-mix(in srgb, var(--text-muted) 8%, transparent);
-	}
-	.rail li:not(.lead) .open:active {
-		background: color-mix(in srgb, var(--text-muted) 14%, transparent);
-	}
-	.rail li:not(.lead) .open:focus-visible {
-		outline: 2px solid var(--focus);
-		outline-offset: 1px;
-	}
-	.rail li:not(.lead) .name {
-		font-size: 1.02em;
-	}
-	.rail li:not(.lead) .by {
-		font-size: 0.8em;
-	}
-	.rail li:not(.lead) .why {
-		font-size: 0.92em;
-	}
-	.rail li:not(.lead) .go {
-		width: 2.2em;
-		height: 2.2em;
-	}
-
-	/* The sleeve is `Cover.svelte`'s, so a card's lift and the on-air ring reach
-	   into that component's box — `:global`, and every rule keeps a local
-	   compound so its weight beats the sleeve's own base rule. */
+	/* The sleeve is `Cover.svelte`'s, so the card's lift and the sleeve's
+	   innards at a card's size reach into that component's box — `:global`, and
+	   the lift keeps a local compound so its weight beats the sleeve's own base
+	   rule. */
 	.rail :global(.cover) {
-		border-radius: 8px;
+		border-radius: 7px;
+		font-size: 0.55em;
 	}
-	.rail .lead .open:hover :global(.cover) {
-		transform: translateY(-2px);
+	.rail .open:hover :global(.cover) {
+		transform: translateY(-1px);
 		box-shadow:
 			inset 0 0 0 1px var(--border),
-			0 16px 26px -16px oklch(0 0 0 / 0.55);
+			0 10px 18px -12px oklch(0 0 0 / 0.5);
 	}
-	.rail li.on :global(.cover) {
-		box-shadow:
-			inset 0 0 0 1px var(--serration),
-			0 0 0 2px color-mix(in srgb, var(--serration) 40%, transparent);
+
+	/* ── the card's two acts: its `＋` and its `◎` (44×44, §7 C2/C16) ───────────── */
+
+	/* They sit at the card's trailing end, outside the card's play button and
+	   never over it: a press at a card's centre (the lane clicks at an element's
+	   own centre) must never land on the verbs. Two of them are two peers of the
+	   same size, because a card's acts are the card's — a menu of two rows was a
+	   surface between a hand and the card's own two errands (§3.7). */
+	.rail .act {
+		display: grid;
+		place-items: center;
+		flex: none;
+		width: 2.6rem;
+		height: 2.6rem;
+		padding: 0;
+		border: 0;
+		border-radius: 999px;
+		background: none;
+		color: var(--text-muted);
+		cursor: pointer;
+		transition:
+			color 0.12s ease,
+			background 0.12s ease;
 	}
-	.rail li.on .open {
-		background: color-mix(in srgb, var(--serration) 6%, var(--background-alt));
+	.rail .act svg {
+		width: 1.05em;
+		height: 1.05em;
 	}
-	.rail :global(.blank svg) {
-		width: 1.5em;
-		height: 1.5em;
+	.rail .act:hover {
+		color: var(--text-bright);
+		background: color-mix(in srgb, var(--text-muted) 14%, transparent);
+	}
+	.rail .act:active {
+		background: color-mix(in srgb, var(--text-muted) 22%, transparent);
 	}
 
 	/* ── the board: the rail, and the facts beside it (§3.1, C10) ──────────── */
@@ -508,49 +440,59 @@
 	.doors {
 		display: flex;
 		flex-direction: column;
-		gap: 0.35em;
+		gap: 0.6em;
 		margin: 0;
 		padding: 0;
 		list-style: none;
 	}
+	/* **The door is the card too** (§12.17): the desk's three lists are the
+	   family's one card — the plate, the sleeve in the leading slot, the name
+	   over its facts — because a door and a row are one object in two places. */
 	.door {
 		display: flex;
 		align-items: center;
 		gap: 0.6em;
 		width: 100%;
-		padding: 0.35em;
+		padding: 0.55em 0.65em;
 		border: 0;
-		border-radius: 8px;
-		background: none;
+		border-radius: 10px;
+		background: var(--background-alt);
+		box-shadow: inset 0 0 0 1px var(--border);
 		color: inherit;
 		font: inherit;
 		text-align: left;
 		cursor: pointer;
 	}
 	.door:hover {
-		background: color-mix(in srgb, var(--text-muted) 8%, transparent);
+		box-shadow:
+			inset 0 0 0 1px var(--border),
+			0 10px 18px -12px oklch(0 0 0 / 0.45);
 	}
 	.door:active {
-		background: color-mix(in srgb, var(--text-muted) 14%, transparent);
+		background: color-mix(in srgb, var(--text-muted) 6%, var(--background-alt));
 	}
 	.door:focus-visible {
 		outline: 2px solid var(--focus);
-		outline-offset: 1px;
+		outline-offset: 2px;
 	}
 	.door .sleeve {
 		display: block;
 		flex: none;
-		width: 2.4em;
+		width: 2.9em;
+	}
+	.door .sleeve :global(.cover) {
+		border-radius: 7px;
+		font-size: 0.55em;
 	}
 	.door .text {
-		display: flex;
-		flex-direction: column;
+		display: grid;
+		gap: 0.05em;
 		min-width: 0;
 	}
 	.door .name {
 		overflow: hidden;
 		color: var(--text-bright);
-		font-size: 0.95em;
+		font-size: 1.02em;
 		font-weight: 600;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -558,7 +500,8 @@
 	.door .by {
 		overflow: hidden;
 		color: var(--text-muted);
-		font-size: 0.8em;
+		font-size: 0.82em;
+		font-variant-numeric: tabular-nums;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}

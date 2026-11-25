@@ -195,22 +195,21 @@
 						{#if length_said(album)}
 							<span class="length">{length_said(album)}</span>
 						{/if}
-						<!-- **the foot's ＋ is a 44px square, not a word** (`docs/ui/rilti.md`
-						     §11.6 T1): at 390 the pill's three facts fought for 167.8px and the
-						     count a card is named for read `9 tr…`. The label the pill wore is
-						     the press's accessible name now, and the foot's line is
-						     `count · length` — the number first, which is the one it is for. -->
-						<button
-							class="keep"
-							on:click={() => on_keep(album)}
-							aria-label={`Make a list from “${album.title}”`}
-							title={`Make a list from “${album.title}”`}
-						>
-							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-								><path d={PLUS} /></svg
-							>
-						</button>
 					</div>
+					<!-- **the card's trailing press**: a 44px ＋ (the thumb floor's,
+					     `docs/ui/rilti.md` §11.6 T1) in the card's last slot. Its label
+					     is the press's accessible name now, and the card's facts are
+					     `count · length`, the number first, which is the one it is for. -->
+					<button
+						class="keep"
+						on:click={() => on_keep(album)}
+						aria-label={`Make a list from “${album.title}”`}
+						title={`Make a list from “${album.title}”`}
+					>
+						<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+							><path d={PLUS} /></svg
+						>
+					</button>
 				</li>
 			{/each}
 		</ul>
@@ -223,14 +222,15 @@
 		<!-- **A record, flat — and the row plays it** (`docs/ui/rilti.md` §3.2b;
 		     the owner, 2026-12-02: *"i tap on the track section in artists and the
 		     whole layout jumps to showing you the song INSIDE the album instead of
-		     playing it which is at least what I expected it to do"*). The sleeve
-		     2.6em, the title, the album it came from, its length, and two presses:
-		     the row itself is play-from-here (the album as the queue, at that
-		     record — `begin_at`, the album page's own road), and the 44×44
-		     chevron at the row's right is the *show in the album* reveal
-		     (`on_find`) — the one press that takes the layout away now says so.
-		     A search's track results are the same fold, so they play too; that is
-		     the rule, not a side effect (§2.4: *a row's own press plays*). -->
+		     playing it which is at least what I expected it to do"*). The album's
+		     sleeve in the card's leading slot, the title, the album it came from,
+		     its length, and two presses: the card itself is play-from-here (the
+		     album as the queue, at that record — `begin_at`, the album page's own
+		     road), and the 44×44 chevron at the card's trailing end is the *show
+		     in the album* reveal (`on_find`) — the one press that takes the layout
+		     away now says so. A search's track results are the same fold, so they
+		     play too; that is the rule, not a side effect (§2.4: *a row's own press
+		     plays*). -->
 		<ul class="tracks" title={FIND_NOTE}>
 			{#each groups.tracks as { album, track } (album.key + ":" + track.id)}
 				{@const on = on_id === track.id}
@@ -279,89 +279,109 @@
 <style>
 	/* ── the cards: a sleeve, its name, its facts ────────────────────────── */
 
+	/* ── the cards: a sleeve, its name, its facts — one per row ──────────── */
+
+	/* **The card's list** (`docs/ui/rilti.md` §12.17): the artists' root, one
+	   artist's albums and a search's matches are one list of the family's cards
+	   — a sleeve in the leading slot, the name over its facts, the card's
+	   presses at the trailing end. One column on a hand; two at the house's desk
+	   line in the page's own column, row-major, so the shelf's `(artist, album)`
+	   order is still the reading order. The `auto-fit` tile grid it replaces
+	   drew a square of art with the name under it, four-up at a desk. */
 	.shelf {
-		display: grid;
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 1.2em 0.9em;
+		display: flex;
+		flex-direction: column;
+		gap: 0.6em;
 		margin: 0;
 		padding: 0;
 		list-style: none;
 	}
-	/* **The desk's shelf breathes into the width** (`docs/ui/rilti.md` §11.6
-	   T7): a fixed 4-up grid left two albums in the column's left 474px of 1248
-	   and the rest margin. `auto-fit` of a 15.5em-to-24em card lets two albums
-	   stretch to 456px each (936 of 1248, with 456px sleeves) and settles at
-	   4-up of ~299 when the shelf is full — one rule, no breakpoint ladder. */
-	@media (min-width: 42rem) {
+	@media (min-width: 40rem) {
 		.shelf {
-			grid-template-columns: repeat(auto-fit, minmax(15.5em, 24em));
-			justify-content: start;
+			display: grid;
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+			gap: 0.6em 1.1em;
 		}
 	}
+	/* **The plate** — `Lists.svelte`'s row, the same five numbers (§12.17): the
+	   padding, the radius, the ground and the ring, and the on-state is the ring
+	   swapped to the serration. */
 	.shelf li {
 		display: flex;
-		flex-direction: column;
-		gap: 0.2em;
+		align-items: center;
+		gap: 0.6em;
 		min-width: 0;
+		padding: 0.55em 0.65em;
+		border-radius: 10px;
+		background: var(--background-alt);
+		box-shadow: inset 0 0 0 1px var(--border);
 	}
+	.shelf li.on {
+		box-shadow: inset 0 0 0 1px var(--serration);
+	}
+	/* **The leading slot** (§12.17): the family's one sleeve at the card's
+	   2.9em — the way into the album's tracks (or the artist's albums), with the
+	   quick play on its corner for an album. */
 	.shelf .open {
-		display: flex;
-		flex-direction: column;
-		gap: 0.15em;
+		display: block;
 		width: 100%;
 		padding: 0;
 		border: 0;
 		background: none;
-		color: inherit;
-		font: inherit;
-		text-align: left;
 		cursor: pointer;
-	}
-	.shelf .open:active {
-		transform: none;
 	}
 	.sleeve {
 		position: relative;
-		min-width: 0;
+		flex: none;
+		width: 2.9em;
 	}
+	/* the sleeve's innards at a card's size (§12.17): `Cover.svelte`'s blank disc
+	   (2.6em) and heard-meter (1.9em) are em-sized for a tile */
+	.sleeve :global(.cover) {
+		border-radius: 7px;
+		font-size: 0.55em;
+	}
+	/* **the quick play** — the album as the queue, from its first track: a disc
+	   on the sleeve's corner, sized to the 2.9em sleeve it sits on (a 44px press
+	   would be the whole sleeve; the sleeve's own press opens the album). */
 	.play {
 		position: absolute;
-		right: 0.45em;
-		bottom: 0.45em;
+		right: -0.3em;
+		bottom: -0.3em;
 		display: grid;
 		place-items: center;
-		/* the sleeve's ▶ is the thumb floor's 44px (`docs/ui/rilti.md` §3.3, §7
-		   C16): 2.75em off the card's own size, and its centre is the press the
-		   lane clicks at */
-		width: 2.75em;
-		height: 2.75em;
+		width: 1.5em;
+		height: 1.5em;
 		padding: 0;
 		border: 0;
 		border-radius: 999px;
-		background: color-mix(in srgb, var(--background-body) 86%, transparent);
+		background: var(--background-body);
 		box-shadow:
 			inset 0 0 0 1px color-mix(in srgb, var(--text-muted) 22%, transparent),
 			0 1px 4px oklch(0 0 0 / 0.28);
 		color: var(--text-bright);
 		cursor: pointer;
-		transition:
-			background 0.12s ease,
-			transform 0.12s ease;
+		transition: background 0.12s ease;
 	}
 	.play svg {
-		width: 0.9em;
-		height: 0.9em;
+		width: 0.7em;
+		height: 0.7em;
 	}
 	.play:hover {
 		background: var(--background-body);
+		color: var(--serration);
 	}
 	.play:active {
 		transform: scale(0.92);
 	}
+	/* **The text column**: the name over its facts (`Lists.svelte`'s `.name` and
+	   `.by`) — the card's press, so a thumb may land on the words as readily as
+	   on the art. */
 	.shelf .pick {
 		display: grid;
 		gap: 0.1em;
-		width: 100%;
+		flex: 1;
+		min-width: 0;
 		padding: 0;
 		border: 0;
 		background: none;
@@ -370,59 +390,61 @@
 		text-align: left;
 		cursor: pointer;
 	}
-	.shelf .pick:active {
-		transform: none;
-	}
-	/* The sleeve is `Cover.svelte`'s, so the card's own lift and its lit ring
-	   reach into that component's box — `:global`, and every one of these keeps
-	   a local compound (`:hover`, `li.on`) so its weight beats the sleeve's own
-	   base rule. */
-	.shelf .open:hover :global(.cover) {
-		transform: translateY(-2px);
-		box-shadow:
-			inset 0 0 0 1px var(--border),
-			0 2px 4px oklch(0 0 0 / 0.08),
-			0 16px 28px -16px oklch(0 0 0 / 0.55);
-	}
-	.shelf .open:active :global(.cover) {
-		transform: translateY(0);
-		box-shadow:
-			inset 0 0 0 1px var(--border),
-			0 1px 2px oklch(0 0 0 / 0.1);
-	}
-	.shelf .open:focus-visible {
-		outline: none;
-	}
-	.shelf .open:focus-visible :global(.cover) {
+	.shelf .pick:focus-visible {
 		outline: 2px solid var(--focus);
 		outline-offset: 2px;
 	}
-	.shelf li.on :global(.cover) {
+	/* The sleeve is `Cover.svelte`'s, so the card's own lift reaches into that
+	   component's box — `:global`, and the rule keeps a local compound so its
+	   weight beats the sleeve's own base rule. */
+	.shelf .open:hover :global(.cover) {
+		transform: translateY(-1px);
 		box-shadow:
-			inset 0 0 0 1px var(--serration),
-			0 0 0 2px color-mix(in srgb, var(--serration) 40%, transparent),
-			0 10px 20px -14px oklch(0 0 0 / 0.5);
+			inset 0 0 0 1px var(--border),
+			0 10px 18px -12px oklch(0 0 0 / 0.5);
 	}
+	.shelf .open:focus-visible {
+		outline: 2px solid var(--focus);
+		outline-offset: 2px;
+	}
+	/* the card's primary line: bright at 600, ellipsized rather than widening
+	   the card (`Lists.svelte`'s `.name`, §12.17) */
 	.name {
 		overflow: hidden;
 		color: var(--text-bright);
+		font-size: 1.02em;
 		font-weight: 600;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.by,
-	.count {
+	/* **the facts line** (§12.17): one muted 0.82em line under the name — the
+	   artist on an album's card, the album count on an artist's */
+	.by {
 		overflow: hidden;
 		color: var(--text-muted);
-		font-size: 0.86em;
+		font-size: 0.82em;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
+	/* **the card's trailing facts**: the record count and the running time, at
+	   the card's far end before its trailing press. The count keeps its own cell
+	   so it stays the one thing it is (the lane reads `.count` as the tracks'
+	   number, never a sentence about the album), and the two shrink rather than
+	   spill the card (`docs/ui/rilti.md` §11.6 T1). */
 	.foot {
 		display: flex;
 		align-items: center;
-		gap: 0.4em;
-		margin-top: 0.3em;
+		gap: 0.35em;
+		flex: 0 1 auto;
+		min-width: 0;
+		overflow: hidden;
+	}
+	.count {
+		overflow: hidden;
+		color: var(--text-muted);
+		font-size: 0.82em;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	/* The album's own running time, beside its record count and said in a
 	   sibling so the count itself stays the one thing it is (the lane reads
@@ -438,15 +460,11 @@
 		margin-right: 0.35em;
 		opacity: 0.6;
 	}
-	/* the ＋ sits at the row's far end at both sizes — a thumb's own corner, and
-	   the card's one press that is not the card itself. */
-	.foot .keep {
-		margin-left: auto;
-	}
-	/* **The ＋ is a 44×44 square** (`docs/ui/rilti.md` §11.6 T1): it was an
-	   85×25.7 pill whose word pushed the count out of its own foot. The
-	   design's own object: `--background-alt`, a 1px `--border`, the PLUS mark,
-	   and the album it would list as its accessible name. */
+	/* **the ＋ is the card's trailing press** — a 44×44 square
+	   (`docs/ui/rilti.md` §11.6 T1): it was an 85×25.7 pill whose word pushed
+	   the count out of its own foot. The design's own object: `--background-alt`,
+	   a 1px `--border`, the PLUS mark, and the album it would list as its
+	   accessible name. */
 	.keep {
 		display: grid;
 		place-items: center;
@@ -497,86 +515,77 @@
 		font-weight: 600;
 		line-height: 1.2;
 	}
+	/* **A record, flat — and the card plays it** (§3.2b, §12.17): the album's
+	   sleeve in the leading slot, the title over the album it came from, the
+	   length at the card's far end, and the reveal's chevron beside it as the
+	   card's trailing press. */
 	.tracks {
 		display: flex;
 		flex-direction: column;
-		max-width: 46em;
+		gap: 0.6em;
 		margin: 0;
 		padding: 0;
 		list-style: none;
 	}
+	@media (min-width: 40rem) {
+		.tracks {
+			display: grid;
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+			gap: 0.6em 1.1em;
+		}
+	}
+	/* the plate, and **the card that is on** wears its ring in the serration —
+	   its sleeve already carries the HEARD mark through `Cover`'s `lit` */
 	.tracks li {
-		display: grid;
-		/* **the row and its one other press** (§3.2b): the play press takes the
-		   row, the reveal is a 44×44 column of its own at the right — a sibling,
-		   never a button in a button. */
-		grid-template-columns: minmax(0, 1fr) 2.6rem;
+		display: flex;
 		align-items: center;
+		gap: 0.2em;
 		min-width: 0;
-		border-radius: 8px;
+		padding: 0.55em 0.65em;
+		border-radius: 10px;
+		background: var(--background-alt);
+		box-shadow: inset 0 0 0 1px var(--border);
 	}
-	/* **the row that is on** wears the album page's plate (`Tracks.svelte`'s
-	   `li.on`: `--serration` at 7 %); its sleeve already carries the HEARD
-	   mark through `Cover`'s `lit`. */
 	.tracks li.on {
-		background: color-mix(in srgb, var(--serration) 7%, transparent);
-	}
-	.tracks li.on .name {
-		color: var(--text-bright);
+		box-shadow: inset 0 0 0 1px var(--serration);
 	}
 	.track {
-		grid-column: 1;
 		display: grid;
-		grid-template-columns: 2.6em minmax(0, 1fr) auto;
+		grid-template-columns: 2.9em minmax(0, 1fr) auto;
 		align-items: center;
-		gap: 0.7em;
-		box-sizing: border-box;
-		width: 100%;
-		/* **the thumb floor**: a track row is a press like any other (§6) */
-		min-height: 2.6rem;
-		padding: 0.4em 0.3em;
+		gap: 0.55em;
+		flex: 1;
+		min-width: 0;
+		padding: 0;
 		border: 0;
-		border-radius: 8px;
 		background: none;
 		color: inherit;
 		font: inherit;
 		text-align: left;
 		cursor: pointer;
-		transition: background 0.12s ease;
 	}
-	.track:hover {
-		background: color-mix(in srgb, var(--text-muted) 9%, transparent);
-	}
-	.track:active {
-		background: color-mix(in srgb, var(--text-muted) 16%, transparent);
-	}
-	/* the sleeve: the record's own album, drawn by the one `Cover` */
-	.tracks .sleeve {
-		display: block;
-		width: 2.6em;
-		flex: none;
+	.track:focus-visible {
+		outline: 2px solid var(--focus);
+		outline-offset: 2px;
 	}
 	.track .say {
 		display: grid;
 		gap: 0.1em;
 		min-width: 0;
 	}
-	.track .name {
-		font-weight: 600;
-	}
 	.track .by {
-		font-size: 0.86em;
+		font-size: 0.82em;
 	}
 	.track .time {
 		color: var(--text-muted);
-		font-size: 0.8em;
+		font-size: 0.82em;
 		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
 	}
 	/* **the reveal** (§3.2b): the drill's way-in chevron (`@comps/marks.js`'s
 	   `CHEVRON`, mirrored to point *into* the album), 44×44, quiet until
 	   pressed — the one press on this row that takes the layout away. */
 	.show {
-		grid-column: 2;
 		display: grid;
 		place-items: center;
 		flex: none;

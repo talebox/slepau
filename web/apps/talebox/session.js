@@ -209,4 +209,30 @@ export const bar_at = (expect, echo, now = Date.now()) => {
 	return Math.max(0, Number(echo?.position ?? sample.position) || 0)
 }
 
+/**
+ * **A published second only stands or climbs while its sample does** — the one
+ * rule between two folds of the same bar (`@stores/hand::publish` keeps the
+ * memory, per clock group).
+ *
+ * **A pause is a word, not a measurement** (`docs/vidni.md` §7.1: the device
+ * writes the clock, the hand writes the intent). The box merges the word onto
+ * the screen's **last clock sample**, so the merged row's second is older than
+ * the line the hand has already drawn — and drawn as it is, the bar stands
+ * back for the one publish before the screen's own echo lands with the real
+ * one (measured 2026-11-25 on the bar: `data-position` `127 → 122 → 127` in
+ * 40 ms, the head falling 5.35 s: the owner's *cursor jumps back then forward
+ * again*).
+ *
+ * `last` is `{key, at}`: **the box's own sample** the last publish was drawn from
+ * (`bed.sampled_at`, or the second itself when the anchor is an intent) and the
+ * second this page published for it. `key` is an **identity, never a clock** — two
+ * keys are compared for equality and nothing is subtracted — so a merge that leaves
+ * `sampled_at` where it stood is the *same* sample, and a device echo that moves it
+ * is a new one. **A sample is what may move a bar back**, and a word is not: an act
+ * that names a second of its own (a seek, a skip's fresh body) is drawn as it is,
+ * behind or ahead, which is what keeps a paused drag following the press
+ * (`@stores/hand::held_at` releases the hold for exactly those acts).
+ */
+export const bar_held = (last, key, at) => (key === last?.key && at < Number(last.at) ? Number(last.at) : at)
+
 

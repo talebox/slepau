@@ -291,10 +291,19 @@
 	 *  then this element is the bar's, exactly as before. */
 	$: follow = playing_on(rows, rid, now);
 	/** **Is this face following a screen it does not own?** — a screen plays this
-	 *  record, this hand is not attached to it (`room` is the bar's own), and the
-	 *  palm's element is not the one sounding the record here (a record playing
-	 *  *in this hand* is the hand's: a screen's row must not take its controls). */
-	$: following = !room && !!follow && !(mine && $sound.playing);
+	 *  record, this hand is not attached to it (`room` is the bar's own), and **this
+	 *  element does not hold the record**. That last question is `mine`'s, and it is
+	 *  about the *body*, never about the word: it read `$sound.playing` here, so the
+	 *  second after a press the palm was still holding the record and the face had
+	 *  already handed itself to a screen's row — a clock seconds away from the one it
+	 *  was drawing. The owner, 2026-11-25: *the backtrack also happens when pausing a
+	 *  detached screen* — the head fell 2.7 s and came back, then 2.4 s and came back,
+	 *  and `@utils/ink` did the rest (it holds a line it may not walk back, so every
+	 *  paused sample it is handed is drawn as a scrub, and the next one as a climb).
+	 *  **A record the one element holds is this hand's, playing or paused**; a screen's
+	 *  row is the face's only when this hand holds nothing at all — which is the
+	 *  viewer a page opens cold, the case this rule was written for. */
+	$: following = !room && !!follow && !mine;
 	$: current = room ? strip.position : following ? follow.position : mine ? $sound.position : 0;
 	// A strip wants its length before anyone presses it: the room's own, the
 	// current item's, or the one this device measured for that record earlier.

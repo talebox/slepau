@@ -1,9 +1,9 @@
 <script>
 	/**
-	 * **Lately** — the last albums played, as a strip of sleeves
-	 * (`docs/ui/rilti.md` §3.1, §7 C9). The Play tab's dead lower half gets the
-	 * one fact this room is built on: what this member listened to a moment
-	 * ago, from the log the box already keeps (`GET /rilti/history`,
+	 * **Lately** — the last albums played, as a list of the family's cards
+	 * (`docs/ui/rilti.md` §3.1, §7 C9, §12.17). The Play tab's dead lower half
+	 * gets the one fact this room is built on: what this member listened to a
+	 * moment ago, from the log the box already keeps (`GET /rilti/history`,
 	 * `lately.js::lately_of`).
 	 *
 	 * **A row is a press that plays the album** (§2.2 #5): the whole row is the
@@ -20,9 +20,9 @@
 	 * the read is the same silence for the same reason: the rail is the tab's
 	 * answer, and Lately is its aside.
 	 *
-	 * The *when* under each sleeve is the ranker's own vocabulary
+	 * The *when* in each card's facts line is the ranker's own vocabulary
 	 * (`lately.js::when_of`, the mirror of `rank.rs::when_of`), so the rail's
-	 * *you finished it last night* and this strip's *last night* are one
+	 * *you finished it last night* and this block's *last night* are one
 	 * sentence, never two dialects. `screens.test.js`'s C9 cell pins the markup,
 	 * and `lately.test.js` the fold and the whens.
 	 */
@@ -54,8 +54,9 @@
 				<p class="aside">One so far.</p>
 			{/if}
 		</div>
-		<!-- the strip scrolls at 390 (§3.1: four sleeves visible, overflow
-		     scrolls) and becomes the desk's four-up grid (§3.1's two columns) -->
+		<!-- **the strip is the family's card list** (`docs/ui/rilti.md` §12.17):
+		     one column at every width, because this block stands in Play's side
+		     column — the desk's four-up sleeve grid was the old grammar. -->
 		<ol class="strip">
 			{#each rows as row (row.key)}
 				<li class:on={on_key === row.album.key}>
@@ -75,8 +76,10 @@
 							/>
 						</span>
 						<span class="name">{row.album.title}</span>
-						<span class="by">{artist_name(row.album.artist)}</span>
-						<span class="when">{row.when}</span>
+						<span class="facts">
+							<span class="by">{artist_name(row.album.artist)}</span>
+							<span class="when">{row.when}</span>
+						</span>
 					</button>
 				</li>
 			{/each}
@@ -110,25 +113,41 @@
 		font-size: 0.82em;
 		line-height: 1.3;
 	}
+	/* **The card's list — one column at every width** (`docs/ui/rilti.md`
+	   §12.17): *Lately* stands in Play's side column, and a side column's block
+	   stays one column at the desk. */
 	.strip {
 		display: flex;
-		gap: 0.8em;
+		flex-direction: column;
+		gap: 0.6em;
 		margin: 0;
-		padding: 0 0 0.2em;
-		overflow-x: auto;
-		overscroll-behavior-x: contain;
+		padding: 0;
 		list-style: none;
 	}
+	/* **The plate** — `Lists.svelte`'s row, the same five numbers (§12.17): the
+	   padding, the radius, the ground and the ring, and the on-state is the ring
+	   swapped to the serration (the sleeve already wears `Cover`'s meter when it
+	   is the one playing). */
 	.strip li {
-		flex: none;
-		width: 5.5em;
+		padding: 0.55em 0.65em;
+		border-radius: 10px;
+		background: var(--background-alt);
+		box-shadow: inset 0 0 0 1px var(--border);
 	}
-	/* the row is the press: the sleeve, its album's name and the when, and the
-	   box the sleeve was on says the row is on (`li.on`, §3.1) */
+	.strip li.on {
+		box-shadow: inset 0 0 0 1px var(--serration);
+	}
+	/* **The card is the press** (§2.2 #5): the sleeve in the leading slot and
+	   the words beside it — the name over its facts, the when among them. */
 	.row {
-		display: flex;
-		flex-direction: column;
-		gap: 0.1em;
+		display: grid;
+		grid-template-columns: 2.9em minmax(0, 1fr);
+		grid-template-areas:
+			"sleeve name"
+			"sleeve facts";
+		align-content: center;
+		align-items: center;
+		gap: 0.05em 0.6em;
 		width: 100%;
 		padding: 0;
 		border: 0;
@@ -142,55 +161,58 @@
 		outline: 2px solid var(--focus);
 		outline-offset: 2px;
 	}
+	/* **the leading slot**: the family's one sleeve at the card's 2.9em, with
+	   `Cover.svelte`'s innards at a card's size (§12.17) */
 	.sleeve {
+		grid-area: sleeve;
+		align-self: center;
 		display: block;
-		min-width: 0;
-		margin-bottom: 0.15em;
+		width: 2.9em;
+	}
+	.row :global(.cover) {
+		border-radius: 7px;
+		font-size: 0.55em;
 	}
 	.row:hover :global(.cover) {
-		transform: translateY(-2px);
+		transform: translateY(-1px);
 		box-shadow:
 			inset 0 0 0 1px var(--border),
-			0 16px 26px -16px oklch(0 0 0 / 0.55);
+			0 10px 18px -12px oklch(0 0 0 / 0.5);
 	}
-	.strip li.on :global(.cover) {
-		box-shadow:
-			inset 0 0 0 1px var(--serration),
-			0 0 0 2px color-mix(in srgb, var(--serration) 40%, transparent);
-	}
-	.name,
-	.by,
-	.when {
+	.name {
+		grid-area: name;
 		overflow: hidden;
+		color: var(--text-bright);
+		font-size: 1.02em;
+		font-weight: 600;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.name {
-		color: var(--text-bright);
-		font-size: 0.78em;
-		line-height: 1.25;
+	/* **the one facts line**: the artist, and the ranker's own when beside it
+	   (`lately.js::when_of`, the mirror of `rank.rs::when_of`) — two elements, so
+	   the lane and `screens.test.js` still read them apart, one line, so the
+	   card is the family's height (§12.17) */
+	.facts {
+		grid-area: facts;
+		display: flex;
+		align-items: baseline;
+		gap: 0.35em;
+		min-width: 0;
+	}
+	.by,
+	.when {
+		overflow: hidden;
+		color: var(--text-muted);
+		font-size: 0.82em;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.by {
-		color: var(--text-main);
-		font-size: 0.72em;
-		line-height: 1.25;
+		flex: 0 1 auto;
 	}
+	/* the when is the fact this block exists for: it never shrinks to an
+	   ellipsis while the artist's name can */
 	.when {
-		color: var(--text-muted);
-		font-size: 0.72em;
-		line-height: 1.25;
-	}
-	@media (min-width: 42rem) {
-		/* the desk's column is 24em: a 4-up grid of 5.5em sleeves with the
-		   section's air — 8 rows at most, so two lines and no scroll */
-		.strip {
-			display: grid;
-			grid-template-columns: repeat(4, minmax(0, 1fr));
-			gap: 0.8em 0.7em;
-			overflow: visible;
-		}
-		.strip li {
-			width: auto;
-		}
+		flex: none;
 	}
 </style>

@@ -54,14 +54,70 @@ test("no advance when paused: a paused sample is a number, not a clock", () => {
 	assert.equal(ink_at(paused, 1000).frac, 0.42);
 	assert.equal(ink_at(paused, 60_000).frac, 0.42, "a minute later it is the same second");
 	assert.equal(ink_at(paused, 9_000_000).frac, 0.42);
-	// …and carrying a playing answer into a pause lands on the paused number
+	// …and carrying a playing answer into a *jump* is still a cut: a position far
+	// from the clock's line is a seek, and a seek shows where the hand put the head
 	const running = ink_at(sample(), 2000);
-	assert.equal(ink_at(paused, 2000, running).frac, 0.42, "a pause shows the element's own second");
+	assert.equal(ink_at(paused, 2000, running).frac, 0.42, "a jump past the threshold is a cut, pause or not");
 	// a pause is a hold, not a head start: the next playing frame does not leap
 	// forward by the length of the pause
 	const held = ink_at(paused, 2000, running);
 	const resumed = ink_at(sample({ position: 42, sampled_at: 62_000 }), 62_000, held);
 	assert.equal(resumed.frac, 0.42);
+});
+
+test("a pause from a screen holds the line it drew: the ink never falls back to a beat", () => {
+	// **the owner's cast bug** (2026-11-25): *the cursor jumps back then forward
+	// again*. A screen's row is a beat — while it plays, this page's ink runs past
+	// the beat's number — so the beat that says *paused* is behind the drawing.
+	const beat = sample({ position: 42, sampled_at: 1000 });
+	let was = ink_at(beat, 1000);
+	assert.ok(near(was.frac, 0.42));
+	was = ink_at(beat, 1800, was);
+	assert.ok(near(was.frac, 0.428), `0.8 s of playback drawn (${was.frac})`);
+	// the pause lands with a position a beat old (42.0): the head must not move
+	const paused = sample({ position: 42, playing: false, sampled_at: 1800 });
+	const held = ink_at(paused, 1800, was);
+	assert.ok(near(held.frac, 0.428), `held where it was drawn (${held.frac})`);
+	// …and it stays held while the same paused number repeats: a stopped element
+	// keeps saying one number, and the face must stop where the person pressed
+	const later = ink_at(sample({ position: 42, playing: false, sampled_at: 2900 }), 2900, held);
+	assert.ok(near(later.frac, 0.428), `still held (${later.frac})`);
+	// the second beat of the pause lands *ahead of the number* it replaces and
+	// still *behind* the drawn line: the ink keeps its own line, it does not step
+	// down to the beat (this is the half the owner saw as *then forward again*)
+	const echo = ink_at(sample({ position: 42.4, playing: false, sampled_at: 3000 }), 3000, later);
+	assert.ok(near(echo.frac, 0.428), `held, not stepped to 0.424 (${echo.frac})`);
+	// …a number that really moved ahead — a hand dragging — is taken at once, since
+	// a paused face draws no frames to glide over
+	const ahead = ink_at(sample({ position: 50, playing: false, sampled_at: 3100 }), 3100, echo);
+	assert.equal(ahead.frac, 0.5, "a drag forwards moves the head at once");
+	// …and a paused number that went *backwards* is a scrub too: shown as it is
+	const scrub = ink_at(sample({ position: 30, playing: false, sampled_at: 3200 }), 3200, ahead);
+	assert.equal(scrub.frac, 0.3, "a hand that drags the head back sees it go back");
+});
+
+test("the row that says *paused* is a word and a number of two ages — the flip holds", () => {
+	// **the measured cast pause** (2026-11-25, the owner's bar, 297 frames at 40 ms):
+	// the page had drawn 127.41 s of a 281 s record when he pressed pause, and the row
+	// that said *paused* carried 122.07 s — the screen's **last written sample**, five
+	// seconds older than the act the box merged onto it. The head fell the whole 5.35 s
+	// for one publish, and the screen's own echo (127.25 s, fresh) brought it back 40 ms
+	// later: the *back then forward again* he reported, from a number that was never a
+	// hand on the head. A pause is a word; the clock beside it is older than the word.
+	const secs = 281;
+	let was = ink_at({ position: 122.07, secs, playing: true, sampled_at: 1000 }, 6340);
+	assert.ok(near(was.frac, (122.07 + 5.34) / secs), `the line runs past the sample (${was.frac})`);
+	// the flip lands carrying that same old number: the drawing keeps its line
+	const flip = ink_at({ position: 122.07, secs, playing: false, sampled_at: 6340 }, 6340, was);
+	assert.ok(near(flip.frac, was.frac), `held, not dropped to ${122.07 / secs} (${flip.frac})`);
+	// …and the echo, a fresh number a fifth of a second behind the drawn line, leaves it
+	// alone too: the line is the page's, and a paused face never steps down to a sample
+	const echo = ink_at({ position: 127.25, secs, playing: false, sampled_at: 6380 }, 6380, flip);
+	assert.ok(near(echo.frac, was.frac), `still the line it drew (${echo.frac})`);
+	// but a hand that drags the head back *after* the flip is still a scrub: the pause
+	// rule is about the one sample the word flipped on, never about paused samples
+	const scrub = ink_at({ position: 100, secs, playing: false, sampled_at: 6440 }, 6440, echo);
+	assert.equal(scrub.frac, 100 / secs, "a paused drag follows the finger");
 });
 
 test("no advance past secs: a sample at its own end is the end", () => {

@@ -26,12 +26,18 @@
 	**What is cheap.** The path is derived from `peaks` alone, so it is built
 	once per payload — a five-second voice note is its own 200 buckets, folded to
 	the box's columns (or the box's points, for the ring) and then never touched
-	again. **The played portion is never a path and never a layout:** it is the
-	same drawing under a composited transform — the strip's window grows with one
-	`scaleX` (the copy inside it counter-scaled, so the wave does not stretch),
-	the dial's arc is a `stroke-dashoffset` sweep on a mask — and both heads are
-	one hairline moved by a transform. No `width`, no `d`, nothing laid out per
-	frame.
+	again. **The played portion is never a path and never a layout:** both poses
+	are **one dash on a mask** — the strip's window is a dash across its band,
+	the dial's arc a dash round its rim, and the dash's offset is the fraction —
+	the strip's head is two x numbers and the dial's one rotation, and nothing is
+	laid out per frame.
+
+	**Why a mask and not a clip** (measured, 2026-11-25): a `clipPath`'s edge is
+	rounded to whole device pixels, so a clipped window can only move a column at
+	a time — on the bar's strip the bright/dim boundary stood still for seven
+	frames and then jumped a pixel, while the dial's sweep moved every frame. A
+	mask is *painted*: its cut is antialiased and lands wherever the fraction
+	says (`docs/ui/rilti.md` §12.19).
 
 	**A face follows a drawing clock.** `position` is the shell's fact
 	(`@stores/sound`, or a room row's sample) and arrives about once a second;
@@ -97,21 +103,39 @@
 	/** An optional ink; `null` is `currentColor`, which follows the theme. */
 	export let ink = null;
 
-	/** The strip's user units. The SVG is stretched to its box
-	 *  (`preserveAspectRatio="none"`), so these are the *drawing's* units — and
+	/** **The strip draws in the caller's pixels.** The box is measured — width
+	 *  and height — and the strip's `viewBox` *is* that box, so one unit is one
+	 *  CSS pixel: `stroke-width: 1.5` is a hairline, a translation is a
+	 *  translation, and nothing in this pose needs `vector-effect`. It used to be
+	 *  a stretched 40-unit band (`preserveAspectRatio="none"`), and every
+	 *  geometry bug this drawing has had came out of that one convenience: a
+	 *  stroke exempted from the stretch, a head whose weight depended on the
+	 *  box, an x-scale that moved with the device ratio, a band height that was
+	 *  nobody's box. The *dial* keeps its own fixed units (a dial is a shape, not
+	 *  a band — `R`/`IN` are the drawing).
+	 *
 	 *  `W` is the column count, which is why it is measured rather than fixed:
 	 *  one column per two **device pixels** (`@utils/peaks::columns_for`), and
 	 *  never more columns than the payload has buckets
 	 *  (`@utils/peaks::columns_used`) — a staircase of repeated buckets is not
 	 *  detail, it is a lie about the data's resolution. A phone therefore draws
 	 *  the recording's own 200..2000 buckets instead of folding them into 240
-	 *  sticks, and a 4K desk stops at 800. `H` stays a constant: the strip is a
-	 *  band, not a picture, and its height is the line's range. */
+	 *  sticks, and a 4K desk stops at 800. The columns are spread across the box,
+	 *  so their pitch is two device pixels and their coordinates are pixels. */
 	let box_w = 0;
+	let box_h = 0;
 	let box_dpr = 1;
 	/** the strip's column count — the box's ask, capped by the payload */
 	let W = 120;
-	const H = 40;	/** The ring's loudest radius, its silent (floor) radius, and its bucket
+	/** the strip's own box, in pixels: the drawing's units. Unmeasured is the
+	 *  floor (a small strip), which is a drawing, not a wait. */
+	let view_w = 120;
+	let view_h = 40;
+	$: view_w = box_w > 0 ? box_w : 120;
+	$: view_h = box_h > 0 ? box_h : 40;
+	/** one column's width, in those units */
+	let step = 1;
+	$: step = W > 0 ? view_w / W : 1;	/** The ring's loudest radius, its silent (floor) radius, and its bucket
 	 *  count. The floor is most of the radius on purpose: a dial is a *rim* —
 	 *  the owner's sketch is a serrated circle with a wide hollow, not a
 	 *  doughnut — so the sound has about a quarter of the radius to move in and
@@ -129,7 +153,8 @@
 	const PAD = 8;
 
 	const id = ++n;
-	const clip = `wf-clip-${id}`;
+	/** the strip's window: one dash on a mask (see the markup's own note) */
+	const window = `wf-window-${id}`;
 	const sweep = `wf-sweep-${id}`;
 	const tint = `wf-tint-${id}`;
 
@@ -168,9 +193,10 @@
 	 * measured yet is the floor, which is a drawing, not a wait.
 	 */
 	function measure() {
-		const w = box_el?.getBoundingClientRect?.().width ?? 0;
-		if (!(w > 0)) return;
-		box_w = w;
+		const box = box_el?.getBoundingClientRect?.();
+		if (!(box?.width > 0)) return;
+		box_w = box.width;
+		box_h = box.height;
 		box_dpr = globalThis.devicePixelRatio ?? 1;
 	}
 
@@ -194,7 +220,9 @@
 
 	// The shape: from the buckets only, so it is built once per payload and
 	// never on a clock tick.
-	$: columns = strip_columns(peaks, W, H);
+	// **the columns are the box's**, so the drawing's units and the caller's pixels
+	// are the same thing: one column per two device pixels, spread across the width
+	$: columns = strip_columns(peaks, W, view_h).map(({ x, y }) => ({ x: x * step, y }));
 	$: strip_d = strip_path(columns);
 	$: band_d = ring_path(ring_points(fold(peaks, RING_N), R, IN));
 
@@ -437,7 +465,7 @@
 		<svg
 			bind:this={box_el}
 			class="bar"
-			viewBox="0 0 {W} {H}"
+			viewBox="0 0 {view_w} {view_h}"
 			preserveAspectRatio="none"
 			role="slider"
 			tabindex="0"
@@ -455,10 +483,28 @@
 			on:lostpointercapture={up}
 		>
 			<defs>
-				<clipPath id={clip}><rect x="0" y="0" width={W} height={H} /></clipPath>
+				<!-- **The played stretch is a window, and the window is one dash**
+				     — the dial's own mechanism, laid flat. A `clipPath` would cut
+				     this at whole device pixels, so the bright/dim boundary could
+				     only move a column at a time (`docs/ui/rilti.md` §12.19); a
+				     mask is painted, so its edge is antialiased. One dash of the
+				     band's whole width, and only the offset moves: no `d` is
+				     rebuilt and nothing is scaled, in either pose. -->
+				<mask id={window} maskUnits="userSpaceOnUse" x="0" y="0" width={view_w} height={view_h}>
+					<line
+						class="window"
+						x1="0"
+						x2={view_w}
+						y1={view_h / 2}
+						y2={view_h / 2}
+						stroke-width={view_h}
+						stroke-dasharray={view_w}
+						stroke-dashoffset={view_w * (1 - played)}
+					/>
+				</mask>
 				<!-- the level as colour, down the band: the line's quiet end is the
 				     middle of the box, its loudest the top -->
-				<linearGradient id={tint} gradientUnits="userSpaceOnUse" x1="0" y1={H} x2="0" y2="0">
+				<linearGradient id={tint} gradientUnits="userSpaceOnUse" x1="0" y1={view_h} x2="0" y2="0">
 					<stop offset="0" stop-color={QUIET} />
 					<stop offset={RAMP} stop-color={QUIET} />
 					<stop offset="1" stop-color={LOUD} />
@@ -478,38 +524,35 @@
 				class="quiet"
 				class:risen={!!peaks}
 				d={strip_d}
-				vector-effect="non-scaling-stroke"
 				stroke={ink ? "currentColor" : `url(#${tint})`}
 			/>
-			<!-- **The played portion is a composited window**, not a narrower
-			     clip: the group is clipped to the whole box and scaled from its left
-			     edge, and the copy inside is counter-scaled so the wave keeps its
-			     shape while the window grows. One transform per frame, and the
-			     path's `d` is the payload's business alone. -->
-			<g class="played" clip-path="url(#{clip})" style="transform: scaleX({played})">
-				<g class="copy" style="transform: scaleX({played > 0 ? 1 / played : 1})">
-					<path
-						class="loud"
-						class:risen={!!peaks}
-						d={strip_d}
-						vector-effect="non-scaling-stroke"
-						stroke={ink ? "currentColor" : `url(#${tint})`}
-					/>
-				</g>
-			</g>
+			<!-- the same wave again, brighter, shown only where the mask's dash is:
+			     the played stretch *is* the window, and the quiet copy underneath is
+			     what the window has not reached yet -->
+			<path
+				class="loud"
+				class:risen={!!peaks}
+				d={strip_d}
+				stroke={ink ? "currentColor" : `url(#${tint})`}
+				mask="url(#{window})"
+			/>
 			{#if secs > 0}
-				<!-- the head is a *cursor*: a hairline of the caller's pixels, not of
-				     the drawing's stretched units (`vector-effect`), or a wide strip
-				     would wear a wide bar and a narrow one a thread. It is the same
-				     mark at every instant, moved by one transform. -->
+				<!-- the head is a *cursor*: a hairline of the caller's own pixels —
+				     the strip draws in pixels, so the weight is the weight chosen.
+				     It is the same mark at every instant, and **it moves by its own
+				     two x numbers,
+				     never by a transform** (measured, 2026-11-25): a transform is slid
+				     as a layer, and gecko rounds a layer's place to whole device
+				     pixels — the bar stood still for six frames and then jumped one,
+				     while the dial's head, turned by a rotation no rounding can undo,
+				     glided. Two numbers a frame is a paint, and a paint lands between
+				     pixels in every engine (`docs/ui/rilti.md` §12.19). -->
 				<line
 					class="head"
-					x1="0"
-					x2="0"
+					x1={played * view_w}
+					x2={played * view_w}
 					y1="0"
-					y2={H}
-					vector-effect="non-scaling-stroke"
-					style="transform: translateX({played * W}px)"
+					y2={view_h}
 				/>
 			{/if}
 		</svg>
@@ -548,12 +591,12 @@
 		opacity: 0.45;
 	}
 	/* the strip and the dial are the same drawing: a stroked line, never a fill.
-	   `vector-effect: non-scaling-stroke` is on the elements — the box is
-	   stretched (`preserveAspectRatio="none"`), and the line's weight has to be
-	   a pixel rather than a width nobody chose. The *colour* is an attribute
-	   (the level gradient, or `ink` when the caller names one), never a rule
-	   here: a CSS `stroke` would beat the presentation attribute and the line
-	   would be one flat ink again. */
+	   One weight, in each pose's own units — and for the strip those units *are*
+	   pixels (its viewBox is its box), so 1.5 is a hairline on every screen with
+	   no `vector-effect` anywhere. The *colour* is an attribute (the level
+	   gradient, or `ink` when the caller names one), never a rule here: a CSS
+	   `stroke` would beat the presentation attribute and the line would be one
+	   flat ink again. */
 	.bar path,
 	.dial path {
 		fill: none;
@@ -561,31 +604,30 @@
 		stroke-linejoin: round;
 		stroke-linecap: round;
 	}
-	/* **The played strip is a window, not a narrower drawing.** Both groups are
-	   geometry only — a clip on the outer, the wave on the inner — and the
-	   transforms are pure `scaleX`, which the compositor can run without layout
-	   or a path rebuild. An SVG element's transform origin *is* the user space's
-	   `0 0` (it has no CSS box to centre on), which for this viewBox is the
-	   sound's first column: the window grows from the start, in every engine.
-	   `will-change` stays under reduced motion too: this transform is the
-	   *data*. */
-	.bar .played,
-	.bar .played .copy {
-		will-change: transform;
+	/* **The strip's window is a stencil, never an ink** — the ring's white, laid
+	   flat. One dash of the band's whole width, and only its offset moves; the
+	   white says "show" (1), so it must not follow `currentColor`: a light
+	   theme's near-black would mask the sound out. */
+	.bar .window {
+		stroke: white;
 	}
 	/* The head is a cursor, not a decoration: it does not move of its own
 	   accord, so there is nothing here for `prefers-reduced-motion` to take
-	   away. `vector-effect` on the element keeps it a hairline in *pixels*
-	   whatever the stretch (`Waveform`'s own note) — and on the dial the same
-	   mark is radial: one spelling of "the head" in both poses, moved by one
-	   transform each. */
+	   away. Its weight is the drawing's own (a hairline, because the strip's
+	   units are pixels) — and on the dial the same mark is radial: one spelling
+	   of "the head" in both poses.
+
+	   **Nought that makes it a layer** (measured, 2026-11-25): no transform and no
+	   `will-change` — the strip's head is moved by its own `x1`/`x2`, because a
+	   transformed element is slid as a layer and gecko rounds a layer's place to
+	   whole device pixels. The dial's head is exempt: it is *turned*, and no
+	   rounding survives a rotation. */
 	.head {
 		fill: none;
 		stroke: currentColor;
 		stroke-width: 1.5;
 		stroke-linecap: round;
 		opacity: 0.9;
-		will-change: transform;
 	}
 	/* The heads turn about the user space's `0 0` (an SVG element's default
 	   origin): the strip's is its left edge (a translate needs none) and the
@@ -627,8 +669,9 @@
 			animation: none;
 		}
 	}
-	/* The strip: `preserveAspectRatio="none"` stretches the units; the stroke is
-	   exempt (`vector-effect`), so the shape is stretched and the line is not. */
+	/* The strip draws in its box's own pixels, so the only thing this asks of the
+	   layout is the box. `overflow: visible` is the head's: at the very end of a
+	   sound it stands on the edge, and half its weight is past it. */
 	.bar {
 		overflow: visible;
 		touch-action: none;

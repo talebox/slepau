@@ -222,10 +222,16 @@
 	 *  read is no rows: a fact about an afternoon is not worth a second refusal
 	 *  line on a tab whose rail already answers or refuses. */
 	let plays = [];
-	/** **The one hold on a screen** (`@stores/screen_door`): the corner's pills
-	 *  and the bar's own attach press share it, so a press never leaves a second
+	/** **The one hold on a screen** (`@stores/screen_door`): the corner's mark and
+	 *  the bar's own screen button share it, so a press never leaves a second
 	 *  claim behind. */
 	const hold = screen_door();
+	/** **The corner's mark** (`@comps/ScreenDoor`), bound for one reason: the bar
+	 *  has room for one glyph, so a press there with more than one screen asks
+	 *  the list that stands here (`ScreenDoor`'s `ask`) — one question, one list,
+	 *  whichever door a hand reached for. */
+	let corner = null;
+	const ask_screen = () => corner?.ask();
 	// crossing away is not a detach: the attachment is the session's (§7.2), and
 	// only the claim this page took is this page's to give back
 	onDestroy(hold.let_go);
@@ -602,6 +608,29 @@
 		reveal = null;
 		go(open_album({ ...place, tab: "artists" }, album));
 	};
+	/** **The bar's sleeve is a door** (the owner, 2026-11-24: *the album
+	 *  cover/artist name area can become tappable to navigate to the album*): the
+	 *  record the bar is on, opened where that thing's page lives — the same
+	 *  landing the rail's *Go to the album* takes. The bar hands in its own key
+	 *  and never decides where a page goes.
+	 *
+	 *  **The key is the bar's, not the hand's** (2026-12-03: *detached the
+	 *  album/title is tappable and attached it isn't… fix that both should be
+	 *  tappable*): while a screen takes the start the key is the room's session
+	 *  (`album:<shelf key>` or `playlist:<id>`), so an album opens where an
+	 *  album's page lives and a **list opens its own page** (§3.6) instead of a
+	 *  press that lands nowhere. A film, or a record streamed alone, names no
+	 *  key and its sleeve is not a press. */
+	const bar_open = (key) => {
+		const album = albums.find((a) => a.key === key);
+		if (album) {
+			reveal = null;
+			go(open_album({ ...place, tab: "artists" }, album));
+			return;
+		}
+		const list = $lists.lists.find((one) => `playlist:${one.id}` === key);
+		if (list) show_list(list);
+	};
 
 	/** The page's one surface for a row's `⋯` (`Menu.svelte`). */
 	const open_more = (subject, anchor) => (menu = { subject, anchor, step: "actions" });
@@ -899,7 +928,7 @@
 			     edge — so the `.notch-clear` heading owes the corner only the
 			     remainder and no screen hard-codes a number (`apps/auth`'s
 			     `Index.svelte` and `.doc` do exactly this). -->
-			<div class="page serration-pad" class:root={place.tab === "artists" && level === "artists"}>
+			<div class="page serration-pad">
 				<!-- The heading block is the one line that hits the corner, so it starts
 				     past it — the h1 *and* the quiet line under it, which ran through the
 				     gear's teeth when only the h1 wore the class. A block, not a line: the
@@ -977,30 +1006,6 @@
 					{:else}
 						<div class="head">
 							<h1>{title}</h1>
-							{#if place.tab === "artists" && level === "artists" && !loading && !refused && !searching}
-								<!-- **The kind switch is the h1's line** (`docs/ui/rilti.md` §11.6
-								     T6): three counted words, not a second tab strip — the active one
-								     bright at 700 with a 2px `--selection` rule hugging its own width.
-								     It stood in a band of its own under the search (places 61.4 +
-								     search 44 + kinds 44 = 149px of chrome before the first card at
-								     y 335); beside the h1 it costs no band at all, and the root's lede
-								     — the same three numbers in a sentence — goes with it. Its words are
-								     the root's h1 (`drill.js::kind_word`). -->
-								<div class="kinds" role="group" aria-label="The library's kinds">
-									{#each kinds as one (one.kind)}
-										<button
-											class="kind"
-											class:active={kind === one.kind}
-											aria-pressed={kind === one.kind}
-											aria-label={`${one.word}, ${one.said(one.count)}`}
-											on:click={() => go(into_kind(place, one.kind))}
-										>
-											<span class="word">{one.word}</span>
-											<span class="n" aria-hidden="true">{one.count}</span>
-										</button>
-									{/each}
-								</div>
-							{/if}
 							<!-- **The tab's one create** (`docs/ui/rilti.md` §3.5, §7 C4; §11.6
 							     T5): a 44px `＋ New list` pill on the h1's line at the header's
 							     right (it was a 55px disc 1200px from its h1 at the desk); the
@@ -1015,10 +1020,51 @@
 								</button>
 							{/if}
 						</div>
-						<!-- **The root has no lede** (`docs/ui/rilti.md` §11.6 T6): its three
-						     numbers *are* the kinds' words, and they are pressable. Every other
-						     header keeps its one fact line (`header p`, the notch's own hook). -->
-						{#if !(place.tab === "artists" && level === "artists")}
+						<!-- **The room's tool line** (`docs/ui/rilti.md` §12.16): under the
+						     title band every header carries exactly one more line, and it is the
+						     same band whatever the tab — the tab's sentence on Play and
+						     Playlists, the library's search on the artist's root (the numbers
+						     that line used to repeat are the kinds' own counts). It used to be a
+						     missing line on the root (§11.6 T6) and a *second* band under the
+						     places row wherever the search landed, so the three rooms' chrome
+						     ended at three heights and their content started at three. One band,
+						     one height, one start. The mark is the design's `SEARCH`, drawn — a
+						     `⌕` is a glyph the reader's font owns. -->
+						{#if place.tab === "artists" && level === "artists" && !loading && !refused}
+							<div class="find">
+								<svg
+									class="lens-mark"
+									viewBox="0 0 16 16"
+									fill="none"
+									stroke="currentColor"
+									stroke-width="1.6"
+									stroke-linecap="round"
+									aria-hidden="true"><path d={SEARCH} /></svg
+								>
+								<input
+									class="query"
+									type="search"
+									bind:value={query}
+									placeholder="Find an album, an artist, a track"
+									aria-label="Find an album, an artist, a track"
+									on:keydown={find_esc}
+									enterkeyhint="search"
+									autocomplete="off"
+								/>
+								{#if query}
+									<button
+										class="clear"
+										on:click={() => (query = "")}
+										aria-label="Clear the search"
+										title="Clear the search"
+									>
+										<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+											><path d={CROSS} /></svg
+										>
+									</button>
+								{/if}
+							</div>
+						{:else}
 							<p>{blurb}</p>
 						{/if}
 					{/if}
@@ -1038,80 +1084,68 @@
 					{/if}
 				</header>
 
-				<!-- **The places row** (`docs/ui/rilti.md` §3.0, §7 C14): the house's
-				     top grammar without being a web nav — a mark, a word and a count
-				     each, the active one a plate instead of an underline, and no
-				     full-width rule (the header keeps the one hairline). The count is
-				     the lens's `aria-label`, never a second text node in the button:
-				     the lane finds a lens by its word (`§9`). -->
+				<!-- **The places row** (`docs/ui/rilti.md` §3.0, §7 C14, §12.16): the
+				     house's top grammar without being a web nav — a mark, a word and a
+				     count inside **one press**, the active one a plate instead of an
+				     underline, and no full-width rule (the header keeps the one hairline).
+				     A plate each is drawn even when it is not the active one, very faint,
+				     because the room's three doors are three targets and a target that
+				     only appears once you are standing on it is a target you cannot see
+				     (the owner: *why's the tap area of the nav items just the text even tho
+				     when they're selected it shows the actual div size of them?*). The
+				     count is in the button and stays the lens's `aria-label` — the walk
+				     reads a lens's word from `.word` (§9). -->
 				<nav class="tabs" aria-label="Rilti">
 					{#each places as one (one.tab)}
-						<div class="lens-box">
-							<button
-								class="lens"
-								class:active={place.tab === one.tab}
-								aria-label={one.said}
-								on:click={() => on_tab(one.tab)}
-							>
-								<svg class="mark" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-									{#if one.tab === "play"}
-										<path d={PLAY} />
-									{:else if one.tab === "artists"}
-										<path d={DISC_OUT} /><path d={DISC_HOLE} />
-									{:else}
-										<path d={LIST} />
-									{/if}
-								</svg>
-								<span class="word">{one.name}</span>
-							</button>
+						<button
+							class="lens"
+							class:active={place.tab === one.tab}
+							aria-label={one.said}
+							on:click={() => on_tab(one.tab)}
+						>
+							<svg class="mark" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+								{#if one.tab === "play"}
+									<path d={PLAY} />
+								{:else if one.tab === "artists"}
+									<path d={DISC_OUT} /><path d={DISC_HOLE} />
+								{:else}
+									<path d={LIST} />
+								{/if}
+							</svg>
+							<span class="word">{one.name}</span>
 							{#if one.count !== null}
 								<span class="count" aria-hidden="true">{one.count}</span>
 							{/if}
-						</div>
+						</button>
 					{/each}
 				</nav>
 
-				{#if place.tab === "artists" && level === "artists" && !loading && !refused}
-					<!-- **The library's search** (`docs/ui/rilti.md` §3.2b, §7 C13): the
-					     field sits under the places row and filters in place — no submit,
-					     no ask. While it holds words the shelf is the matches (§3.2b) and
-					     the switch goes: one question at a time, and the groups' own lines
-					     say which kinds answered. The mark is the design's `SEARCH`,
-					     drawn — a `⌕` is a glyph the reader's font owns. -->
-					<div class="find">
-						<svg
-							class="lens-mark"
-							viewBox="0 0 16 16"
-							fill="none"
-							stroke="currentColor"
-							stroke-width="1.6"
-							stroke-linecap="round"
-							aria-hidden="true"><path d={SEARCH} /></svg
-						>
-						<input
-							class="query"
-							type="search"
-							bind:value={query}
-							placeholder="Find an album, an artist, a track"
-							aria-label="Find an album, an artist, a track"
-							on:keydown={find_esc}
-							enterkeyhint="search"
-							autocomplete="off"
-						/>
-						{#if query}
+				<!-- **The kind switch is the room's level, and it stands under the
+				     places row** (`docs/ui/rilti.md` §12.16): three counted words, not a
+				     second tab strip — the active one bright at 700 with a 2px
+				     `--selection` rule hugging its own width. §11.6 T6 put it on the h1's
+				     line to save a band; the owner's word on that was *“these
+				     artists/albums/tracks at the top is dumb, put it underneath of the
+				     play/artists/playlists nav”* — a room's switch belongs with the rows it
+				     switches. Its words are the root's h1 (`drill.js::kind_word`), and it
+				     goes while a search asks its one question (§3.2b). -->
+				{#if place.tab === "artists" && level === "artists" && !loading && !refused && !searching}
+					<div class="kinds" role="group" aria-label="The library's kinds">
+						{#each kinds as one (one.kind)}
 							<button
-								class="clear"
-								on:click={() => (query = "")}
-								aria-label="Clear the search"
-								title="Clear the search"
+								class="kind"
+								class:active={kind === one.kind}
+								aria-pressed={kind === one.kind}
+								aria-label={`${one.word}, ${one.said(one.count)}`}
+								on:click={() => go(into_kind(place, one.kind))}
 							>
-								<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-									><path d={CROSS} /></svg
-								>
+								<span class="word">{one.word}</span>
+								<span class="n" aria-hidden="true">{one.count}</span>
 							</button>
-						{/if}
+						{/each}
 					</div>
 				{/if}
+
 
 				{#if refused}
 					<!-- **A refusal is loud and has a door** (`docs/ui/rilti.md` §5.3, §7
@@ -1166,7 +1200,7 @@
 							lists={$lists.lists}
 							{albums}
 							{rows}
-							on_more={open_more}
+							on_picker={open_picker}
 							on_album={on_go_album}
 							on_open_list={show_list}
 							on_playlists={() => on_tab("playlists")}
@@ -1317,23 +1351,34 @@
 		     nobody can press, 2026-11-28, with the screenshot), or the bar is on
 		     screen at all — *"when rilti doesn't have its player out"* (§7 C6).
 		     While the bar is up it carries the same door (`Bar.svelte`'s
-		     `.attach`): one press, one home.
-
-		     **Except while the bar has no door of its own** (audit row 3): the
-		     bar's `.attach` is drawn only for exactly one *active* screen, so a
-		     passive screen — or two playing ones, the card's question — would
-		     have no door anywhere. The bar's own screen list is the later slice
-		     (§3.9's `⋯`-style card); until it lands the corner keeps the press
-		     the bar cannot draw. -->
-		{#if !player_open && (!on_air || !door || door.act === "card")}
+		     `.attach`): one press, one home — and that door exists for **every**
+		     screen since the owner's 2026-12-03 word, so the corner no longer keeps
+		     a press the bar cannot draw. -->
+		{#if !player_open}
+			<!-- **the corner's mark, and the bar's question lands here** (`@comps/
+			     ScreenDoor`, the owner's 2026-12-03 word): the bar carries the same
+			     door while it is on screen, so the corner's mark stands down then —
+			     `ScreenDoor`'s own `quiet` — and the player being *open* is the one
+			     reason to take it off the page (a fixed thing over a list is a thing
+			     over a row nobody can press). The bar's press with more than one
+			     screen calls `ask_screen` (`ScreenDoor`'s `ask`), which opens the list
+			     here — one question, one list, whichever door a hand reached for. -->
 			<!-- **The pill stands on the page, not on a bar that is not there** (§7
 			     C6): it is drawn only while `on_air` is false, so the height it would
 			     have cleared is zero — a remembered `bar_h` would float it over a list
 			     the bar has already left. -->
-			<ScreenDoor bar_h={on_air ? bar_h : 0} {hold} />
+			<ScreenDoor bar_h={on_air ? bar_h : 0} {hold} quiet={on_air} bind:this={corner} />
 		{/if}
 
-		<Bar bind:bar_h bind:open={player_open} bind:on_air bind:door {hold} />
+		<Bar
+			bind:bar_h
+			bind:open={player_open}
+			bind:on_air
+			bind:door
+			{hold}
+			on_door={ask_screen}
+			on_open={bar_open}
+		/>
 	</main>
 </Gate>
 
@@ -1384,9 +1429,28 @@
 		padding-bottom: 0.7em;
 		border-bottom: 1px solid var(--border);
 	}
-	/* the h1 and the header's right-hand furniture share a line: at the root
-	   the kinds (`§11.6 T6`) sit 0.9em after the h1, and the Playlists tab's
-	   `＋ New list` pill takes the column's right edge with `margin-left: auto`. */
+	/* **The header is two bands, and they are the same two on every room**
+	   (`docs/ui/rilti.md` §12.16): the title band and the tool line under it.
+	   Both are 2.6rem — the house's 44px press, which is the tallest thing that
+	   can stand on either (the kinds' words, the `＋ New list` pill, the search
+	   field) — so the hairline lands at one height whatever the tab and the
+	   content below starts at one. Before this, *Play*'s header was a title and
+	   a sentence, *Playlists*' a title with a 44px pill, and *Artists*' a title
+	   with the kinds and no sentence at all: three heights, three starts, and a
+	   field in a band of its own under the places row on top of that. */
+	.head,
+	header > p,
+	header > .find {
+		min-height: 2.6rem;
+	}
+	header > p {
+		display: grid;
+		align-content: center;
+	}
+	/* the h1 and the header's right-hand furniture share a line: the Playlists
+	   tab's `＋ New list` pill takes the column's right edge with `margin-left:
+	   auto`. The artist's root used to share this line with its kind switch; the
+	   switch is the room's level and lives under the places row now (§12.16). */
 	.head {
 		display: flex;
 		align-items: center;
@@ -1459,36 +1523,6 @@
 			/* the header's own `padding-bottom`: the facts' line stands inside it,
 			   so the verbs' baseline meets the facts' instead of the hairline */
 			margin-bottom: 0.7em;
-		}
-	}
-	/* **The desk's header band carries the search** (`docs/ui/rilti.md` §3.2's
-	   desk masthead — *the h1 on the left, the search at the right of the same
-	   band*; the owner's capture, 2026-12-02: *all this wasted whitespace on
-	   desktop and lack of visual structure*). At 390 the field keeps its own
-	   44px row under the places row (T6's rule, and the phone's order); at the
-	   desk it stands at the right end of the h1's own band instead of floating
-	   alone over 900px of nothing. The header reserves the field's width, so the
-	   h1 and the kinds wrap before it rather than running under it, and the
-	   page's one hairline still spans the whole column. Same input, same DOM,
-	   same placeholder — the walk does not type into it, and `notch`'s
-	   `header h1/p/back` boxes do not move. */
-	@media (min-width: 40rem) {
-		.page.root {
-			display: grid;
-			grid-template-columns: minmax(0, 1fr);
-		}
-		.page.root > header {
-			grid-row: 1;
-			grid-column: 1;
-			/* the field's 20em and the band's 0.9em gap: the words end before it */
-			padding-right: calc(20em + 0.9em);
-		}
-		.page.root > .find {
-			grid-row: 1;
-			grid-column: 1;
-			align-self: center;
-			justify-self: end;
-			width: 20em;
 		}
 	}
 	/* **The page's face** (`docs/ui/rilti.md` §3.3, §3.4, audit rows 6 and 17;
@@ -1780,70 +1814,75 @@
 		transform: scale(0.97);
 	}
 
-	/* **The places row** (`docs/ui/rilti.md` §3.0, §7 C14): a column per place —
-	   mark, word, count — the active one a plate (`--background-alt`, a 1px
-	   inset ring, radius 8px) instead of an underline, and **no full-width
-	   rule**: the header block keeps the one hairline (`header` above). The
-	   count-out-of-the-button trick is the lane's: §9 finds a lens by its own
-	   word, and a count *inside* the button would make its `textContent`
-	   “Artists2” and the walk would find no place at all. So the count is a
-	   sibling drawn over the button's lower band (and `pointer-events: none`,
-	   so the whole lens is still one press); its accessible name is the lens's
-	   `aria-label` (*Artists, 2 artists*). */
+	/* **The places row** (`docs/ui/rilti.md` §3.0, §7 C14, §12.16): one plate per
+	   place — mark, word and count — the active one `--background-alt` under a
+	   1px inset ring at radius 8px instead of an underline, and **no full-width
+	   rule**: the header block keeps the one hairline (`header` above).
+
+	   **The plate is the box, not the button** (§12.16; §11.6 T2 was the third
+	   patch on this seam). The count has to stay a *sibling* of the button — §9
+	   finds a lens by its own word, and a count inside the button would make its
+	   `textContent` “Artists2” and the walk would find no place at all — and
+	   drawing the plate on the button while the count hung at an absolute
+	   `bottom` measured the two separately: the plate's edge ran through the
+	   number on one room and held it on another. So the plate is `.lens-box`: a
+	   **row** of the press and the count, where the count cannot leave the plate
+	   and every plate is one row high whether or not a place has a count (*Play*
+	   has none). One row is also the owner's call on the shape — *“make those
+	   nav items just icon text horizontal instead of this vertical madness”*: a
+	   plate that stacks mark, word and number is three rows of a 44px press, a
+	   plate that runs them in a line is one.
+
+	   **The press is the plate.** There is no wrapper left: the visible box is
+	   the button, so its target is its size and a hover can light the whole of
+	   it (*“why's the tap area of the nav items just the text even tho when
+	   they're selected it shows the actual div size of them? make each show as
+	   their size (some very faint background with corner radius) and highlight
+	   when hovered”*). Every plate is drawn, faint, and the active one is the
+	   solid one. The count rides inside the button and the walk reads a lens's
+	   word from `.word` (§9), so the number is out of every lookup's way. */
 	.tabs {
 		display: flex;
-		/* **the count's anchor is the plate** (`docs/ui/rilti.md` §11.6 T2): the
-		   count is absolutely placed in `.lens-box`, and a stretched box anchored
-		   it a few px below the lens's own bottom edge — the number then sat on the
-		   plate's border however much padding the plate was given (§11.6's
-		   1.15em/0.35em). Top-aligning the boxes makes the box the lens's height,
-		   so the count lands inside the plate it belongs to. No box changes size. */
-		align-items: flex-start;
+		align-items: stretch;
 		gap: 0.4em;
 	}
-	.lens-box {
-		position: relative;
+	.lens {
+		/* **mark, word and count side by side** (§12.16) */
 		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.45em;
+		box-sizing: border-box;
 		/* **a hand's three plates share the row** (§3.0's drawing): at 390 they
 		   fill the column; at a desk they are content-sized, because a 1248px
 		   row of three stretched plates is a web nav again. */
 		flex: 1 1 0;
 		min-width: 0;
-	}
-	@media (min-width: 42rem) {
-		.lens-box {
-			flex: none;
-		}
-	}
-	.lens {
-		display: grid;
-		place-items: center;
-		grid-template-rows: auto auto;
-		gap: 0.1em;
-		box-sizing: border-box;
-		width: 100%;
-		min-width: 5.5em;
+		/* the house's smallest press */
 		min-height: 2.6rem;
-		/* **the count sits inside the plate** (`docs/ui/rilti.md` §11.6 T2): the
-		   active lens is the row's only plate, and its bottom edge ran *through*
-		   the count the plate is supposed to hold — 0.95em of padding against a
-		   count at `bottom: 0.3em` was no clearance at all, so the three lenses
-		   read as mis-registered. 1.15em / 0.35em put the count wholly inside the
-		   8px-radius plate, and the lens's own 3.42em (58px) is then the band. */
-		padding: 0.3em 0.6em 1.15em;
+		padding: 0.25em 0.7em;
 		border: 0;
 		border-radius: 8px;
-		background: none;
+		/* the drawn-but-not-active plate: the room's doors are visible targets */
+		background: color-mix(in srgb, var(--text-muted) 7%, transparent);
+		box-shadow: inset 0 0 0 1px transparent;
 		color: var(--text-muted);
 		font: inherit;
 		line-height: 1.05;
 		white-space: nowrap;
 		cursor: pointer;
 		transition:
-			color 0.12s ease,
-			background 0.12s ease;
+			background 0.12s ease,
+			color 0.12s ease;
+	}
+	@media (min-width: 42rem) {
+		.lens {
+			flex: none;
+			min-width: 5.5em;
+		}
 	}
 	.lens .mark {
+		flex: none;
 		width: 1.05em;
 		height: 1.05em;
 	}
@@ -1852,15 +1891,11 @@
 		font-weight: 600;
 	}
 	.lens:hover {
+		background: color-mix(in srgb, var(--text-muted) 14%, transparent);
 		color: var(--text-bright);
 	}
 	.lens:active {
-		background: color-mix(in srgb, var(--text-muted) 10%, transparent);
-	}
-	@media (min-width: 42rem) {
-		.lens {
-			width: auto;
-		}
+		background: color-mix(in srgb, var(--text-muted) 22%, transparent);
 	}
 	.lens.active {
 		background: var(--background-alt);
@@ -1873,19 +1908,15 @@
 	.lens.active .mark {
 		color: var(--serration);
 	}
-	.count {
-		position: absolute;
-		left: 0;
-		right: 0;
-		bottom: 0.35em;
+	/* the count: a fact at the end of the plate's one line, at the word's scale */
+	.lens .count {
 		color: var(--text-muted);
 		font-size: 0.72em;
 		font-variant-numeric: tabular-nums;
 		line-height: 1;
-		text-align: center;
 		pointer-events: none;
 	}
-	.lens.active + .count {
+	.lens.active .count {
 		color: color-mix(in srgb, var(--text-main) 80%, transparent);
 	}
 
@@ -1906,10 +1937,10 @@
 		background: var(--background-alt);
 		box-shadow: inset 0 0 0 1px var(--border);
 	}
-	@media (min-width: 42rem) {
+	@media (min-width: 40rem) {
 		.find {
 			max-width: 20em;
-			margin-left: auto;
+			justify-self: end;
 		}
 	}
 	.find .lens-mark {
@@ -1964,52 +1995,68 @@
 		background: color-mix(in srgb, var(--text-muted) 22%, transparent);
 	}
 
-	/* **The kind switch** (§3.2, §7 C13): three counted words on one line — never
-	   a second tab strip. The active one is `--text-bright` at 700 with a 2px
-	   `--selection` rule under its own width; the count is a fact (0.72em,
-	   muted), and the whole word is a 44px press. */
+	/* **The kind switch** (§3.2, §7 C13, §12.16): three counted words **centred**
+	   under the places row, drawn as the nav's own grammar at a smaller scale —
+	   a pressed plate for the active one (`--background-alt`, a 1px inset ring,
+	   radius 8px) instead of an underline, because a rule under a word is
+	   something the eye has to find while a plate is the row's own language. The
+	   row is 2.1rem against the nav's 2.6rem, the words 0.75em against its
+	   0.82em: the switch is the level's row, the nav is the room's. */
 	.kinds {
 		display: flex;
 		align-items: center;
+		justify-content: center;
 		flex-wrap: wrap;
-		gap: 0.2em 1.15em;
+		gap: 0.4em;
 		min-width: 0;
 	}
 	.kind {
 		display: inline-flex;
-		align-items: baseline;
-		gap: 0.35em;
+		align-items: center;
+		justify-content: center;
+		gap: 0.45em;
 		box-sizing: border-box;
-		min-height: 2.6rem;
-		padding: 0.55em 0.1em 0.45em;
+		min-height: 2.1rem;
+		padding: 0.2em 0.7em;
 		border: 0;
-		border-bottom: 2px solid transparent;
-		background: none;
+		border-radius: 8px;
+		/* drawn, faint, like the places row: the switch's words are targets too */
+		background: color-mix(in srgb, var(--text-muted) 7%, transparent);
+		box-shadow: inset 0 0 0 1px transparent;
 		color: var(--text-muted);
 		font: inherit;
 		line-height: 1;
+		white-space: nowrap;
 		cursor: pointer;
 		transition:
 			color 0.12s ease,
-			border-color 0.12s ease;
+			background 0.12s ease;
 	}
 	.kind .word {
-		font-size: 0.82em;
+		font-size: 0.75em;
 		font-weight: 600;
 	}
 	.kind .n {
-		font-size: 0.72em;
+		font-size: 0.68em;
 		font-variant-numeric: tabular-nums;
 	}
 	.kind:hover {
+		background: color-mix(in srgb, var(--text-muted) 14%, transparent);
 		color: var(--text-bright);
 	}
+	.kind:active {
+		background: color-mix(in srgb, var(--text-muted) 22%, transparent);
+	}
 	.kind.active {
-		border-bottom-color: var(--selection);
+		background: var(--background-alt);
+		box-shadow: inset 0 0 0 1px var(--border);
 		color: var(--text-bright);
 	}
 	.kind.active .word {
 		font-weight: 700;
+	}
+	.kind.active .n {
+		color: color-mix(in srgb, var(--text-main) 80%, transparent);
 	}
 
 	/* **Waiting has the level's shape** (§5.3, §6, §7 C15): three quiet plates at

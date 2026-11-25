@@ -1003,7 +1003,7 @@ test("a picker's row says a film is playing — one derivation, the attach row's
 	)
 })
 
-test("the attach row reads the *active* screens, and nothing else", () => {
+test("the attach row reads every screen, and nothing else", () => {
 	const playing = (device, name = "") => ({
 		device,
 		name,
@@ -1028,9 +1028,17 @@ test("the attach row reads the *active* screens, and nothing else", () => {
 	assert.equal(active_of(lone), true, "a playing single record is active")
 	assert.equal(attach_row([lone], "").say, "Attach to tv")
 	assert.equal(active_of({ device: "tv", bed: { record: "tadok_lifap", playing: false } }), false, "paused is not")
-	// none playing → no row at all: a passive screen keeps the pill's quieter door
+	// no screen at all → no row: a line about nothing is a line spent
 	assert.equal(attach_row([], ""), null)
-	assert.equal(attach_row([paused("porog")], ""), null, "a paused screen is not worth a line")
+	// a passive screen is a screen too (the owner, 2026-12-03: *the casting button
+	// always be there if there's any screen (active or inactive)*): it is where the
+	// next press plays, so it gets the same row and the same press
+	assert.deepEqual(attach_row([paused("porog")], ""), {
+		say: "Attach to porog",
+		act: "attach",
+		device: "porog",
+		control: null,
+	})
 	// one playing → its name, the one press that attaches to it, and that screen's
 	// own transport beside it (`control_of`: pause it without attaching)
 	assert.deepEqual(attach_row([playing("kitchen", "Kitchen")], ""), {
@@ -1041,16 +1049,19 @@ test("the attach row reads the *active* screens, and nothing else", () => {
 	})
 	// the house's habit when nobody has named it (§7.4): the id stands in
 	assert.equal(attach_row([playing("kitchen")], "").say, "Attach to kitchen")
-	// a paused screen beside the playing one is not offered — one playing is one press
-	assert.equal(
-		attach_row([paused("porog", "Porch"), playing("kitchen", "Kitchen")], "").device,
-		"kitchen",
-	)
+	// two screens, one of them passive → still a question: a row per screen would
+	// be home's second list, and the press opens the one picker this house has
+	assert.deepEqual(attach_row([paused("porog", "Porch"), playing("kitchen", "Kitchen")], ""), {
+		say: "2 screens",
+		act: "card",
+		device: "",
+		control: null,
+	})
 	// two playing (a film is one) → the card's list, never a guess: a row per screen
 	// would be home's second list, and each of those rows already has its transport
 	// in the card
 	assert.deepEqual(attach_row([playing("kitchen", "Kitchen"), film("hall", "Hall")], ""), {
-		say: "2 screens are playing",
+		say: "2 screens",
 		act: "card",
 		device: "",
 		control: null,

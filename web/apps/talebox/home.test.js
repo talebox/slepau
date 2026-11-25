@@ -109,14 +109,23 @@ const paused = (device, name = "") =>
  * there's a screen available shouldn't the player in rilti have a button to
  * attach to it, or … a row under the identity here that allows me to attach?"* —
  * narrowed the same day to *"only IF there's something actually playing on any of
- * those devices"*. The words, the count and the press are `cue.js::attach_row`'s;
- * these cells are what home draws and what a press does.
+ * those devices"*, then widened again (2026-12-03: *"always be there if there's
+ * any screen (active or inactive) as long as the player is open"*). The words,
+ * the count and the press are `cue.js::attach_row`'s; these cells are what home
+ * draws and what a press does.
  */
-test("a screen that is *playing* gets a row under *you*, and a quiet house gets none", () => {
-	// 0 active — no row at all. A passive screen (paused, or a still posing as one)
-	// keeps the quieter door every screen already has: the pill, then the card.
+test("every screen is a door under *you*, and a house with none gets no row", () => {
+	// no screen — no row: a line about nothing is a line spent
 	assert.equal(attach_row([], ""), null, "no screens, no row")
-	assert.equal(attach_row([paused("porog", "Porch")], ""), null, "a paused screen is not a door")
+	// a passive screen is where the next press plays, so it is a door like any
+	// other (the owner, 2026-12-03) — the `active_of` filter is why the button
+	// vanished whenever nothing was audible
+	assert.deepEqual(attach_row([paused("porog", "Porch")], ""), {
+		say: "Attach to Porch",
+		act: "attach",
+		device: "porog",
+		control: null,
+	})
 
 	// 1 active — the screen's own name (§7.4), falling back to its id the way the
 	// card and the bar name one (`name_of`, `@stores/bar`), the press is that
@@ -130,16 +139,17 @@ test("a screen that is *playing* gets a row under *you*, and a quiet house gets 
 	})
 	assert.equal(attach_row([playing("kitchen")], "").say, "Attach to kitchen")
 
-	// …and a passive screen standing beside it is not offered: one playing is one press
+	// …and a passive screen standing beside it is not a second press: two screens
+	// are one question (`act: "card"`), asked by the one picker this house has
 	assert.deepEqual(attach_row([paused("porog", "Porch"), playing("kitchen", "Kitchen")], ""), {
-		say: "Attach to Kitchen",
-		act: "attach",
-		device: "kitchen",
-		control: { say: "Pause", act: "bed" },
+		say: "2 screens",
+		act: "card",
+		device: "",
+		control: null,
 	})
 })
 
-test("several screens playing are one row and the card's list, never home's second list", () => {
+test("several screens are one row and the card's list, never home's second list", () => {
 	// the owner's control *outside* attachment ("pause music playing upstairs")
 	// needs a press per screen — and a press per screen is the card's picker, which
 	// already has one. Home says how many are playing and opens it.
@@ -153,7 +163,7 @@ test("several screens playing are one row and the card's list, never home's seco
 		],
 		"",
 	)
-	assert.deepEqual(two, { say: "2 screens are playing", act: "card", device: "", control: null })
+	assert.deepEqual(two, { say: "2 screens", act: "card", device: "", control: null })
 })
 
 test("a screen playing a film is paused by the film's own toggle, not the bed's", () => {

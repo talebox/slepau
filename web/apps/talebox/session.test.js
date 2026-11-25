@@ -18,6 +18,7 @@ import {
 	ITEMS_MAX,
 	KINDS,
 	bar_at,
+	bar_held,
 	expected_at,
 	item_of,
 	next_of,
@@ -148,6 +149,20 @@ test("the bar's clock is the echo's sample, not the wire's next frame", () => {
 	assert.equal(bar_at(null, null, 9_000), 0, "no sample is no clock, not a throw")
 })
 
+test("a bar's published second never steps back inside one sample", () => {
+	// **the owner's cast pause** (2026-11-25, the bar at 40 ms: `data-position`
+	// `127 → 122 → 127`, the head falling 5.35 s for one publish). A pause is a word
+	// the box merges onto the screen's *last clock sample*, so the merged row's second
+	// is older than the line the hand drew. `bar_held` is the rule between two folds:
+	// the same number cannot carry the bar back, a new number is a new sample.
+	const last = { key: 122.07, at: 127.41 }
+	assert.equal(bar_held(last, 122.07, 122.07), 127.41, "the same sample holds the second it published")
+	assert.equal(bar_held(last, 122.07, 127.9), 127.9, "…and a climb is taken")
+	assert.equal(bar_held(last, 30, 30), 30, "a new number is a new sample — a seek or a drag, behind or ahead")
+	assert.equal(bar_held(null, 30, 30), 30, "the first fold is drawn as it is")
+	assert.equal(bar_held(last, 122.07, 127.41), 127.41, "a standstill is a standstill")
+})
+
 test("a frozen playing sample stops at its own length, never past the end", () => {
 	// **the screen went quiet, the track did not**: a row frozen at 190 s of a
 	// 200 s track is five minutes old on a hand's page, and the extrapolation
@@ -173,9 +188,18 @@ test("a claimed bar repaints between rows on the page's own tick", () => {
 	// that froze a bar whose screen's clock ran ahead. **The row it folds is the
 	// drawn one** (`cue.js::drawn_row`): the box's freshest answer while the roster
 	// is behind, and the act on the glass while one is in flight (a projection is
-	// as old as the press)
-	assert.match(SCREENS, /position: row_at\(bed, drawn, now\)/)
-	assert.match(SCREENS, /position: film \? row_at\(show, drawn, now\) : 0/)
+	// as old as the press). **And the second it publishes is held inside one sample**
+	// (`session.js::bar_held`, §12.19's frames): a pause is a word the box merges onto
+	// the screen's last clock sample, so a publish carrying the same number may not
+	// carry the bar back
+	assert.match(
+		SCREENS,
+		/position: held_at\("bed", seen_row\?\.bed \?\? bed, row_at\(bed, drawn, now\), seeks\("bed"\)\)/,
+	)
+	assert.match(
+		SCREENS,
+		/position: film \? held_at\("show", seen_row\?\.show \?\? show, row_at\(show, drawn, now\), seeks\("show"\)\) : 0/,
+	)
 	assert.doesNotMatch(SCREENS, /bar_at\(null, bed, Date\.now\(\)\)/, "never two machines' clocks subtracted")
 	assert.doesNotMatch(SCREENS, /sampled_at: clocked/)
 	assert.match(SCREENS, /const tick = setInterval\(\(\) => \{[\s\S]*?publish\(\)[\s\S]*?\}, CLOCK_TICK_MS\)/)

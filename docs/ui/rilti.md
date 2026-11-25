@@ -807,6 +807,19 @@ under both, and the kind switch under that. The drawing:
 
 ### 3.7 A track's `⋯` — the menu on a desk, the sheet on a hand
 
+**An album's two acts are the card's own two buttons** (2026-12-03, the owner
+looking at an album's menu: *“this can be collapsed to two buttons instead”* —
+and then, with the two drawn in a floating pair, *“no i mean WITHOUT the …”*).
+The album menu was two rows — *Add to a list…* and *Go to the album* — reached
+through a `⋯`, and a card that can wear both errands needs neither the surface
+nor the press that opens it. So the rail's card draws a `＋` (`on_picker`,
+the same picker the album page's `＋ Add tracks` opens) and a `◎` (`on_album`)
+beside its play press: two 44×44 plates at the card's trailing end, siblings of
+the press and never inside it. Nothing is unnamed — each carries the album it
+acts on (*Add “Chromatica” to a list*, *Go to “Chromatica”*). **A record's menu
+stays**: its rows are three or more (*Play next*, *Add to a list…*, *Go to the
+album*), and a menu of verbs reads down.
+
 **Desk: anchored at the press** (`--z-menu`, the house's menu grammar —
 `MsgMenu`'s mark + word rows, `apps/tavla/MsgMenu.svelte`):
 
@@ -1849,9 +1862,10 @@ today), so the page behind keeps 540 px instead of 360.
 **What the panel needs from `Waveform`, written down because a second hand is in
 it tonight** (five things, and this design assumes each survives):
 
-1. the `.face` stretches to its box (`width/height: 100%`) in both poses — the
-   panel's px are the panel's, and 104 px of box must draw 104 px of amplitude
-   (`preserveAspectRatio="none"`, the stroke exempt);
+1. the `.face` fills its box (`width/height: 100%`) in both poses — the panel's px
+   are the panel's, and 104 px of box must draw 104 px of amplitude (the strip's
+   units *are* its box since §12.19, so there is no stroke exemption left to keep
+   in step);
 2. both poses draw the same buckets, and the *ring* fits the largest square in
    its box (`min(100%, 21rem)` is the shell's; the panel's column already is
    square);
@@ -2111,9 +2125,11 @@ granularity that cannot assert a 60 % seek. The walk reads the component's
 `[data-scrub][data-played]` (published in **both** poses — the `<g>` on the
 dial), six decimals of the fraction the ink is drawn at, and keeps the slider's
 two numbers as their own fact (± 0.5 s, the round's own granularity). The dial's
-paint is a fourth, unnamed edit: the ring has no `g.played` scaleX window (its
-played arc is a mask sweep), so `ink` reads `1 − stroke-dashoffset /
-stroke-dasharray` there. The rest of the read is pose-aware — the head's fraction
+paint is a fourth, unnamed edit: both poses paint their played stretch as **one
+dash on a mask** — the strip's across the band, the dial's round the rim — so
+`ink` reads `1 − stroke-dashoffset / stroke-dasharray` in either, and since
+§12.19 it reads one selector for both (`mask .window, mask .swept`). The rest of
+the read is pose-aware — the head's fraction
 from `translateX`/`rotate`, the press at `x = cx + sin(0.6·2π)·r`, `y = cy −
 cos(0.6·2π)·r`, `r = 0.786 · w/2`, and the face assertion `≥ 100 points + the
 hollow's two `.end` clocks` on the dial. New cells, all of them what a person
@@ -3105,6 +3121,463 @@ head is a `span` and the body is absent — §12.7's answer.
   presentation's takes the faint line, where the phrase yields to it. The
   narrow reading — every sentence replacing only the *phrase* — would have put a
   lost `dismiss` on the song's line again, which is the bug B7 exists for.
+
+### 12.16 The layouts rilti reuses (2026-12-03)
+
+The owner, looking at Play, Artists and Playlists side by side: *“these 3 pages
+seem disconnected like if they're all a different thing… the things above the
+nav buttons keeps changing in height and the layout of the pages themselves
+feels like a completely different thing, we need to settle on some layouts and
+keep re-using them throughout ritli.”*
+
+**What the three rooms were drawing** — §11.6 T6's bill, as built:
+
+| the band, top down | Play | Artists | Playlists |
+|---|---|---|---|
+| the title line | the h1 alone | the h1 + the kinds (44 px presses) | the h1 + the `＋ New list` pill |
+| the line under it | the ranker's lede | **nothing** (T6 took it) | the family's sentence |
+| a band of its own | — | the search field, **under the places row** | — |
+| the places row | a plate whose count line was absent, so its box was shorter | a plate, count at an absolute `bottom` | the same, count landing outside the plate |
+| the content starts | after two bands | after three | after two |
+
+Three heights above the same nav — and the field's 44 px plus the column's
+`1.15em` gap is ~62 px at a 16 px root, which is the whole of the third — one nav
+whose count left its plate on one room and held it on another, and the plates
+themselves at two heights because a place without a count (*Play*) drew a
+shorter box. That is the “different thing”.
+
+**The settled set — four layouts, and every screen is one of them:**
+
+- **L1 · a room** (Play, Artists, Playlists): a **title band** of `2.6rem` (the
+  h1 at the left; the tab's furniture at the right — the `＋ New list` pill on
+  Playlists) · **one tool line** of `2.6rem` (the tab's sentence, or the
+  library's search on the artist's root) · the page's one hairline · the places
+  row · content. The artist's root has one band more, and it is **the kind
+  switch standing under the places row, centred** — the room's level belongs
+  with the rows it switches (the owner's word on its old place on the h1's
+  line: *“these artists/albums/tracks at the top is dumb, put it underneath of
+  the play/artists/playlists nav”*), drawn as the nav's own grammar a size down:
+  a pressed plate at `2.1rem` with `0.75em` words, against the nav's `2.6rem`
+  and `0.82em` *(“same vertical position and rough look, though smaller height
+  of row and font size as the big nav items above”)*.
+- **L2 · a place's page** (an artist, an album, a list): the face — sleeve, name
+  and one fact line (`§3.3`, §11.6 T3) — the same hairline, the same places row,
+  content. Unchanged here: it already had one shape.
+- **L3 · a shelf** (a grid of sleeves with a name and its facts): the artists
+  root's cards, an artist's albums, a search's matches, the picker's grid —
+  `Drill.svelte`'s `.shelf`, drawn once and used four times.
+- **L4 · a row** (a sleeve, a name, its facts, one press): the rail
+  (`Play.svelte`'s `.shelf.rail`), the family's lists (`Lists.svelte`'s
+  `.lists`), a list's records (`ListPage.svelte`), an album's songs
+  (`Tracks.svelte`'s `.songs`). **Same grammar, four files** — and the one that
+  has drifted: only the lists draw themselves as plates (`--background-alt` and
+  a ring), the rail's rows are bare, and the songs carry a track number the
+  other three have no place for. Which of the four *is* the row is the owner's
+  call, not a pass's edit.
+
+**What this pass changed** (one file, `apps/rilti/Index.svelte`; no lane
+selector, no new component):
+
+1. The header is **two bands of `2.6rem` on every room** (`.head`,
+   `header > p`, `header > .find`), so the hairline — and everything after it —
+   lands at one height whatever the tab.
+2. **The search moved out of a band of its own** under the places row and into
+   the room's tool line, where the sentence stood. On Artists that sentence was
+   the library's numbers in a row, which the kinds already say; on a waiting or
+   refused shelf the sentence is what the band draws, at the same height.
+   `class:root` and its desk rules (which lifted the field beside the h1 at
+   40rem) went with it: the field is one place at every width, capped at the
+   drawing's 20em at a desk.
+3. **The plate is the button, and the count rides inside it.** The count used to
+   be a sibling of the button because §9 found a lens by its whole
+   `textContent` — and the plate was drawn on the button while the count hung at
+   an absolute `bottom`, so the two were measured apart (§11.6 T2 was the third
+   patch on that seam). The owner then asked the question that ends the whole
+   arrangement: *“why's the tap area of the nav items just the text even tho
+   when they're selected it shows the actual div size of them?”* — a plate you
+   only see under the active tab is a target you cannot aim at. So the wrapper
+   (`.lens-box`) is **gone**: the button is the plate, drawn on all three — a
+   very faint `color-mix(in srgb, var(--text-muted) 7%, transparent)` at radius
+   8px, 14% on hover, `--background-alt` + a hairline ring when active — with its
+   target equal to its size, and the nav reading *mark, word, number* on one
+   line. The lane now reads a lens's word from `.word` (`rilti.mjs`'s `lens()`
+   helper and its header eval), so the number is out of every lookup's way.
+   Play's plate has no count and is the same height because every plate is one
+   row.
+
+**Second word, same session:** the kind switch came off the h1's line, stands
+centred under the places row, and wears the nav's grammar a size down — a plate
+per word, drawn like the nav's (faint, 14 % on hover, solid when active) instead
+of the 2 px `--selection` rule. The title band is one band on all three rooms
+after it (Artists has no furniture of its own), and the switch is a row of the
+content's own — `2.1rem` presses, `0.75em` words, the active one at 700, gone
+while a search asks its one question (§3.2b). §11.6 T6's saving was real but it
+was taken out of the wrong band: the header is the room's, the switch is the
+level's.
+
+**A cast's wave had no peaks** (the owner, 2026-12-03: *why does our player
+have no peaks when attached and playing a song?* — the bar drew the sleeve, the
+name, the transport and a bare hairline where the wave should be). The bug is
+older than this pass (`HEAD`'s bar asks the same question): the peaks ask was
+`queue_item.id`, and `queue_item` is `own && current ? … : null` — while a hand
+is attached **its own queue is untouched** (`@stores/queue::begin_at`: a start is
+the screen's, not the palm's), so `own` is false, the item is `null`, the ask is
+`""`, and `@stores/peaks` answers `null` without asking anything. The ask is now
+`on_bar.id` — the record the room is on (`@stores/bar::on_bar_of`, the same id
+the bar's `data-track` wears, and **the bed's own item when the bed is a list**,
+which is what #275 made resolvable) — with the hand's queue item kept as the
+fallback for a page that has not bound the bar yet. A film's or a still's id gets
+the door's honest `null` and the hairline stays; the seek still works, because
+the wave's clock is `face.secs` or the transport's own duration.
+
+**The sleeve and the name were half-opacity on a cast** (the owner's next
+question: *why is the name/cover lower opacity when attached?*). This one **is**
+this pass's: the rewritten row wrapped the sleeve and both lines in
+`<button class="open" disabled={!open_say}>`, and `open_say` needs `own` — the
+hand's own queue — which is false while a screen takes the start. A
+`<button disabled>` dims everything inside it at the UA's own opacity, so the
+sleeve and the words went to roughly half while every other surface of the bar
+was correct. The element is now `HEAD`'s own shape, `<svelte:element this={open_say
+? "button" : "span"}>`: a press where there is a page to open (with `role` and the
+hover wash) and the same box as a `span` where there is not — a control that
+cannot act is not a control, and it must not be *drawn* as one either.
+
+**…and the two states were two heights** (the owner, next: *why does the
+attached/detached bar has different heights in player strip? one 59.8 the other
+64.5 px?*). The same box, one rule further: `.open`'s sleeve is `2.35em` and its
+two lines `1.05em`/`0.9em` — all of *its* font-size — and a `<button>` does not
+inherit a font. `HEAD`'s `button.what` carried `font: inherit`; the rewrite's
+`.open` did not, so the `button` state (detached) measured its sleeve and words
+against the UA's 13.33 px while the `span` state (attached) measured them against
+the page's `min(15px + 0.25vw, 19px)` (≈18.2 at 1280): `.open` is `2.8875em`,
+so 52.6 px inside 64.4 with the inherited font and 38.5 px inside 59.1 with
+the UA's — the acts' `2.6rem` (47.3) then rule the row in the second case, and
+the two numbers are the owner's 64.5 and 59.8. `font: inherit` is on `.open`
+now: one row, one name size, at every pose. (The detached name was also drawing
+at ~14 px instead of ~19 px — the same missing line.)
+
+**The sleeve's door is the bar's, not the hand's** (the owner, right after:
+*detached the album/title is tappable and attached it isn't… fix that both
+should be tappable*). §12.16's own rule was the bug: the door was `own &&
+$queue$.key`, and `own` is false whenever a screen has the start — so the half of
+the bar a person most wants to press went dead exactly when the room was
+playing. The key is now the bar's own: this hand's queue while the bar is its,
+else the room's **session** (`strip.session`, `kind:key`), which is the same key
+`data-album` already wore. `Index.svelte`'s `bar_open` reads it — an album opens
+where an album's page lives, and a **list opens its own page** (§3.6) now
+instead of a press that landed nowhere. A film or a lone record names no key and
+the sleeve is a `span` there, as it should be.
+
+**The numbers went up into the peaks** (the owner, 2026-12-03: *push up those
+numbers into the seeker/peaks — they're not interactive anyway*). `.at` is no
+longer a line of its own under the wave: it is absolutely positioned inside
+`.progress`'s band, tiny and tabular, with a soft ground-halo because the peaks
+pass under it (`pointer-events: none`, so the band is still the seek). The line
+it frees is the room's: **`Playing on <screen>`** sits at the band's left end —
+and **only when the screen has a name**. `@stores/bar`'s `attach$` falls back to
+the device id (`row?.name || row?.device`), so the id is filtered out (`named !==
+device`): a room nobody named says nothing rather than small letters. Net: no
+new height, and the bar is one numbers-line shorter.
+
+**The numbers' end follows the sentence** (the owner, next: *i don't know how i
+feel about these numbers on the right without the Playing on <dev> line… the
+numbers only look good on the right with the playing on text there*). They are
+**centred while they are the band's only sentence**, and `.at.side` moves them
+flush to the right end whenever `Playing on` is there — the slide is the same
+`left`/`translateX` pair in percentages, so it keeps the numbers' own width, and
+it runs over 0.3 s on attach and on detach (the name arrives with a 0.3 s fade,
+and reduced motion changes ends without travelling).
+
+**The hue from the sleeve now is the sleeve's** (the owner: *fix hue on player
+background from cover thumb image once and for all… its never worked properly*).
+Two real bugs, both since 2026-11-24: the stale guard compared the remembered
+**id** (`tint_for = cover`) with the sampler's **path** (`src`), so every sample
+returned before computing anything and `--bar-tint` stayed empty for the bar's
+whole life; and the angle was the **HSL** hue of the averaged RGB while the CSS
+spends it as an **OKLCH** hue (`oklch(0.55 0.08 var(--bar-tint) / …)`) — a
+yellow sleeve's 60° is orange in OKLCH. The pixels are averaged in **Oklab** now
+(two chroma vectors; their angle is the number the CSS wants, the vector's
+length is the grey test) and the inline `--bar-tint` is written only when there
+is a hue (`tint || null`): an empty custom property made
+`var(--bar-tint, 250)` substitute nothing, which invalidated the whole
+`background` and took the bar's ground with it.
+
+**The scrub is a press, on both channels** (the owner, 2026-12-03: *that
+scrubber/peaks in a strip … not moving in subsecond increments smoothly*). The
+rewrite left `on:seek={(e) => own && seek(e.detail)}` — the hand's element and
+nothing else — so on a **cast** bar dragging the peaks dropped every seek and the
+wave only moved when the screen's own echo landed, one second at a time. The
+strip's seek now goes through the same fold as the arrows
+(`@stores/screens::bar_seek` → `press.js::press_act`'s `seek`): this hand's
+element while the bar is the palm's, **an act at the screen while it is the
+screen's**. A drag is not sixty writes: the cast road sends one act per 90 ms and
+always the last one (the wave's `scrub` false), while the local road sends every
+move — the element is right here, and the wave must sit under the finger. The
+bar's old `scrub_down`/`scrub_move`/`scrub_up` (a second scrub road that nothing
+called) are gone. **And the screen's half applies a hand's seek at its face
+value** (`screen.js`: the 1.5 s stride the *echo* uses was swallowing a drag's
+fine steps until they jumped; a second with no sample anchor is a person's
+intent).
+
+**What it does not do:** L4 stays four files (above); and the desk's three
+column schemes — the rail beside its facts on Play, the shelf's `auto-fit`
+cards, two columns of list rows on Playlists — are each their layout's own, not
+three variants of one that wants settling.
+
+### 12.17 The card, and every block is a list of them
+
+The owner, on §12.16's four L4 files: *“make everything a list of cards of the
+same rough size, something similar to the sizing of each card in playlists.”*
+§12.16 left the row in four files and asked which one *is* the row. This is the
+answer: `Lists.svelte`'s row is the card, every content block in
+`apps/rilti` is a vertical list of it, and the old grammars (square tiles, a
+hero lead, a horizontal strip, hairline records, `column-count`) are deleted
+rather than overridden.
+
+**The card, as built** — the numbers are `Lists.svelte`'s, and the two that are
+not are named at the end:
+
+| part | as built |
+|---|---|
+| the plate | `padding: 0.55em 0.65em`, `border-radius: 10px`, `background: var(--background-alt)`, `box-shadow: inset 0 0 0 1px var(--border)`; on-state = the ring swapped to `var(--serration)` |
+| the leading slot | a `Cover.svelte` sleeve in a **2.9em** box, `border-radius: 7px`; or, for a record, a **1.8em** number/meter column |
+| the text column | the name at **1.02em**/600/`--text-bright`, over the facts at **0.82em**/`--text-muted`; both `overflow: hidden` + `text-overflow: ellipsis` + `nowrap`, so a long title never widens the card |
+| the third line | **0.92em**/`--text-main`, italic — only where the block owns a sentence (Play's `why`) |
+| the trailing slot | a `2.6rem` press (`⋯`, `＋`, the reveal's chevron) or a time |
+| the height | 2.9em of sleeve + 1.1em of padding = **4.0em**; a record's card has no sleeve, so it takes the 2.6rem press floor |
+
+**`Cover.svelte`'s innards are em-sized for a tile** (the blank disc at 2.6em,
+the heard-meter at 1.9em). In a 2.9em sleeve the sleeve's `.cover` takes
+`font-size: 0.55em`, so the disc is 1.43em of the box and the meter reads as a
+corner badge — the rule every card file now says, `Lists.svelte` included, so
+the six sleeves on Play are one sleeve.
+
+**The list**, in every block: `margin: 0; padding: 0; list-style: none; display:
+flex; flex-direction: column; gap: 0.6em`. At **`min-width: 40rem`** — the house's
+desk line (§11.6 T5) — a block in the page's own column (`.page`'s 68em measure)
+becomes `display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap:
+0.6em 1.1em`: **row-major**, so the reading order is the DOM's order and an
+album's 1–9 still reads down then across. A block in a **side column** stays one
+column at every width (*Lately* and *Your lists*, both in Play's 24em aside).
+**Play's rail is one column at every width**: a ranking reads top to bottom.
+
+**What each block's card carries:**
+
+- **Playlists** (`Lists.svelte`) — the reference, and the row that did not move:
+  the sleeve opens the list's page, the middle is the play press (the name over
+  `whose · N tracks · length`), `⋯` at the end. Only its desk columns and its
+  sleeve's innards changed.
+- **Play's rail** (`Play.svelte`) — sleeve (lit on the pick that is playing) |
+  the name, the identity line (`artist · N tracks · length`) and the ranker's
+  sentence | `⋯`. **The lead is the same card as the rows behind it**: its
+  difference is the sentence, not the size (the 6.2em/8em sleeve, the 1.15em/700
+  name, the 0.95em reason and the 3.2em right pad are gone). The `⋯` moved from
+  an absolute corner into the card's trailing slot.
+- **Play's *Your lists*** — the door is the card: plate, 2.9em sleeve, name,
+  facts (it was a 2.4em sleeve on no plate).
+- **Lately** — sleeve | the name over **one** facts line: the artist and the
+  ranker's own *when*, two elements (`by`, `when`) on one line | no press: the
+  whole card is the press.
+- **The drill's shelf** (`Drill.svelte`: the artists' root, an artist's albums, a
+  search's matches) — sleeve (with the album's ▶ on its corner) | the name over
+  the artist (an artist's card: over its album count) | `count · length` and the
+  `＋`, both in the trailing slot.
+- **The drill's flat records** — sleeve | the title over `artist · album` | the
+  length and the reveal's chevron.
+- **An album's records** (`Tracks.svelte`) — the number (or the meter, when it is
+  on) in the 1.8em leading slot | the title | the length and `⋯`.
+- **A list's records** (`ListPage.svelte`) — the same card, with the album the
+  record came from as its facts line, `⋯` (and the desk's hover arrows) at the
+  end.
+
+**Rules this deleted** (not overridden — gone):
+
+- `Lists.svelte`: the desk `column-count: 2` + `column-gap` + `break-inside:
+  avoid` + `margin-bottom`.
+- `Play.svelte`: `.rail .lead .open` and `.rail li:not(.lead) .open` (two
+  paddings, two radii, a 6.2em and a 3.25em sleeve, an 8em desk variant), the
+  absolute `.more` and its lead corner, `li.on :global(.cover)`'s double ring,
+  `li.on .open`'s tinted ground, `:global(.blank svg)`'s 1.5em override,
+  `.shelf.rail`'s `max-width: 52em`, and `.doors`' 0.35em gap with the `.door`'s
+  0.35em padding, 2.4em sleeve, 0.95em name and two background tints (the plate
+  lifts on hover instead).
+- `Lately.svelte`: the strip's `overflow-x: auto` scroller and `overscroll-behavior-x`,
+  `.strip li { flex: none; width: 5.5em }`, the whole
+  `@media (min-width: 42rem)` 4-up grid of 5.5em sleeves, `li.on :global(.cover)`'s
+  ring, and the three 0.78/0.72/0.72em sizes.
+- `Drill.svelte`: the `auto-fit` shelf grid (`repeat(auto-fit, minmax(15.5em,
+  24em))`) with its `justify-content: start`, `.shelf li`'s column direction, the
+  sleeve's 2.75em absolute ▶ and its two transforms, `.foot .keep { margin-left:
+  auto }`, the `.tracks` `max-width: 46em` and its two-column row grid, the
+  `.track`'s min-height, padding and two hover washes, and both `li.on` tints.
+- `Tracks.svelte`: the `border-top` hairline and its `:first-child` exception,
+  the desk `columns: 2` / `column-gap: 2em` / `break-inside: avoid`, the
+  `max-width: 46em`, the row's 0.5em padding, 2.8em min-height and two hover
+  washes, and `li.on`'s 7 % ground with its brightened title.
+- `ListPage.svelte`: the same hairline and its `:first-child` exception, the
+  `max-width: 46em`, the third grid column that held the album's name at
+  `max-width: 12em`, the two hover washes, and `li.on`'s 7 % ground.
+
+**Two numbers that are new, and why.** The album card's ▶ is **1.5em** on the
+sleeve's corner, not the tile's `2.75em`/44px: a 44px disc is the whole 2.9em
+sleeve. The `＋` and the reveal stay at the 2.6rem press floor.
+
+**What a card is not.** It is not a **sheet** (`Menu.svelte`, `Picker.svelte`,
+`Library.svelte`) — a surface that takes the focus is not a row that lists a
+fact; not **the bar** (`Bar.svelte`'s `.now`, its queue, its panel) — the room's
+transport and the bed's channel have their own grammar and this pass does not
+touch that file; not the page's **face** (`Index.svelte`'s `.face`), which is a
+place's header and not one item in a list; and not the **waiting skeleton**
+(`Index.svelte`'s `.plates` still draws §6's four plate boxes where the cards
+now stand).
+
+### 12.18 The door is always there, and asking is the corner's list
+
+The owner, 2026-12-03: *make the casting button always be there if there's any
+screen (active or inactive) as long as the player is open. And make that screen
+icon button in the player be a different (highlighted colour) when attached.
+When hitting on it to attach if there's more than one screen active or inactive
+it should always ask the caster component to see where to attach to… when the
+player isn't open in rilti we'll show the screen button but i want to tune that
+button as well make it circular with just the screen icon and the same
+behaviour… if there's >1 screen ask which to attach to through the cast
+component.* Three surfaces, one question.
+
+**The row reads every screen** (`apps/talebox/cue_read.js::attach_row`, the same
+row home draws under *you*). The `active_of` filter is gone: a passive screen is
+where the next press plays, so it is offered like any other, and the button no
+longer vanishes whenever nothing is audible. No screen → `null`; one →
+`Attach to <its name>` (plus that screen's own transport when it is making a
+sound); **more than one → `<n> screens` and `act: "card"`**; attached → the same
+row named after its screen, and the press lets go.
+
+**The bar draws the row whenever there is one** (`Bar.svelte`'s `.acts …
+.attach`, the screen glyph at the acts' 2.6rem): the old `door_row && act !==
+"card"` gate is gone, so the >1 case has a button too — and its press hands the
+question up (`on_door`) instead of doing nothing. The button wears
+`class:on={door_row.act === "detach"}`: the accent's 16 % plate and
+`--serration` ink while this hand is on a screen, so *attached* is a colour and
+not only a word in the strip.
+
+**The corner is one circular mark** (`common/comps/ScreenDoor.svelte`, rewritten):
+`2.9rem`, the `SCREEN` glyph at `1.15rem`, the house's glass — no name, no pill
+per screen. It wears the accent while this hand is on a screen (`class:here`,
+the `--serration` ring and ground), breathes while one of them is playing, and
+its one press is the hold's: attached → let go, one screen → attach, **more than
+one → the list**. The list (`.choose`) is the bar's card grammar a size down —
+the glyph, the name, a `--serration` dot for a playing screen, the accent plate
+for the one you are on — and each row is its own press. `ask()` is exported for
+the bar: the bar's own button cannot hold a list, so `Index.svelte` binds the
+corner (`bind:this={corner}`), routes the bar's `on_door` to
+`const ask_screen = () => corner?.ask()`, and the list opens over the bar. The
+corner stands down while the bar is up (`quiet`), but the question still opens
+it.
+
+**The gate is the player's alone** (`Index.svelte`): `{#if !player_open}`. It used
+to be `{#if !player_open && (!on_air || !door || door.act === "card")}` — a door
+nowhere whenever the bar could not carry one — and that compound was the bug the
+owner kept finding: the corner vanished with the player open and the bar's row
+missing a screen.
+
+### 12.19 The played window is a dash, not a clip (2026-11-25)
+
+**The owner's eye, and what it was looking at.** "The smoothness of the position
+white bar … one pose of the peaks has the smoothness the ring … and the other
+doesn't."
+
+**The head is innocent.** Headless chromium, a fresh profile, and each mark
+measured as the difference between a frame and the same frame with the mark
+hidden — so the number is that mark's own ink and nothing else. The dial's head
+turned **0.0725° a step** against an ideal 0.072 (worst departure **0.002 px**);
+the strip's head moved **0.1413 px a step** against an ideal 0.14 (departure
+0.03 px, and the *same* numbers when its `vector-effect` was swapped for a
+0.75-unit weight — so the hairline is not the fault either, *in chromium*: in
+firefox the same head was guilty after all, and see the end of this section for
+what it was). What *snapped* is
+the **played window's edge**, the boundary between the bright half of the wave
+and the dim one, which sits under the head: consecutive frames changed **0.56 of
+ink in one frame and exactly 0.00 in the six after it**, at two different starts,
+while the dial's arc changed 0.10 evenly every frame. Seven frames of stillness
+and then a whole column, eight times a second — a judder, and the eye finds it
+because it is staring at the mark that marks it.
+
+**Why.** The strip revealed the played ink with `scaleX` on a `<g>` clipped by a
+`clipPath`. A clip's edge is rounded to whole device pixels, so the window could
+only ever move a column at a time. The dial has no clip: its played arc is a
+`stroke-dashoffset` on a mask, and a mask is *painted*.
+
+**The change** is the dial's mechanism, laid flat: the strip's window is a
+`<mask>` holding one `<line>` with `stroke-dasharray={W}` and
+`stroke-dashoffset={W * (1 - played)}` — one dash of the band's whole width,
+covering the band with its `stroke-width={H}`, and only the offset moves per
+frame. Measured on the same harness: **0.06–0.07 of ink every single step, 0 of
+12 frames with no change at all.** Deleted with the clip: the two `<g>`s, the
+`clipPath`, both `will-change: transform`s, and the counter-scale that kept the
+wave from stretching — the drawing is never scaled in either pose now, and both
+windows are read the same way (`web/e2e/pixels/rilti.mjs`).
+
+**And then the head itself** (the owner, in firefox, the same night: *"the
+geometry ones are smooth, others not"*). Six ways to move the same 1.5 px bar,
+all creeping at the bar's own 2.4 px a second: a CSS transform and an SVG
+`transform` attribute both step; the bar moved by its own `x1`/`x2` glides —
+because a transformed element is slid as a **layer**, and gecko rounds a layer's
+place to whole device pixels (one step every 0.42 s at that speed), while two
+numbers a frame is a *paint*. So the strip's head is `x1={played * view_w}` now,
+and it carries no transform and no `will-change`; the dial keeps its rotation,
+which no rounding survives — which is also why the dial never had the bug.
+
+**Which was the excuse to delete the stretch.** The strip had been a 40-unit band
+stretched over whatever box the layout gave it, with `vector-effect` on every
+stroke to keep the weight a pixel. The box is measured anyway (`box_w`, for
+`columns_used`), so **the strip's `viewBox` *is* its box now**: one unit is one
+CSS pixel, `stroke-width: 1.5` is a hairline, the mask's dash is `view_w`, the
+head is at `played * view_w`, and `vector-effect` is gone from the file
+altogether. `box_h` is measured beside `box_w` (the amplitude was always a
+fraction of the box, so nothing about the wave's shape changed), and the columns
+are spread across it (`step = view_w / W`, still a column per two device
+pixels). Deleted with the band: `H = 40`, and the whole family of bug that comes
+from a drawing whose units are nobody's pixels — a stroke weight that depended on
+the box, an x-scale that moved with the device ratio, a geometry that had to be
+exempted from a stretch. The dial keeps its fixed 196-unit face: a dial is a
+*shape*, and a strip is a *band*, and a band is its box.
+
+**And the cursor that jumped on a pause** (the owner, later the same night: *when
+pausing on the hand from an attached screen the cursor jumps back then forward
+again*). It was `@utils/ink`, not the drawing. A screen's row is a **beat**: while
+it played, the hand extrapolated past the beat's number — that is the whole point
+of the drawing clock — so the beat that says *paused* is **behind** the line
+already drawn, and `ink_at` drew it anyway. The head fell back to it — **how far the
+sample was old, not a fixed beat, which the measurement below settles** — and the next
+beat, carrying the real pause position, pulled it forward again: back, then forward,
+which is what he saw. A pause is now
+a **hold**: the face keeps the line it drew, and only a number that moved
+*backwards* moves it (a hand dragging the head — a scrub). A number that stands
+still, or lands ahead, leaves the drawing alone — and an ahead number is taken at
+once, because a paused face draws no frames to glide over. Found on the way: the
+seek test's `expected` assumed the media had run between two samples, so a
+**resume** read as a scrub back to where the sound had stopped; the gap now only
+counts when the sample before it was playing.
+
+**That hold was half the cure, and the frames say which half was missing** (the
+same night, the bar instrumented at 40 ms: 297 frames, `data-played`, the head's
+`x1`, the viewBox, and the bar's own `data-position`/`data-duration`/
+`data-playing` side by side). One backstep, and it is not a beat's worth:
+`data-played` fell from `0.453428` to `0.434405` — **5.35 s of a 281 s record,
+11 px** — in the same 40 ms frame where `data-playing` flipped `true → false`
+and `data-position` read `122` where it had read `127`; the next frame was
+`0.452857` with `127` again, and it never moved after that. So the *sample*
+moved, not just the drawing: **a pause is a word, and the clock the box merges
+beside it is the screen's last written sample** — the media played on between
+that sample and the act landing, so the row that says *paused* carries a second
+that is older than the line the hand has drawn (`docs/vidni.md` §7.1). The
+box's answer lands first (a merge, with the stale clock), the screen's own echo
+lands ~40 ms later with the real one, and between them the bar stood five
+seconds back. The ink drew it because a paused number that went *backwards* was
+read as a hand on the head. It is now read as that only **from the next paused
+sample on**: the flip is the one sample whose word is fresh and whose number is
+not, and a paused face that has to keep following a finger cannot lose the rule
+altogether — a drag is a run of samples, and only the run's first lands on the
+flip.
 
 ---
 

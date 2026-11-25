@@ -163,10 +163,11 @@ test("the row is the door, and the only control on it is the glyph", () => {
 	assert.match(glyph, /on:click=\{\(\) => press\(row\)\}/);
 	assert.match(css, /\.go \{[^}]*z-index: 2/);
 	// **nothing else is a press on a live row**: a door and a glyph, an idle row is a
-	// name, the bar's strip carries the let-go (twice: the reading, and the landing
-	// or quiet pose), and the hand's own row carries its cast
+	// name, the let-go on the bar that has nothing to play (one: the *reading's* is
+	// the pill's own `cast` door now, which is `SoundPill`'s button and not this
+	// file's), a blank bar, and the hand's own row carries its cast
 	const buttons = (ROOM.match(/<button/g) ?? []).length;
-	assert.equal(buttons, 6, "door, glyph, idle, let-go ×2, cast");
+	assert.equal(buttons, 5, "door, glyph, idle, let-go, cast");
 });
 
 test("a row is a sample, two lines, and a thumb's height", () => {
@@ -292,7 +293,12 @@ test("the room's bar draws the two channels, and the file name leaves by the fol
 	// bare branch): the loud line, which for a still is its phrase and for a reel
 	// its item's name
 	assert.match(ROOM, /\$: bar_said = \$bar\.transport \? bar_sub : \$bar\.loud\?\.name \|\| bar_sub/);
-	assert.match(ROOM, /said=\{bar_said\}/);
+	// **the room's bar draws the two channels, and the file name leaves by the fold**
+	// — the pill's `sub` is that faint line **and the screen's name**, which is the
+	// fact the attached card used to spend a row of its own on (the owner,
+	// 2026-11-25: *put the name and action of letting go as an icon to the left of
+	// the prev button … and i like the fact as a faint line under the controls*)
+	assert.match(ROOM, /said=\{\[screen_name, bar_said\]\.filter\(Boolean\)\.join\(" · "\)\}/);
 	assert.match(ROOM, /under=\{\$bar\.title\}/, "the pill's strong is the transport's own word");
 	assert.match(ROOM, /cover=\{\$bar\.cover\}/, "and the sleeve is the fold's (the presentation's while one stands)");
 });
@@ -333,8 +339,12 @@ test("the room's head is one of four poses, and every one of them is drawn", () 
 	assert.doesNotMatch(lost, /<SoundPill/, "neither the landing nor the quiet row lends the palm's sound");
 	// …and the let-go is the one press both of them keep
 	assert.equal((lost.match(/class="strip-go detach"/g) ?? []).length, 1);
-	assert.equal((head.match(/class="strip-go detach"/g) ?? []).length, 2, "the reading's and the landing's");
-});
+	// **the reading's let-go is the pill's door now**, left of ⏮ like rilti's bar
+	// (the owner, 2026-11-25) — the strip under the card is a screen with *nothing
+	// to play*'s row, because that one has no pill to carry a door
+	assert.match(head, /on:cast=\{hold\.leave\}/);
+	assert.match(head, /cast=\{`Detach from \$\{on_name\}`\}/);
+	assert.equal((head.match(/class="strip-go detach"/g) ?? []).length, 2, "the blank bar's, and the landing/quiet row's");});
 
 test("the bar holding nothing offers the let-go only", () => {
 	// the owner: *"it says its in the gear and after attaching it still lets me

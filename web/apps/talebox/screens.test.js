@@ -471,9 +471,13 @@ test("the room's bar draws the two channels, and the file name leaves by the fol
 	// caller's fold** (4b, a *location* change): the room builds the line, the row
 	// draws the string it is handed, and the name leads it
 	assert.match(ROOM, /\$: bar_faint = \[screen_name, bar_said\]\.filter\(Boolean\)\.join\(" · "\)/);
-	assert.match(ROOM, /\$: head_line = \$bar\.transport \? bar_faint : ""/);
+	assert.match(ROOM, /\$: head_line = ours_row \? line_with_name\(ours_row\) : \$bar\.transport \? bar_faint : ""/);
 	assert.match(ROOM, /line=\{here \? head_line : line_with_name\(row\)\}/);
-	assert.match(ROOM, /\$: head_title = \$bar\.transport \? \$bar\.title : bar_faint/, "the row's strong is the transport's own word");
+	assert.match(
+		ROOM,
+		/\$: head_title = ours_row \? title_of_row\(ours_row\) : \$bar\.transport \? \$bar\.title : bar_faint/,
+		"the row's strong is the screen's own word, not the page's richer reading",
+	);
 	assert.match(ROOM, /sleeve=\{here \? \$bar\.cover : pic_of\(row\)\}/, "and the sleeve is the fold's (the presentation's while one stands)");
 });
 

@@ -228,8 +228,16 @@
 	 *  faint line, no clock and no glyphs — its sentence is the row's own tail
 	 *  (`head_said`). They are said once here because the room's one list hands every
 	 *  row `here ? <the reading> : <the roster's>`, and these are the reading's half. */
-	$: head_title = $bar.transport ? $bar.title : bar_faint;
-	$: head_line = $bar.transport ? bar_faint : "";
+	/** **the head says what the screen says** (the owner, 2026-11-29: *"one says a video
+	 *  on the screen (detached), attached says Damage I've done with the artist? I'd
+	 *  prefer the unatached's take on it"*) — a row is the screen's own words whether
+	 *  the hand is on it or not (`title_of_row`/`line_with_name`, the same two folds
+	 *  the roster's rows use), so a name the *screen* never learned is never invented
+	 *  on the glass. The reading's richer title is only the fallback for the beat
+	 *  before the roster has named the screen this hand is on. */
+	$: ours_row = rows.find((row) => String(row.device) === attached) ?? null;
+	$: head_title = ours_row ? title_of_row(ours_row) : $bar.transport ? $bar.title : bar_faint;
+	$: head_line = ours_row ? line_with_name(ours_row) : $bar.transport ? bar_faint : "";
 	$: head_clock = $bar.transport ? bar_clock : "";
 	$: head_skip = $bar.transport && ($bar.film || $bar.index + 1 < $bar.of);
 	/** **the head's one sentence** (`docs/ui/rilti.dedup.md` §3, `ScreenRow`): a

@@ -89,17 +89,24 @@
 	import {
 		at_rest,
 		blurb_of,
+		can_go_up,
 		into_artist,
 		into_kind,
 		KINDS,
 		kind_of,
 		level_of,
 		lists_said,
+		mine_of,
+		offset_of,
 		open_album,
+		press_moves,
 		screen_level,
+		snapshot_of,
+		standing_of,
+		stamp_of,
 		title_of,
 		to_tab,
-		up_of,
+		up_standing,
 		up_word_of,
 	} from "./drill.js";
 	import { make_lists } from "./lists.js";
@@ -249,7 +256,7 @@
 	$: kinds = KINDS.map((one) => ({ ...one, count: counts[one.kind] }));
 	/** …and the words the page says about it: the heading, the line under it,
 	 *  and the name the back chip wears (the level it goes back to). */
-	$: up_word = up_word_of(level, band, opened);
+	$: up_word = up_word_of(level, band, opened, !!open_list);
 	/** **The list whose page is open** — the fold's own object, `null` on the tab
 	 *  and on any other tab; a list the fold no longer names (deleted elsewhere,
 	 *  or by this hand) falls back to the tab rather than drawing a stale page. */
@@ -300,63 +307,231 @@
 				? { artist: false, cover: opened.cover, lit: on_key === opened.key }
 				: null;
 
-	/** One level up: an album back to its artist's albums, an artist back to
-	 *  the root. */
-	const up = () => {
-		reveal = null;
-		place = up_of(place, level);
+	/**
+	 * **The page's own history** (the owner, 2026-12-03: *Browser Back doesn't go
+	 * up a level at all*). Every press that *moves* the place pushes one entry
+	 * carrying the place in `history.state` (`drill.js::snapshot_of`); Back and
+	 * Forward adopt an entry without pushing again, and an entry that wears no
+	 * key of this page's is not ours — the shell's launcher keeps its own
+	 * `overlay` flag in the same state object (`apps/talebox/Shell.svelte`), so
+	 * its pops must not move us and ours must not close it.
+	 *
+	 * The entry also remembers where the hand was in it (`at`), written on a
+	 * breath after a scroll, so a pop lands back at the height it left. None of
+	 * this is a URL: a level is an entry, and a reload is the address it always
+	 * was.
+	 */
+
+	/** The island's own scroller (`.scroll`, below) — the thing that actually
+	 *  scrolls: `#island` clips and does not scroll (`apps/talebox/shell.scss`),
+	 *  so the window's `scrollY` is always 0 here. */
+	let scroller = null;
+	/** The offset a pop landed with, until the level has the rows to hold it
+	 *  (`null` when nothing is waiting). */
+	let want_scroll = null;
+	/** The debounce that keeps the entry in step with the hand (`save_entry`). */
+	let save_timer = null;
+	/** Long enough that a scroll is one write and a typed word is one, short
+	 *  enough that the entry a press leaves is always current. */
+	const SAVE_MS = 180;
+
+	/** The browser's own history, when there is one: every helper below is a
+	 *  no-op without it, so a page driven with no DOM never throws. */
+	const has_history = () => typeof history !== "undefined" && typeof location !== "undefined";
+	const state_now = () => (typeof history === "undefined" ? null : history.state);
+
+	/** **The place the hand is on, as the page keeps it** — the drill's words and
+	 *  the two beside it (the open list, the search), normalised by
+	 *  `drill.js::snapshot_of`. */
+	const here = () => snapshot_of(place, list_open, query);
+
+	/** **One entry's state** — the shell's own flags kept, our place and offset
+	 *  under our key (`drill.js::stamp_of`). */
+	const state_for = (to, at) => stamp_of(state_now(), to, at);
+
+	function write(to, at) {
+		if (!has_history()) return;
+		try {
+			history.replaceState(state_for(to, at), "", location.href);
+		} catch {
+			// a refused write is a lost offset, never a broken press
+		}
+	}
+
+	/** **The entry the hand is leaving, written where it stands** — a press can
+	 *  arrive before the debounce has saved the last scroll, and the entry a Back
+	 *  lands on must say the words the hand left (a typed search included), not
+	 *  the ones a keystroke ago. */
+	function save_now() {
+		if (want_scroll != null || !scroller) return;
+		write(here(), Math.max(0, scroller.scrollTop));
+	}
+
+	/** **The entry is kept in step with the hand** — its place (the typed words
+	 *  are part of where you are, §3.2b) and the offset in it. Debounced and a
+	 *  `replaceState`: a scroll is a thousand events and a typed word is one, and
+	 *  neither is a press — nothing is stacked. */
+	function save_entry(next_place, next_list, next_query) {
+		clearTimeout(save_timer);
+		save_timer = setTimeout(() => {
+			if (want_scroll != null || !scroller) return;
+			const at = Math.max(0, scroller.scrollTop);
+			const to = snapshot_of(next_place, next_list, next_query);
+			const entry = mine_of(state_now());
+			if (!press_moves(entry ?? to, to) && offset_of(entry) === at) return;
+			write(to, at);
+		}, SAVE_MS);
+	}
+
+	function push(to) {
+		if (!has_history()) return;
+		try {
+			// **the offset rides with the entry**: a press can leave the level drawn
+			// at the scroll the last one had (the browser keeps it), and the debounce
+			// corrects this to the real height once the level has drawn
+			history.pushState(state_for(to, Math.max(0, scroller?.scrollTop ?? 0)), "", location.href);
+		} catch {
+			// iOS Safari's pushState cap: the place still moves, Back just won't
+		}
+	}
+
+	/** **A press that moves the place** — the page's one road into history: the
+	 *  new place, the open list and the search move together, and an entry is
+	 *  pushed only when the press really moved (`drill.js::press_moves`). The
+	 *  place is read back through `standing_of`, so the page and the entry agree
+	 *  on the words (no stale drill left under the Playlists tab). */
+	const go = (next_place, next_list = null, next_query = "") => {
+		const to = snapshot_of(next_place, next_list, next_query);
+		const moved = press_moves(here(), to);
+		if (moved) save_now();
+		want_scroll = null;
+		const standing = standing_of(to);
+		place = standing.place;
+		list_open = standing.list;
+		query = standing.query;
+		if (moved) push(to);
 	};
-	/** **The back chip on a list's page** — one level up is the tab (§3.6). */
-	const close_list = () => {
+
+	/** **A pop lands on a place; it is adopted where it stands** — never pushed
+	 *  again, or Back would never finish moving. Its offset comes back when the
+	 *  level has the rows to hold it (`put_back`), and the surfaces about the old
+	 *  place go with it. */
+	function adopt(snapshot) {
+		const standing = standing_of(snapshot);
+		place = standing.place;
+		list_open = standing.list;
+		query = standing.query;
+		reveal = null;
+		menu = null;
+		list_confirm = null;
+		list_renaming = false;
+		list_edit = "";
+		want_scroll = offset_of(snapshot);
+	}
+
+	/** **Back and Forward** — an entry of this page's moves the place; an entry
+	 *  of the shell's (its launcher, its search, another island's) does not. */
+	function on_pop() {
+		const snapshot = mine_of(state_now());
+		if (!snapshot) return;
+		adopt(snapshot);
+	}
+
+	/** **The offset a pop landed with, once the level can hold it** — a pop can
+	 *  arrive while the shelf or the family's lists are still being read, and a
+	 *  scroll set over the loading plates is a scroll the level has no room for.
+	 *  So it waits for the load (`loading` is the shelf *and* the fold — `load`
+	 *  awaits both) and then lands clamped to the height the level really drew: a
+	 *  shorter list must not leave a hand past its end. */
+	async function put_back(at) {
+		await tick();
+		if (want_scroll !== at || !scroller) return;
+		const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+		scroller.scrollTop = Math.min(at, max);
+		want_scroll = null;
+	}
+
+	/** The entry's own scroll, on a breath (`save_entry`). */
+	const on_scroll = () => save_entry(place, list_open, query);
+
+	/** …and the words that are not a press: typing in the root's search is where
+	 *  you are, so the entry says it (§3.2b), with no entry stacked. */
+	$: if (!loading) save_entry(place, list_open, query);
+	$: if (want_scroll != null && !loading) put_back(want_scroll);
+
+	/** **Where this page starts** — the entry it was mounted into, adopted when
+	 *  it wears this page's key (a reload, or a Forward back into the island) and
+	 *  `at_rest()` when it does not; and the entry is stamped either way, so the
+	 *  first Back has a place of ours to land on. A mount does not restore the
+	 *  offset: where the hand was belongs to the session that left it. */
+	function start_from_history() {
+		const starting = mine_of(state_now());
+		if (!starting) return write(here(), 0);
+		const standing = standing_of(starting);
+		place = standing.place;
+		list_open = standing.list;
+		query = standing.query;
+	}
+	start_from_history();
+	onDestroy(() => clearTimeout(save_timer));
+
+	/** **The list's page put away** — a press (`on_tab`, `keep`, the chip) moves
+	 *  the place itself; a delete that took the list out from under the page only
+	 *  shuts it, and the page falls back to the tab. */
+	const shut_list = () => {
 		list_open = null;
 		list_renaming = false;
 		list_edit = "";
+	};
+
+	/** **One level up** — the chip's press, and the one rule it takes
+	 *  (`drill.js::up_standing`): a list's page back to its tab, an album back to
+	 *  its artist's albums, an artist back to the root. `null` where there is no
+	 *  level above, which is also where the chip is not drawn (`can_go_up`). */
+	const up = () => {
+		const next = up_standing(place, level, open_list ? list_open : null);
+		if (!next) return;
+		reveal = null;
+		shut_list();
+		go(next.place, next.list, "");
 	};
 	const on_tab = (name) => {
 		// a tab press is the tab's root: a list's page is one level down, a
 		// drill's levels and the root's kind belong to the artists' place
 		// (`drill.js::to_tab`), and a query belongs to nowhere
-		close_list();
-		query = "";
+		shut_list();
 		reveal = null;
-		place = to_tab(place, name);
+		go(to_tab(place, name), null, "");
 	};
 	/** **A list's sleeve / the desk's *Your lists***: open the list's page
 	 *  (`docs/ui/rilti.md` §3.5, §3.6) — one press, the place the tab draws. */
-	const show_list = (list) => {
-		place = { ...place, tab: "playlists" };
-		list_open = list.id;
-	};
+	const show_list = (list) => go({ ...place, tab: "playlists" }, list.id, "");
 	const on_artist = (entry) => {
-		query = "";
 		reveal = null;
-		place = into_artist(place, entry);
+		go(into_artist(place, entry));
 	};
 	const on_album = (album) => {
-		query = "";
 		reveal = null;
 		/* **the artist the chip will wear** (§2.2 #8): an album opened from the
 		   root's flat *Albums* list (or a search's album cards) used to leave
 		   `place.artist` null, so the chip named one place and the press landed on
 		   another. The album knows whose it is; the drill's way up is its artist
 		   (`drill.js::open_album`, the same rule every road in takes). */
-		place = open_album(place, album);
+		go(open_album(place, album));
 	};
 	/** **A record found in the library** (`docs/ui/rilti.md` §3.2b, §7 C13): its
 	 *  album's page, that row marked and scrolled into view — an inert reveal,
 	 *  nothing plays. The query goes: the page it opens is the answer. */
 	const on_find = (album, track) => {
-		query = "";
 		reveal = track.id;
-		place = open_album({ ...place, tab: "artists" }, album);
+		go(open_album({ ...place, tab: "artists" }, album));
 	};
 	/** **A rail row's *Go to the album*** (`docs/ui/rilti.md` §3.7): the album
 	 *  page lives in the artists' drill, so the press moves the tab with it —
 	 *  the one place the rail sends a hand to a page it does not own. */
 	const on_go_album = (album) => {
-		query = "";
 		reveal = null;
-		place = open_album({ ...place, tab: "artists" }, album);
+		go(open_album({ ...place, tab: "artists" }, album));
 	};
 
 	/** The page's one surface for a row's `⋯` (`Menu.svelte`). */
@@ -455,7 +630,7 @@
 			lists_try?.focus();
 			return;
 		}
-		if (list_open === list.id) close_list();
+		if (list_open === list.id) shut_list();
 		clearTimeout(undo_timer);
 		list_undo = list;
 		undo_timer = setTimeout(() => (list_undo = null), 8000);
@@ -539,10 +714,10 @@
 	/** Make a playlist from an album, then stand in the tab that holds it. */
 	function keep(album) {
 		lists.keep(album);
-		// the tab, not the drill: a hand that was deep in the artists keeps its
-		// place for when it comes back (a tab press resets it, `drill.js::to_tab`)
-		close_list();
-		place = { ...place, tab: "playlists" };
+		// the tab, not the drill: the drill's place stays in the entry underneath
+		// (`drill.js`'s history), so a Back comes back to the album's artist
+		shut_list();
+		go({ ...place, tab: "playlists" });
 	}
 
 	/** **Lately's read** — `GET /rilti/history` (`slepau/rilti/src/ends.rs::
@@ -626,6 +801,10 @@
 </script>
 
 <Notifications />
+<!-- **Back and Forward are the drill's** (`Index.svelte`'s `on_pop`): a pop
+     that wears this page's key adopts the entry's place; one that does not
+     (the shell's launcher, its search, another island's) changes nothing. -->
+<svelte:window on:popstate={on_pop} />
 <Gate assert={user_assert_logged_in}>
 	<!-- `#island` clips and does not scroll (`apps/talebox/shell.scss`), so this
 	     is the island's own scroller — and the strip below the column is the one
@@ -638,7 +817,7 @@
 				? screen_level("artists", level, kind)
 				: place.tab}
 	>
-		<div class="scroll">
+		<div class="scroll" bind:this={scroller} on:scroll={on_scroll}>
 			<!-- The notch discipline, paid once for everything below:
 			     `.serration-pad` pays the top edge, and `--notch-inset` says how
 			     far this centred column already stands from the viewport's left
@@ -656,17 +835,19 @@
 					     level it goes to (the artist's tag, or *Artists* from an
 					     artist; *Playlists* from a list's page, §3.6). Inside the notch
 					     block, so the chip is held off the gear exactly as the heading
-					     and its lede are. -->
-					{#if (place.tab === "artists" && level !== "artists") || open_list}
+					     and its lede are. It is drawn wherever a press up can land —
+					     every level below a root (`drill.js::can_go_up`) — and nowhere
+					     else. -->
+					{#if can_go_up(place.tab, level, !!open_list)}
 						<button
 							class="back"
-							on:click={open_list ? close_list : up}
-							title={`Back to ${open_list ? "Playlists" : up_word}`}
+							on:click={up}
+							title={`Back to ${up_word}`}
 						>
 							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
 								><path d={CHEVRON} /></svg
 							>
-							<span>{open_list ? "Playlists" : up_word}</span>
+							<span>{up_word}</span>
 						</button>
 					{/if}
 					{#if face}
@@ -737,7 +918,7 @@
 											class:active={kind === one.kind}
 											aria-pressed={kind === one.kind}
 											aria-label={`${one.word}, ${one.said(one.count)}`}
-											on:click={() => (place = into_kind(place, one.kind))}
+											on:click={() => go(into_kind(place, one.kind))}
 										>
 											<span class="word">{one.word}</span>
 											<span class="n" aria-hidden="true">{one.count}</span>
@@ -1380,15 +1561,20 @@
 	   other mark here, because `‹` is a glyph the reader's font owns. */
 	.back {
 		justify-self: start;
+		justify-content: center;
 		display: inline-flex;
 		align-items: center;
 		gap: 0.25em;
-		/* **the thumb floor** (`docs/ui/rilti.md` §6, §7 C16): the chip was ~24px
-		   tall, and it is the quiet control a thumb must find on every library
-		   level. 3em of the chip's own 0.86em ≈ 44px, written in its own units
-		   so the type size can move without the target moving with it. */
+		/* **the thumb floor** (`docs/ui/rilti.md` §6, §7 C16): the chip is the
+		   quiet control a thumb must find on every level below a root, and 3em
+		   of its own type is the design's floor. The type is 0.9em so that floor
+		   really clears the 44px it means at a hand's 17px root — 3 × 0.9 × 17 =
+		   45.9px, where the old 0.86em left the one control at 43.86 — and
+		   **5.5em across** is the floor too (the places row's own, §3.0): even a
+		   one-letter artist's chip is a target and not a sliver. */
 		box-sizing: border-box;
 		min-height: 3em;
+		min-width: 5.5em;
 		margin-top: -0.15em;
 		padding: 0.2em 0.7em 0.2em 0.35em;
 		border: 0;
@@ -1396,7 +1582,7 @@
 		background: none;
 		color: var(--text-muted);
 		font: inherit;
-		font-size: 0.86em;
+		font-size: 0.9em;
 		line-height: 1;
 		cursor: pointer;
 		transition:

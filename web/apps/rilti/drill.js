@@ -122,9 +122,161 @@ export const screen_level = (tab, level, kind) => {
 				: "artists";
 };
 
-/** …and the word the back chip wears: the level it goes back to. */
-export const up_word_of = (level, band, opened) =>
-	level === "tracks" ? (band?.name ?? artist_name(opened?.artist)) : "Artists";
+/** …and the word the back chip wears: the level it goes back to. A list's
+ *  page's is the Playlists tab (§3.6), whatever the shelf says the drill is
+ *  standing on. */
+export const up_word_of = (level, band, opened, list = false) =>
+	list
+		? "Playlists"
+		: level === "tracks"
+			? (band?.name ?? artist_name(opened?.artist))
+			: "Artists";
+
+/* ── the place, as a browser's entry remembers it ─────────────────────────
+ *
+ * **Back is the drill's now** (the owner, 2026-12-03: *Browser Back doesn't go
+ * up a level at all*). `docs/ui/rilti.md` §2.3 said a level was not an address
+ * and that Back left Rilti; the owner asked for Back to walk the levels, and
+ * the honest half of that is an **entry**, not a URL — the four words the page
+ * keeps in `place`, plus the two it keeps beside it (the open list and the
+ * search), written into `history.state` under this page's own key so the
+ * shell's launcher (`overlay`) and another island's entries are never mistaken
+ * for ours.
+ *
+ * Pure: the page's `go` asks `snapshot_of` / `press_moves` what to push and
+ * `up_standing` where a chip goes; `drill.test.js` holds every cell.
+ */
+
+/** **The key our entries wear** — `history.state.rilti`. The shell's overlay
+ *  flag lives beside it in the same object (`apps/talebox/Shell.svelte`), and
+ *  a pop that does not wear this key is not ours (`mine_of`): the launcher
+ *  closing must not move the place, and our Back must not close the launcher. */
+export const PLACE_KEY = "rilti";
+
+/** The screen's three tabs. A word nobody named is Play — a torn or older
+ *  entry still lands on a screen the page can draw. */
+export const TABS = ["play", "artists", "playlists"];
+export const tab_of = (place) => (TABS.includes(place?.tab) ? place.tab : "play");
+
+/** **The artists' root**, the one place the search field lives (§3.2b). The
+ *  blank artist tag (`""`) is a level of its own (`browse.js::artist_of` names
+ *  its bucket), so only `null`/`undefined` is the root. */
+const at_shelf_root = (place) =>
+	tab_of(place) === "artists" && place?.artist == null && place?.album_key == null;
+
+/** A state is JSON a page can write; a field that is not a string is not one of
+ *  the page's own words. */
+const word_or_null = (value) => (typeof value === "string" ? value : null);
+
+/**
+ * **A place, written down** — the six words a press can change:
+ *
+ * - `tab` — Play, Artists, Playlists;
+ * - `artist` — the artist tag tapped, `""` for the blank bucket, `null` at the
+ *   root;
+ * - `album_key` — the album opened below it, else `null`;
+ * - `kind` — the artists' root's kind (`artists` / `albums` / `tracks`);
+ * - `list` — the family list whose page is open (the Playlists tab's one level
+ *   down), else `null`;
+ * - `query` — the artists' root's search words, else `""`.
+ *
+ * A word the tab it belongs to cannot use is dropped rather than carried
+ * (`artist`/`album_key` off the artists' tab, `list` off the Playlists tab, a
+ * query below the root): a Back must not land on a half-place. **`at` is not
+ * here** — where the hand was in an entry is the entry's, not the place's
+ * (`stamp_of`): two snapshots of one place are the same place whatever the
+ * scroll.
+ */
+export const snapshot_of = (place, list = null, query = "") => {
+	const tab = tab_of(place);
+	const drilled = tab === "artists";
+	return {
+		tab,
+		artist: drilled ? word_or_null(place?.artist) : null,
+		album_key: drilled ? word_or_null(place?.album_key) : null,
+		kind: drilled ? kind_of(place) : "artists",
+		list: tab === "playlists" ? word_or_null(list) : null,
+		query: at_shelf_root(place) ? (word_or_null(query) ?? "") : "",
+	};
+};
+
+/** **…and read back out**, as the three words the page stands on: the drill's
+ *  place, the open list and the search. The same drops as `snapshot_of`, so a
+ *  state written by an older build still lands whole. */
+export const standing_of = (snapshot) => {
+	const tab = tab_of(snapshot);
+	const drilled = tab === "artists";
+	const place = {
+		tab,
+		artist: drilled ? word_or_null(snapshot?.artist) : null,
+		album_key: drilled ? word_or_null(snapshot?.album_key) : null,
+		kind: drilled ? kind_of(snapshot) : "artists",
+	};
+	return {
+		place,
+		list: tab === "playlists" ? word_or_null(snapshot?.list) : null,
+		query: at_shelf_root(place) ? (word_or_null(snapshot?.query) ?? "") : "",
+	};
+};
+
+/** The six words a place is, in one order. */
+const PLACE_WORDS = ["tab", "artist", "album_key", "kind", "list", "query"];
+
+/** **Are these two the same place?** — the entry's `at` is beside the words,
+ *  not one of them. */
+export const same_snapshot = (a, b) =>
+	PLACE_WORDS.every((word) => (a?.[word] ?? null) === (b?.[word] ?? null));
+
+/** **Does this press move the place?** — the one question a push asks: a tab
+ *  press from the tab you are on (at its root, with nothing typed) is a press
+ *  and not a move, and so is a re-press of the album already open. A press that
+ *  changes nothing must not stack an entry a Back then has to walk through. */
+export const press_moves = (before, after) => !same_snapshot(before, after);
+
+/** **Is this entry one of ours?** — its snapshot, or `null`. `null` is a
+ *  foreign pop: the launcher's own entry, the search's, another island's, or no
+ *  state at all (`history.state` is `null` on the first entry of a tab). */
+export const mine_of = (state) =>
+	state && typeof state === "object" && state[PLACE_KEY] && typeof state[PLACE_KEY] === "object"
+		? state[PLACE_KEY]
+		: null;
+
+/** **One entry's state** — everything it already carried (the shell's `overlay`
+ *  rides in the same object) and, under our key, the place and the offset the
+ *  hand had in it. Pure: a `null` state is an entry with nothing on it. */
+export const stamp_of = (state, snapshot, at = 0) => ({
+	...(state && typeof state === "object" ? state : {}),
+	[PLACE_KEY]: { ...snapshot, at: Number.isFinite(at) && at > 0 ? at : 0 },
+});
+
+/** **Where the hand was in that entry** — `0` for a place never scrolled, or for
+ *  a state from before the offsets existed. The clamp to the height the level
+ *  really drew is the DOM's (`Index.svelte`'s restore). */
+export const offset_of = (snapshot) => {
+	const at = snapshot?.at;
+	return Number.isFinite(at) && at > 0 ? at : 0;
+};
+
+/**
+ * **What one press up changes** — the back chip's own transition, and `null`
+ *  where there is no level above (a root). A list's page goes back to its tab
+ *  (§3.6: its records are the page's, the tab is the level above); an album
+ *  goes up to its artist's albums and an artist to the root (`up_of`).
+ */
+export const up_standing = (place, level, list = null) => {
+	if (list) return { place: { ...place, tab: "playlists" }, list: null };
+	if (level === "artists") return null;
+	return { place: up_of(place, level), list: null };
+};
+
+/** **Is there a level above this one?** — the chip's one question
+ *  (`docs/ui/rilti.md` §2.2 #9/#10/#18, §2.3): the drill's two levels and a
+ *  list's page. Every root is `false`, and so are the Play tab (it has no
+ *  levels) and the flat kinds — a kind *is* the root, and its way back is the
+ *  switch still on screen. `true` exactly when `up_standing` has somewhere to
+ *  go, which is why the two are celled together. */
+export const can_go_up = (tab, level, list = false) =>
+	!!list || (tab === "artists" && level !== "artists");
 
 /** The heading: which of the three screens, or which level of the drill — and
  *  at the artists' root, the kind the switch is standing in (§3.2: *its h1 is

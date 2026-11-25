@@ -77,7 +77,9 @@
 	export let refused = null;
 	/** the door's words — `""` for a sound with nowhere to go */
 	export let open = "";
-	/** where in the screen's session it is (`2 of 9`), or `""` */
+	/** where in the screen's session it is (`2 of 9`) — or **the screen it is
+	 *  playing on**, when a record's own player follows a screen it does not own
+	 *  (`@stores/bar::playing_on`) — or `""` */
 	export let place = "";
 	/** show the one transport a session has beyond play — its next item (§7.3) */
 	export let skip = false;

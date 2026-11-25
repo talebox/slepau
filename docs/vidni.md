@@ -336,11 +336,33 @@ repaints). The clock itself is `cue.js::row_at` — a row's age turned into a pa
 instant (`seen_at`), the same arithmetic the room's own list draws, and the one
 `@stores/screens::claim` publishes the bar's `position` with — never the device's
 `sampled_at` against this page's clock (§6). Detached — or while the bar names
-another record — the element is the bar's, as before. **Its presses follow the
-same fold**: they go through the three acts `@stores/screens` already spells
+another record — the element is the bar's, as before.
+
+**…and the bar is a hand's only while it is attached to that exact screen**
+(2026-11-29, the same evening). `remote$` is written by the claim, so a page
+standing beside a screen playing the record has no echo — `strip_of_bar($bar)`
+is `null` there — and kurji's inspector, opened on another page, still drew its
+paused palm: the owner's *still not tracking*. A record's own player therefore asks
+the **roster** too (`@stores/bar::playing_on`, off
+`@stores/hand::screens$`): a screen whose `stage` row names this record and has
+a transport is **followed** — its clock (`cue.js::channel_of`: a film's own,
+the bed's under a still, and a picture alone follows nothing), its `playing`,
+and the screen's own name said on the face (`data-follow-said`). A row's clock
+is `cue.js::row_at` again, on the page's one-second tick. **A record sounding in
+this hand is still the hand's**: a palm that is playing the record is not
+taken over by a screen's row, and with no screen playing it the element is the
+bar's, exactly as before. **While following, a press is inert** — it is the
+screen's record, and starting the palm's element under it would be a second
+sound (acting at that screen is `@stores/screens::cast(device, …)`, which this
+build does not wire to a common face). **Its presses follow the same fold**
+where the face *is* the bar's record or the hand is attached: they go through
+the three acts `@stores/screens` already spells
 (`bar_toggle`/`bar_seek`), published as `@stores/bar::bar_acts` at boot so a
 *common* component never imports the room's socket (`@stores/bar` may not import
-`@stores/screens` — a login page draws the serration).
+`@stores/screens` — a login page draws the serration). The roster is read under
+the same rule and only where a room is loaded (`bar_acts` is `null` until
+`@stores/screens` boots), so a player on a page with no room subscribes to
+nothing.
 
 **Which record in it, and what to call it, is its own one fold**
 (`@stores/bar::on_bar_of`). The bar names the record the row names —
@@ -1664,6 +1686,19 @@ the second writer of `attached$` (a take) let go locally and reached the only
 closer there was through the `stop` it sent that screen. Two truths, one press,
 and the second one drawn from the wire.
 
+**A screen playing a record is not an attachment** (2026-11-29). A record's own
+face — kurji's inspector's dial, a grid tile's strip — asks a second question
+beside the bar's *what is this hand on*: **is this record playing on a screen,
+and where**. That answer is the roster's (`@stores/bar::playing_on`, off
+`@stores/hand::screens$`), because the bar has none while this hand is not
+attached to that exact screen (`hand.js`'s claim publishes `remote$` only for
+the screen a hand is on — and that gate is the bar's semantics, unchanged). The
+fold reads a `stage` row and never writes `attached$`: following a screen is
+*seeing* it, not joining it, so it is no second vote on *which screen a hand is
+on*. A **list** bed names no record here (its item ids live at the list's
+owner), and a row with no transport names no clock — the honest edges a pure
+fold keeps.
+
 ### 7.3 The stage has two channels
 
 The owner: a screen following a hand *"should probably keep playing music while
@@ -1676,6 +1711,13 @@ that music, though this probably wouldn't be true for a video/movie"*.
 | note / text | **present** | **keeps playing** | the note, rendered, over the cover's **0.58** scrim; the transport fades to a hairline |
 | image | **present** | **keeps playing** | full-bleed, until something replaces it or a hand dismisses it |
 | video | **present, exclusive** | **paused**, resumed when it ends | full-bleed; no cover behind it |
+
+**Whose clock it is, is one answer for the room and for a record's own face.**
+A face following a screen (`@stores/bar::playing_on`, §7.2) wears this table's
+channel, never a pick of its own: a film's own clock while a film owns the
+screen, the bed's under a still (the music is still playing under it), and a
+picture alone follows nothing — a still has no clock, so its row's `transport`
+is false and the record's player is its own element again.
 
 Rules the owner settled:
 

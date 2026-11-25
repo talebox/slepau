@@ -8,6 +8,13 @@
  * as `@stores/screens` reads them off `stage/{device}`. **Detached: the hand's
  * own element**, `@stores/sound`, as it has always been.
  *
+ * **Two questions live here, and they are not one** (§7.2): *what is this hand
+ * on* is the bar (`bar$`), and *is a screen playing this record* is the
+ * roster's ([`playing_on`], which a record's own face asks). The bar cannot
+ * answer the second: its echo (`strip_of_bar`) is `null` unless this hand is
+ * attached to that exact screen, and a page standing beside a playing screen is
+ * not.
+ *
  * The bug this exists for (the owner, 2026-11-21: *"the older song is shown for
  * anything that only shows the store values"*): while a hand is attached, its
  * own element holds the last song it played locally — `begin_at` sends a
@@ -49,7 +56,7 @@
  */
 import { derived, writable } from "svelte/store"
 import { chunk_owned, exclusive_of, word_of } from "../../apps/talebox/stage.js"
-import { contested, room_pose, strip_of_bar } from "../../apps/talebox/cue.js"
+import { channel_of, contested, named_of, room_pose, row_at, strip_of_bar, transport_of } from "../../apps/talebox/cue.js"
 import { album_of } from "../../apps/rilti/browse.js"
 import { sound } from "./sound.js"
 import { attached$, finished, track_of } from "./queue.js"
@@ -194,6 +201,56 @@ export const empty_bar = () => ({
 	home: "gear",
 	error: "",
 })
+
+/**
+ * **Is a screen playing this record, and where is it?** (`docs/vidni.md` §7.2)
+ * — the **roster's** fact, and a different question from the bar's: the bar
+ * answers *what is this hand on* ([`bar$`], and a hand that is not attached is
+ * its own element), while a record's own face — kurji's inspector's dial, a
+ * grid tile's strip — asks *is this record playing anywhere in the room, and
+ * where*. Reading the second off the bar was the owner's *still not tracking*
+ * (2026-11-29): the bar's echo (`strip_of_bar($bar)`) is `null` unless this hand
+ * is attached to **that exact screen** (`hand.js`'s claim publish), so a page
+ * standing beside a playing screen drew its own paused element.
+ *
+ * `rows` is the roster (`@stores/hand::screens$`: every screen's `stage` row,
+ * already inside the box's freshness window and stamped with this page's
+ * `heard_at`). The fold asks each row:
+ *
+ * - **which record it names** is `named_of` — a film's own `show`, else the
+ *   bed's body. A **list** bed names no record here: its item ids live at the
+ *   list's owner (kurji's album, rilti's playlist), and this is a pure fold;
+ * - **a still names a picture, not a clock**, so `transport_of` is the row's
+ *   own gate: a photograph over a stopped room follows nothing;
+ * - **whose seconds they are** is `channel_of` — a film's own clock, else the
+ *   bed's — and `row_at` turns the row's age into an instant on **this page's**
+ *   clock (`docs/vidni.md` §6), the one arithmetic `Screens.svelte` draws a
+ *   row with. The device's `sampled_at` is never subtracted from `Date.now()`.
+ *
+ * A **playing** row wins over a paused one of the same record. `null` is "no
+ * screen is playing it" (or no id to ask about): the caller's element is the
+ * bar's then, as always.
+ */
+export function playing_on(rows, id, now = Date.now()) {
+	const want = String(id ?? "")
+	if (!want) return null
+	let paused = null
+	for (const row of Array.isArray(rows) ? rows : []) {
+		if (String(named_of(row)?.record ?? "") !== want) continue
+		if (!transport_of(row)) continue
+		const channel = channel_of(row)
+		const fact = {
+			device: String(row?.device ?? ""),
+			name: String(row?.name || row?.device || ""),
+			position: row_at(channel, row, now),
+			duration: Number(channel?.duration) || 0,
+			playing: !!channel?.playing,
+		}
+		if (fact.playing) return fact
+		paused ??= fact
+	}
+	return paused
+}
 
 /**
  * **The record the bar is on** (`docs/vidni.md` §7.2, §7.3) — the one

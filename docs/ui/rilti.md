@@ -65,8 +65,9 @@
     (`measurements.json`: `.keep` 85×25.7 at 390).
 12. **A screen reader hears the reason**, the refusal, and the row's verbs; today
     the card's `aria-label` swallows the ranker's sentence.
-13. **Nothing starts a sound by surprise.** Browsing never plays; the ▶ marks
-    what plays; the rail's whole card plays because the whole card *is* the offer.
+13. **Nothing starts a sound by surprise.** Browsing never plays — except a
+    record's own row: *tap a track, it plays*; a ▶ marks what plays, and the
+    rail's whole card plays because the whole card *is* the offer.
 14. **The 20%**: eleven S-sized changes with no box (C1–C7, C14–C17) and one box
     file (C8). Two or three days of work; they close fourteen of §1's
     twenty-one findings. Everything else is the layer that makes it feel
@@ -573,7 +574,11 @@ inside 68em):
   resolved on the shelf this page already holds, `browse.js::album_of`). A
   playlist on the bar lights no artist — a list is nobody's album, and its
   `artist` is its author.
-- **Nothing here plays.**
+- **Nothing here plays — except a record's own row.** An artist card and an
+  album card only open. A row of the flat *Tracks* list (and a search's track
+  result) is an offer: **tap a track, it plays** — the album as the queue, from
+  that record (§2.4's *a row's own press plays*). Its 44×44 chevron is the
+  album-reveal, one press away at the row's right.
 
 **3.2b The same screen while searching** (`data-level` stays `artists`)
 
@@ -590,15 +595,19 @@ inside 68em):
 │ Tracks                                       │
 │ ┌──────────────────────────────────────────┐ │ a flat row: sleeve 2.6em,
 │ │ ┌──┐ Born This Way        Lady Gaga 3:41 │ │ title, artist · album, length;
-│ └──┴──────────────────────────────────────┘ │  the row opens its album at
-│                                              │  that track's page (marked)
+│ └──┴──────────────────────────────────────┘ │  the row plays it; the chevron
+│                                              │  opens its album at that track
 ```
 
 - Search matches **the start of any word**, case folded, on album title, artist
   and track title (`@utils/match`'s rule, the house's one — the same rule the
   shell's search uses). Pure, in `search.js`, tested without a DOM.
-- A **track** result opens its album's page with that row marked and scrolled
-  into view (an inert reveal — nothing plays).
+- A **track** result plays it: **tap a track, it plays** — the album as the
+  queue, started at that record (`@stores/queue::begin_at`, the album page's
+  own road), and the row wears the album page's `li.on` mark while it is on.
+  The **album-reveal** is still one press away: the 44×44 chevron at the row's
+  right (`on_find`, *Show “Every High Has a Come Down” in “Burnout”*) opens its
+  album's page with that row marked and scrolled into view.
 - Empty: §6's *Nothing matches “born”.*
 
 **Desk (1600)**: the header is a masthead — the h1 and its fact line on the
@@ -2145,6 +2154,75 @@ are two albums); the artists root is still one card on a 390 screen; the
 and the naming field are the flow's, not this pass's); and the desk's panel rows
 are 435 px wide, not 300 — a row's title cell of 275 px is the measure, and
 narrowing it further would buy nothing.
+
+**As built (the tuning, 2026-12-02).** T1–T8 are in, in the design's ranking
+order, with no new state and no lane selector moved: the `rilti-albums` walk
+passes every checkpoint at both sizes untouched, and `--only panel` still
+proves Part 1's geometry. The numbers below are the frames' own
+(`measurements.json`), not the design's arithmetic:
+
+- **T1** — the foot is `count · length` + a **44.2×44.2** `＋` at the right (49.4
+  at the desk, the same 2.6rem), named *Make a list from “X”*; `.count`'s box is
+  **53.1 px** for the whole of `9 tracks` — no ellipsis at either size.
+- **T2** — the plate is **58.8** tall at 390 (55.4 → 58.8; the design's 3.42em
+  is 58.1, the browser drew 3.46em) and **65.7** at the desk, and the count sits
+  wholly inside it. One browser correction: the count is absolutely placed in
+  `.lens-box`, and a *stretched* box anchored it a few px below the lens, so
+  `align-items: flex-start` on `.tabs` makes the box the plate's own height;
+  1.15em/0.35em alone left the number on the border.
+- **T3** — the sleeve is **105.4** (6.2em) beside the h1 and facts; the first
+  record lands at **y 369** at 390 (was 493.5, **−124.5**, ~2.3 rows). The
+  design's ~300 (−193) did not count the places row and the page's gaps: back
+  43.9 + header 109 + places 64.8 + verbs 44 + three 1.15em gaps. The facts line
+  takes `text-wrap: balance`, because in the 197.8 px say column an unbalanced
+  wrap read `<1` / `min`.
+- **T4** — at 1600 the nine rows are two columns of **418** (2em gap), the title
+  cell **254.7** (was 710.7), the list **299.9** tall (was 540.7). The design's
+  “2 × 427 / 300” is its arithmetic at a 20 px gap; the CSS is the design's. Row
+  rules are dropped at the desk: in a multi-column flow the second column's first
+  row is not `:first-child`, so its `border-top` drew one rule across the right
+  column's top and nothing across the left's.
+- **T5** — `＋ New list` is a **161.5 × 44.2** pill at the hand (left edge
+  **209**, not the design's 171: 9.5em is 161.5 at the hand's 17 px root) and
+  **180.5 × 49.4** at the desk, flush with the rows' right edge; the tab's rows
+  are two **613.7** columns (the design's 610 at its own root).
+- **T6** — the kinds are the h1's line (`0.82em/600`) and the root's lede is
+  gone: the desk's first card is at **y 211.2** (was 371.5, **−160.3**). At 390
+  the h1 (99) + the three counted words (~258) + 0.9em are ~372 px of a 351 px
+  column, so they wrap to a second line *inside* the header and the first card
+  is at **306.8** (was 335.3, −28.5) — not the design's ~250.
+  **Plus the desk's masthead §11.6 did not spell out** (the owner's capture,
+  *“all this wasted whitespace on desktop”*): at ≥40rem the search field stands at
+  the right end of the header's band — the header reserves its 20em + 0.9em, so
+  the h1/kinds wrap before it — and the phone keeps its own 44 px row under the
+  places row. Same input, same DOM, same placeholder.
+- **T7** — two albums stretch to **456** each with 456 sleeves (929 of 1248 with
+  their gap); a full shelf settles at **299.3**; one artist card is 456.
+- **T8** — the verbs stand on the facts' line at the header's right end; the
+  records start at **y 442.1** at 1600 (was 515.5, **−73.4**). The design's ~345
+  (−170) did not count the places row either; the verbs' band and its own gap are
+  what the header absorbs. The page is a one-column grid at the desk and
+  `Tracks.svelte`'s block shares the header's row; DOM order and every hook are
+  untouched.
+- **The flat row plays** (§3.2b, overturned the same day — *“i tap on the track
+  section in artists … instead of playing it”*): a *Tracks*-list row and a
+  search's track result press into `begin_at(album, at_of(album, track))` — the
+  album as the queue, at that record — with the album page's `li.on` plate and
+  the sleeve's HEARD mark; the **44×44** chevron at the row's right is the
+  album-reveal (`on_find`), naming both records. `browse.js::at_of` is the
+  pair→place rule, driven by its own cell.
+- **The boundary band, probed** — the walk was also run at **640×900** and
+  **900×900** (`doc 640/640` and `900/900`, no overflow, every checkpoint): the
+  root's band holds with the field on it and the kinds wrapping under the h1 at
+  640, T4's `columns` are already two at exactly 640 while T8's page grid waits
+  for its 42rem (so a 640 album page keeps the hand's verbs row), and at 900 the
+  verbs, the sleeve and the facts share one header line with nothing clipped.
+- **One bug folded in, outside rilti** (`apps/talebox/screens_list.js`): a lone
+  record's row set `by: String(facts?.artist ?? "")`, and the facts door has
+  never carried an `artist` (or an `album`) — the column was permanently empty,
+  and the roster row carries no name either. Deleted, with its own cell in
+  `apps/talebox/screens.test.js`; a record *on a list* still says who it is by,
+  from the list's own title.
 
 ### 11.7 What this pass deliberately does not do
 

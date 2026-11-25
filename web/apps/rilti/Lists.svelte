@@ -213,9 +213,11 @@
 		list-style: none;
 	}
 	/* On a desk a list is a row of its own: two columns of rows (the tab's
-	   existing `column-count: 2` habit, §3.5), so a family's lists read as a
+	   existing `column-count: 2` habit, §3.5; `docs/ui/rilti.md` §11.6 T5 puts
+	   the boundary at 40rem, the house's desk line, and the columns are 613.5px
+	   each of the tab's 1248 with a 1.1em gap), so a family's lists read as a
 	   shelf and not one tall ribbon. */
-	@media (min-width: 42rem) {
+	@media (min-width: 40rem) {
 		.lists {
 			display: block;
 			column-count: 2;

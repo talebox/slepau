@@ -103,10 +103,10 @@ test("the album page has a face and its own two verbs (C5)", () => {
 	// the records keep the lane's `ol.songs`, and a row's `⋯` is its sibling
 	has_all(TRACKS, ['class="songs"', 'class="song"', 'class="more"', "More for “${track.title}”"]);
 	assert.match(TRACKS, /<\/button>\s*<button\s+class="more"/, "never a button in a button");
-	// **F21/C16**: the sleeve's ▶ is 44px on the card, and the two quiet pills
-	// clear the thumb floor.
+	// **F21/C16**: the sleeve's ▶ is 44px on the card, and the foot's ＋ is the
+	// same floor (`docs/ui/rilti.md` §11.6 T1 — it was an 85×25.7 pill).
 	has(DRILL, "2.75em");
-	has(DRILL, "min-height: 3.2em");
+	has_all(DRILL, ["width: 2.6rem;", "height: 2.6rem;"]);
 });
 
 test("one menu, two poses, two steps (C2, C3)", () => {
@@ -366,11 +366,16 @@ test("the loading plates keep the level's count (C15, §6)", () => {
 	assert.doesNotMatch(INDEX, /span:nth-child\(3\)[\s\S]{0,40}?display: none/, "none is hidden");
 });
 
-test("the album card's press says ＋ list (C1, §3.3)", () => {
-	// **Audit row 14**: `playlist` is a word the 168px foot at 390 has no room for,
-	// and §3.3/§4.1 say `list`.
-	has(DRILL, "<span>list</span>");
+test("the album card's press is a 44px ＋ named for its album (C1, §3.3; §11.6 T1)", () => {
+	// **T1**: at 390 the foot's three facts fought for 167.8px, so the count a
+	// card is named for read `9 tr…` and the `＋ list` pill drew over its
+	// length. The label the pill wore is the square press's accessible name now;
+	// the foot's line is `count · length`.
+	has(DRILL, "aria-label={`Make a list from “${album.title}”`}");
+	assert.doesNotMatch(DRILL, /<span>list<\/span>/, "the word left the foot for the press's name");
 	assert.doesNotMatch(DRILL, /<span>playlist<\/span>/, "the card is not a playlist shortcut");
+	// …and the count is still the count, its own element (`CARD_CLIP`'s text).
+	has(DRILL, 'class="count"');
 });
 
 test("who made it is the fold's creator, not the last hand on it (C1, §4.4)", () => {
@@ -680,8 +685,10 @@ test("the library's search and its kind switch are the screen at 100 albums (C13
 		"into_kind(place, one.kind)",
 		"KINDS.map",
 	]);
-	// the switch is drawn only while the field is empty — one question at a time
-	assert.match(INDEX, /\{#if !searching\}[\s\S]{0,500}?class="kinds"/, "the switch goes while searching");
+	// the switch is drawn only while the field is empty, and it stands on the h1's
+	// line, not in a band of its own (`docs/ui/rilti.md` §11.6 T6)
+	assert.match(INDEX, /\{#if [^}]*!searching[^}]*\}[\s\S]{0,700}?class="kinds"/, "the switch goes while searching");
+	assert.match(INDEX, /class="head"[\s\S]{0,2000}?class="kinds"/, "the kinds are the h1's line");
 	// **its h1 is the kind and its level says `all-`** (§3.2, §9)
 	has(INDEX, "title_of(place.tab, level, opened, band, kind)");
 	has(INDEX, 'screen_level("artists", level, kind)');
@@ -696,19 +703,31 @@ test("the library's search and its kind switch are the screen at 100 albums (C13
 		"Clear the search",
 		"on_find(album, track)",
 	]);
-	// …and a found record is **marked and scrolled into view, never played**
-	// (§3.2b: an inert reveal, and browsing never starts a sound by surprise)
+	// …and a found record is **marked and scrolled into view** on its album's page
+	// — the reveal the flat row's chevron asks for (§3.2b)
 	has_all(TRACKS, [
 		"export let reveal",
 		"class:found={reveal === track.id}",
 		"scrollIntoView",
 		"bind:this={list}",
 	]);
-	assert.doesNotMatch(
-		DRILL,
-		/on_find\(album, track\)[\s\S]{0,120}?begin\(/,
-		"a found record opens its album; it does not play",
-	);
+	// **the flat row plays** (`docs/ui/rilti.md` §3.2b, overturned 2026-12-02):
+	// the owner tapped a track in the artists' *Tracks* kind and the layout
+	// jumped into the album instead of playing it. The row is play-from-here —
+	// the album as the queue at that record (`begin_at`, the album page's own
+	// road, index from `browse.js::at_of`) — and the reveal is the 44×44 chevron
+	// at the row's right, a sibling of the play press (never a button in a
+	// button), naming both records.
+	has_all(DRILL, [
+		"begin_at(album, at_of(album, track))",
+		"class=\"show\"",
+		"on_find(album, track)",
+		"aria-label={`Show “${track.title}” in “${album.title}”`}",
+		"class:on={on}",
+		"<Cover src={album.cover} lit={on} />",
+	]);
+	assert.match(DRILL, /<\/button>[\s\S]{0,400}?<button\s+class="show"/, "the reveal is a sibling");
+	assert.doesNotMatch(DRILL, /title={`Open “\$\{album\.title\}” at/, "the row's press is not the reveal");
 });
 
 test("the library sheet's search is the same one, one search two callers (C19)", () => {

@@ -112,6 +112,21 @@ export const tracks_of = (album) =>
 		duration: track.duration ?? null,
 	}));
 
+/**
+ * **A record's place in its own album** — the index the queue starts at when a
+ * flat row (`Drill.svelte`'s *Tracks* list, and a search's track results) is
+ * pressed. `begin_at(album, index)` is the album page's road (`Tracks.svelte`
+ * uses the same, off its own `no`), and this is where a `(album, track)` pair
+ * becomes that place: the record is the id the album names, so the index
+ * survives a copy the two folds made. A record the album no longer names is
+ * `0` — the album begins — never `-1` into the queue's clamp.
+ */
+export const at_of = (album, track) =>
+	Math.max(
+		0,
+		(album?.tracks ?? []).findIndex((one) => String(one?.id ?? "") === String(track?.id ?? "")),
+	);
+
 /** `2 albums`, `1 album` — the one plural the artists level says. */
 export const albums_said = (n) => `${n} album${n === 1 ? "" : "s"}`;
 

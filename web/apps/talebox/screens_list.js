@@ -24,8 +24,9 @@ import { item_of, place_of } from "./session.js";
 
 /**
  * **What one row says**, resolved into words: the title of what is on it, who it
- * is by (the album's own for a list, the artist's for a lone record), the place
- * in the list (`2 of 9`), the record a face is asked of, and the length. A row
+ * is by (a list's own title for a record on a list; a lone record has none —
+ * the facts door carries no artist), the place in the list (`2 of 9`), the record
+ * a face is asked of, and the length. A row
  * that names a list asks its owner **once** — `items_of` caches per list for the
  * page's life — and a lone record asks `@stores/facts` once per id, exactly as a
  * pill does. **The clock is not here**: a row is a sample, so where it stands is
@@ -62,7 +63,16 @@ export async function row_words(row) {
 	return {
 		...out,
 		title: String(facts?.name ?? ""),
-		by: String(facts?.artist ?? ""),
+		// **no `by` for a lone record, and that is the honest column**: the facts
+		// door's `Facts` has never carried an `artist` (or an `album`) — it is
+		// `name`, kind, mime, bytes, duration, width, height, pages, poster,
+		// peaks, transcript, public — and the roster's own row vocabulary carries
+		// no artist either (a bed names `{kind, source, record}`, never a name).
+		// The field was read but permanently empty; adding one is a wire change
+		// this screen does not get to make, so the column is deleted and `by`
+		// stays the shape's empty string (a caller can draw before the list
+		// lands). A record that is *on a list* still says who it is by, from the
+		// list's own title/artist above.
 		record,
 		// the record's own kind when its facts answered (a lone record's bed carries
 		// none), else the cue's word — never an empty one that reads *something*

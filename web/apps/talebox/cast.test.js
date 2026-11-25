@@ -511,7 +511,11 @@ test("the card's top channel is its transport's, and one act has one word", () =
 	assert.match(CAST, /const live_title = String\(live\?\.title \|\| ""\)/)
 	assert.match(CAST, /live_title !== String\(row\.device\) && live_title !== String\(row\.name \|\| ""\)/)
 	assert.match(CAST, /present_said_of\(row\.show, \{ transport: true, holds: bed_holds \}\)/)
-	assert.match(CAST, /clock_of\(at\.position, at\.duration\)/)
+	// **the row's second is the row's own** (the fix after the panel landed): a still
+	// draws none, a moving row draws its position off the page's tick, and the pair
+	// is the strip's — the panel read `.position`/`.duration` off a number and drew
+	// `0:00 / 0:00` for every detached row
+	assert.match(CAST, /clock: String\(live\?\.clock \|\| \(at == null \? "" : clock\(at\)\)\)/)
 	assert.doesNotMatch(CAST, /words_of\(/, "a row does not draw the tier's placeholder word")
 	assert.match(CAST, /aria-label=\{\`Attach to \$\{row\.name \|\| row\.device\}\`\}/)
 	// **one act, one word** (`Cast` everywhere the pages already say it), and the
@@ -551,4 +555,15 @@ test("the machine and the home grow no cast chrome", () => {
 	for (const verb of ["load", "play", "pause", "skip", "stop", "seek", "present", "dismiss", "name", "pose", "pin", "release"])
 		assert.ok(act_of(verb, { at: 1, by: "hand", session: SESSION, row: ROW, record: "r", position: 2, name: "n", present: "p", pose: "hand", home: "gear" }), `${verb} is a word this build translates`)
 	assert.equal(act_of("refused", { at: 1, by: "hand" }), null, "a refusal is not one of them")
+})
+
+test("a row's second is the row's own: a still draws none, and the pair is the strip's", () => {
+	// the panel's rows answer with the room's rule (`cue.js::screen_at` + `clock`,
+	// §7.3): a still is words and draws no clock, a moving screen draws its own
+	// position on the page's tick, and the **pair** (`m:ss / m:ss`) belongs to the
+	// bar's strip alone — the panel drew `0:00 / 0:00` for every detached row
+	// because it read `.position`/`.duration` off a number
+	assert.match(CAST, /clock: String\(live\?\.clock \|\| \(at == null \? "" : clock\(at\)\)\)/)
+	assert.doesNotMatch(CAST, /clock_of\(at\./, "a second is never read off an object that is not one")
+	assert.match(CAST, /clock: String\(live\?\.clock/, "the strip keeps the one pair the panel may draw")
 })

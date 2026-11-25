@@ -96,7 +96,7 @@
 		age_said_of,
 		bed_of,
 		claim_said,
-		clock_of,
+		clock,
 		control_of,
 		dismissable_of,
 		error_said_of,
@@ -312,7 +312,11 @@
 			// show's phrase when a presentation is the whole of what is up (`a picture
 			// on the screen`), else the bed's three words
 			state: String(live?.said || (over ? shown_said(row) : show_said || shown_said(row))),
-			clock: String(live?.clock || (at ? clock_of(at.position, at.duration) : "")),
+			// **the row's own second, the room's rule** (§7.3, `cue_read.js::screen_at`):
+			// a still is words and draws no clock, and a moving row draws the position the
+			// page's tick re-anchors — the *pair* is the bar's strip only (`live.clock`),
+			// because a row has no room for two numbers and the room's rows never show two
+			clock: String(live?.clock || (at == null ? "" : clock(at))),
 			place: String(live?.place || known.place || ""),
 			over,
 			error: String(live?.error_said || error_said_of(row.error)),

@@ -272,16 +272,18 @@ test("a record's own player draws the bar while a screen stands, and presses whe
 	has(AGE, "export function row_at(group, row, now = Date.now())");
 	has(AGE, "seen_at(row, now)");
 	// …and the second the bar publishes **is that arithmetic, held per clock group**
-	// (`hand.js::held_at`, §7.1's hold, `docs/ui/rilti.md` §12.19): the page's number
+	// (`hand.js::hold`, §7.1's hold, `docs/ui/rilti.md` §12.19): the page's number
 	// is wrapped by the box's own sample, so a pause — a *word* the box merges onto a
 	// last sample — cannot carry the published head backwards. The wrap is the fact
-	// asserted here: a `position:` that skipped `held_at` would rewind the bar.
+	// asserted here: a `position:` that skipped `hold` would rewind the bar.
 	assert.match(
 		HAND,
-		/position: held_at\("bed", [^\n]*?row_at\(bed, drawn, now\)/,
+		/position: hold\(device, "bed", state, drawn, now\)\.held/,
 		"the bed's second is the page's, held by the box's sample",
 	);
-	assert.match(HAND, /position: film \? held_at\("show", [^\n]*?row_at\(show, drawn, now\)/);
+	assert.match(HAND, /position: film \? hold\(device, "show", state, drawn, now\)\.held : 0/);
+	// …and the number it holds is that arithmetic, read in the mechanism itself
+	assert.match(HAND, /const drawn = row_at\(row\?\.\[slot\], row, now\)/, "the hold reads the page's second");
 	assert.doesNotMatch(HAND, /bar_at\(null, bed, Date\.now\(\)\)/, "never two machines' clocks subtracted");
 });
 

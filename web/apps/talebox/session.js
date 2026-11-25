@@ -211,8 +211,8 @@ export const bar_at = (expect, echo, now = Date.now()) => {
 
 /**
  * **A published second only stands or climbs while its sample does** — the one
- * rule between two folds of the same bar (`@stores/hand::publish` keeps the
- * memory, per clock group).
+ * rule between two folds of the same bar (`@stores/hand::hold` keeps the memory,
+ * per device and clock group).
  *
  * **A pause is a word, not a measurement** (`docs/vidni.md` §7.1: the device
  * writes the clock, the hand writes the intent). The box merges the word onto
@@ -231,7 +231,7 @@ export const bar_at = (expect, echo, now = Date.now()) => {
  * is a new one. **A sample is what may move a bar back**, and a word is not: an act
  * that names a second of its own (a seek, a skip's fresh body) is drawn as it is,
  * behind or ahead, which is what keeps a paused drag following the press
- * (`@stores/hand::held_at` releases the hold for exactly those acts).
+ * (`@stores/hand::hold` releases the hold for exactly those acts).
  */
 export const bar_held = (last, key, at) => (key === last?.key && at < Number(last.at) ? Number(last.at) : at)
 

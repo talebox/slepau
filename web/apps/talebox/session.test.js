@@ -192,14 +192,10 @@ test("a claimed bar repaints between rows on the page's own tick", () => {
 	// (`session.js::bar_held`, §12.19's frames): a pause is a word the box merges onto
 	// the screen's last clock sample, so a publish carrying the same number may not
 	// carry the bar back
-	assert.match(
-		SCREENS,
-		/position: held_at\("bed", seen_row\?\.bed \?\? bed, row_at\(bed, drawn, now\), seeks\("bed"\)\)/,
-	)
-	assert.match(
-		SCREENS,
-		/position: film \? held_at\("show", seen_row\?\.show \?\? show, row_at\(show, drawn, now\), seeks\("show"\)\) : 0/,
-	)
+	assert.match(SCREENS, /position: hold\(device, "bed", state, drawn, now\)\.held/)
+	assert.match(SCREENS, /position: film \? hold\(device, "show", state, drawn, now\)\.held : 0/)
+	// …and the number it holds is still that arithmetic, now read inside the one hold
+	assert.match(SCREENS, /const drawn = row_at\(row\?\.\[slot\], row, now\)/, "row_at turns the age into a page instant")
 	assert.doesNotMatch(SCREENS, /bar_at\(null, bed, Date\.now\(\)\)/, "never two machines' clocks subtracted")
 	assert.doesNotMatch(SCREENS, /sampled_at: clocked/)
 	assert.match(SCREENS, /const tick = setInterval\(\(\) => \{[\s\S]*?publish\(\)[\s\S]*?\}, CLOCK_TICK_MS\)/)

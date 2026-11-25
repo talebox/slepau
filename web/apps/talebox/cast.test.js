@@ -443,10 +443,11 @@ test("the card's top channel is its transport's, and one act has one word", () =
 	// folds is the drawn one** (`cue.js::drawn_row`), which is the box's answer
 	// while the roster is behind and the act on the glass while one is in flight —
 	// and the published second is that number **held by the box's own sample**
-	// (`hand.js::held_at`, §7.1's hold: a pause is a word merged onto a sample, and
+	// (`hand.js::hold`, §7.1's hold: a pause is a word merged onto a sample, and
 	// it must not carry the bar backwards)
-	assert.match(SCREENS, /position: film \? held_at\("show", [^\n]*?row_at\(show, drawn, now\)/)
-	assert.match(SCREENS, /position: held_at\("bed", [^\n]*?row_at\(bed, drawn, now\)/)
+	assert.match(SCREENS, /position: film \? hold\(device, "show", state, drawn, now\)\.held : 0/)
+	assert.match(SCREENS, /position: hold\(device, "bed", state, drawn, now\)\.held/)
+	assert.match(SCREENS, /const drawn = row_at\(row\?\.\[slot\], row, now\)/, "the hold reads the page's second")
 	assert.match(read("../../apps/talebox/cue_age.js"), /export function row_at\(group, row, now = Date\.now\(\)\)/)
 	assert.match(read("../../apps/talebox/cue_age.js"), /seen_at\(row, now\)/)
 	assert.doesNotMatch(SCREENS, /bar_at\(null, show, Date\.now\(\)\)/, "never the device's stamp against the page's clock")

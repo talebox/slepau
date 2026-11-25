@@ -575,7 +575,11 @@ test("the place is drawn once, and it is the lane's `.at .place`", () => {
 		".at .place",
 		"data-place={place}",
 		'<span class="place">{place}</span>',
-		"[strip.over_said, on_bar?.local?.album, on_bar?.local?.artist || strip.artist]",
+		// **the faint line is the other channel's** (§12.1, §12.2): while a
+		// presentation stands it is the phrase (`strip.faint.said`), and with nothing
+		// over the bed it is the loud channel's provenance — the place is still drawn
+		// once, in `.at`
+		"[on_bar?.local?.album, on_bar?.local?.artist || strip.artist]",
 	]);
 	assert.doesNotMatch(BAR, /strip\.over_said[^;]*strip\.place/, "the faint line repeats no place");
 	const drawn = BAR.replace(/data-place=\{place\}/g, "");

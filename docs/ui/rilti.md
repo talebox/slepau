@@ -2611,6 +2611,12 @@ record's title** (the bug that read `jokik_tajas · jokik_tajas`, fixed in
 `bar$`'s `word`). A screen resting on a pin says `home: an album` / `home: a
 picture` from the same table, and a picture at home draws its own sleeve.
 
+**The build had this one row the other way round** until §12's first pass: the
+bar drew `home: the gear` as its loud line and the screen's name on the faint
+one (`on_bar_of`'s early return). The rule above is what `channels_of` now
+builds — the loud name is the screen's and `home_said` is the faint line — and
+this row is the record of the fix, not of what stood before it.
+
 #### 12.4.11 A playlist bed with a tail
 
 ```
@@ -2733,6 +2739,22 @@ The panel's head **is** the strip (§3.9: one row, never drawn twice), so:
   on-row wearing the meter where its number was. Nothing is added: the items are
   records, and a row is a row.
 
+**As built, the panel does not open on a screen's bar, and that is this
+section's own answer.** The second bullet's *"`own` only"* is the gate that
+stands: the head is a `span` there, the body needs `own && queue_item`, and the ✕
+and the phrases never appear inside it. The title's *"the panel is the bed's"*
+describes which rows the body draws when it opens — the hand's own bed — not a
+second gate. Nor could a screen's panel be built without a second player: `bar$`
+carries the screen's session, its index and its length, but **not the bed's
+items** (a list's items live at its owner, `hand.js::held_list`), and `$queue$`
+is the hand's own queue, which a cast never writes (`@stores/queue::begin_at`
+says so and `lit_key_of` relies on it) — a body drawn from it under a screen's
+head would be the hand's stale album over the screen's song. So the press a
+thumb finds on a picture-over-bed bar is the one act that exists (§12.13 Q9), not
+a panel; the lane's `picture` unit records the same finding (`head.pressable:
+false`) and this paragraph is its answer. A screen's panel is an M of its own,
+and it is not in §12.12's rows.
+
 ### 12.8 One fold, three surfaces: the room's bar, the pill, and the corner card
 
 All three draw `strip_of_bar`, so all three draw the pair. What changes is only
@@ -2753,8 +2775,13 @@ All three draw `strip_of_bar`, so all three draw the pair. What changes is only
 - **`strong` is the bed's name and `sub` is `artist · place · the phrase`**, in
   that order (the loud channel's facts first, the other channel last) — one
   `bar_sub` in `Screens.svelte`, and `SoundPill` needs **no change at all**: its
-  bare branch already refuses the record's name, and its `sub` already joins what
-  the caller hands it. The file name leaves the pill by the fold, not by a patch.
+  `sub` already joins what the caller hands it, and its bare branch already
+  refuses the record's name. The file name leaves the pill by the fold, not by a
+  patch. **The bare branch is handed the loud line** (`bar_said` = `$bar.loud.name`
+  when there is no transport): the component draws one word there, and a
+  picture over a stopped bed or a reel's `Hall` must not lose it to
+  `nothing playing` or to a file name. That is a *value* the caller passes, never
+  a change to the component.
 - **The pill grows no act.** Its row already carries a sleeve, three glyphs, a
   wave and a clock; a fourth kind of press there is the owner's *"ugly"*. The
   presentation's act on this surface is the card's `Dismiss`, one press away
@@ -2794,7 +2821,13 @@ rows instead of a wrapped paragraph:
   the clock's, §12.1): a *still* as the bed (a reel) has no play/pause, so the
   card's row 1 is not drawn for it. That is one cell to re-read in the `vidni`
   lane's reel unit — named here, and it is the only place this design reaches
-  into §7.13's rows.
+  into §7.13's rows. **Not built in this pass:** B6 is the two *lines* (§12.12),
+  and this reach would move a lane cell the pass may not edit; the card still
+  draws its transport row for a reel (`{#if !claim?.quiet}`, `$bar.film` else the
+  bed's three presses), and it is the one sentence of §12.8 the build does not
+  yet obey. The two lines the row was built for are: `.who` / `.clock` / `.place`
+  over `.what` / `.over`, with every `data-cast-*` span on the span it always
+  was.
 
 ### 12.9 The same two facts at their own scale: the viewer's dial and the grid's tile
 
@@ -2868,21 +2901,27 @@ keeps its name on the same object**:
 | the read | today | after |
 |---|---|---|
 | `.now`, `data-playing`, `data-index`, `data-tracks`, `data-album` | the transport's record | **unchanged** — the transport's record is now *also* what `data-track` means, which it was not |
-| `data-track` | the named record (the picture, when one is up) | the **transport's** record — the song. No cell visits a picture-over-bed state, and every cell that reads it (`playing`, `stream`, `cast`, `background`) already asserts a bed |
+| `data-track` | the named record (the picture, when one is up) | the **transport's** record — the song. **The `picture` unit now visits this state** (it was written after this section, #266) and its two cells assert the pre-B1 fold (`data-track === picture.id`, `.what strong === picture.name`); they read a *value*, not a selector, and they are the lane's to update (§12.15) |
 | `data-position` / `data-duration` / `data-place` | the clock channel's | **unchanged**, and now honest: they are the loud channel's in every state |
-| `.now .what strong` | the named record | the **loud channel's name** — identical in every state a cell visits |
+| `.now .what strong` | the named record | the **loud channel's name** — the song in every state a cell visits; the one cell that visits a picture-over-bed state reads the picture's tag today and the song's after B1/B2 (§12.15) |
 | `.now .what span` | `album · artist` (+ the sentences) | the faint line: the other channel's phrase, the bed's provenance, or one sentence. Same element, first span of `.what`, same ellipsis ⇒ `BAR_FIT`'s `sub` and its red proof read it unchanged |
 | `.now .at .clock` / `.now .at .place` | the clock channel's | **unchanged** |
 | `.now .acts button` | the transport's | **unchanged**, plus one `✕` whose `aria-label` names its own act; `bar_holds` reads the boxes as evidence |
-| `.now .cover`, `.cover img`, `.cover .blank` | the named record's sleeve | the **presentation's** while one stands (a state no cell visits), else unchanged |
+| `.now .cover`, `.cover img`, `.cover .blank` | the named record's sleeve | the **presentation's** while one stands, else unchanged — the `picture` unit measures this very state and its `sleeve_probe` (§12.15) |
 | `.now .progress > i` | the track's progress | unchanged |
 | the panel's `.end` clocks, `.wave .floor`, `data-played`, `aria-valuenow` | — | unchanged |
 
 So: **zero selector edits, zero renames, zero new classes the lane must learn.**
-What changes is a *value*, in one state (`a picture over the music`), which no
-cell ever entered — and the fold's own cells (`common/stores/bar.test.js`,
-`apps/talebox/cue.test.js`) grow the state table above. The one lane cell that
-moves is the `vidni` reel unit's, if it counts the card's transport row (§12.8).
+What changes is a *value*, in one state (`a picture over the music`) — and the
+fold's own cells (`common/stores/bar.test.js`, `apps/talebox/cue.test.js`) grow
+the state table above. **One unit does visit that state**: the `picture` unit
+(#266, written after this section) casts a picture over a playing bed and reads
+the bar. Its frames still shoot and its sleeve, clock, place and phrase cells
+still pass; its two cells that assert the *old* fold — `data-track` is the
+picture and `.what strong` is the picture's file-derived name — go red, because
+that is exactly what B1 and B2 change. No selector moves and no lane file is
+edited by this pass: the two strings are the lane's own next edit. The `cast`
+unit still passes untouched (it never presents anything).
 
 **One thing this reading turned up, not this pass's to fix**: `vidni.mjs`'s `BAR`
 reads `now.classList.contains("remote")`, and `Bar.svelte` never sets
@@ -2902,7 +2941,7 @@ the owner's complaint a row removes per unit of cost*.
 | **B4** | **the copy's third input** — `cue_said.js::present_said_of` | `over the music` is a lie when nothing is under it | a third input — whether the bed **holds** a body — choosing between `over the music` and `on the screen`; the four existing strings do not move | the `vidni` lane's four `over_said` assertions | **S** |
 | **B5** | **the room's bar and the pill** — `apps/talebox/Screens.svelte` | the same pill says the picture's name on one surface and the song's clock on the next | `bar_sub = [artist, place, phrase]`; `strong` = the loud name; the file name leaves by the fold | `data-play="pill"`, `data-pose`, the bare branch's rule | **S** |
 | **B6** | **the corner card's two lines** — `apps/talebox/Cast.svelte` | five facts in one wrapped paragraph are unreadable at 374 px | two rows: `.who`/`.clock`/`.place` then `.what`/`.over`; every `data-cast-*` span keeps its name | all `data-cast-*` | **S** |
-| **B7** | **the sentences follow their act** — `Bar.svelte` + one pure `act_channel` | a lost `dismiss` said on the song's line is the same bug, smaller | `pending_of`'s verb → the line; the phrase yields to the sentence (the sleeve keeps the fact) | `data-pending`, `data-pending-title` | **S** |
+| **B7** | **the sentences follow their act** — `Bar.svelte` + one pure `act_channel` | a lost `dismiss` said on the song's line is the same bug, smaller | `pending_of`'s verb → the line; the phrase yields to the sentence (the sleeve keeps the fact) | the card's `data-cast-pending` / `data-cast-pending-title` (the bar has no `data-pending` of its own) | **S** |
 | **B8** | **the dial's line and the tile's two marks** — `@comps/Player`, `apps/kurji/Room.svelte` | the viewer never says what is on the screen, and the grid never says what is on at all | one `0.85 em` line under the dial's hollow (the card's door); the tile's `lit` ring + `HEARD` meter for the bed, one `SCREEN` glyph for the presentation | the ring's `.clock`/`data-played`, `Cover`'s `.cover/.blank/.mark`, `data-vt` | **M** |
 
 **The five I would build first: B1, B2, B3, B5, B6** — the fold and the four
@@ -2911,6 +2950,11 @@ S, none of them moving a lane selector, and together they remove the whole of
 "two facts in one line, neither honest". B4 rides with B1 (its strings are how
 B1's `faint` is spelled); B7 is ten lines and lands with B3; B8 is the pass's
 only M and it is the only row that touches two apps.
+
+**Built (2026-12-03): B1, B2, B3, B4, B5, B6, B7.** B8 was left, as the table
+says it would be. What the build cost and what it measured is §12.15; the
+places the build does not match this section's arithmetic or reach are named
+there too.
 
 ### 12.13 The three calls I need the owner's word on
 
@@ -2941,6 +2985,14 @@ is a real name (`“the kitchen at dusk” — a picture over the music`), and t
 a later row with a store behind it. **Silence: shown, not named; the album·artist
 yields.**
 
+**The owner's answers, as the build took them (2026-12-03): silence on all
+three — the defaults stand.** The song is loud (B1/B2), the presentation wears
+one `✕` in the acts row and only where a dismiss can act (B3), and a still is
+shown, not named, with the bed's `album · artist` yielding to the phrase (Q10).
+The one place the build reads the third answer more strictly than the paragraph
+above: the note's sleeve is the blank and its *name* is nowhere either, because
+a note is chunk's record and has no face at kurji's door (§12.4.3).
+
 ### 12.14 What this pass deliberately does not do
 
 - **A third line on the bar.** §12.6's arithmetic: 18.8 px of head, 13 px out of
@@ -2957,10 +3009,75 @@ yields.**
   kind}` and nothing about where in a reel it is — so a *presented* reel says
   `a slideshow over the music` and cannot say `2 of 5`. A bed-reel can, because
   the place is the session's. The field is a wire change (`db/cue.rs::Present`),
-  one M, and it is the only fact this design owes and cannot draw.
+  one M, and it is the only fact this design owes and cannot draw. **The build
+  found this reaches one step further than the sentence above:** for a reel the
+  screen's echo publishes `present.record`/`present.kind` **empty** (a reel's show
+  is a *list*, and `hand.js::publish` copies only the group's record and kind), so
+  a presented reel is not drawn as a presentation at all — the bar sees the
+  screen's `home` instead. The fold's rule is built and its cells drive it (a
+  `present` of `{record, kind: "reel"}` says `a slideshow over the music` and
+  `Take the slideshow down`); the wire is `hand.js`'s and is not this pass's.
 - **The card's three rows, the room's row, the screen's corner line, the
   inspector's own column** — all §7's and §11's, and none of them moves except
   where 12.8 says one word does.
+
+### 12.15 What the build measured (2026-12-03)
+
+**B1–B7 are built.** The `picture` unit of the `rilti-albums` lane was run for
+this pass — `node web/e2e/pixels/shoot.mjs --flow rilti-albums --only picture
+--out .tmp/pixels/twochannels` — with its two cells that *wait on and assert the
+old fold* relaxed locally and the file restored afterwards (no lane file is
+edited: `git status web/e2e/pixels` is empty). The shot is a picture cast over a
+playing bed; the words below are what the bar drew.
+
+| the read | before (#266, the old fold) | after, 390 | after, 1600 (the desk) |
+|---|---|---|---|
+| the bar's height | 115.6 / 76.3 | **115.6** | **76.3** |
+| `.at` | 80.7 / 90.1 | **80.7** | **90.1** |
+| `.what` | 204.8 / 840.7 | **204.8** | **782.5** |
+| `.what strong` | the picture's file name, truncated | `Windward` (the song's tag) 16.15 px | `Windward` 18.05 px |
+| `.what span` | `a picture over the music · Mira Vane`, 205/205 (zero slack) | `a picture over the music`, 156.5 px in 204.8 (**48.5 px slack**) | same phrase, 174.9 in 782.5 (**607.1 px slack**) |
+| `.at .clock` / `.at .place` | the song's `0:00 / 0:02` / `1 of 9` | the song's, unchanged | the song's, unchanged |
+| the sleeve | the album's | the picture's (a landed `image/webp` at `max=500_2`) | the picture's |
+| the acts | door ⏮ ❚❚ ⏭, no ■, no ✕ | door ⏮ ❚❚ ⏭ ✕ (44.2 px each) | door ⏮ ❚❚ ⏭ ✕ (49.4 px each) |
+| the panel's head | a `span` | a `span` (`pressable: false`) | a `span` |
+
+**The height is 0 px of change, and the numbers say where the design's
+arithmetic was wrong.** §12.2 put `.what` at 186 px and `.at` at 100 at the hand;
+the built bar draws `.at` at 80.7 and `.what` at 204.8 — the clock's own type
+(`1.14 × 0.86 em`, F15) and the sleeve's `2.35 em` are the numbers that set the
+row, not the 39.95/100/186 the section added up. At the desk §12.3 put `.what`
+at 744 and `.at` at 114; the built `.at` is 90.1 (the same clock), `.what` is
+782.5 — and it is **58.2 px narrower than before** because the ✕ is a fifth
+49.4 px act in the row, which is the one width this pass spends. The phrase's
+slack is the gain Q10 bought: at 390 the old line carried the phrase *and* the
+artist at exactly 205/205 (zero slack, one character from an ellipsis); the
+phrase alone has 48.5 px of room, and at the desk 607.1.
+
+The lane's own two stale cells — `data-track` is the picture, `.what strong` is
+the picture's name — went red on the first run and green under the new rule on
+the second; they read the *values* B1/B2 change, not a selector, and the lane is
+where they move (§12.11). The `picture` unit's own panel finding stands: the head
+is a `span` and the body is absent — §12.7's answer.
+
+**Deviations from §12.4's drawings, as built:**
+
+- **§12.4.10 was wrong about the build.** It said the loud line was already the
+  screen's name; the bar drew `home: the gear` loud and the screen's name faint.
+  `channels_of` builds the rule above now, and §12.4.10 records the fix.
+- **A presented reel is not drawn at all** — the echo publishes no record and no
+  kind for a list show (see §12.14). The fold's rule and its cells exist; the
+  wire is `hand.js`'s and not this pass's.
+- **A pinned picture is the one state where the loud line is the phrase** even
+  though a record is pinned: nothing plays, so `a picture on the screen` over
+  `nothing playing` is the honest pair, and the `✕` is absent (§12.13 Q9).
+- **The card's transport row for a reel** is still drawn (§12.8); leaving it is
+  this pass's one deliberate omission inside the card, named there.
+- **The sentence's line** (§12.4.9) is built as `act_channel`: a transport's
+  sentence rides `.what strong` after the name (the name never yields), and the
+  presentation's takes the faint line, where the phrase yields to it. The
+  narrow reading — every sentence replacing only the *phrase* — would have put a
+  lost `dismiss` on the song's line again, which is the bug B7 exists for.
 
 ---
 

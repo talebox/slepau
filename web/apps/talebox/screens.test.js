@@ -278,6 +278,25 @@ test("a row says what is up over the sound, and what kind of thing it is", () =>
 	assert.match(ROOM, /\{#if transport_of\(row\)\}\s*\n\t*<span class="wave"/);
 });
 
+test("the room's bar draws the two channels, and the file name leaves by the fold", () => {
+	// **§12.8, B5**: the pill's `strong` is the loud channel's word and its `sub`
+	// is the loud channel's facts (artist, place) then the other channel's phrase
+	// — never the presentation's file name, because `$bar.title`/`$bar.id` are
+	// the **transport's** record now (`cue.js::channels_of`)
+	assert.match(
+		ROOM,
+		/\$: bar_sub = \[\$bar\.artist, \$bar\.place, \$bar\.faint\?\.said\]\.filter\(Boolean\)\.join\(" · "\)/,
+	);
+	assert.doesNotMatch(ROOM, /present_said_of\(\$bar\.present/, "the phrase is the fold's, never a second call");
+	// **a bar with nothing to press says what kind of thing is up** (the pill's own
+	// bare branch): the loud line, which for a still is its phrase and for a reel
+	// its item's name
+	assert.match(ROOM, /\$: bar_said = \$bar\.transport \? bar_sub : \$bar\.loud\?\.name \|\| bar_sub/);
+	assert.match(ROOM, /said=\{bar_said\}/);
+	assert.match(ROOM, /under=\{\$bar\.title\}/, "the pill's strong is the transport's own word");
+	assert.match(ROOM, /cover=\{\$bar\.cover\}/, "and the sleeve is the fold's (the presentation's while one stands)");
+});
+
 test("one sound is one row: the screen's bar, or this hand's own", () => {
 	// **the room's head is the attachment's** (`cue.js::room_pose`): attached, the
 	// screen's bar; detached, this hand's own sound — and never both

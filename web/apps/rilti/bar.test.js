@@ -32,6 +32,8 @@ import {
 } from "../talebox/cue.js";
 
 const BAR = readFileSync(new URL("./Bar.svelte", import.meta.url), "utf8");
+/** the bar's own stylesheet, so a cell about a box reads the rules that draw it */
+const css_of = (source) => source.slice(source.indexOf("<style>"));
 
 /** the bar as it stands, without touching what stands — `attached$` is *which
  *  screen* and `attach$` the reading's facts, so a case about the pair sets both */
@@ -103,7 +105,43 @@ test("the second bar is gone: rilti reads the room's fold", () => {
 	// through the room's three presses now, which report by echo — so the one
 	// refusal left is the reading's, and this holds it where the owner can see it
 	assert.match(BAR, /\$: refused_said = strip\?\.error_said/);
-	assert.match(BAR, /\{refused_said\}/);
+	// ……and the sentence slot is one string (§12.4.9): a refusal takes it in its
+	// own tone (`line_tone`), beside an act on its way and another hand's sentence
+	assert.match(BAR, /\{line_said\}/);
+	assert.match(BAR, /\$: line_said = faint_said \|\| screen_said \|\| refused_said/);
+});
+
+test("the bar's two lines, one sleeve, and one ✕ (§12.2, §12.4.2, B2/B3)", () => {
+	// **the loud line is the name the buttons act on** — `on_bar` is the room's
+	// record while a reading stands, and its `title` is the loud channel's word
+	// (`cue.js::channels_of`), so the strong line is never a file name
+	assert.match(BAR, /<strong[\s\S]{0,120}?\{on_name\}/);
+	// …and a transport's sentence rides that line, never the picture's (§12.4.9, B7)
+	assert.match(BAR, /\{#if loud_said\}<i class="sending">/);
+	// **the faint line is the other channel** — one span, first in `.what`, so the
+	// lane's `BAR_FIT` reads the same element it always did
+	assert.match(BAR, /<span>\s*\{#if \$sound\.error\}/);
+	assert.match(BAR, /\{:else if line_said\}/);
+	assert.match(BAR, /\{:else\}\s*\{album_line\}/);
+	assert.match(BAR, /\$: album_line = strip\s*\? strip\.faint\?\.said \|\|/);
+	// **the sleeve is the presentation's while it stands** (§12.2): `same_session`
+	// yields, and a note (chunk's record) wears the blank rather than a broken ask
+	assert.match(BAR, /\$: presenting = !!strip\?\.over/);
+	assert.match(BAR, /presenting\s*\? chunk_owned\(strip\.over_kind\)/);
+	assert.match(BAR, /: strip\.over\b/);
+	// **one `✕`, drawn only where a dismiss can act** — the title is the fold's
+	// (`Take the picture down`), 2.6rem like every act, and its ink is the panel's
+	// tail `✕`'s own grammar
+	assert.match(BAR, /\{#if strip\?\.faint\?\.act\}/);
+	assert.match(BAR, /class="take"[\s\S]{0,240}?on:click=\{take_down\}/);
+	assert.match(BAR, /aria-label=\{strip\.faint\.act\}/);
+	assert.match(BAR, /function take_down\(\) \{[\s\S]{0,160}?cast\(\$bar\.device, "dismiss"\)/);
+	assert.match(css_of(BAR), /\.acts \.take:hover:not\(:disabled\),[\s\S]{0,120}?--tone-bad[^;]*14%/);
+	// **0 px of height**: the two lines keep their sizes and the strip its grid —
+	// no third row, no new block
+	assert.match(css_of(BAR), /\.now \.what strong \{[^}]*font-size: 0\.95em/s);
+	assert.match(css_of(BAR), /\.now \.what span \{[^}]*font-size: 0\.82em/s);
+	assert.match(css_of(BAR), /\.strip \{[^}]*grid-template-areas:\s*"cover what at"\s*"acts acts acts"/s);
 });
 
 test("a bare cast: the record at the record's name, and no second line to disagree about", () => {
@@ -120,24 +158,29 @@ test("a bare cast: the record at the record's name, and no second line to disagr
 	assert.equal([bar.over_said, bar.artist, bar.place].filter(Boolean).join(" · "), "", "no second line");
 });
 
-test("a still over a stopped room: a picture, not 'nothing playing'", () => {
-	// the room says *a picture* (`strip.still`), and the sleeve is the picture's own
+test("a still over a stopped room: a picture on the screen, not 'nothing playing'", () => {
+	// the room's own word for what is up is the **loud line** now (§12.4.6):
+	// `a picture on the screen`, with the bed's channel empty beneath it — shown,
+	// not named, and the sleeve is the picture's own
 	const bar = room(echo({ present: { record: "pic_1", kind: "raster", at: Date.now() } }), {
 		attached: "tv",
 		name: "TV",
 	});
-	assert.equal(bar.still, "a picture");
-	assert.equal(bar.said, "a picture", "the state word is the kind's, never `paused`");
+	assert.equal(bar.still, "a picture", "the kind's own word, still");
+	assert.equal(bar.said, "nothing playing", "the screen's state word (§12.4.13)");
 	assert.equal(bar.transport, false);
-	assert.equal(bar.id, "pic_1", "the room wears the still's own picture");
-	assert.equal(bar.over_said, "a picture", "words, not a sentence about a bed nobody has");
+	assert.equal(bar.id, "", "a still with no bed under it is nobody's transport record");
+	assert.equal(bar.title, "a picture on the screen", "the loud line is its phrase");
+	assert.equal(bar.over_said, "a picture on the screen", "words, not a sentence about a bed nobody has");
+	assert.equal(bar.faint.said, "nothing playing");
 });
 
-test("a picture over music: the picture names itself, the music keeps the transport", () => {
+test("a picture over music: the song is loud, the picture is the faint line", () => {
 	const bar = room(
 		echo({
 			id: "song_1",
 			kind: "audio",
+			title: "Sour Candy",
 			playing: true,
 			position: 12,
 			duration: 200,
@@ -145,14 +188,17 @@ test("a picture over music: the picture names itself, the music keeps the transp
 		}),
 		{ attached: "tv", name: "TV" },
 	);
-	assert.equal(bar.id, "pic_1", "what is up is the picture");
+	assert.equal(bar.id, "song_1", "the transport's record, never the picture's (§12.1)");
 	assert.equal(bar.transport, true, "the bed under it is still what a press acts on");
 	assert.equal(bar.playing, true);
 	assert.equal(bar.position, 12);
+	assert.equal(bar.title, "Sour Candy", "the loud line is the song's");
 	assert.equal(bar.over_said, "a picture over the music");
+	assert.equal(bar.faint.kind, "raster", "the sleeve is drawn of the picture");
+	assert.equal(bar.faint.act, "Take the picture down", "one ✕, where a dismiss can act");
 });
 
-test("a film: its own clock, its own transport, and no album place under it", () => {
+test("a film: its own clock, its own transport, and the bed as one word", () => {
 	const bar = room(
 		echo({
 			id: "song_1",
@@ -169,7 +215,10 @@ test("a film: its own clock, its own transport, and no album place under it", ()
 	assert.equal(bar.transport, true);
 	assert.equal(bar.position, 7, "the film's second, not the paused bed's 40");
 	assert.equal(bar.playing, true);
-	assert.equal(bar.over_said, "a video on the screen");
+	// **the bed is one word, never a name** (§12.4.5): a paused channel has no clock
+	assert.equal(bar.faint.said, "the music, paused");
+	assert.equal(bar.over_said, "a video on the screen", "the card's phrase for what is up");
+	assert.equal(bar.faint.act, "Take the video down");
 });
 
 test("landing and quiet: the screen's name, one sentence, and no transport", () => {

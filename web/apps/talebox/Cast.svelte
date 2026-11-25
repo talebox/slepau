@@ -496,28 +496,38 @@
 						data-cast-pending={claim?.pending?.verb ?? ""}
 						data-cast-pending-title={claim?.pending?.title ?? ""}
 					>
-						<span class="who" data-cast-name>{strip.name}</span>
-						{#if strip.place}<span class="place" data-cast-place>{strip.place}</span>{/if}
-						<span class="clock" data-cast-clock>{strip.clock}</span>
-						<span class="what" data-cast-what>{strip.said}</span>
-						{#if strip.over_said}
-							<!-- **what is up over the bed, off the echo** (§7.3, §7.12) -->
-							<span class="over" data-cast-over-said>{strip.over_said}</span>
-						{/if}
-						{#if strip.error_said}
-							<!-- **why nothing played** (§7.6): the echo's `error` -->
-							<span class="error" data-cast-error-said>{strip.error_said}</span>
-						{/if}
-						<!-- **where a released screen lands** (§7.5): the echo's own `home` -->
-						<span class="home" data-cast-home-said>{strip.home_said}</span>
-						{#if strip.title}<span class="title" data-cast-title>{strip.title}</span>{/if}
-						{#if claim?.pending}
-							<span class="sending" data-cast-sending
-								>{claim.pending.title
-									? `sending ${claim.pending.title}…`
-									: "sending…"}</span
-							>
-						{/if}
+						<!-- **two rows, one fact each** (§12.8, B6): the loud channel's line
+						     — the screen's name, its clock and its place, off the same fold
+						     the bar draws — then the faint line: the screen's state word and
+						     the other channel's phrase (`playing · a picture over the
+						     music`). Five facts in one wrapped paragraph were unreadable at
+						     374 px. Every `data-cast-*` hook keeps its span and its name. -->
+						<span class="row">
+							<span class="who" data-cast-name>{strip.name}</span>
+							<span class="clock" data-cast-clock>{strip.clock}</span>
+							{#if strip.place}<span class="place" data-cast-place>{strip.place}</span>{/if}
+						</span>
+						<span class="row">
+							<span class="what" data-cast-what>{strip.said}</span>
+							{#if strip.over_said}
+								<!-- **what is up over the bed, off the echo** (§7.3, §7.12) -->
+								<span class="over" data-cast-over-said>{strip.over_said}</span>
+							{/if}
+							{#if strip.error_said}
+								<!-- **why nothing played** (§7.6): the echo's `error` -->
+								<span class="error" data-cast-error-said>{strip.error_said}</span>
+							{/if}
+							<!-- **where a released screen lands** (§7.5): the echo's own `home` -->
+							<span class="home" data-cast-home-said>{strip.home_said}</span>
+							{#if strip.title}<span class="title" data-cast-title>{strip.title}</span>{/if}
+							{#if claim?.pending}
+								<span class="sending" data-cast-sending
+									>{claim.pending.title
+										? `sending ${claim.pending.title}…`
+										: "sending…"}</span
+								>
+							{/if}
+						</span>
 					</p>
 				{/if}
 				{#if naming}
@@ -768,11 +778,20 @@
 	   figures so the moving seconds do not jitter. */
 	.strip {
 		margin: 0 0.2rem 0.35rem;
+		display: grid;
+		gap: 0.15rem 0.6rem;
+		font-variant-numeric: tabular-nums;
+	}
+
+	/* **two rows** (§12.8, B6): the loud channel (the screen's name, the clock, the
+	   place) over the faint one (the state word and the phrase). A row wraps
+	   inside itself rather than turning five facts into a paragraph. */
+	.strip .row {
 		display: flex;
 		flex-wrap: wrap;
 		align-items: baseline;
 		gap: 0.15rem 0.6rem;
-		font-variant-numeric: tabular-nums;
+		min-width: 0;
 	}
 
 	.strip .who {

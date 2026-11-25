@@ -55,8 +55,8 @@
  * two stores below.
  */
 import { derived, writable } from "svelte/store"
-import { chunk_owned, exclusive_of, word_of } from "../../apps/talebox/stage.js"
-import { channel_of, contested, named_of, room_pose, row_at, strip_of_bar, transport_of } from "../../apps/talebox/cue.js"
+import { BED_KINDS, chunk_owned, exclusive_of, word_of } from "../../apps/talebox/stage.js"
+import { channels_of, channel_of, contested, named_of, room_pose, row_at, strip_of_bar, transport_of } from "../../apps/talebox/cue.js"
 import { album_of } from "../../apps/rilti/browse.js"
 import { sound } from "./sound.js"
 import { attached$, finished, track_of } from "./queue.js"
@@ -289,7 +289,10 @@ export function on_bar_of(bar, queue, sound) {
 		if (!strip.id)
 			return {
 				id: "",
-				title: strip.blank ? strip.home_said : strip.name,
+				// **the loud line's own word** (§12.1): a screen at its gear is the
+				// screen's name, a still with no bed under it is its phrase (`a
+				// picture on the screen`) — never the home line, which is the faint one
+				title: strip.title || (strip.blank ? strip.home_said : strip.name),
 				local: null,
 				transport: false,
 				playing: false,
@@ -498,30 +501,50 @@ export const bar$ = derived([remote$, sound, attach$, attached$], ([$remote, $so
 		// screen"*), and a picture over a stopped room drew the same (*"i've only
 		// just put a picture on the screen"*).
 		//
-		//   `named`      which record the bar *names*: the film, else the still,
-		//                else the bed's own body — `""` for a screen holding nothing;
+		//   `loud`       the channel the clock and the transport belong to (§12.1) —
+		//                its name, clock, place and playing;
+		//   `faint`      the other channel: `{said, kind, act}` — the phrase a
+		//                presentation is (never its file name), the kind a sleeve
+		//                is drawn of, and the one act a hand may take on it;
+		//   `id`         **the transport's record**, never the presentation's — which
+		//                is also what a page's row may mark (§12.0's last defect);
 		//   `transport`  is there anything a play/pause or a seek could act on: a
-		//                film's own clock, or **a bed that names a body**. A still is
-		//                words, not a clock — the only thing under it is the bed;
+		//                film's own clock, or **a bed whose kind carries one**. A
+		//                still is words, not a clock, and a slideshow's kind has no
+		//                clock at all (§7.3);
 		//   `clock`      whose seconds the bar draws, and **only while `transport`**.
 		//                A row's `position`/`duration` are samples a screen stops
 		//                writing when it goes quiet, so an empty screen's last second
 		//                is not the bar's to inherit.
 		const bed_body = String($remote.id ?? "")
-		const transport = film || !!bed_body
+		const bed_kind = String($remote.kind ?? "")
+		// **does the bed hold a body** — `present_said_of`'s third input (§12.4.6):
+		// `over the music` is a lie when nothing is under it
+		const holds = !!bed_body
+		// **the clock's question, not the body's** (§12.1): a kind with no clock —
+		// a picture, a note, a reel — lends no transport, so a slideshow has no
+		// play/pause and a still is never a second thing to press. **A bed with no
+		// kind on the echo is music**: the bed group is `BED_KINDS`' one kind
+		// (`stage.js`), and an echo that names a body and no kind is the record a
+		// screen holds, never a picture (a picture is a `show`).
+		const clocked = !bed_kind || BED_KINDS.includes(bed_kind) || exclusive_of(bed_kind)
+		const transport = film || (holds && clocked)
 		const clock = film ? $remote.present : $remote
-		const named = presents ? present : bed_body
-		const kind = presents ? present_kind : String($remote.kind ?? "")
-		const id = named && !chunk_owned(kind) ? named : ""
-		// **nothing at all**: no body named and nothing to press (a screen at its
-		// gear) — the bar's row is then the screen's name and its `home`, never a bar
-		const blank = !id && !transport
+		// **the transport's record** (B1): a film's own, else the bed's body — the
+		// picture is never the bar's `id`, so `mark_of` marks the song under it
+		const id = film ? present : holds ? bed_body : ""
+		// **nothing at all**: no presentation and no body in the bed (a screen at its
+		// gear) — the bar's row is then the screen's name and its `home`, never a bar.
+		// A *bed* that names a body without a clock (a reel) is not blank: it has a
+		// list's name and place to draw (§12.4.4).
+		const blank = !present && !holds
 		// **The bar's own word for what it names** — `""` means `@stores/facts`
-		// names it with `id` (a film's or a still's own name, a record the screen
-		// holds with no title on the echo). **A screen's name is never a track's
-		// title**, which is how the idle bar came to read `jokik_tajas · jokik_tajas`.
-		const word = presents || !id ? "" : String($remote.title ?? "")
-		return {
+		// names it with `id` (a film's own name, a record the screen holds with no
+		// title on the echo). **A screen's name is never a track's title**, which is
+		// how the idle bar came to read `jokik_tajas · jokik_tajas`. A still with no
+		// bed under it names nothing (`loud.name` is its phrase, `channels_of`).
+		const word = film || !id ? "" : String($remote.title ?? "")
+		const fields = {
 			...attachment,
 			remote: true,
 			device: $remote.device ?? "",
@@ -532,13 +555,22 @@ export const bar$ = derived([remote$, sound, attach$, attached$], ([$remote, $so
 			blank,
 			// **does this hand have a body of its own paused under the screen?**
 			palm: !!$sound.src,
-			// **is there anything to press**: a film's clock, or a bed with a body
+			// **does the bed hold a body** (the faint line's third input)
+			holds,
+			// **is there anything to press**: a film's clock, or a bed whose kind has one
 			transport,
 			src: id ? `/kurji/kurji/${id}` : "",
-			// **the sleeve, so the bar can show what it names** instead of a long
-			// record name (`@utils/media::poster_url`: kurji's own rung per kind — a
-			// sound's art, a picture's own image, a film's poster)
-			cover: id ? poster_url({ id, kind }) : "",
+			// **the sleeve is the presentation's while one stands** (§12.2): a
+			// picture's own image, a film's poster, and a note's blank (a note is
+			// chunk's record — kurji's poster door can only refuse it); else the
+			// loud record's, so a bed keeps the art it had
+			cover: present
+				? chunk_owned(present_kind)
+					? ""
+					: poster_url({ id: present, kind: present_kind })
+				: id
+					? poster_url({ id, kind: bed_kind })
+					: "",
 			title: word,
 			under: word,
 			artist: String($remote.artist ?? ""),
@@ -547,18 +579,21 @@ export const bar$ = derived([remote$, sound, attach$, attached$], ([$remote, $so
 			duration: transport ? Number(clock.duration) || 0 : 0,
 			// **a place is a session's, and a film has none**: the bed is paused under
 			// a film, so its `2 of 9` would number an album nobody is hearing (§7.3)
-			// — the same rule rilti's bar keeps, one fold
-			place: transport && !film ? String($remote.place ?? "") : "",
+			// — the same rule rilti's bar keeps, one fold. **A slideshow keeps its
+			// place without a clock** (§12.4.4): `2 of 5` is the list's fact, not a
+			// second's.
+			place: film ? "" : String($remote.place ?? ""),
 			pending: $remote.pending ?? null,
 			refused: null,
 			present: $remote.present ?? null,
 			// **a screen's kind, off the record it names** (`word_of` is the room's
 			// one kind table): the no-transport word a bar owes a still
-			kind: id ? kind : "",
+			kind: id ? bed_kind : "",
 			// **what kind of thing is up, when there is nothing to press** — a
 			// picture or a note over a stopped room is words, not a clock, and the
-			// word is `stage.js::word_of`'s (`"a picture"`), never a fourth spelling
-			still: transport || !kind ? "" : word_of(kind),
+			// word is `stage.js::word_of`'s (`"a picture"`), never a fourth spelling.
+			// A presentation's kind leads when one stands, because it is the thing up.
+			still: transport || !(present_kind || bed_kind) ? "" : word_of(present_kind || bed_kind),
 			// **the session a bar compares** — `kind:key`, the one spelling both ends
 			// know (`@stores/screens` publishes it so), with its place and length
 			session: String($remote.session ?? ""),
@@ -570,8 +605,14 @@ export const bar$ = derived([remote$, sound, attach$, attached$], ([$remote, $so
 			home: $remote.home ?? "gear",
 			error: $remote.error ?? "",
 		}
+		// **the two channels, one rule** (§12.1): `loud`/`faint` are
+		// `cue.js::channels_of`'s, and every surface that draws `$bar` directly
+		// (the room's pill) reads them beside the flat fields above
+		return { ...fields, ...channels_of(fields) }
 	}
-	return {
+	// **the reading's own facts without a reading** (`landing`, `quiet`) and this
+	// hand's element detached — the same two channels, off the same rule
+	const palm_fields = {
 		...attachment,
 		remote: false,
 		// **attached with no reading is not the palm's song** (§7.2): `landing`
@@ -618,4 +659,5 @@ export const bar$ = derived([remote$, sound, attach$, attached$], ([$remote, $so
 				error: "",
 			}),
 	}
+	return { ...palm_fields, ...channels_of(palm_fields) }
 })

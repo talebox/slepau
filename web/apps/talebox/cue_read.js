@@ -22,7 +22,7 @@ import { BED_KINDS, channel_of as kind_channel, chunk_owned, exclusive_of, prese
 import { KINDS as SESSION_KINDS, expected_at } from "./session.js"
 import { GROUPS, num, bed_of, show_of, patched } from "./cue_acts.js"
 import { AUTHORITY_MS, contested, fresh_rows, seen_at } from "./cue_age.js"
-import { POSE_WORDS, ERRORS, error_said_of, home_said_of, present_said_of, ROOM_POSES, state_said } from "./cue_said.js"
+import { POSE_WORDS, ERRORS, bed_said_of, error_said_of, home_said_of, present_said_of, ROOM_POSES, state_said } from "./cue_said.js"
 
 /**
  * A chunk note's family word. A note is the one record that is not kurji's, so
@@ -771,16 +771,25 @@ export function shown_of(request, truth = {}) {
  * pinned to reads as the pin here, and loses its Dismiss. The row's `show`
  * carries no `pinned` field (`db/cue.rs::Show`), so a hand cannot tell the two
  * apart — and a missing press is the honest half of that guess.
+ *
+ * **The rule is three facts, and a stage row is only one way to hold them**
+ * (`dismissable_facts`): rilti's bar has the echo's own `present`/`home`/bed
+ * rather than a whole row (`docs/ui/rilti.md` §12.13, the `✕`), and the two
+ * entries may not disagree about one screen.
  */
-export function dismissable_of(row) {
-	const state = row_of(row)
-	if (!state?.show) return false
-	const idle = state.idle
+export function dismissable_facts(show, idle, bed) {
+	if (!show) return false
 	if (idle === "gear") return true
 	// a pinned *reel*: its items are the idle, so the show is the idle while the
 	// row's bed is that list
-	if (idle.source) return !listed(state.bed) || state.bed.source !== idle.source
-	return idle.record !== state.show.record
+	if (idle?.source) return !listed(bed) || bed.source !== idle.source
+	return idle?.record !== show.record
+}
+
+export function dismissable_of(row) {
+	const state = row_of(row)
+	if (!state?.show) return false
+	return dismissable_facts(state.show, state.idle, state.bed)
 }
 
 /** One clock, `m:ss` — and **never a dash**: a strip that said `—:—` would be
@@ -794,6 +803,116 @@ export const clock = (seconds) => duration_pretty(Math.floor(Number(seconds) || 
 
 /** The row's clock as a hand's strip draws it: `m:ss / m:ss`. */
 export const clock_of = (position, duration) => `${clock(position)} / ${clock(duration)}`
+
+/** **A session's own word, split back into a bed** — `kind:key` (`session_key`'s
+ *  spelling) is how a bar compares a list; the key half is what a screen's `idle`
+ *  carries, so a pinned reel and the bed under it can be told apart
+ *  (`dismissable_facts`). `null` when the bar has no session. */
+export const bed_of_session = (session) => {
+	const said = String(session ?? "")
+	const at = said.indexOf(":")
+	return at < 0 ? null : { kind: said.slice(0, at), source: said.slice(at + 1) }
+}
+
+/** **A kind's word without its article** — `a picture` → `picture`, for the one
+ *  press that names what it takes down (`Take the picture down`). */
+const noun_of = (kind) => word_of(kind).replace(/^an?\s+/, "")
+
+/**
+ * **A bar's two channels** (`docs/ui/rilti.md` §12.1) — the one rule every
+ * surface that draws `@stores/bar` reads, and the reason one record can no
+ * longer be two facts' worth of answer.
+ *
+ * > The loud line is the channel the clock and the transport belong to. The
+ * > faint line is the other channel.
+ *
+ * `loud` is `{name, clock, place, playing}` — the transport's channel, named;
+ * `faint` is `{said, kind, act}` — the other channel's phrase, its kind (what a
+ * sleeve is drawn of: a still's own picture, a note's blank) and the one act a
+ * hand may take on it (`"Take the picture down"`), `""` where a dismiss cannot
+ * act (`dismissable_facts`).
+ *
+ * The states, and why each one lands where it does:
+ *
+ * - **a film** owns the clock, so it is loud; the bed under it is one word
+ *   ([`bed_said_of`]) and is never named — a paused channel has no clock;
+ * - **a still over a bed that holds a body** is the other channel: the bed is
+ *   loud and the still is `a picture over the music`;
+ * - **a still over a bed that holds nothing** is the only thing up, so it is
+ *   the loud line — and it is *shown*, not named: the phrase carries the whole
+ *   of it (`a picture on the screen`) and the bed's channel is empty
+ *   (`nothing playing`);
+ * - **a bed alone** is loud, and the faint line is `""` — the surface's own
+ *   `album · artist` (its provenance) takes that line, or a list with no clock
+ *   says what it is (`a slideshow`);
+ * - **a screen at its gear** is the screen's name and where it rests.
+ *
+ * `holds` is *does the bed hold a body* — the third input `present_said_of`
+ * needs (`docs/ui/rilti.md` §12.4.6): `over the music` is a lie with nothing
+ * under it. A raw bar without the field is read off its transport, which is the
+ * same answer in every state a caller can hand this fold.
+ */
+export function channels_of(bar) {
+	const present = present_row(bar?.present)
+	// **a film owns the clock** (§7.3): `@stores/bar`'s own flag when it carries
+	// one, and the same law when a caller hands this fold a raw bar
+	const film = bar?.film != null ? !!bar.film : !!present && exclusive_of(present.kind)
+	const holds = bar?.holds != null ? !!bar.holds : !!bar?.transport && !film
+	const playing = !!bar?.playing
+	const clock = { position: Number(bar?.position) || 0, duration: Number(bar?.duration) || 0 }
+	// **the one act a hand may take on the presentation** (§12.13 Q9): only where
+	// a dismiss can act — a pinned picture wears no dead `✕`
+	const act =
+		present && dismissable_facts(present, home_of(bar?.home), bed_of_session(bar?.session))
+			? `Take the ${noun_of(present.kind)} down`
+			: ""
+	const nothing = { position: 0, duration: 0 }
+	// **the presentation's sentence** — `a picture over the music` while a bed holds
+	// a body under it, `a picture on the screen` when nothing is: the same string
+	// the card's `.over` and the roster's rows draw, so one screen is not described
+	// two ways
+	const phrase = present ? present_said_of(present, { transport: true, holds }) : ""
+	if (film)
+		return {
+			loud: { name: String(bar?.title ?? ""), clock, place: "", playing },
+			faint: { said: bed_said_of(holds), kind: "", act },
+			over: phrase,
+		}
+	if (present) {
+		// a still with a bed under it is the other channel; with nothing under it
+		// it is the only thing up, and only its shot is a name
+		if (holds)
+			return {
+				loud: { name: String(bar?.title ?? ""), clock, place: String(bar?.place ?? ""), playing },
+				faint: { said: phrase, kind: String(present.kind), act },
+				over: phrase,
+			}
+		return {
+			loud: { name: phrase, clock: nothing, place: "", playing: false },
+			faint: { said: state_said(false, 0), kind: String(present.kind), act },
+			over: phrase,
+		}
+	}
+	if (bar?.blank && !holds && !present)
+		return {
+			loud: { name: String(bar?.name ?? ""), clock: nothing, place: "", playing: false },
+			faint: { said: home_said_of(bar?.home), kind: "", act: "" },
+			over: "",
+		}
+	// **a bed alone** — a list whose kind has no clock (a reel) says what it is
+	// (`a slideshow`), and a clocked bed says nothing (`album · artist` is the
+	// surface's own provenance)
+	const session = bed_of_session(bar?.session)
+	return {
+		loud: { name: String(bar?.title ?? ""), clock, place: String(bar?.place ?? ""), playing },
+		faint: {
+			said: !bar?.transport && session ? word_of(session.kind) : "",
+			kind: "",
+			act: "",
+		},
+		over: "",
+	}
+}
 
 /**
  * **The screen's state, as the cast card reads it** (`docs/vidni.md` §7.13) —
@@ -817,6 +936,9 @@ export function strip_of_bar(bar) {
 	if (!bar?.remote) return null
 	const present = present_row(bar.present)
 	const kind = String(bar.kind ?? "")
+	// **the two channels** (§12.1) — the store's own fold when it carries one, and
+	// the same law when a caller hands this fold a raw bar
+	const { loud, faint, over } = channels_of(bar)
 	// **the no-transport kind word** — `@stores/bar`'s own when it carries one, and
 	// the same law when a caller hands this fold a raw bar: a still is *a picture*
 	// or *a note*, never a clock
@@ -824,23 +946,26 @@ export function strip_of_bar(bar) {
 	return {
 		pose: ROOM_POSES.includes(String(bar.pose)) ? String(bar.pose) : "bar",
 		name: bar.name || String(bar.device || ""),
-		clock: clock_of(bar.position, bar.duration),
-		playing: !!bar.playing,
-		// **what a screen is doing** — the card's own three words ([`state_said`])
-		// when there is a clock, or the kind it is when there is nothing to press: a
-		// still over a stopped room is *a picture*, never *paused*, which is the
-		// clock of a body nobody has (§7.3). **A blank screen is *nothing playing***
-		// on the bar and on the card alike; the bar used to say *paused* for it.
-		said: still || state_said(!!bar.playing, Number(bar.position) || 0),
-		title: String(bar.title ?? ""),
-		place: String(bar.place ?? ""),
+		clock: clock_of(loud.clock.position, loud.clock.duration),
+		playing: !!loud.playing,
+		// **what a screen is doing** — the card's own three words ([`state_said`]).
+		// The *kind* a still is is the faint line's now (`faint.said`): a picture
+		// over a stopped room is `nothing playing` under `a picture on the
+		// screen`, and the card says both rather than repeating its kind. **A blank
+		// screen is *nothing playing*** on the bar and on the card alike; the bar
+		// used to say *paused* for it.
+		said: state_said(!!loud.playing, loud.clock.position),
+		title: String(loud.name ?? ""),
+		place: String(loud.place ?? ""),
 		home: bar.home ?? "gear",
 		home_said: home_said_of(bar.home),
 		over: present?.record ?? "",
 		over_kind: present?.kind ?? "",
-		// **the room's own words** (`Screens.svelte` passes the same flag): a still
-		// over a stopped room is *a picture*, and a film is *a video on the screen*
-		over_said: present_said_of(present, { transport: !!bar.transport }),
+		// **the room's own words**, and the fold's own shape beside them: the
+		// faint channel's phrase, the kind a sleeve is drawn of, and the one act a
+		// hand may take on it (§12.1, §12.13 Q9)
+		over_said: String(over ?? ""),
+		faint: { said: String(faint.said ?? ""), kind: String(faint.kind ?? ""), act: String(faint.act ?? "") },
 		error: bar.error ?? "",
 		error_said: error_said_of(bar.error),
 		// **the bar's record and its kind** — what a sleeve is drawn of, and what a
@@ -855,8 +980,8 @@ export function strip_of_bar(bar) {
 		blank: !!bar.blank,
 		transport: !!bar.transport,
 		film: !!bar.film,
-		position: Number(bar.position) || 0,
-		duration: Number(bar.duration) || 0,
+		position: loud.clock.position,
+		duration: loud.clock.duration,
 		artist: String(bar.artist ?? ""),
 		// **the session a bar compares** (`kind:key`) and where in it the screen is
 		session: String(bar.session ?? ""),

@@ -112,15 +112,42 @@ export const over_said_of = (row) =>
  *
  * `present` is the bar's own `{record, kind}` (`@stores/bar`) or a row's `show`;
  * both carry the two fields the words are made of.
+ *
+ * **The third input is whether the bed holds a body** (`docs/ui/rilti.md` §12.4.6,
+ * §12.5) — not whether the bar has something to press: `over the music` is a lie
+ * when nothing is under it, so a presentation with no bed under it is
+ * `on the screen` (`a picture on the screen`). The four strings this had before —
+ * a picture, a note and a slideshow *over the music*, a film *on the screen* —
+ * are unchanged, and so is the `!transport` word a caller asks for when the still
+ * is the whole of what is up.
  */
-export function present_said_of(present, { transport = true } = {}) {
+export function present_said_of(present, { transport = true, holds = true } = {}) {
 	const kind = String(present?.kind ?? "")
 	const record = String(present?.record ?? "")
 	if (!record || !kind) return ""
 	const word = word_of(kind)
 	if (!transport) return word
-	return `${word} ${bed_under(kind) === "paused" ? "on the screen" : "over the music"}`
+	return `${word} ${bed_under(kind) === "paused" || !holds ? "on the screen" : "over the music"}`
 }
+
+/**
+ * **The bed's one word under a film** (§12.4.5) — the paused channel is not
+ * named, because a channel with no clock is not a name a hand can check; what a
+ * hand needs is *why the sound stopped*, and it is one word long. A film over a
+ * screen holding nothing says the card's third word instead (`state_said`).
+ */
+export const bed_said_of = (holds) => (holds ? "the music, paused" : state_said(false, 0))
+
+/**
+ * **Which line an act's sentence belongs to** (`docs/ui/rilti.md` §12.4.9, B7) —
+ * the loud line is the transport's channel and the faint line is the
+ * presentation's, so a sentence about the screen (a `present` on its way, a
+ * `dismiss` nobody took) is said on the faint line and never on the song's, and
+ * a transport's sentence is said on the song's line.
+ */
+export const FAINT_ACTS = ["present", "dismiss"]
+export const act_channel = (verb) =>
+	FAINT_ACTS.includes(String(verb ?? "")) ? "faint" : "loud"
 
 /**
  * **Who else is driving a screen** (§7.4), as a row says it: `held by ruben`, or

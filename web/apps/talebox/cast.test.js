@@ -212,7 +212,7 @@ test("the card lives in the machine's corner, and the sound slot is its door", (
 	// **film's next is its own +10 s** (`@stores/screens::bar_skip`); a list's
 	// next is drawn only where there is one (§7.9 — a list is not a ring, and the
 	// last item's arrow was a press that asked for nothing)
-	assert.match(SLOT, /said=\{bar_sub\}/)
+	assert.match(SLOT, /said=\{bar_said\}/)
 	assert.match(SLOT, /skip=\{\$bar\.film \|\| \$bar\.index \+ 1 < \$bar\.of\}/)
 	// **no cast mark bolted onto it**: the pill grows no second control of its own
 	assert.doesNotMatch(PILL, /data-cast/, "the slot names no cast witness")
@@ -341,6 +341,36 @@ test("the card reads the bar's facts, not a third copy of the echo", () => {
 	assert.match(CAST, /data-cast-pending=\{claim\?\.pending\?\.verb \?\? ""\}/)
 })
 
+test("the card's two rows: the loud channel, then the faint one", () => {
+	// **§12.8, B6**: five facts in one wrapped paragraph were unreadable at 374 px.
+	// Two rows now — the loud channel (the screen's name, its clock, its place) and
+	// the faint one (the state word and the phrase) — and **every `data-cast-*`
+	// span keeps its name**, so the vidni lane reads the same hooks.
+	const start = CAST.indexOf('class="strip"');
+	const strip = CAST.slice(start, CAST.indexOf("</p>", start));
+	assert.equal((strip.match(/class="row"/g) ?? []).length, 2, "exactly two rows");
+	for (const hook of [
+		"data-cast-name",
+		"data-cast-clock",
+		"data-cast-place",
+		"data-cast-what",
+		"data-cast-over-said",
+		"data-cast-error-said",
+		"data-cast-home-said",
+		"data-cast-title",
+		"data-cast-sending",
+	])
+		assert.match(strip, new RegExp(hook), `the card keeps ${hook}`);
+	// row 1 is the loud line, in the order a hand checks it: name, clock, place
+	const first = strip.slice(0, strip.indexOf('class="row"', strip.indexOf('class="row"') + 1));
+	assert.ok(first.indexOf("data-cast-name") < first.indexOf("data-cast-clock"));
+	assert.ok(first.indexOf("data-cast-clock") < first.indexOf("data-cast-place"));
+	// row 2 is the faint line: the state word, then what is up over the bed
+	const second = strip.slice(strip.indexOf('class="row"', strip.indexOf('class="row"') + 1));
+	assert.ok(second.indexOf("data-cast-what") < second.indexOf("data-cast-over-said"));
+	assert.match(CAST.slice(CAST.indexOf("<style>")), /\.strip \.row \{[^}]*display: flex/s, "a row wraps inside itself");
+});
+
 test("pairing left the card for the family page, roster and all", () => {
 	// **the card hands nothing to a television any more**
 	assert.doesNotMatch(CAST, /data-cast-pair|data-cast-forget|approve_screen|forget_screen/)
@@ -369,13 +399,18 @@ test("the card's top channel is its transport's, and one act has one word", () =
 	// card's row 1 presses the film's own — toggle and ±10 s — never the bed's
 	// pause/skip/stop, which `screens.js::sync_element` holds paused under a film
 	assert.match(BAR, /const film = presents && exclusive_of\(present_kind\)/)
-	// **three questions, not one** (`bar.test.js` drives them): what the bar
-	// *names*, whether there is anything to *press* (`transport`: a film's own
-	// clock or a bed with a body — a still is words, not a clock), and the clock
-	// only while there is a transport. An idle screen's stale `4:54` and a picture's
-	// phantom seek were both a bar inheriting a clock it had no right to.
-	assert.match(BAR, /const transport = film \|\| !!bed_body/)
-	assert.match(BAR, /const blank = !id && !transport/)
+	// **three questions, not one** (`bar.test.js` drives them): what the bar names,
+	// whether there is anything to *press* (`transport`: a film's own clock or a
+	// bed whose kind carries one — a still is words, and a slideshow's kind has no
+	// clock), and the clock only while there is a transport (§12.1, B1). An idle
+	// screen's stale `4:54` and a picture's phantom seek were both a bar
+	// inheriting a clock it had no right to.
+	assert.match(BAR, /const clocked = !bed_kind \|\| BED_KINDS\.includes\(bed_kind\) \|\| exclusive_of\(bed_kind\)/)
+	assert.match(BAR, /const transport = film \|\| \(holds && clocked\)/)
+	// **`id` is the transport's record** (§12.0's last defect): a page's row marks
+	// the song while a picture stands, and the `✕` acts on the presentation
+	assert.match(BAR, /const id = film \? present : holds \? bed_body : ""/)
+	assert.match(BAR, /const blank = !present && !holds/)
 	assert.match(BAR, /playing: transport && !!clock\.playing/)
 	assert.match(BAR, /position: transport \? Number\(clock\.position\) \|\| 0 : 0/)
 	// **the film's clock is a sample on this page's clock too** (`docs/vidni.md` §6):

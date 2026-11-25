@@ -58,7 +58,7 @@
 	import { sound, resume, seek, stop as sound_stop } from "@stores/sound";
 	import { as_named, facts_of } from "@stores/facts";
 	import { peaks_of } from "@stores/peaks";
-	import { bar_prev, bar_skip, bar_toggle, let_go_here, screens$ } from "@stores/screens";
+	import { bar_prev, bar_skip, bar_toggle, cast, let_go_here, screens$ } from "@stores/screens";
 	import {
 		attached$,
 		begin_at,
@@ -77,7 +77,9 @@
 	import { bar$ as bar, on_bar_of } from "@stores/bar";
 	import { duration_pretty, time_readout } from "@utils/media";
 	import { session_key } from "../talebox/session.js";
+	import { chunk_owned } from "../talebox/stage.js";
 	import {
+		act_channel,
 		attach_row,
 		claim_said,
 		LANDING_SAID,
@@ -173,31 +175,22 @@
 	 *  television and write into it. */
 	$: live = pose === "own" || (!!strip && strip.transport);
 
-	/** **The line under the title** — the record's own album and artist
-	 *  (`on_bar.local`: the page's tags, and a queue's own two words only when the
-	 *  queue *is* the album), else the room's `strip.over_said`/`artist`; this
-	 *  hand's queue's line while the bar is its own; and the sentences a screen
-	 *  owes: an act in flight or lost, another hand's takeover, a refusal, and the
-	 *  age of a screen that stopped answering.
-	 *
-	 *  **The place is not on this line** (§3.9): `.at` draws it once, and the line
-	 *  drew it a second time (the owner's *"the clock and the place are drawn
-	 *  twice"*).
+	/** **The line under the title** — the faint channel (§12.1): the other
+	 *  channel's phrase while one stands (`a picture over the music`), and the
+	 *  loud channel's own provenance when nothing else is up (`album · artist`) —
+	 *  **shown, not named** (Q10): a still's uploaded file name is never drawn, and
+	 *  while it stands the album·artist yields to the phrase (the sleeve keeps the
+	 *  fact). The place is not on this line (§3.9): `.at` draws it once.
 	 *
 	 *  **A record queued from another album says that album's name** (§7 C12):
 	 *  the tail's entry carries its own `artist`/`album` (`menu.js::queued`), so
 	 *  a hand that put *Venus* after *Night Ferry* reads *ARTPOP · Lady Gaga*
 	 *  under it — the album the record is from, never the one that ran out. */
 	$: album_line = strip
-		? strip.blank
-			? strip.name
-			: strip.transport
-				? [strip.over_said, on_bar?.local?.album, on_bar?.local?.artist || strip.artist]
-						.filter(Boolean)
-						.join(" · ")
-				: // **a still is words, not a clock** (§7.3): the room's own word for what
-					// is up (`strip.still`: *a picture*, *a note*) — never a fourth state word
-					strip.still || strip.over_said || strip.home_said
+		? strip.faint?.said ||
+			[on_bar?.local?.album, on_bar?.local?.artist || strip.artist]
+				.filter(Boolean)
+				.join(" · ")
 		: pose === "quiet"
 			? QUIET_SAID
 			: pose === "landing"
@@ -207,7 +200,20 @@
 					: [$sound.album, $sound.artist].filter(Boolean).join(" · ");
 	$: screen_said = claim_said({ quiet: pose === "quiet", taken: $bar.taken, held_by: $bar.held_by });
 	$: sending = pending_said($bar.pending);
+	/** **The sentence sits on the channel whose act it was** (§12.4.9, B7): a
+	 *  transport act's sentence on the song's line, the presentation's on the
+	 *  faint one — a lost `dismiss` said on the song's line is the same bug in a
+	 *  smaller font. */
+	$: act_line = act_channel($bar.pending?.verb ?? "");
+	$: loud_said = act_line === "loud" ? sending : "";
+	$: faint_said = act_line === "faint" ? sending : "";
 	$: refused_said = strip?.error_said ?? "";
+	/** **The faint line's one sentence** — an act on its way, a lost one, another
+	 *  hand's sentence, a refusal — and **the phrase yields to it** (§12.4.9): a
+	 *  transient sentence is news, a standing phrase is context, and what the line
+	 *  gave up the sleeve still holds. */
+	$: line_said = faint_said || screen_said || refused_said;
+	$: line_tone = refused_said && line_said === refused_said ? "refused" : "sending";
 	/** **the clock the bar draws** — the screen's own sample (a film's included),
 	 *  and only where there is a transport (§7.3): a picture over a stopped room
 	 *  is words, not seconds. */
@@ -252,25 +258,30 @@
 			? $queue$.index - $queue$.tracks.length
 			: null;
 
-	/** **The sleeve is the room's** (§7.13): the same record the bar names — a
-	 *  still's own picture while a still is up, a film's poster while one owns the
-	 *  screen, the screen's record otherwise. The hand's album sleeve is the one
-	 *  exception, and it is not an exception of *what* is named: while the
+	/** **The sleeve is the presentation's while one stands** (§12.2): a picture's
+	 *  own image, a film's poster, a note's blank (chunk's record has no face at
+	 *  kurji's door). With nothing presented it is the bed's — and while the
 	 *  screen's session **is** the hand's queue, the queue's one picture for nine
-	 *  tracks is the same picture. */
+	 *  tracks is the same picture, so the hand's own art is drawn rather than
+	 *  asking the screen's record for a second copy of it. */
+	$: presenting = !!strip?.over;
 	$: same_session = !!$queue$ && !!strip?.session && strip.session === session_key($queue$.kind, $queue$.key);
 	$: cover = strip
-		? strip.id
-			? same_session
-				? ($queue$?.cover ?? null)
-				: strip.id
-			: ""
+		? presenting
+			? chunk_owned(strip.over_kind)
+				? null
+				: strip.over
+			: strip.id
+				? same_session
+					? ($queue$?.cover ?? null)
+					: strip.id
+				: ""
 		: pose !== "own"
 			? ""
 			: on_queue
 				? ($queue$?.cover ?? null)
 				: $sound.id || null;
-	$: cover_kind = strip ? strip.kind : on_queue ? "" : $sound.kind;
+	$: cover_kind = strip ? (presenting ? strip.over_kind : strip.kind) : on_queue ? "" : $sound.kind;
 
 	/** **The door to the screen that is playing** — the same row home draws under
 	 *  *you* (`cue.js::attach_row`), because a person listening on this page is
@@ -369,6 +380,16 @@
 	function stop_bar() {
 		stop();
 		sound_stop();
+	}
+
+	/** **The presentation's one act** (§12.13 Q9, §12.4.2): the `✕` takes what is
+	 *  up on the screen down, and it exists only where `strip.faint.act` says a
+	 *  dismiss can act (`cue.js::dismissable_of`'s rule) — a pinned picture wears
+	 *  no dead press. The title is the fold's (`Take the picture down`), never a
+	 *  second wording here. */
+	function take_down() {
+		if (!strip?.faint?.act || !$bar.device) return;
+		cast($bar.device, "dismiss").catch(() => {});
 	}
 
 	/** **The panel is the hand's own queue, or it is nothing.** A screen's bar
@@ -558,13 +579,16 @@
 				aria-expanded={own ? open : undefined}
 				aria-live="polite"
 			>
-				<strong>{on_name}</strong>
-				<!-- **one line, and every sentence on it is the room's own** (§7.13):
-				     the bar's fold (`strip.over_said`, `on_bar.local`), what a press is
-				     owed (`cue.js::pending_said` — including an act the screen never
-				     took), the takeover a hand is owed (`claim_said`), and the screen's
-				     own refusal (`strip.error_said`). A bar over a screen that hears
-				     nothing says its last word and offers no transport (`live`). -->
+				<strong
+					>{on_name}{#if loud_said}<i class="sending"> · {loud_said}</i>{/if}</strong
+				>
+				<!-- **one line, and every sentence on it is its own channel's** (§12.4.9,
+				     B7): a transport's sentence rides the loud line (the name stays), and a
+				     sentence about the screen — a `present` on its way, a lost `dismiss`, a
+				     takeover (`claim_said`), a refusal (`strip.error_said`) — takes the
+				     faint line, where **the phrase yields to it** (the sleeve still holds
+				     the picture). A sound that stopped is the loud channel's failure and
+				     replaces the line, as it always did (§5.3, C18). -->
 				<span>
 					{#if $sound.error}
 						<!-- **The sound stopped is the whole line** (`docs/ui/rilti.md` §5.3,
@@ -574,12 +598,10 @@
 						     streamed on its own failed silently. It replaces the line now, for
 						     every bar, and the ▶ retries the body (`bar_press`). -->
 						<span class="stopped">{STOPPED_SAID}</span>
+					{:else if line_said}
+						<span class={line_tone}>{line_said}</span>
 					{:else}
-						<span>
-							{album_line}{#if sending}<span class="sending"> · {sending}</span>{/if}{#if screen_said}<span
-									class="sending"> · {screen_said}</span
-								>{/if}{#if refused_said}<span class="refused"> · {refused_said}</span>{/if}
-						</span>
+						{album_line}
 					{/if}
 			</svelte:element>
 			<!-- **Two numbers, and they are not the same number.** The clock is where
@@ -657,6 +679,24 @@
 							>
 						</button>
 					{/if}
+				{/if}
+				<!-- **the presentation's one act** (§12.13 Q9): one `✕` at the row's end,
+				     44.2 px like every other press, drawn only where `strip.faint.act`
+				     says a dismiss can act — a pinned picture wears no dead press (the
+				     title is the fold's own: `Take the picture down`). It is not inside
+				     `live`: a picture over a stopped bed has nothing to play and still has
+				     this one press. -->
+				{#if strip?.faint?.act}
+					<button
+						class="take"
+						on:click={take_down}
+						aria-label={strip.faint.act}
+						title={strip.faint.act}
+					>
+						<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+							><path d={CROSS} /></svg
+						>
+					</button>
 				{/if}
 			</span>
 		</div>
@@ -1098,6 +1138,27 @@
 	.acts .main svg {
 		width: 1.4em;
 		height: 1.4em;
+	}
+	/* **the presentation's one act** (§12.10, §12.13 Q9): the panel's tail `✕`'s
+	   pixel-for-pixel grammar — `--text-muted` at rest, `--text-bright` on
+	   hover/focus, `--tone-bad` at 14 % as the ground — in the acts row's own
+	   2.6rem box, so the press is born at the 44 px floor and no hit area is
+	   grown. Nothing new: the same ink as the ✕ that drops a queued row. */
+	.acts .take svg {
+		width: 0.95em;
+		height: 0.95em;
+	}
+	.acts .take:hover:not(:disabled),
+	.acts .take:focus-visible {
+		color: var(--text-bright);
+		background: color-mix(in srgb, var(--tone-bad, var(--text-main)) 14%, transparent);
+	}
+	.acts .take:focus-visible {
+		outline: 2px solid var(--focus);
+		outline-offset: -2px;
+	}
+	.acts .take:active:not(:disabled) {
+		background: color-mix(in srgb, var(--tone-bad, var(--text-main)) 24%, transparent);
 	}
 
 	/* ── the panel's body: the wave, then the album ───────────────────────── */

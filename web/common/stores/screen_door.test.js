@@ -1,0 +1,55 @@
+/**
+ * **The corner's list, before the hand knows its own name** (`docs/vidni.md`
+ * §7.1) — the owner: *"look at how buggy the taps here feel"*, and the first
+ * finding under it: the corner could offer the device this page *is*.
+ *
+ * `marks_of` filters the picker's rows by `me()` (`@stores/pose::device$`), and
+ * the device name is filled **asynchronously at boot** (`pose.js::boot`, the
+ * shell's `shell_state` answer). While it is `""` the filter compares every row
+ * against `""`, drops nothing, and the page's own row — the palm's own sound —
+ * stands as a pill. A press at it claims itself, attaches, and `attach()`
+ * pauses the page's own element: the exact self-attach §7.1 forbids.
+ *
+ * So the guard is not in the filter's comparison but *before* it: an empty
+ * `who` is "no list yet". A corner has nothing safe to offer until it knows
+ * which row is its own.
+ */
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { get } from "svelte/store"
+
+import { device$ } from "./pose.js"
+import { marks_of } from "./screen_door.js"
+
+/** The picker's rows: this page's own device, and two others. */
+const ROWS = [
+	{ device: "kitchen", name: "Kitchen" },
+	{ device: "hall", name: "Hall" },
+	{ device: "porch", name: "Porch" },
+]
+
+const devices = (rows) => rows.map((row) => row.device)
+
+test("a corner with no name offers nothing, and a known one never itself", () => {
+	const was = get(device$)
+	try {
+		// **before the boot settles** (`device$` is `""`): a filter against
+		// nothing drops nothing — the old list was all three rows, this page's own
+		// included. The door waits instead of offering the self-press.
+		device$.set("")
+		assert.deepEqual(marks_of(ROWS), [], "an unknown who is no list, not every row")
+
+		// **once the name is known**: this page's row is dropped, the others stand
+		device$.set("kitchen")
+		assert.deepEqual(devices(marks_of(ROWS)), ["hall", "porch"], "the palm is not a screen to itself")
+
+		// …and the screen this hand is on is kept even after its row leaves the
+		// picker (`marks_of`'s own addition) — but only once the name is known
+		assert.deepEqual(devices(marks_of([], "kitchen")), ["kitchen"])
+		assert.deepEqual(marks_of([], "kitchen"), [{ device: "kitchen", name: "" }])
+		device$.set("")
+		assert.deepEqual(marks_of([], "kitchen"), [], "not even the attached row before the name")
+	} finally {
+		device$.set(was)
+	}
+})

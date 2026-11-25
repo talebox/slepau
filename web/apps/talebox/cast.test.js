@@ -33,7 +33,7 @@ const ROW = row_of({ at: 1, by: "hand", bed: { kind: "album", source: "k", index
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8")
 
-const CAST = read("./Cast.svelte")
+const CAST = read("./ScreensPanel.svelte")
 const DOOR = read("./cast.js")
 const STAGE = read("./stage.js")
 /** **The barrel and its four subjects, as one text** — a cell below holds a
@@ -138,25 +138,25 @@ test("each record's own page carries one pressed button, and it binds its own re
 })
 
 test("the shell sends the page's record — to the screen this hand is on, else the picker on it", () => {
-	assert.match(CAST, /import \{ ask\$, card\$, close_card, open_card, toggle_card \} from "\.\/cast\.js"/)
-	assert.match(CAST, /if \(\$ask\$ && \$ask\$ !== seen_ask\)/)
+	assert.match(CAST, /import \{ ask\$, card\$, close_card, open_card \} from "\.\/cast\.js"/)
+	assert.match(CAST, /if \(popup && \$ask\$ && \$ask\$ !== seen_ask\)/)
 	assert.match(CAST, /async function cast_asked\(want\)/)
 	// one press, no question when the hand has a screen; the picker on the record
 	// when it does not — the same rule §7.12 gave the corner act
 	// **the screen this hand is ON is the answer to "where to?"** (the owner,
 	// 2026-11-27: *"i attached but a cast button in kurji still asking where to?"*):
-	// the target is the card's own pick, else the hand's attachment — and the press
+	// the target is the panel's own pick, else the hand's attachment — and the press
 	// claims it through the page's one hold, as a pick does
-	assert.match(CAST, /const target = device \|\| \$attached\$ \|\| ""/)
-	assert.match(CAST, /hold\.take\(target\);\s*const ok = await send_named\(want\)/)
+	assert.match(CAST, /const target = device \|\| on \|\| ""/)
+	assert.match(CAST, /hold\.take\(target\);\s*const ok = await send_named\(want, target\)/)
 	assert.match(CAST, /open_card\(\);\s*nominate\(want\);\s*refresh_screens\(\)/)
 	// the verb is `cast_of`'s / a `load` for a session — never a second decision
-	assert.match(CAST, /function send_named\(want\)/)
-	assert.match(CAST, /if \(want\.session\) return send\("load", \{ session: want\.session \}\)/)
+	assert.match(CAST, /function send_named\(want, target\)/)
+	assert.match(CAST, /if \(want\.session\) return write\(target, "load", \{ session: want\.session \}\)/)
 	assert.match(CAST, /const act = cast_of\(want\.kind\)\.act/)
-	assert.match(CAST, /send\("present", \{ present: want\.record, kind: want\.kind \}\)/)
+	assert.match(CAST, /write\(target, "present", \{ present: want\.record, kind: want\.kind \}\)/)
 	// the nomination is spent by the press that used it
-	assert.match(CAST, /send_named\(want\)\.then\(\(ok\) => ok && drop_nomination\(\)\)/)
+	assert.match(CAST, /send_named\(want, row\.device\)\.then\(\(ok\) => ok && drop_nomination\(\)\)/)
 	assert.match(CAST, /data-cast-nomination/)
 })
 
@@ -167,8 +167,12 @@ test("the card's Skip names the list's length, the way the bar's own arrow does"
 	// refuses the step when the presser says how long the list is (and only then:
 	// a press that has not resolved the list still names the step it always did);
 	// the one presser that can say it holds the bar, and `$bar.of` is *2 of 9*.
-	// The card's Skip is the bar's own next control, so it passes the same bound.
-	assert.match(CAST, /on:click=\{\(\) => send\("skip", \{ of: \$bar\.of \}\)\}/)
+	// The card's Skip is the bar's own next control, so it passes the same bound —
+	// `press_of_row`'s fold, with the length the page resolved (`of_of`).
+	assert.match(CAST, /on:click=\{\(\) => press_row\(row\.row, "skip"\)\}/)
+	assert.match(CAST, /const of_of = \(row\) => Number\(written\[row\.device\]\?\.of\) \|\| 0/)
+	assert.match(CAST, /press_of_row\(row, verb, \{ of: of_of\(row\) \}\)/)
+	assert.match(CAST, /send\("skip", \{ index: act\.index, of: of_of\(row\) \}\)/)
 	// **the bar's own arrow is the same bound, chosen by the fold** (`press.js`):
 	// the index it names is the one the fold decided and the length still rides
 	// beside it, so a step past the end is refused for this presser too
@@ -180,13 +184,13 @@ test("the card lives in the machine's corner, and the sound slot is its door", (
 	// **in `Shell.svelte`'s `.corner-stack`**, under the identity card
 	const stack = SHELL.slice(
 		SHELL.indexOf('class="corner-stack"'),
-		SHELL.indexOf("</div>", SHELL.indexOf("<Cast />", SHELL.indexOf('class="corner-stack"'))),
+		SHELL.indexOf("</div>", SHELL.indexOf("<ScreensPanel />", SHELL.indexOf('class="corner-stack"'))),
 	)
 	assert.match(stack, /<Identity \/>/)
-	assert.match(stack, /<Cast \/>/)
+	assert.match(stack, /<ScreensPanel \/>/)
 	assert.ok(
-		stack.indexOf("<Identity />") < stack.indexOf("<Cast />"),
-		"the card hangs under the identity card",
+		stack.indexOf("<Identity />") < stack.indexOf("<ScreensPanel />"),
+		"the panel hangs under the identity card",
 	)
 	// **opened by the sound slot** — `@comps/SoundPill`'s body dispatches `open`
 	// for the bands that have no other press (a chat's row, a note's embed), and
@@ -265,7 +269,7 @@ test("the card's row asks one derivation of *playing*, and the attach row asks f
 	// actually playing some form of audio"*): a screen whose *film* was playing read
 	// `nothing playing`, because the words came off the bed alone — a film's sound
 	// and clock are its own `show` group (§7.3)
-	assert.match(CAST, /const shown = shown_said;/)
+	assert.match(CAST, /shown_said\(row\)/)
 	assert.doesNotMatch(CAST, /row\.bed\?\.playing \? "playing"|const shown = \(row\)/)
 })
 
@@ -274,46 +278,47 @@ test("a pick attaches; only a nomination or the card's own Cast sends", () => {
 	// what's currently playing on the hand there"*): picking a screen used to attach
 	// *and* `send_current()`, so choosing a screen took over whatever was playing on
 	// it. A pick is now attach-only; what lands on the screen is either a record a
-	// page nominated (`ask_cast`, the person naming the thing) or the card's own
-	// `Cast` press on row 2.
-	assert.match(CAST, /function pick\(next, \{ ask_name = true, stay = false \} = \{\}\)/)
-	assert.match(CAST, /if \(want\) send_named\(want\)\.then\(\(ok\) => ok && drop_nomination\(\)\);/)
-	const pick = CAST.slice(CAST.indexOf("function pick("), CAST.indexOf("function control_screen("))
-	assert.match(pick, /hold\.take\(next\);/)
-	assert.doesNotMatch(pick, /send_current|send\(\s*"(play|load|present)"/, "a bare pick writes no bed or show act")
-	// the two doors that still send are the card's own: the record it holds
-	assert.match(CAST, /function send_current\(\)/)
-	assert.match(CAST, /on:click=\{send_current\}/)
-	assert.match(CAST, /on:click=\{present_here\}/)
-	// and a pick's transport still acts at the device: the pick's hold claims (and
-	// `@stores/screens::claim` is what publishes `remote$`, where `strip` and the
-	// card's pause/play read their truth) — one owner for that pair, not a third
-	// spelling of it here
+	// page nominated (`ask_cast`, the person naming the thing) or the panel's own
+	// `Cast` press on a row.
+	assert.match(CAST, /function pick\(row\)/)
+	assert.match(CAST, /if \(want\) send_named\(want, row\.device\)\.then\(\(ok\) => ok && drop_nomination\(\)\);/)
+	const pick = CAST.slice(CAST.indexOf("function pick("), CAST.indexOf("function let_go("))
+	assert.match(pick, /hold\.take\(row\.device\);/)
+	assert.doesNotMatch(pick, /send_current|send_named\(want\)|write\(\s*row\.device,\s*"(play|load|present)"/, "a bare pick writes no bed or show act")
+	// the two doors that still send are the panel's own: the record it holds
+	assert.match(CAST, /function send_current\(row\)/)
+	assert.match(CAST, /on:click=\{\(\) => send_current\(row\.row\)\}/)
+	assert.match(CAST, /on:click=\{\(\) => present_here\(row\.row\)\}/)
+	// and a pick's hold claims (and `@stores/screens::claim` is what publishes
+	// `remote$`, where `strip` and the row's transport read their truth) — one
+	// owner for that pair, not a third spelling of it here
 	assert.match(CAST, /const hold = screen_door\(\)/)
 	assert.match(
 		HOLD,
 		/const take = \(device\) => \{[\s\S]{0,160}?release = claim\(device\);[\s\S]{0,40}?attach\(device\);/,
 	)
-	assert.match(CAST, /function toggle_remote\(\) \{\s*return send\(strip\?\.playing \? "pause" : "play"\);/)
-	// **the write and the hold name one screen**: the card's pick, else the hand's
-	// attachment — `send` returning early on an empty pick was the cast that showed
-	// nothing after attaching
-	assert.match(CAST, /async function send\(verb, extra = \{\}\) \{\s*const target = device \|\| \$attached\$ \|\| ""/)
-	assert.match(CAST, /async function send\(verb, extra = \{\}\)[\s\S]*?await cast\(target, verb, extra\)/)
+	// **the row's own transport is `press_of`'s**, not a second reading of the bed:
+	// a film's toggle is the film's, a bed's is its pause/play
+	assert.match(CAST, /const press = press_of\(row\)/)
+	assert.doesNotMatch(CAST, /function toggle_remote\(\)/)
+	// **the write names the screen it is about**: every press passes the row's
+	// device, and a failed write is said (`write` is the one road)
+	assert.match(CAST, /async function write\(target, verb, extra = \{\}\) \{\s*if \(!target\) return false/)
+	assert.match(CAST, /async function write\(target, verb, extra = \{\}\)[\s\S]*?await cast\(target, verb, extra\)/)
 })
 
 test("a screen's row carries its own transport, and attaching is not the way to reach it", () => {
 	// **the owner's control outside attachment** (2026-12: *"say I want to pause
-	// music playing upstairs without attaching"*): an *active* row in the picker gets
-	// a pause press that acts at that device — a film's own toggle, else the bed's
-	// pause — and never claims or attaches
+	// music playing upstairs without attaching"*): a row gets a control press that
+	// acts at that device — `cue.js::press_of`'s one glyph, a film's own toggle or
+	// the bed's pause/play — and never claims or attaches
 	assert.match(CAST, /import \{[^}]*\bcontrol_of\b[^}]*\} from "\.\/cue\.js"/)
-	assert.match(CAST, /\{#if control_of\(row\)\}/)
-	assert.match(CAST, /data-cast-control=\{control_of\(row\)\.act\}/)
-	assert.match(CAST, /on:click=\{\(\) => control_screen\(row\)\}/)
-	const control = CAST.slice(CAST.indexOf("function control_screen("), CAST.indexOf("function pin_screen("))
-	assert.match(control, /cast\(row\.device, "present_toggle", \{ row \}\)/)
-	assert.match(control, /cast\(row\.device, "pause", \{ row \}\)/)
+	assert.match(CAST, /\{#if press_of\(row\.row\)\}/)
+	assert.match(CAST, /data-cast-control=\{control_of\(row\.row\)\?\.act \?\? ""\}/)
+	assert.match(CAST, /on:click=\{\(\) => control_screen\(row\.row\)\}/)
+	const control = CAST.slice(CAST.indexOf("function control_screen("), CAST.indexOf("function press_row("))
+	assert.match(control, /const press = press_of\(row\)/)
+	assert.match(control, /write\(row\.device, press\.verb, \{ row \}\)/)
 	assert.doesNotMatch(control, /\battach\(|\bclaim\(|send_current/, "no attach, no claim, no cast of the hand's own")
 	// **passive rows get no transport**: `control_of` is `active_of`'s fold, and the
 	// template asks it rather than asking `bed.playing` a second time
@@ -329,20 +334,21 @@ test("a screen's row carries its own transport, and attaching is not the way to 
 	assert.match(SCREENS, /row: opts\.row \?\? null,/)
 })
 
-test("the card reads the bar's facts, not a third copy of the echo", () => {
+test("the panel reads the bar's facts, not a third copy of the echo", () => {
 	// the same derivation the sound slot draws — attached the echo, detached the
-	// element — and the card's own strip is a fold of it (`cue.js::strip_of_bar`)
+	// element — and the panel's own strip for the screen this hand is on is a fold
+	// of it (`cue.js::strip_of_bar`)
 	assert.match(CAST, /import \{ bar\$ as bar \} from "@stores\/bar"/)
 	assert.match(CAST, /\$: strip = strip_of_bar\(\$bar\)/)
-	assert.match(
-		CAST,
-		/import \{ claim_said, control_of, dismissable_of, home_said_of, shown_said, strip_of_bar \} from "\.\/cue\.js"/
-	)
-	// **one fold for the three sentences** (§7.4, §7.14): the card's status line and
-	// the room's own strip read `cue.js::claim_said`, so a screen cannot be *held by
-	// ruben* in one place and *another hand took it* in the other
-	assert.match(CAST, /\$: claim = \$claimed\$ && String\(\$claimed\$\.device \?\? ""\) === String\(device\) \? \$claimed\$ : null/)
+	assert.match(CAST, /import \{[^}]*\bstrip_of_bar\b[^}]*\} from "\.\/cue\.js"/s)
+	assert.match(CAST, /import \{[^}]*\bclaim_said\b[^}]*\} from "\.\/cue\.js"/s)
+	// **one fold for the three sentences** (§7.4, §7.14): the panel's status line
+	// and the room's own strip read `cue.js::claim_said`, so a screen cannot be
+	// *held by ruben* in one place and *another hand took it* in the other
+	assert.match(CAST, /\$: claim = \$claimed\$ && String\(\$claimed\$\.device \?\? ""\) === on \? \$claimed\$ : null/)
 	assert.match(CAST, /\$: status = claim_said\(claim\)/)
+	// the dismiss press is that screen's own row's rule, not the claim's stage
+	assert.match(CAST, /dismissable_of\(row\.row\)/)
 	assert.match(CUE, /export function claim_said\(claim\)/)
 	assert.match(CUE, /export const TAKEN_SAID = "Another hand took the screen\."/)
 	assert.match(CUE, /export function strip_of_bar\(bar\)/)
@@ -463,10 +469,14 @@ test("the card's top channel is its transport's, and one act has one word", () =
 	assert.match(read("../../apps/talebox/cue_age.js"), /export function row_at\(group, row, now = Date\.now\(\)\)/)
 	assert.match(read("../../apps/talebox/cue_age.js"), /seen_at\(row, now\)/)
 	assert.doesNotMatch(SCREENS, /bar_at\(null, show, Date\.now\(\)\)/, "never the device's stamp against the page's clock")
-	assert.match(CAST, /\{#if \$bar\.film\}/)
-	assert.match(CAST, /on:click=\{film_toggle\}/)
-	assert.match(CAST, /present_toggle\(device\)/)
-	assert.match(CAST, /present_step\(seconds, device\)/)
+	assert.match(CAST, /row\.film/)
+	assert.match(CAST, /on:click=\{\(\) => film_step\(row\.row, -10\)\}/)
+	assert.match(CAST, /function film_step\(row, seconds\)/)
+	assert.match(CAST, /write\(row\.device, "present_step", \{ row, position: seconds \}\)/)
+	// the film's toggle is the film's: `press_of`'s verb (`present_toggle`), which
+	// `control_screen` hands to the store — never a second `bar.film` test in a click
+	assert.match(CAST, /const press = press_of\(row\)/)
+	assert.match(CAST, /write\(row\.device, press\.verb, \{ row \}\)/)
 	// the sound slot's own play/pause and seek follow the same truth — and they are
 	// the store's, read by both pages that draw the pill (§7.2, `screens.js`'s
 	// `bar_toggle`/`bar_seek`: one translation, never two copies of which channel
@@ -478,9 +488,32 @@ test("the card's top channel is its transport's, and one act has one word", () =
 	assert.match(SCREENS, /if \(act\.channel === "film"\) return Promise\.resolve\(present_toggle\(bar\.device\)\)/)
 	assert.match(SLOT, /import \{[^}]*\bbar_toggle\b[^}]*\} from "@stores\/screens"/, "the room reads the store's press")
 	// **a pick closes the card** (§7.13): the bar it leaves behind is the
-	// confirmation; only a screen's name and a pin's own `home:` line re-open it
-	assert.match(CAST, /if \(naming \|\| stay\) open_card\(\);/)
+	// confirmation; only a screen's name re-opens it — and the inline panel has no
+	// card to close (`mode="panel"`), so the pick only attaches there.
+	assert.match(CAST, /if \(popup\) \{\s*close_card\(\);\s*if \(naming\) open_card\(\);\s*\}/)
 	assert.doesNotMatch(CAST, /releasing = claim\(next\);\s*open_card\(\);/)
+	// **the panel and the popup are one component** — a prop decides the density,
+	// and the rows read the same stores (`@stores/screens`, `@stores/bar`).
+	assert.match(CAST, /export let mode = "popup"/)
+	assert.match(CAST, /\$: popup = mode !== "panel"/)
+	assert.match(CAST, /data-screens-mode=\{mode\}/)
+	assert.match(CAST, /\$: roster = \(\$screens\$ \?\? \[\]\)\.filter\(\(row\) => row\?\.device\)/)
+	// …and **the inactive row is a screen holding nothing**, dimmer — the one word
+	// the box's wire leaves this page (there is no device directory to list)
+	assert.match(CAST, /class:idle=\{!holds_of\(row\.row\)\}/)
+	assert.match(CAST, /the durable `devices` table of #290/)
+	assert.match(CAST, /has no socket resource/)
+	// **never an id on the glass** (§7.13): the words are the folds' — the record's
+	// resolved title (`screens_list.js::row_words`), the bar's strip, the state and
+	// home sentences — and the name is the one a hand gave it (`row.name`); the
+	// device id is only the row's key and the door's accessible name
+	assert.match(CAST, /name: String\(row\.name \|\| ""\)/)
+	assert.match(CAST, /const live_title = String\(live\?\.title \|\| ""\)/)
+	assert.match(CAST, /live_title !== String\(row\.device\) && live_title !== String\(row\.name \|\| ""\)/)
+	assert.match(CAST, /present_said_of\(row\.show, \{ transport: true, holds: bed_holds \}\)/)
+	assert.match(CAST, /clock_of\(at\.position, at\.duration\)/)
+	assert.doesNotMatch(CAST, /words_of\(/, "a row does not draw the tier's placeholder word")
+	assert.match(CAST, /aria-label=\{\`Attach to \$\{row\.name \|\| row\.device\}\`\}/)
 	// **one act, one word** (`Cast` everywhere the pages already say it), and the
 	// sentence after it is `cast_of().said`, with no kind in brackets
 	assert.doesNotMatch(CAST, />Present</)
@@ -490,7 +523,7 @@ test("the card's top channel is its transport's, and one act has one word", () =
 	// **a disabled press that cannot act is not drawn** (§7.13)
 	assert.doesNotMatch(CAST, /disabled=\{busy \|\| !claim\?\.session\}/)
 	assert.match(CAST, /\{#if claim\?\.session && !claim\?\.quiet\}[\s\S]{0,300}?<button data-cast-take/)
-	assert.match(CAST, /\{#if !claim\?\.quiet\}[\s\S]{0,220}?data-cast-release/, "a quiet screen hears no release")
+	assert.match(CAST, /\{#if holds_of\(row\.row\) && !claim\?\.quiet\}[\s\S]{0,300}?data-cast-release/, "a quiet screen hears no release")
 	// **two honest words for a pin** (§7.5): `Pin` could mean pin or un-pin,
 	// and the family page's `Pins` is a different idea entirely — it says what it
 	// is, an extra copy

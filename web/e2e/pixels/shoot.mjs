@@ -254,6 +254,7 @@ import { AUDIO_FLOWS, AUDIO_NAMED, drive_audio } from "./audio.mjs"
 import { RILTI_FLOWS, RILTI_NAMED, drive_rilti, rilti_library, rilti_seed } from "./rilti.mjs"
 import { ARRIVAL_FLOWS, ARRIVAL_NAMED, drive_arrival } from "./arrival.mjs"
 import { VIDNI_FLOWS, VIDNI_NAMED, drive_vidni } from "./vidni.mjs"
+import { SCREENS_FLOWS, drive_screens } from "./screens.mjs"
 import { PAIR_FLOWS, PAIR_NAMED, drive_vidni_pair } from "./pair.mjs"
 import { HOME_FLOWS, drive_home } from "./home.mjs"
 import { ECHO_FLOWS, drive_echo } from "./echo.mjs"
@@ -1231,7 +1232,7 @@ function args(argv) {
 		else if (a === "--no-touch") out.touch = false
 		else if (a === "--help") {
 			console.log(
-				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-arrival|kurji-refused|kurji-zoom|kurji-audio|play-audio|rilti-albums|rilti-library|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media|tavla-audio|tavla-acts|tavla-days|home-gears|vidni|vidni-web|vidni-pair|echo]\n" +
+				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-arrival|kurji-refused|kurji-zoom|kurji-audio|play-audio|rilti-albums|rilti-library|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media|tavla-audio|tavla-acts|tavla-days|home-gears|vidni|vidni-web|vidni-pair|screens-panel|echo]\n" +
 					"       [--sizes 1600x1000,390x844] [--out <dir>] [--base <url>] [--user alice] [--pass …] [--token <file>]\n" +
 					"       [--keep-stack] [--no-touch] [--only <checkpoint>]…   (vidni: run one checkpoint alone)"
 			)
@@ -1391,6 +1392,12 @@ try {
 		// is the pairing door itself and the member the lane logs in as; nothing
 		// is cast.
 		measurements.corpus = { word: "vidni", records: 0 }
+	} else if (opts.flow === "screens-panel") {
+		// **The screens panel's ground is three real screen pages** (`screens.mjs`):
+		// the component is about the box's roster, and its records are landed through
+		// kurji's own upload door inside the walk — the room's shared corpus is not
+		// what these shots are about.
+		measurements.corpus = { word: "screens-panel", records: 0 }
 	} else if (opts.home) {
 		// Home's ground is the registry itself: the wall is one gear per island
 		// the box carries (`@stores/registry`), and the walk's facts are that
@@ -1596,6 +1603,16 @@ try {
 				only: opts.only,
 				// What a picture cannot carry: the pixel means, the arriving layer's
 				// opacity at the middle and the ends, and the cut — the fade's proof.
+				evidence: (name, value) => (measurements.evidence[name] = value),
+			})
+		else if (SCREENS_FLOWS.includes(opts.flow))
+			await drive_screens(opts.flow, page, size, shoot, {
+				base: BASE,
+				// The hand is the page being shot; the screens are pages of their own,
+				// each in a browser context so its pose word is its own.
+				browser,
+				token,
+				out: opts.out,
 				evidence: (name, value) => (measurements.evidence[name] = value),
 			})
 		else if (RILTI_FLOWS.includes(opts.flow))

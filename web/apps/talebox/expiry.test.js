@@ -39,7 +39,7 @@ import { ERROR_MS, REEL_MS, STRIP_MS } from "./stage.js"
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8")
 
 const SCREENS = room_source()
-const CAST = read("./Cast.svelte")
+const CAST = read("./ScreensPanel.svelte")
 /** **The barrel and its four subjects, as one text** — the cells below hold a
  *  *rule* (`row_of`'s `error` line, `age_of`'s shape), and the split moved
  *  which file writes the rule, never what it says. */

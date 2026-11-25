@@ -47,8 +47,7 @@
 	import { watch as watch_screen } from "@stores/screens";
 	import Vidni from "./Vidni.svelte";
 	import Pair from "./Pair.svelte";
-	import Cast from "./Cast.svelte";
-	import { toggle_card } from "./cast.js";
+	import ScreensPanel from "./ScreensPanel.svelte";
 	import { pose$ } from "@stores/pose";
 	import { finished as played_out } from "@stores/queue";
 	import { DIALECTS } from "@utils/atoms";
@@ -558,20 +557,20 @@
 		on:dived={() => (diving = false)}
 	/>
 
-	<!-- **The machine's corner: who you are, what is playing, and the cast card.**
-	     The stack is drawn whether the launcher is up or not, because the card has
+	<!-- **The machine's corner: who you are, what is playing, and the screens.**
+	     The stack is drawn whether the launcher is up or not, because the panel has
 	     two doors — the launcher's sound slot and a record's own button — and a
-	     card that vanished with the launcher would be a page press that opened
+	     panel that vanished with the launcher would be a page press that opened
 	     nothing. The identity card and the room (`Screens`) are the launcher's, so
-	     they render only while it is open; the card renders itself (`Cast.svelte`)
-	     and hangs under them (§7.12, §7.13). -->
+	     they render only while it is open; the panel renders itself
+	     (`ScreensPanel.svelte`) and hangs under them (§7.12, §7.13). -->
 	<div class="corner-stack">
 		{#if !home && open}
 			<div class="identity"><Identity /></div>
 			<Screens all />
 		{/if}
-		<!-- the cast card — the questions a page's own press cannot answer -->
-		<Cast />
+		<!-- the screens — the questions a page's own press cannot answer -->
+		<ScreensPanel />
 	</div>
 
 	<!-- The search, over the island and under the cover. Sources are read when

@@ -1010,10 +1010,10 @@ test("one claim store, and every surface asks it about its own screen", () => {
 	// **`claimed$` is one slot for N readings** (`@stores/screens::claim` keeps one
 	// per device): a surface that reads it without naming its screen can print
 	// another screen's sentence, so every read is guarded by device
-	const CAST = read("./Cast.svelte");
-	assert.match(CAST, /\$: claim = \$claimed\$ && String\(\$claimed\$\.device \?\? ""\) === String\(device\) \? \$claimed\$ : null/);
+	const CAST = read("./ScreensPanel.svelte");
+	assert.match(CAST, /\$: claim = \$claimed\$ && String\(\$claimed\$\.device \?\? ""\) === on \? \$claimed\$ : null/);
 	assert.match(CAST, /claim_said\(claim\)/);
-	assert.match(CAST, /dismissable_of\(claim\?\.stage\)/);
+	assert.match(CAST, /dismissable_of\(row\.row\)/);
 	assert.doesNotMatch(CAST, /\$claimed\$\?\./, "the card reads its screen's claim and no other");
 	assert.doesNotMatch(CAST, /\$claimed\$\.(?!device)/, "…and every field of it comes from `claim`");
 	const STORE = room_source();

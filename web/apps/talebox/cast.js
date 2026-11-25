@@ -6,18 +6,19 @@
  * - **the ask** — `{record, kind, title, session, at}`, the one record a page's
  *   own button binds and hands to the shell. The page knows *what* it is; the
  *   shell knows *where* it goes (the screen this hand used last, or the picker
- *   when there is none), so the press publishes and the card decides. This is
+ *   when there is none), so the press publishes and the screens panel decides. This is
  *   why the ask is a store of its own: kurji, chunk and the talebox shell all
  *   name it, and `@stores/screens` would drag chunk's socket into every island
  *   that does.
- * - **the card** — `true` while the cast card is up. The sound slot
+ * - **the card** — `true` while the screens panel's popup is up
+ *   (`ScreensPanel.svelte`'s `mode="popup"` density). The sound slot
  *   (`@comps/SoundPill`'s `open`) and a page press with no screen both open it;
- *   the card's own ✕, Escape and a pick put it away.
+ *   the panel's own ✕, Escape and a pick put it away.
  *
  * Page-session, like the nomination and the queue (§7.2): nothing here
  * replicates, a reload loses it, and a reloaded hand presses again. The verb a
  * press becomes is never decided here — it is `stage.js::cast_of`'s, read by
- * the page for its sentence and by the card for its cue.
+ * the page for its sentence and by the panel for its cue.
  */
 import { writable } from "svelte/store"
 
@@ -25,7 +26,8 @@ import { writable } from "svelte/store"
  *  `{record, kind, title, session, at}` or `null`. */
 export const ask$ = writable(null)
 
-/** **Is the cast card up?** — the machine's corner, under the identity card. */
+/** **Is the screens panel's popup up?** — the machine's corner, under the
+ *  identity card. */
 export const card$ = writable(false)
 
 /**

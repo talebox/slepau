@@ -97,9 +97,9 @@
 		level_of,
 		lists_said,
 		mine_of,
+		move_of,
 		offset_of,
 		open_album,
-		press_moves,
 		screen_level,
 		snapshot_of,
 		standing_of,
@@ -309,12 +309,18 @@
 
 	/**
 	 * **The page's own history** (the owner, 2026-12-03: *Browser Back doesn't go
-	 * up a level at all*). Every press that *moves* the place pushes one entry
-	 * carrying the place in `history.state` (`drill.js::snapshot_of`); Back and
-	 * Forward adopt an entry without pushing again, and an entry that wears no
-	 * key of this page's is not ours — the shell's launcher keeps its own
-	 * `overlay` flag in the same state object (`apps/talebox/Shell.svelte`), so
-	 * its pops must not move us and ours must not close it.
+	 * up a level at all*; 2026-12-05: *make that back button go up a level, so
+	 * that things like changes in the top level aren't tracked*). A press is
+	 * classified once (`drill.js::move_of`): a **drill** — an artist in, an album
+	 * in, a list's page — pushes one entry carrying the place in `history.state`
+	 * (`snapshot_of`); a **top-level change** — a tab press, a kind switch — and
+	 * every other jump *replaces* this entry in place; a **pop** — the chip with
+	 * an entry behind it — asks the browser to go back, and `on_pop` adopts the
+	 * entry it lands on. Back and Forward adopt an entry without pushing again,
+	 * and an entry that wears no key of this page's is not ours — the shell's
+	 * launcher keeps its own `overlay` flag in the same state object
+	 * (`apps/talebox/Shell.svelte`), so its pops must not move us and ours must
+	 * not close it.
 	 *
 	 * The entry also remembers where the hand was in it (`at`), written on a
 	 * breath after a scroll, so a pop lands back at the height it left. None of
@@ -331,6 +337,13 @@
 	let want_scroll = null;
 	/** The debounce that keeps the entry in step with the hand (`save_entry`). */
 	let save_timer = null;
+	/** **How many entries of this page's stand behind the one it is on** — the
+	 *  page's own memory, never the entry's (`drill.js::move_of`): `+1` on a
+	 *  push, `−1` on a pop it adopts, `0` on mount, untouched by a replace and
+	 *  by a foreign pop. A reload cannot know the count (`history.state` carries
+	 *  places), so an island mounted deep starts at `0` and its chip replaces
+	 *  instead of popping. */
+	let pushes = 0;
 	/** Long enough that a scroll is one write and a typed word is one, short
 	 *  enough that the entry a press leaves is always current. */
 	const SAVE_MS = 180;
@@ -378,38 +391,82 @@
 			const at = Math.max(0, scroller.scrollTop);
 			const to = snapshot_of(next_place, next_list, next_query);
 			const entry = mine_of(state_now());
-			if (!press_moves(entry ?? to, to) && offset_of(entry) === at) return;
+			if (move_of(entry ?? to, to, { pushes }) === "none" && offset_of(entry) === at) return;
 			write(to, at);
 		}, SAVE_MS);
 	}
 
+	/** **One entry stacked for a drill** — and `true` only when the browser took
+	 *  it: iOS Safari's thousands-and-first `pushState` is refused, and a count
+	 *  that believed a refused push would offer a chip press with no entry behind
+	 *  and leave the island instead of going up. */
 	function push(to) {
-		if (!has_history()) return;
+		if (!has_history()) return false;
 		try {
 			// **the offset rides with the entry**: a press can leave the level drawn
 			// at the scroll the last one had (the browser keeps it), and the debounce
 			// corrects this to the real height once the level has drawn
 			history.pushState(state_for(to, Math.max(0, scroller?.scrollTop ?? 0)), "", location.href);
+			return true;
 		} catch {
 			// iOS Safari's pushState cap: the place still moves, Back just won't
+			return false;
 		}
 	}
 
-	/** **A press that moves the place** — the page's one road into history: the
-	 *  new place, the open list and the search move together, and an entry is
-	 *  pushed only when the press really moved (`drill.js::press_moves`). The
-	 *  place is read back through `standing_of`, so the page and the entry agree
-	 *  on the words (no stale drill left under the Playlists tab). */
-	const go = (next_place, next_list = null, next_query = "") => {
-		const to = snapshot_of(next_place, next_list, next_query);
-		const moved = press_moves(here(), to);
-		if (moved) save_now();
-		want_scroll = null;
+	/** **The place is set, the entry is not** — the page's three words and the
+	 *  surfaces a closed list leaves behind. Shared by every word but `pop`,
+	 *  whose entry `on_pop` adopts. */
+	function stand(to) {
 		const standing = standing_of(to);
 		place = standing.place;
 		list_open = standing.list;
 		query = standing.query;
-		if (moved) push(to);
+		if (!standing.list) {
+			list_renaming = false;
+			list_edit = "";
+		}
+	}
+
+	/** **The chip's pop** — one level up with an entry of ours behind it
+	 *  (`drill.js::move_of`): the browser walks the stack (`history.back()`) and
+	 *  `on_pop` adopts the entry it lands on. The level being left keeps the
+	 *  offset it had; nothing is stacked and this entry is not rewritten. */
+	function pop() {
+		save_now();
+		want_scroll = null;
+		if (!has_history()) return;
+		try {
+			history.back();
+		} catch {
+			// no history to walk: the place stays where it is
+		}
+	}
+
+	/** **A press that sets the place** — the page's one road into history: the
+	 *  new place, the open list and the search move together, and
+	 *  `drill.js::move_of` says which of its four words the press is. A `push`
+	 *  stacks one entry (a drill, so Back can walk out of it); a `replace` takes
+	 *  this entry's place (a tab press, the kind switch, a cross-branch jump);
+	 *  `none` sets nothing. **A pop is the chip's alone** (`up`): a press that
+	 *  lands on the level above by another road — the Playlists tab while a
+	 *  list's page is open — is still a top-level change, so it replaces this
+	 *  entry rather than walking the browser's history. */
+	const go = (next_place, next_list = null, next_query = "") => {
+		const to = snapshot_of(next_place, next_list, next_query);
+		const word = move_of(here(), to, { pushes });
+		if (word === "push") {
+			save_now();
+			want_scroll = null;
+			stand(to);
+			if (push(to)) pushes += 1;
+			return;
+		}
+		want_scroll = null;
+		stand(to);
+		// `none` has nothing to write; everything else (`replace`, and a `pop`
+		// reached by any road but the chip) takes this entry's place in place.
+		if (word !== "none") write(to, Math.max(0, scroller?.scrollTop ?? 0));
 	};
 
 	/** **A pop lands on a place; it is adopted where it stands** — never pushed
@@ -430,10 +487,13 @@
 	}
 
 	/** **Back and Forward** — an entry of this page's moves the place; an entry
-	 *  of the shell's (its launcher, its search, another island's) does not. */
+	 *  of the shell's (its launcher, its search, another island's) does not, and
+	 *  is not counted. A pop of ours leaves one fewer of our entries behind the
+	 *  one it adopted, so this is the **only** place the count is read down. */
 	function on_pop() {
 		const snapshot = mine_of(state_now());
 		if (!snapshot) return;
+		if (pushes > 0) pushes -= 1;
 		adopt(snapshot);
 	}
 
@@ -463,7 +523,9 @@
 	 *  it wears this page's key (a reload, or a Forward back into the island) and
 	 *  `at_rest()` when it does not; and the entry is stamped either way, so the
 	 *  first Back has a place of ours to land on. A mount does not restore the
-	 *  offset: where the hand was belongs to the session that left it. */
+	 *  offset (where the hand was belongs to the session that left it) and does
+	 *  not know the count (`pushes` stays `0`: history.state carries places, not
+	 *  how many entries of ours stand behind this one). */
 	function start_from_history() {
 		const starting = mine_of(state_now());
 		if (!starting) return write(here(), 0);
@@ -487,19 +549,26 @@
 	/** **One level up** — the chip's press, and the one rule it takes
 	 *  (`drill.js::up_standing`): a list's page back to its tab, an album back to
 	 *  its artist's albums, an artist back to the root. `null` where there is no
-	 *  level above, which is also where the chip is not drawn (`can_go_up`). */
+	 *  level above, which is also where the chip is not drawn (`can_go_up`) — a
+	 *  second press at a root does nothing and grows nothing. With an entry of
+	 *  ours behind it the press **pops**; with none (an island mounted deep) it
+	 *  **replaces** this entry with the level above, so Back still leaves Rilti.
+	 *  Either road is a chip press, so neither can push. */
 	const up = () => {
 		const next = up_standing(place, level, open_list ? list_open : null);
 		if (!next) return;
 		reveal = null;
-		shut_list();
+		const to = snapshot_of(next.place, next.list, "");
+		if (move_of(here(), to, { pushes }) === "pop") return pop();
 		go(next.place, next.list, "");
 	};
 	const on_tab = (name) => {
 		// a tab press is the tab's root: a list's page is one level down, a
 		// drill's levels and the root's kind belong to the artists' place
-		// (`drill.js::to_tab`), and a query belongs to nowhere
-		shut_list();
+		// (`drill.js::to_tab`), and a query belongs to nowhere. `go` closes the
+		// list page and classifies the press as a top-level change — a tab press
+		// is always a replace, never a pop, even when the tab's root is the level
+		// the page is standing one below.
 		reveal = null;
 		go(to_tab(place, name), null, "");
 	};
@@ -630,7 +699,13 @@
 			lists_try?.focus();
 			return;
 		}
-		if (list_open === list.id) shut_list();
+		if (list_open === list.id) {
+			// **the list's page is gone under its own press** — the page falls back
+			// to the tab and this entry rewrites to it at once: a *replace*, because
+			// the level itself is gone, not a pop (there is nothing to go back to).
+			shut_list();
+			save_now();
+		}
 		clearTimeout(undo_timer);
 		list_undo = list;
 		undo_timer = setTimeout(() => (list_undo = null), 8000);

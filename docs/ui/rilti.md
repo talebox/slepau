@@ -241,10 +241,13 @@ capped at 52em inside the 68em column (`Play.svelte`). *Why*: the desk has room
 for the queue beside the rail and for a list beside its own tracks, and spends it
 on margin.
 
-**F19. A level is not an address.** `drill.js` is the island's own (`docs/rilti.md`
-§5 keeps it that way), so browser Back leaves Rilti, a reload lands on Play, and
-an album cannot be sent to anyone. This one is the shell's shape, not a bug; it
-is listed because §2 has to say what *Back* does instead.
+**F19. A level is still not an address.** `drill.js` is the island's own
+(`docs/rilti.md` §5 keeps it that way), so an album cannot be sent to anyone and
+a reload cannot be linked to a place. What #269 changed is the walk: a drill is
+now an entry of this page's, so browser Back goes up a level at a time, a reload
+adopts the entry it was mounted into, and a tab press or a kind switch replaces
+the current entry in place. This one is the shell's shape, not a bug; it is
+listed because §2 has to say what *Back* does instead.
 
 **F20. One door, two homes.** The screen door is drawn twice (the corner pill and
 the bar's `.attach`), hidden in one place when the panel is up and never in the
@@ -252,10 +255,11 @@ other; the panel's own toggle is a drawn chevron with no label. *Why*: two
 spellings of one press is the house's own definition of noise.
 
 **F21. The smallest press is the one you need most.** `measurements.json`: the
-album card's `＋ playlist` is **85×25.7px**, and the back chip is ~24px tall
-(`Index.svelte`'s `.back`). The two quiet controls a thumb must find on every
-library screen are the only two under the 44px floor. *Why*: a 25.7px pill is a
-miss on a hand, and a miss near a sleeve that *does* play is a surprise start.
+album card's `＋ playlist` is **85×25.7px**. It is the quiet control a thumb must
+find on every library screen that is still under the 44px floor — the back chip
+was ~24px tall and has been 45.9 × ≥84px since #269 (`Index.svelte`'s `.back`).
+*Why*: a 25.7px pill is a miss on a hand, and a miss near a sleeve that *does*
+play is a surprise start.
 
 ---
 
@@ -324,17 +328,22 @@ purpose**; `→` is a place change; `↩` is where you come back from.
 ### 2.3 How you get *back*
 
 - **One chip, one level**: `‹ <the level it goes to>` sits above the h1 in the
-  header block, `44px` tall (today ~24px), in the notch block. It names its
-  destination — `Artists`, the artist's name, `Playlists` — never "Back".
+  header block, `45.9px` tall and at least `84px` across at a hand's 17px root
+  (it was ~24px before #269), in the notch block. It names its destination —
+  `Artists`, the artist's name, `Playlists` — never "Back".
 - **A tab press is a tab's root** (`drill.js::to_tab`, unchanged): pressing
   *Artists* while deep in an album goes to the artists' root, and your old place
   is not kept (a considered decision, `docs/rilti.md` §5).
 - **Overlays close to where they were opened**; Escape closes the top-most one
   only (the house's modal rule, `docs/ui/chrome.md` §The ladder).
-- **Browser Back is not the app's Back** (F19). A level is not an address, so
-  Back leaves Rilti and Forward comes back to Play. The chip is the way up, and
-  this document does not add addresses — that is the shell's decision, not
-  Rilti's.
+- **The chip goes up; Back is the drill's.** A press that **drills** — an
+  artist in, an album in, a list's page — pushes one entry, so browser Back
+  walks back out of it; a **top-level change** — a tab press, the kind switch —
+  replaces the current entry in place, so a tab was never an entry to walk back
+  through. The chip is one level up: a **pop** when the page has an entry of its
+  own behind it, a **replace** when the island was mounted deep and has none.
+  **A level is still not an address** (F19): nothing is written into the URL,
+  and a reload adopts the entry it was mounted into.
 
 ### 2.4 The rule this map keeps
 

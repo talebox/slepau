@@ -968,9 +968,14 @@
 	.who {
 		display: flex;
 		align-items: center;
+		justify-content: center;
 		gap: 0.9em;
 		padding: 0.2em 0 0.3em;
 		min-width: 0;
+		/* **the face is the page's, and it is centred** (the owner, 2026-11-29: *move
+		   this … to be horizontally centered like before*) — the room below is a
+		   column of cards, and the one row that is a person sits over its middle, not
+		   at its left edge */
 	}
 	.who-said {
 		display: flex;

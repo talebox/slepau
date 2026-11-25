@@ -66,6 +66,7 @@ use super::{
 	conflict,
 	dbchunk::DBChunk,
 	def::DBData,
+	device::Device,
 	history::HistoryRow,
 	mark::ReadRow,
 	ops::{OpOutcome, RingRow},
@@ -100,6 +101,13 @@ const MARKS: TableDefinition<&str, u64> = TableDefinition::new("marks");
 /// a spine written before it holds none and a *read* transaction cannot
 /// create one ([`table_or_empty`]).
 const READS: TableDefinition<&str, &[u8]> = TableDefinition::new("reads");
+/// **A device's two durable facts** (`super::device::Device`): the `name` a hand
+/// gave a screen and the `idle` it was pinned to, as one JSON row per device —
+/// restated whole when either field moves, like `READS`. `docs/persistence.md`,
+/// "The room's durable facts". A table this build added, so a spine written
+/// before it holds none and a *read* transaction cannot create one
+/// ([`table_or_empty`]).
+const DEVICES: TableDefinition<&str, &[u8]> = TableDefinition::new("devices");
 
 /// Where the spine lives: [`common::home::spine`], i.e.
 /// `<home>/chunk.spine.redb` — flat in the box's home, where the box's live
@@ -124,6 +132,10 @@ pub struct Rows {
 	/// A member's whole read row, restated after a read that moved — never
 	/// deleted, because a read only advances.
 	pub read_put: Vec<(String, ReadRow)>,
+	/// A device's whole fact row, restated after an act moved its `name` or its
+	/// `idle` — never deleted: an empty row is a screen with no name and no pin,
+	/// which is a fact a reopen must keep saying.
+	pub device_put: Vec<(String, Device)>,
 }
 
 impl Rows {
@@ -135,6 +147,7 @@ impl Rows {
 			&& self.history_del.is_empty()
 			&& self.mark_put.is_empty()
 			&& self.read_put.is_empty()
+			&& self.device_put.is_empty()
 	}
 
 	/// How many row changes this diff carries — the count `materialize`
@@ -147,6 +160,7 @@ impl Rows {
 			+ self.ring_put.len()
 			+ self.mark_put.len()
 			+ self.read_put.len()
+			+ self.device_put.len()
 	}
 }
 
@@ -368,6 +382,12 @@ impl Schema for ChunkSchema {
 				.insert(user.as_str(), json(row)?.as_slice())
 				.map_err(|e| err(&e))?;
 		}
+		let mut devices = txn.open_table(DEVICES).map_err(|e| err(&e))?;
+		for (device, row) in &rows.device_put {
+			devices
+				.insert(device.as_str(), json(row)?.as_slice())
+				.map_err(|e| err(&e))?;
+		}
 		Ok(())
 	}
 
@@ -405,6 +425,12 @@ impl Schema for ChunkSchema {
 				.insert(user.as_str(), json(row)?.as_slice())
 				.map_err(|e| err(&e))?;
 		}
+		let mut devices = txn.open_table(DEVICES).map_err(|e| err(&e))?;
+		for (device, row) in data.devices.rows() {
+			devices
+				.insert(device.as_str(), json(row)?.as_slice())
+				.map_err(|e| err(&e))?;
+		}
 		let verify = [
 			(
 				"chunks",
@@ -431,6 +457,11 @@ impl Schema for ChunkSchema {
 				reads.len().map_err(|e| err(&e))?,
 				data.reads.rows().len(),
 			),
+			(
+				"devices",
+				devices.len().map_err(|e| err(&e))?,
+				data.devices.rows().len(),
+			),
 		];
 		for (table, got, expected) in verify {
 			if got != expected as u64 {
@@ -452,11 +483,12 @@ impl Schema for ChunkSchema {
 			txn.open_table(HISTORY).map_err(|e| err(&e))?,
 			table_or_empty(txn, MARKS).map_err(|e| err(&e))?,
 			table_or_empty(txn, READS).map_err(|e| err(&e))?,
+			table_or_empty(txn, DEVICES).map_err(|e| err(&e))?,
 		)
 	}
 
 	fn tables() -> &'static [&'static str] {
-		&["chunks", "op_ring", "history", "marks", "reads"]
+		&["chunks", "op_ring", "history", "marks", "reads", "devices"]
 	}
 
 	fn table_len(txn: &ReadTransaction, name: &str) -> Result<u64, String> {
@@ -471,6 +503,10 @@ impl Schema for ChunkSchema {
 			},
 			"reads" => match table_or_empty(txn, READS).map_err(|e| err(&e))? {
 				Some(reads) => reads.len(),
+				None => Ok(0),
+			},
+			"devices" => match table_or_empty(txn, DEVICES).map_err(|e| err(&e))? {
+				Some(devices) => devices.len(),
 				None => Ok(0),
 			},
 			_ => return Err(format!("chunk has no table named '{name}'")),
@@ -521,12 +557,13 @@ impl Schema for ChunkSchema {
 /// one ([`table_or_empty`]): `None` walks nothing, which is a box where
 /// nobody has marked anything yet. The write path always has one, because
 /// a write transaction creates what it opens.
-fn export_tables<C, R, H, M, E>(
+fn export_tables<C, R, H, M, E, D>(
 	chunks: C,
 	ring: R,
 	history: H,
 	marks: Option<M>,
 	reads: Option<E>,
+	devices: Option<D>,
 ) -> Result<DBData, String>
 where
 	C: ReadableTable<u32, &'static [u8]>,
@@ -534,6 +571,7 @@ where
 	H: ReadableTable<u32, &'static [u8]>,
 	M: ReadableTable<&'static str, u64>,
 	E: ReadableTable<&'static str, &'static [u8]>,
+	D: ReadableTable<&'static str, &'static [u8]>,
 {
 	let err = |e: &dyn std::fmt::Display| e.to_string();
 	let mut data = DBData::default();
@@ -572,6 +610,15 @@ where
 			);
 		}
 	}
+	if let Some(devices) = devices {
+		for row in devices.range::<&str>(..).map_err(|e| err(&e))? {
+			let (k, v) = row.map_err(|e| err(&e))?;
+			data.devices.set_row(
+				k.value().to_owned(),
+				serde_json::from_slice(v.value()).map_err(|e| err(&e))?,
+			);
+		}
+	}
 	Ok(data)
 }
 
@@ -585,6 +632,7 @@ fn export_txn(txn: &WriteTransaction) -> Result<DBData, String> {
 		txn.open_table(HISTORY).map_err(|e| err(&e))?,
 		Some(txn.open_table(MARKS).map_err(|e| err(&e))?),
 		Some(txn.open_table(READS).map_err(|e| err(&e))?),
+		Some(txn.open_table(DEVICES).map_err(|e| err(&e))?),
 	)
 }
 
@@ -1133,6 +1181,43 @@ mod tests {
 			spine.ls().unwrap().into_iter().find(|(n, _)| n == "reads"),
 			Some(("reads".to_string(), 0)),
 			"`ls` counts it zero, not a failure"
+		);
+	}
+
+	/// **The new `devices` table is read as empty on a spine that predates it**
+	/// — the same [`table_or_empty`] path as `reads`: a box written before the
+	/// device facts existed must boot with no names and no pins rather than
+	/// refuse its own spine (`docs/persistence.md`, "The room's durable facts").
+	#[test]
+	fn a_spine_without_its_devices_table_reads_them_as_empty() {
+		let dir = tmp("no_devices");
+		let path = dir.join("chunk.spine.redb");
+		// A spine this build already had, minus `devices`.
+		{
+			let db = redb::Database::create(&path).unwrap();
+			let txn = db.begin_write().unwrap();
+			txn.open_table(CHUNKS).unwrap();
+			txn.open_table(OP_RING).unwrap();
+			txn.open_table(HISTORY).unwrap();
+			txn.open_table(MARKS).unwrap();
+			txn.open_table(READS).unwrap();
+			txn.commit().unwrap();
+		}
+		let spine = Spine::open(&path).unwrap();
+		let data = spine.export().expect("a missing `devices` is zero rows");
+		assert!(data.devices.is_empty(), "an absent table reads as no rows");
+		assert_eq!(
+			spine
+				.ls()
+				.unwrap()
+				.into_iter()
+				.find(|(n, _)| n == "devices"),
+			Some(("devices".to_string(), 0)),
+			"`ls` counts it zero, not a failure"
+		);
+		assert!(
+			load(spine).cues.devices().is_empty(),
+			"and the box boots with no device facts"
 		);
 	}
 

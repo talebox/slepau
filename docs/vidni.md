@@ -184,11 +184,16 @@ this section says what crosses the wire.
 
 Both ride chunk's resource table — the one service every hand and every screen
 already holds a socket to (`Chunk::Stages = stage`, `Chunk::Stage =
-stage/{device}`, `Chunk::Pose = pose/{device}`). **Neither is a record**: no
-graph, no journal, no backup, no replication — the two maps live in
-`db/cue.rs::Cues` and are deliberately absent from `DBData`, so a box that
-restarted owes nobody a replay (a screen re-echoes its row on boot and a hand
-re-casts).
+stage/{device}`, `Chunk::Pose = pose/{device}`). **Neither row is a record**: no
+graph, no journal, no replication — the live maps are `db/cue.rs::Cues` and
+are deliberately absent from `DBData`, so a box that restarted owes nobody a
+replay (a screen re-echoes its row on boot and a hand re-casts). **Two fields
+are the exception**: a screen's `name` and `idle` are words about the *device*,
+not the present tense of a room, so they are durable facts — chunk's `devices`
+table, written through in the act's own transaction and carried in `DBData`
+(`docs/persistence.md`, "The room's durable facts"). The row stays live — a
+fact does not make a screen that is up — and a device comes back from a
+restart named, showing the idle it was pinned to, the moment it echoes.
 
 - **`stage` is the room.** Its groups are §7.1's shape and nothing else: `idle`
   (what the screen shows at rest — the gear, a list, or a record, §7.5), `bed`
@@ -1940,6 +1945,10 @@ Rules the owner settled:
   of its own** with its own stamp (§7.2), the boot read and the page's first
   echo are one row with two stamps: the beat does not name `name`, so it cannot
   overwrite it, and a hand that renames the screen a second later still wins.
+  **And the box keeps it for good now**: `name` is a durable fact in chunk's
+  spine (`docs/persistence.md`, "The room's durable facts"), so a *box* restart —
+  longer than any freshness window — no longer costs the screen its name; the
+  boot read still spares it one round trip, but the name is the box's to keep.
   - *Why not a name a screen writes for itself*: §7.11's fourth answer stands —
     a screen is touch and go, and naming is a hand's.
 - **Authority is the last act a hand wrote** (§7.2), told apart by `by`: the box
@@ -2016,7 +2025,11 @@ three shapes — a **reference**, never a copy:
 
 `kind` is **a hint, never the truth** (§4: the screen draws by the record's own
 probe), and a pinned list is a **key** (`source`) rather than its items: the box
-holds no catalogue (§7.2), so a pin is read where the list lives. A hand pins by
+holds no catalogue (§7.2), so a pin is read where the list lives. A pin is also
+a **fact of the device**, not the room's present tense: it lives in chunk's
+spine beside the name, so a fridge that rebooted — or a box that did — comes
+back showing its list (`docs/persistence.md`, "The room's durable facts"). A
+hand pins by
 writing the group — `{idle: {…}}`, or `{idle: "gear"}` for no pin at all — and a
 screen reports it the same way, so the `idle` a hand reads is the one the screen
 goes back to. Because `idle` is a group of its own with its own stamp (§7.2), a

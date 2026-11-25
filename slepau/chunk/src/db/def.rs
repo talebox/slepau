@@ -15,7 +15,9 @@ use serde_json::json;
 use super::{
 	DB,
 	chunk::{Chunk, ChunkId},
+	cue::Cues,
 	dbchunk::DBChunk,
+	device::Devices,
 	graph::{Cut, Graph},
 	history::{History, Step, StepView},
 	mark::{Marks, Reads},
@@ -46,6 +48,12 @@ pub struct DBData {
 	/// empty, the same way.
 	#[serde(skip_serializing_if = "Reads::is_empty")]
 	pub reads: Reads,
+	/// **A device's two durable facts** (`super::device`): the `name` a hand
+	/// gave a screen and the `idle` it falls back to — the only part of a
+	/// `stage/{device}` row that outlives a restart (`docs/persistence.md`,
+	/// "The room's durable facts"). Omitted while empty, the same way.
+	#[serde(skip_serializing_if = "Devices::is_empty")]
+	pub devices: Devices,
 }
 
 /// What a write left behind, for whoever has to tell people about it.
@@ -571,13 +579,13 @@ impl From<DBData> for DB {
 			history: data.history,
 			marks: data.marks,
 			reads: data.reads,
-			// **A screen's rows are not in a backup** (`docs/vidni.md` §7.1): they
-			// are the live word about a room (`stage/{device}` and `cue/{device}`),
-			// not the family's journal, and `DBData` — the shape a backup and a pool
-			// snapshot carry — deliberately has no field for either. A box that
-			// restarted has no screen until one echoes its stage again, which is
-			// one beat away.
-			cues: Default::default(),
+			// The room's rows: `stage/{device}` is live and `pose/{device}` is an
+			// intent, so neither has a field here; a screen re-echoes its row on boot.
+			// **The device facts are the exception** (`docs/persistence.md`, "The
+			// room's durable facts"): a hand's `name` and a screen's `idle` are words
+			// about the device, so they ride the backup and come back at boot — with
+			// no live row beside them until the screen echoes again.
+			cues: Cues::with_devices(data.devices),
 			spine: None,
 		}
 	}
@@ -609,6 +617,7 @@ impl From<&DB> for DBData {
 			history: db.history.clone(),
 			marks: db.marks.clone(),
 			reads: db.reads.clone(),
+			devices: db.cues.devices().clone(),
 		}
 	}
 }

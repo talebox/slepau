@@ -58,10 +58,10 @@ export const back_shelf = (read) => {
  */
 const lists = new Map()
 
-/** **The listeners a forgotten list wakes** — the per-device copies above a
- *  claim (`@stores/screens::held_lists`) and any surface that keeps a resolved
- *  list of its own. One event, one list of readers, so an invalidation cannot
- *  reach one mirror and miss another. */
+/** **The listeners a forgotten list wakes** — the bar's bed cache
+ *  (`@stores/bar::watch_lists`) and any surface that keeps a resolved list of
+ *  its own. One event, one list of readers, so an invalidation cannot reach one
+ *  mirror and miss another. */
 const heard = new Set()
 
 /** **Hear when a list is forgotten** — `fn(key)`, with the cache's own

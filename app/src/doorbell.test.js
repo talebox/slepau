@@ -31,10 +31,12 @@ const COMMANDS = read("../src-tauri/src/commands.rs")
 const PROGUARD = read("../src-tauri/gen/android/app/proguard-rules.pro")
 const BUBBLES = read(`${KOTLIN}Bubbles.kt`)
 // The sound's half (`NowPlaying.kt`) and the page that fills it: one card, one
-// id, and every word the page's own (`stores/sound.js`, `NowPlaying.kt`'s
-// header). Read together because the road has no other witness on a desk.
+// id, and every word the page's own (`stores/card.js`'s fold over
+// `stores/sound.js` / `@stores/bar`, `NowPlaying.kt`'s header). Read together
+// because the road has no other witness on a desk.
 const NOW = read(`${KOTLIN}NowPlaying.kt`)
 const SOUND = read("../../web/common/stores/sound.js")
+const CARD = read("../../web/common/stores/card.js")
 const PLAYER = read("../../web/common/comps/Player.svelte")
 const KURJI_MEDIA = read("../../web/apps/kurji/Media.svelte")
 const BRIDGE = read("./bridge.js")
@@ -713,12 +715,15 @@ test("the card's words are the page's own — artist and album included", () => 
 		"the second line falls back to the album (never blank beside a full one)",
 	)
 
-	// The page's own state, end to end: the store reads the item, the player
-	// hands it on, and the tile fills it off the record.
-	const state = SOUND.slice(SOUND.indexOf("function media_state("))
+	// The page's own state, end to end: **the card is the room's**
+	// (`web/common/stores/card.js::card_of` — the bar while a screen stands, the
+	// hand's own element when none does), so a detached sound's words are the
+	// one item's, and a music record's own tags are what fill them.
+	const state = CARD.slice(CARD.indexOf("function own_card("))
 	assert.ok(
-		state.includes('artist: s.artist || ""') && state.includes('album: s.album || ""'),
-		"the store's card words are the one item's",
+		state.includes('artist: String(sound.artist || "")') &&
+			state.includes('album: String(sound.album || "")'),
+		"the hand's card words are the one item's",
 	)
 	assert.ok(
 		PLAYER.includes('export let artist = ""') && /artist,\s*\n\s*album,/.test(PLAYER),

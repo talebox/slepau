@@ -136,8 +136,11 @@ door**: a press anywhere but the wave and the play button opens it
 (`@utils/expand` grows that box into the stage).
 
 The one media element is the shell's (`@stores/sound`); the OS's persistent half
-is `navigator.mediaSession` — metadata, a throttled position, and the
-play/pause/seek handlers.
+is `navigator.mediaSession` — metadata, an anchored position, and the transport
+handlers. **What it draws is the room's** (`@stores/card`): while a screen stands
+the card's words are `@stores/bar`'s two lines and its arrows are the bar's own
+presses, and a detached hand's card is its own element — one fold, so a phone in
+a pocket and the bar in a room cannot say two things about one sound.
 
 **A hidden page is the device's switch, not the crossing's.** The element is
 never paused by leaving an island, and it goes on playing when the tab is put

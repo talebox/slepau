@@ -335,7 +335,9 @@ pub struct Vidni(pub tauri::plugin::PluginHandle<tauri::Wry>);
 /// `PlayingArgs`, field for field.
 ///
 /// Not one word here is composed: the page already tells
-/// `navigator.mediaSession` all of it (`stores/sound.js`), and the Android
+/// `navigator.mediaSession` all of it — and **the sound is the room's, not one
+/// element's**: `web/common/stores/card.js::card_of` folds the bar while a
+/// screen stands and the hand's own element when none does. The Android
 /// WebView's Chromium has no media-session surface to hear it. This is that
 /// half, carried across the door.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
@@ -355,7 +357,22 @@ pub struct Playing {
 	/// Seconds.
 	pub position: f64,
 	pub duration: f64,
+	/// **May the card's ⏮ act?** — a session's previous item, a film's −10 s, or
+	/// this sound's own start; the page's fold decides (`web/common/stores/card.js`),
+	/// so a notification draws no dead button. Absent means `true`: the pair of
+	/// arrows every card drew before the field existed (an old page, a new shell).
+	#[serde(default = "on")]
+	pub can_prev: bool,
+	/// …and its ⏭ — a session's next item, a film's +10 s, and never a lone
+	/// sound's. Absent means `true`, as above.
+	#[serde(default = "on")]
+	pub can_next: bool,
 }
+
+/// The default for a capability the page did not name (`Playing::can_prev`,
+/// `Playing::can_next`): **`true`**, because the card's arrows are older than
+/// the field and an absent one must not take a working button away.
+fn on() -> bool { true }
 
 /// The sound the page is holding, said to the phone's notification.
 ///
@@ -419,9 +436,9 @@ async fn hide_playing<R: Runtime>(_app: &AppHandle<R>) -> Result<(), String> { O
 
 /// **A transport key, back from the notification.**
 ///
-/// The shade has the key — play, pause, a ±10 s step, a scrub — and the page
-/// is the only thing that can press it: one element, one seek rule, one
-/// handler table (`stores/sound.js`'s `session_wire`), which the notification
+/// The shade has the key — play, pause, previous/next, a ±10 s step, a scrub —
+/// and the page is the only thing that can press it: one element, one seek rule,
+/// one handler table (`stores/sound.js`'s `handlers`), which the notification
 /// must press or the two transports drift apart. So the key travels the road
 /// a tapped bubble takes — a Tauri event into the webview ([`EV_MEDIA`]),
 /// which `bridge.js` hands to that same table.
@@ -440,8 +457,9 @@ static MEDIA: std::sync::Mutex<Option<Report>> = std::sync::Mutex::new(None);
 pub fn media_with(report: Report) { *MEDIA.mlock() = Some(report); }
 
 /// One key from the shade, in the media session's own vocabulary (which is
-/// also the page's): `play`, `pause`, `seekbackward`, `seekforward`, `seekto`
-/// — and where a scrub landed, in seconds.
+/// also the page's): `play`, `pause`, `previoustrack`, `nexttrack`,
+/// `seekbackward`, `seekforward`, `seekto` — and where a scrub landed, in
+/// seconds.
 pub fn media(action: &str, position: f64) {
 	if let Some(report) = MEDIA.mlock().clone() {
 		report(action, position);
@@ -1249,6 +1267,33 @@ mod tests {
 
 		let reason = refused("/tmp/a\0b").await;
 		assert!(reason.contains("NUL"), "{reason}");
+	}
+
+	/// **An old page and a new shell still agree on the card's arrows.** The page
+	/// ships with the shell, but a cached page outlives an update: a state with no
+	/// `can_prev`/`can_next` must keep the arrows every card drew, and a state
+	/// that names them must be heard (`web/common/stores/card.js` is the fold that
+	/// decides, and `NowPlaying.kt` is what draws them).
+	#[test]
+	fn a_card_without_capabilities_keeps_its_arrows() {
+		let bare: Playing = serde_json::from_value(serde_json::json!({
+			"key": "abc", "title": "note", "artist": "", "album": "",
+			"artwork": "", "playing": true, "position": 1.0, "duration": 2.0,
+		}))
+		.expect("an old page's state is still one sound");
+		assert!(
+			bare.can_prev && bare.can_next,
+			"absent means the arrows every card drew"
+		);
+
+		let named: Playing = serde_json::from_value(serde_json::json!({
+			"key": "abc", "title": "note", "artist": "", "album": "",
+			"artwork": "", "playing": false, "position": 0.0, "duration": 0.0,
+			"can_prev": false, "can_next": true,
+		}))
+		.expect("the fold's own answer");
+		assert!(!named.can_prev, "a still draws no ⏮");
+		assert!(named.can_next);
 	}
 
 	/// **The notification's keys reach the page.** The shade and the lock screen

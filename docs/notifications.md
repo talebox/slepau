@@ -35,15 +35,19 @@ chat row's own **watermark** where a live cache cannot serve (the chat row,
 "The budget").
 
 **The sound's own card is not one of these.** The phone's media notification is
-`NowPlaying.kt`'s, not `notify.rs`'s: one sound (`stores/sound.js` — one element,
-one item), one `MediaSession`, one `NOTICE` id, and the page is the player. The
-card is an accessory that never stops a sound, and its transport keys go back to
-the page's own handler table (`MediaSession.Callback` → `talebox://media` →
-`stores/sound.js`), never pressed in Kotlin. None of its words are the node's —
-they are the page's state, whole — so it is not a row of the contract below and
-keeps no seen-state. The device pass it still owes (the card's words, no flicker
-across pause→play, the paused `mediaPlayback` claim on Android 14+) is in
-`app/TO_FIX.md`, "The sound's own card".
+`NowPlaying.kt`'s, not `notify.rs`'s: one `MediaSession`, one `NOTICE` id, and
+the page is the player. **The card is the room's, not one element's** — the words
+and the arrows come from `web/common/stores/card.js::card_of`, which folds the
+bar while a screen stands (the song, the film, the picture over either) and the
+hand's own element when none does, so a locked phone cannot name a paused sound
+the television is not playing. The card is an accessory that never stops a
+sound, and its transport keys go back to the page's own handler table
+(`MediaSession.Callback` → `talebox://media` → `stores/sound.js::handlers`),
+never pressed in Kotlin. None of its words are the node's — they are the page's
+state, whole — so it is not a row of the contract below and keeps no seen-state.
+The device pass it still owes (no flicker across pause→play, the paused
+`mediaPlayback` claim on Android 14+) is in `app/TO_FIX.md`, "The sound's own
+card".
 
 ## The projection contract — every row, one shape
 

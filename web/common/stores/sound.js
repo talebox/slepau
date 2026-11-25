@@ -44,24 +44,25 @@
  * pauses the bed, and the bed is not resumed under a film's tail. What this
  * file does not do is police the other door: a note's strip (`Player`,
  * `@utils/media_html`) calls `play()` without asking the stage, so the bed can
- * be started while a film is presented — and **neither this file nor
- * `@stores/screens` tells `navigator.mediaSession` about the film**, so while a
- * film owns the screen the OS card still names the paused bed. A live
- * `AudioContext` stream (the play room's frames) is not an element and is not
- * this file's; the room pauses this store when its own audition starts
- * (`apps/play/Audio`).
+ * be started while a film is presented — **the card is the room's, though**:
+ * while a screen stands the OS surface draws `@stores/bar::bar$`'s loud channel
+ * (`@stores/card::card_of`), a film and a picture included, and this element's
+ * sound is the card only when no screen holds anything. A live `AudioContext`
+ * stream (the play room's frames) is not an element and is not this file's; the
+ * room pauses this store when its own audition starts (`apps/play/Audio`).
  *
- * The OS half is `navigator.mediaSession`: metadata, a throttled position, and
- * the five transport actions. In a browser that *is* the notification; in the
- * app's Android WebView Chromium has no media-session surface at all, so the
- * same words are carried to the phone's own card (`@stores/bridge`'s
- * `now_playing`/`on_media`, `NowPlaying.kt`) — and the phone's keys come back
- * onto the very same handler table. The in-app half is **the pill**
- * (`@comps/SoundPill`) wherever a sound is drawn — a chat's strip, the shell's
- * launcher under the identity card (`Shell.svelte`), and home's own strips,
- * under the identity strip (`Home.svelte`) — plus the serration's swell along
- * the top edge (`@comps/Serration`), which is how every door says a sound is
- * playing (`docs/ui/chrome.md`, "The sound, once").
+ * The OS half is **the card** (`@stores/card`): the room's fold while a screen
+ * stands, this element's own state otherwise, drawn by `navigator.mediaSession`
+ * in a browser and carried to the phone's own notification by `@stores/bridge`'s
+ * `now_playing`/`on_media` (`NowPlaying.kt`) in the app, whose WebView has no
+ * media-session surface at all — and both surfaces' keys come back onto the very
+ * same handler table (`handlers` below), so a card's pause casts the cue at an
+ * attached screen instead of starting a second body here. The in-app half is
+ * **the pill** (`@comps/SoundPill`) wherever a sound is drawn — a chat's strip,
+ * the shell's launcher under the identity card (`Shell.svelte`), and home's own
+ * strips, under the identity strip (`Home.svelte`) — plus the serration's swell
+ * along the top edge (`@comps/Serration`), which is how every door says a sound
+ * is playing (`docs/ui/chrome.md`, "The sound, once").
  *
  * The API is small on purpose:
  *
@@ -80,6 +81,8 @@
  *     adopt(node)  put the element in a view's box; `release(node)` takes it out
  *     measure(src)  load metadata for a length a strip wants before a play
  *     set_volume(v) / toggle_mute()
+ *     route_card(read)  hand the card the room's fold (`bar$` + its presses); a
+ *                  page that never does draws its own element and nothing else
  */
 import { get, writable } from "svelte/store";
 import { record_id } from "../utils/record.js";
@@ -93,6 +96,16 @@ import { poster_at } from "../utils/media.js";
 import { media_url } from "../utils/origin.js";
 import { background$ } from "./background.js";
 import { now_playing, now_playing_clear, on_media } from "./bridge.ts";
+// **The card's facts** (`@stores/card`): the room's fold while a screen stands,
+// this element's own state otherwise. The module is pure, which is what lets it
+// be imported here — `@stores/bar` reads `sound` at its own top level, so a
+// static import of the bar would be a cycle (`route_card` is the seam).
+import { card_face, card_memory, card_of, card_own, card_said } from "./card.js";
+// **A record's own name**, for the rung the bar's own pill falls to when the
+// bar carries no word (`@stores/card`'s `name_of`): `@comps/SoundPill` asks the
+// same door, and it answers from one cache per id, so the card's ask is usually
+// already warm (`@stores/facts`).
+import { facts_of } from "./facts.js";
 
 /** Nothing playing. `id` — the *record*, when the src names one — is the
  *  identity of the item: one record has several URL spellings (a bare route, a
@@ -162,8 +175,6 @@ let load_src = "";
 let gen = 0;
 /** one measure at a time: they share the single element */
 let queue = Promise.resolve();
-/** mediaSession's position writes are throttled to about once a second */
-let last_position = 0;
 
 const finite = (n) => Number.isFinite(n) && n > 0;
 
@@ -184,8 +195,8 @@ function refuse(code, message) {
  *  invents a cause: the browser's play policy is about a gesture, not bytes. */
 function refuse_element(e) {
 	refuse("media", `${load_src} — ${e.error?.message || "the element would not play it"}`);
-	// A body that will not load is not a sound: the phone's card goes too.
-	now_playing_clear();
+	// A body that will not load is not a sound: the card comes down with it
+	// (`@stores/card::card_of` draws nothing for an element carrying an error).
 }
 
 /** The element, born on first use. Detached: a view adopts it when it has a
@@ -203,28 +214,21 @@ function element() {
 	// go (`roost`): an element nobody holds must still *be* somewhere.
 	roost().appendChild(el);
 
-	el.addEventListener("play", () => {
-		set({ playing: true, waiting: false });
-		// The phone's own card says the same thing (`@stores/bridge`'s
-		// `now_playing`): one sound, two surfaces, and neither can drift.
-		media_update();
-	});
-	el.addEventListener("pause", () => {
-		set({ playing: false, waiting: false, position: el.currentTime });
-		media_update();
-	});
-	el.addEventListener("ended", () => {
-		set({ playing: false, waiting: false, position: el.duration || 0, ended: true });
+	el.addEventListener("play", () => set({ playing: true, waiting: false }));
+	el.addEventListener("pause", () =>
+		set({ playing: false, waiting: false, position: el.currentTime }),
+	);
+	el.addEventListener("ended", () =>
 		// Played to its end is *over*: the card comes down with the sound
-		// (`NowPlaying.kt`'s `clear`), the way `stop()` takes it down.
-		now_playing_clear();
-	});
+		// (`@stores/card::card_of` draws nothing for an ended body), the way
+		// `stop()` takes it down.
+		set({ playing: false, waiting: false, position: el.duration || 0, ended: true }),
+	);
 	el.addEventListener("waiting", () => set({ waiting: true }));
 	el.addEventListener("playing", () => set({ waiting: false }));
 	el.addEventListener("canplay", () => set({ waiting: false }));
 	el.addEventListener("timeupdate", () => {
 		set({ position: el.currentTime });
-		session_position();
 		// The tick is also the re-read of `document.hidden` (`gate` below): it
 		// only fires while the element is playing, so it costs nothing when the
 		// page is idle, and it is what catches a hide whose event never came.
@@ -238,11 +242,9 @@ function element() {
 		const length = finite(el.duration) ? el.duration : 0;
 		if (load_src) remember(load_src, length);
 		if (get(sound).src === load_src) set({ duration: length });
-		session_position();
-		// The length is the card's scrubber: said now, not at the next tick — a
+		// The length is the card's scrubber, and the set above says it now — a
 		// sound paused before its first second would otherwise have no length at
 		// all.
-		media_update();
 	});
 	el.addEventListener("error", () => {
 		// Clearing the src is the store's own doing, not a refusal.
@@ -250,9 +252,12 @@ function element() {
 		refuse_element(el);
 	});
 
-	session_wire();
-	// …and the phone's own transport onto the very same table
-	media_wire();
+	// **The card follows the state** — every `set` above is a card's news
+	// (`publish_card`), and the element's clock is the detached card's own.
+	// The room's echo is `@stores/bar`'s, and that store's own subscription is
+	// the wiring module's (`shell.js::route_card`), which is what keeps the two
+	// truths on one card without this file importing the bar.
+	sound.subscribe(() => publish_card());
 	// The hide itself, for the engines that do report it: an event is a pause
 	// within a frame rather than at the next tick.
 	globalThis.document?.addEventListener?.("visibilitychange", gate);
@@ -293,123 +298,332 @@ function remember(src, length) {
 	measured.update((m) => (m[key] === length ? m : { ...m, [key]: length }));
 }
 
-// ── the OS's half ──────────────────────────────────────────────────────
-/** **The transport's five keys, written once.** `navigator.mediaSession` is the
- *  browser's version of this and the app's Android notification is the phone's
- *  (`@stores/bridge`'s `on_media`), and both must press the *same* table: two
- *  transports that seeked their own way would be two players by the end of the
- *  week. The details are the session's own shape (`seekOffset`, `seekTime`);
- *  the shell sends `{action, position}`, which the two `??`s below read. */
-function handlers() {
-	return {
-		play: () => resume(),
-		pause: () => pause(),
-		seekbackward: (d) => back(d?.seekOffset || 10),
-		seekforward: (d) => forward(d?.seekOffset || 10),
-		seekto: (d) => {
-			const to = d?.seekTime ?? d?.position ?? 0;
-			if (d?.fastSeek && el?.fastSeek) el.fastSeek(to);
-			else seek(to, true);
-		},
-	};
+// ── the card ───────────────────────────────────────────────────────────
+/** **The room's fold, handed in** — `@stores/bar::bar$` and its four presses
+ *  (`bar_acts`), installed once at the shell's boot (`shell.js`). This file may
+ *  not import `@stores/bar`: bar.js reads `sound` at its own top level, so the
+ *  cycle would leave one of the two stores unbuilt. The seam is `route_sound`'s
+ *  own shape, and the default is the honest one — a page with no room draws its
+ *  own element and nothing else. */
+let card_read = null
+/** **Install the card's fold** — `@stores/screens`' four presses and the bar's
+ *  truth, from the one boot that has both (`shell.js`). Re-says the card, so a
+ *  screen already standing at boot is drawn before the first press. */
+export const route_card = (read) => {
+	card_read = read
+	publish_card(true)
 }
 
-/** One set of handlers for the session; `navigator.mediaSession` is the phone's
- *  lock screen and the desktop's media key target. Guarded everywhere: a
- *  sandboxed frame may have no session at all. */
-function session_wire() {
-	const session = globalThis.navigator?.mediaSession;
-	if (!session) return;
+/** **Say the card again** — the room's echo moved (`bar$`'s subscription in
+ *  `shell.js`): a new item, a pause, a seek, a screen that went quiet. */
+export const card_refresh = () => publish_card()
+
+/** the room's fold and presses — `null` on a page that never loaded them */
+const card_facts = () => card_read?.() ?? null
+
+/** **The hand's own sound, as the element tells it** — the element is the one
+ *  thing that knows: a `play()` promise may still be in flight (the store says
+ *  paused for a frame), and a length remembered from a previous body is not
+ *  this element's until its metadata lands (`media_state`'s old rule, kept). */
+function own_state() {
+	const s = get(sound)
+	if (!el) return s
+	return {
+		...s,
+		playing: !el.paused,
+		position: el.currentTime,
+		duration: finite(el.duration) ? el.duration : 0,
+	}
+}
+
+/** the last card said, the anchor the OS is counting from, and whether the last
+ *  one was the hand's own element (`@stores/card::card_memory`) */
+let card_mem = card_memory(null)
+/** the face the browser's session was last told, so a clock tick rewrites only
+ *  the position — metadata is not a per-second object */
+let said_face = ""
+/** the session whose action handlers are wired: a browser's session may arrive
+ *  with the first play, after this module ran */
+let wired = null
+
+/** **The names the facts door has given**, by record — `@stores/card`'s
+ *  `name_of` (`bar.title` is `""` while a presentation stands, §7.3, so the
+ *  record's own name is the rung the bar's own pill falls to). The fold is pure
+ *  and may not ask a store; this file asks, once per id, and says the card again
+ *  when the answer lands. */
+const card_names = new Map()
+const card_asked = new Set()
+const name_of = (id) => card_names.get(String(id ?? "")) ?? ""
+function ask_name(id) {
+	const key = String(id ?? "")
+	if (!key || card_asked.has(key)) return
+	card_asked.add(key)
+	facts_of(key).then((facts) => {
+		const name = String(facts?.name ?? "")
+		// **an id is not a name** (`@stores/facts::as_named`): a door that answers
+		// the id says nothing, and the card keeps the id it already wears
+		if (!name || name === key) return
+		card_names.set(key, name)
+		// the face changed (a title is not the clock), so this is said at once
+		publish_card()
+	})
+}
+
+/**
+ * **Say the card, if it is news** (`@stores/card::card_said`): a new face, or
+ * the room's second disagreeing with the running anchor by more than
+ * `CARD_HYSTERESIS_S` — never a publish per echo beat, which would be a clock
+ * that jumps backwards once a second (the room's clock is a beat of seconds,
+ * and the OS interpolates a playing card by itself). `force`/`patch` are a
+ * press's **optimistic anchor**: a seek from the card anchors at the pressed
+ * second and the echo confirms — or corrects — it a beat later.
+ */
+function publish_card(force = false, patch = null) {
+	const now = Date.now()
+	const bar = card_facts()?.bar ?? null
+	let card = card_of(bar, own_state(), name_of)
+	if (card && patch) card = { ...card, ...patch }
+	// **a card wearing a record's id** — the bar carried no word and the door has
+	// not spoken yet: ask, and this file says the card again when it lands
+	if (card && bar?.id && String(card.title) === String(bar.id)) ask_name(bar.id)
+	if (!force && !card_said(card, card_mem, now)) return card
+	card_mem = card_memory(card, now, card_own(bar))
+	say(card)
+	return card
+}
+
+/** **The card, on both surfaces**: the phone's notification (`now_playing`, a
+ *  no-op in a browser) and `navigator.mediaSession` (a no-op in the app's
+ *  WebView, which has no session at all). An empty card is `clear` on both — a
+ *  card about silence is worse than no card. */
+function say(card) {
+	const session = globalThis.navigator?.mediaSession
+	if (!card) {
+		now_playing_clear()
+		if (session) {
+			try {
+				session.metadata = null
+				session.playbackState = "none"
+			} catch {
+				/* no session to clear */
+			}
+		}
+		said_face = ""
+		return
+	}
+	now_playing(card)
+	if (!session) return
+	wire(session)
+	if (said_face !== card_face(card) && metadata(session, card)) said_face = card_face(card)
+	// **the OS's own play/pause glyph** follows the card's channel, not the
+	// element's: an attached screen playing while this hand's element is paused
+	// must not draw a paused card
+	try {
+		session.playbackState = card.playing ? "playing" : "paused"
+	} catch {
+		/* an engine without the property still draws the position */
+	}
+	position_state(session, card)
+}
+
+/** **One table, two consumers** (`handlers` below): the browser's session and
+ *  the phone's own card press the same keys. Wired per session object — a
+ *  browser's session may arrive with the first play, after this module ran. */
+function wire(session) {
+	if (!session || wired === session) return
+	wired = session
 	for (const [action, fn] of Object.entries(handlers())) {
 		try {
-			session.setActionHandler(action, fn);
+			session.setActionHandler(action, fn)
 		} catch {
 			/* an action this engine does not know */
 		}
 	}
 }
 
-/** **The phone's own transport, pressed on that same table.** A shell's media
- *  notification (`NowPlaying.kt`) sends the session's five words back over
- *  `talebox://media`; a plain browser hears nothing at all (`on_media` is a
- *  no-op where no shell hosts the page). */
-function media_wire() {
-	on_media((cmd) => {
-		const table = handlers();
-		const action = typeof cmd === "string" ? cmd : cmd?.action;
-		if (typeof action !== "string") return;
-		if (!Object.prototype.hasOwnProperty.call(table, action)) return;
-		table[action](cmd);
-	});
-}
-
-/** **The sound as the phone's media card draws it** (`@stores/bridge`'s
- *  `NowPlaying`): the item's own words, the element's clock, and `playing` read
- *  off the element — it is the one thing that knows, since a `play()` promise
- *  may still be in flight. */
-function media_state() {
-	const s = get(sound);
-	return {
-		key: s.id || s.src,
-		title: s.title || "",
-		artist: s.artist || "",
-		album: s.album || "",
-		artwork: s.artwork || "",
-		playing: !!el && !el.paused,
-		position: el ? el.currentTime : s.position,
-		duration: el && finite(el.duration) ? el.duration : 0,
-	};
-}
-
-/** Tell the shell what the one sound is now. Nothing held is nothing to draw:
- *  `clear` rather than a card about silence. */
-function media_update() {
-	if (!get(sound).src) return now_playing_clear();
-	now_playing(media_state());
-}
-
-function session_metadata(item) {
-	const session = globalThis.navigator?.mediaSession;
-	if (!session || typeof MediaMetadata === "undefined") return;
+/** The metadata the OS draws — the card's own words, and a picture only where a
+ *  fetcher can reach it (`media_url`; the phone's half is `stores/bridge.ts`'s
+ *  `artwork_url`). `false` when this engine cannot take metadata, so the face
+ *  is tried again rather than believed said. */
+function metadata(session, card) {
+	if (typeof MediaMetadata === "undefined") return false
 	// The OS fetches this one, on its own clock and over its own socket — which
 	// makes it the kind of URL the loopback origin exists for (`media_url`): a
-	// lock screen's cover is a body, and the scheme door would hand the whole
-	// of it over in one buffer.
-	const artwork = item.artwork ? [{ src: media_url(item.artwork) }] : [];
+	// lock screen's cover is a body, and the scheme door would hand the whole of
+	// it over in one buffer.
+	const artwork = card.artwork ? [{ src: media_url(card.artwork) }] : []
 	try {
 		session.metadata = new MediaMetadata({
-			title: item.title || "",
-			artist: item.artist || "",
-			album: item.album || "",
+			title: card.title || "",
+			artist: card.artist || "",
+			album: card.album || "",
 			artwork,
-		});
+		})
+		return true
 	} catch {
-		/* metadata is a convenience; the transport still works */
+		return false
 	}
 }
 
-/** About once a second, and only with a length to speak of — `setPositionState`
- *  throws on `duration: 0`, so a live/unknown body simply says nothing. **The
- *  one throttle is also the notification's**: its position tick is this tick,
- *  never a second timer. */
-function session_position() {
-	if (!el || !finite(el.duration)) return;
-	const now = Date.now();
-	if (now - last_position < 1000) return;
-	last_position = now;
-	media_update();
-	const session = globalThis.navigator?.mediaSession;
-	if (!session) return;
+/** The anchor the OS interpolates from. `duration: 0` (a slide, a body of an
+ *  unknown length) says nothing — `setPositionState` throws on it — and a
+ *  paused card is anchored at speed 0, so the shade's clock stops where the
+ *  room did. */
+function position_state(session, card) {
+	const duration = Number(card.duration) || 0
+	if (!(duration > 0)) return
 	try {
 		session.setPositionState({
-			duration: el.duration,
-			position: Math.min(Math.max(el.currentTime, 0), el.duration),
-			playbackRate: el.playbackRate,
-		});
+			duration,
+			position: Math.min(Math.max(Number(card.position) || 0, 0), duration),
+			playbackRate: card.playing ? 1 : 0,
+		})
 	} catch {
 		/* the engine refused the state; not a reason to stop the sound */
 	}
 }
+
+/** Where the card's clock is *now*, between two echoes — a press reads it so an
+ *  optimistic pause does not stop the clock a beat behind the finger. */
+function anchor_second() {
+	const anchor = card_mem.anchor
+	if (!anchor) return Number(card_mem.card?.position) || 0
+	return anchor.position + (anchor.playing ? (Date.now() - anchor.at) / 1000 : 0)
+}
+
+/**
+ * **The transport's seven keys, written once** — `navigator.mediaSession` is the
+ * browser's card and `@stores/bridge`'s `on_media` is the phone's
+ * (`NowPlaying.kt`'s `ACTIONS`), and both must press the *same* functions: two
+ * transports that seeked their own way would be two players by the end of the
+ * week. The details are the session's own shape (`seekOffset`, `seekTime`); the
+ * shell sends `{action, position}`, which the same reads take.
+ *
+ * **The card is the room's**: while a screen holds something, every key presses
+ * `@stores/screens`' own four (`bar_toggle`, `bar_seek`, `bar_prev`, `bar_skip`,
+ * published as `@stores/bar::bar_acts`), so a headset's pause casts the cue at
+ * the screen — and a card's ✓/✗ can never start a second body in this palm. A
+ * detached hand (or a screen holding nothing) keeps this file's own verbs: the
+ * element is the truth, its ⏮ is the record's start, and its ±10 s are its own
+ * steps. The OS has four words for two arrows (`previoustrack`/`nexttrack` and
+ * a headset's `seekbackward`/`seekforward`); the card has one pair, and they are
+ * the bar's (`docs/vidni.md` §7.3).
+ */
+function handlers() {
+	return {
+		play: () => want(true),
+		pause: () => want(false),
+		previoustrack: () => arrow(-1),
+		nexttrack: () => arrow(1),
+		seekbackward: (d) => rewind(-1, Number(d?.seekOffset) || 10),
+		seekforward: (d) => rewind(1, Number(d?.seekOffset) || 10),
+		seekto: (d) => jump(Number(d?.seekTime ?? d?.position ?? 0) || 0, !!d?.fastSeek),
+	}
+}
+
+/** **A play/pause key names a state, it is not a toggle** — a headset's play
+ *  while the room already plays must not pause it. Where the state is not the
+ *  one asked for, the bar's own press is the act (and a film's is its own). */
+function want(play) {
+	const read = card_facts()
+	const bar = read?.bar ?? null
+	if (card_own(bar)) {
+		if (!get(sound).src) return
+		if (play) {
+			if (!el?.paused) return
+			resume()
+		} else {
+			if (el?.paused !== false) return
+			pause()
+		}
+		return
+	}
+	if (!bar?.transport || !read?.acts) return
+	if (!!bar.playing === !!play) return
+	const at = anchor_second()
+	read.acts.toggle()
+	publish_card(true, { playing: !!play, position: at })
+}
+
+/** **The card's ⏮/⏭** — the bar's own arrows while the room holds the card (a
+ *  session steps an item, a film its own ±10 s, a still has neither), and the
+ *  record's start on a hand's own sound (a palm has no next). */
+function arrow(by) {
+	const read = card_facts()
+	const bar = read?.bar ?? null
+	if (card_own(bar)) {
+		if (!get(sound).src) return
+		if (by < 0) seek(0)
+		return
+	}
+	if (!bar?.transport || !read?.acts) return
+	if (by < 0) read.acts.prev()
+	else read.acts.skip()
+}
+
+/** **A headset's ± seconds** — the same pair of arrows in the room (the bar has
+ *  one pair and the film's is the ten seconds), this element's own step on a
+ *  hand's own sound. */
+function rewind(by, seconds = 10) {
+	const read = card_facts()
+	const bar = read?.bar ?? null
+	if (card_own(bar)) {
+		if (!get(sound).src) return
+		return by < 0 ? back(seconds) : forward(seconds)
+	}
+	if (!bar?.transport || !read?.acts) return
+	if (by < 0) read.acts.prev()
+	else read.acts.skip()
+	// a film's arrow moves the second the card is at; the echo confirms it
+	if (bar.film) publish_card(true, { position: Math.max(0, bar.position + by * seconds) })
+}
+
+/** **An absolute second from a scrubber** — the pressed second is the card's at
+ *  once (the echo confirms or corrects it a beat later), so the OS does not
+ *  keep counting from the second before the finger. */
+function jump(to, fast) {
+	const read = card_facts()
+	const bar = read?.bar ?? null
+	if (card_own(bar)) {
+		if (!get(sound).src) return
+		if (fast && el?.fastSeek) el.fastSeek(to)
+		else seek(to, true)
+		return
+	}
+	if (!bar?.transport || !read?.acts) return
+	read.acts.seek(to)
+	publish_card(true, { position: Math.max(0, Number(to) || 0) })
+}
+
+/** **The phone's own transport, pressed on that same table.** A shell's media
+ *  notification (`NowPlaying.kt`) sends the session's words back over
+ *  `talebox://media`; a plain browser hears nothing at all (`on_media` is a
+ *  no-op where no shell hosts the page). */
+function media_wire() {
+	on_media((cmd) => {
+		const table = handlers()
+		const action = typeof cmd === "string" ? cmd : cmd?.action
+		if (typeof action !== "string") return
+		if (!Object.prototype.hasOwnProperty.call(table, action)) return
+		table[action](cmd)
+	})
+}
+
+/** One set of handlers for the session — the browser's card. Guarded
+ *  everywhere: a sandboxed frame may have no session at all, and a real one
+ *  arrives whenever the engine feels like it (`say`'s `wire` is the retry). */
+function session_wire() {
+	wire(globalThis.navigator?.mediaSession)
+}
+
+// **The card's keys are wired at boot, not with the element** — a hand that
+// attaches to a screen already playing has a card before it ever plays anything
+// here, and a notification with no listener behind it is three dead buttons
+// (`@stores/screens`' presses are handed in by `route_card`, above). Both wires
+// are no-ops where nothing hosts them: a browser has no `on_media`, and the
+// app's WebView has no session.
+session_wire();
+media_wire();
 
 // ── playback ──────────────────────────────────────────────────────────
 /**
@@ -558,10 +772,8 @@ export async function play(item = {}) {
 		if (current.error) re_ask(load_src || current.src, next);
 		set({ ...next, kind: current.kind, src: current.src, id, error: null, ended: false });
 	}
-	session_metadata({ ...next, position: undefined });
-	// The card's own words change here too (a new title, or the same record
-	// under another one); its `playing` follows the element's events.
-	media_update();
+	// The card's own words change here too (a new title, or the same record under
+	// another one) — the `set` above says them (`publish_card`).
 	try {
 		await e.play();
 	} catch (err) {
@@ -633,7 +845,6 @@ export function seek(seconds, absolute = true) {
 	// a person moving the clock is a person wanting the sound.
 	set({ position: to, ended: false });
 	retire(0);
-	session_position();
 }
 
 /** **The two steps, written once.** The media session's table (a phone's card,
@@ -685,17 +896,9 @@ export function stop() {
 		}
 	}
 	sound.set(EMPTY);
-	const session = globalThis.navigator?.mediaSession;
-	if (session) {
-		try {
-			session.metadata = null;
-			session.playbackState = "none";
-		} catch {
-			/* no session to clear */
-		}
-	}
-	// Nothing is held any more, so the phone has nothing to draw
-	now_playing_clear();
+	// Nothing is held any more, so the card comes down with the item — the
+	// `set` above says it (`publish_card`'s empty card, `NowPlaying.kt`'s
+	// `clear`).
 }
 
 // ── the view's half ───────────────────────────────────────────────────

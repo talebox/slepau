@@ -178,8 +178,12 @@ test("the corner door joins the bar (C6)", () => {
 test("the panel says what is after the album (C7)", () => {
 	// **F5**: the two sections and the album's own end, in the design's words.
 	has_all(BAR, ["What's on", "After this", "Then it ends — the album runs out.", 'class="section"']);
-	// the panel's two halves are one grid: the records left, *After this* right
-	has_all(BAR, ['class="half on"', 'class="half off"', ".panel"]);
+	// **§11.3's shape** (the tuning pass): *What's on* is the queue in its own
+	// scroller, *After this* is the tail pinned under it — one column on the hand,
+	// the queue two columns (`columns: 2`) beside the dial's column at a desk, and
+	// still no second scroller for the page.
+	has_all(BAR, ['class="panel"', 'class="list"', 'class="after"', "columns: 2", "grid-template-areas"]);
+	has(BAR, ".list.more {");
 });
 
 test("the places row is marked, counted and plated (C14)", () => {

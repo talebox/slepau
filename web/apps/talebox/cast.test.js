@@ -368,7 +368,14 @@ test("the card's top channel is its transport's, and one act has one word", () =
 	assert.match(BAR, /const blank = !id && !transport/)
 	assert.match(BAR, /playing: transport && !!clock\.playing/)
 	assert.match(BAR, /position: transport \? Number\(clock\.position\) \|\| 0 : 0/)
-	assert.match(SCREENS, /position: film \? bar_at\(null, show, Date\.now\(\)\) : 0/)
+	// **the film's clock is a sample on this page's clock too** (`docs/vidni.md` §6):
+	// `cue.js::row_at` turns the row's age into a page instant before it
+	// extrapolates, never `show.sampled_at` (the device's own clock) against
+	// `Date.now()` — and the room's own row draws the same arithmetic
+	assert.match(SCREENS, /position: film \? row_at\(show, state, now\) : 0/)
+	assert.match(read("../../apps/talebox/cue_age.js"), /export function row_at\(group, row, now = Date\.now\(\)\)/)
+	assert.match(read("../../apps/talebox/cue_age.js"), /seen_at\(row, now\)/)
+	assert.doesNotMatch(SCREENS, /bar_at\(null, show, Date\.now\(\)\)/, "never the device's stamp against the page's clock")
 	assert.match(CAST, /\{#if \$bar\.film\}/)
 	assert.match(CAST, /on:click=\{film_toggle\}/)
 	assert.match(CAST, /present_toggle\(device\)/)

@@ -167,7 +167,14 @@ test("a claimed bar repaints between rows on the page's own tick", () => {
 	// `expiry.test.js` reads it: a rule that exists only in a paragraph is the
 	// failure this cell is for.
 	const SCREENS = room_source()
-	assert.match(SCREENS, /position: bar_at\(null, bed, Date\.now\(\)\)/)
+	// **the sample's instant is the page's** (`docs/vidni.md` §6, `cue.js::row_at`):
+	// the claim extrapolates from an age turned into a page instant, never from
+	// `bed.sampled_at` (the device's clock) subtracted from `Date.now()` — the mix
+	// that froze a bar whose screen's clock ran ahead
+	assert.match(SCREENS, /position: row_at\(bed, state, now\)/)
+	assert.match(SCREENS, /position: film \? row_at\(show, state, now\) : 0/)
+	assert.doesNotMatch(SCREENS, /bar_at\(null, bed, Date\.now\(\)\)/, "never two machines' clocks subtracted")
+	assert.doesNotMatch(SCREENS, /sampled_at: clocked/)
 	assert.match(SCREENS, /const tick = setInterval\(\(\) => \{[\s\S]*?publish\(\)[\s\S]*?\}, CLOCK_TICK_MS\)/)
 	assert.match(SCREENS, /clearInterval\(tick\)/, "the tick dies with the claim")
 	// and the roster's own ageing is the page's: a local tick over `fresh_rows`

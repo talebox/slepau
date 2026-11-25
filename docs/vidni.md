@@ -319,6 +319,29 @@ goes where the bar's truth is: attached, its play/pause and seek are **acts at
 the screen** (the rilti bar's `remote_act` pattern), never the palm's element;
 detached, they are the element's, as they always were.
 
+**A record's own player is the bar's too, and it was the one that lagged**
+(2026-11-29). The family player (`@comps/Player`, drawn as a strip on a chat, a
+note, a tile and kurji's grid, and as the dial on the viewer's stage) read
+`$sound` directly, so while a screen stood it drew the **paused palm**: an attach
+pauses the hand's element (§7.2 — the hand is a remote while it is attached), so
+the strip froze on the last local second and the dial said *paused* under a room
+that was playing. The owner's two reports — *"the same smoothness isn't true of
+the normal bar for music with peaks (not the circle)"* and *"when attached
+kurji's inspector for music doesn't follow the position of the screen"* — are one
+disease: the hand's player and the room's player were two states. The player now
+reads the same fold (`@stores/bar::strip_of_bar`): while the bar names its
+record, that record's clock and `playing` are its face's, drawn by the same
+drawing clock (`@utils/ink`, so the strip advances between the claim's one-second
+repaints). The clock itself is `cue.js::row_at` — a row's age turned into a page
+instant (`seen_at`), the same arithmetic the room's own list draws, and the one
+`@stores/screens::claim` publishes the bar's `position` with — never the device's
+`sampled_at` against this page's clock (§6). Detached — or while the bar names
+another record — the element is the bar's, as before. **Its presses follow the
+same fold**: they go through the three acts `@stores/screens` already spells
+(`bar_toggle`/`bar_seek`), published as `@stores/bar::bar_acts` at boot so a
+*common* component never imports the room's socket (`@stores/bar` may not import
+`@stores/screens` — a login page draws the serration).
+
 **Which record in it, and what to call it, is its own one fold**
 (`@stores/bar::on_bar_of`). The bar names the record the row names —
 never the queue's index, which is the same rule as *the queue is not the bar
@@ -2781,7 +2804,9 @@ and one in the pocket.
   `@comps/Player.svelte` is five apps' and the served page's strip, so an act
   mounted with it would be a second press on every sound in the house —
   including pages with no core. A body is not a page: the record's own page is
-  one tap away, and that page's button is the press.
+  one tap away, and that page's button is the press. (Its **transport** is not
+  that act: while a screen stands the player draws the bar and its play/pause
+  and seek are the bar's — §7.2 — which is where a press already goes.)
 - **Not built: pinning a record from the page's press.** A pin is §7.5's `pin`,
   and it is the card's row, where the hand has already been asked which screen:
   the page's press is "show this now", and the card is where the rest lives.

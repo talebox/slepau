@@ -35,7 +35,12 @@ export const card$ = writable(false)
  * A page's own record button (`kurji`'s inspector, chunk's note) and the room's
  * own-sound row all read this one word, so a press that cannot act does not
  * exist anywhere — the owner: *"why is the cast button still showing for media
- * playing on this hand when there's no screens available"*. It lives here
+ * playing on this hand when there's no screens available"*. **Attached is not
+ * "cannot act"**: a hand already on a screen presses another record to put
+ * *that* there instead, so the attachment closes nothing — the same owner,
+ * having cast a picture from a record's own page: *"the cast button of the
+ * inspector grays out forever afterwards making me unable to cast anything
+ * else"*. It lives here
  * rather than in `@stores/screens` for the reason `ask$` does: a record page
  * must not drag chunk's socket in to ask whether a door exists. `@stores/
  * screens` (which does own the screens) keeps it written.

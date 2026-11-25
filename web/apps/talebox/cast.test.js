@@ -95,6 +95,15 @@ test("each record's own page carries one pressed button, and it binds its own re
 	// the one word the room keeps (`@stores/talebox/cast.js::door$`)
 	assert.match(INSPECTOR, /import \{ ask_cast, door\$ \} from "\.\.\/talebox\/cast\.js"/)
 	assert.match(INSPECTOR, /disabled=\{!ready \|\| !media\?\.id \|\| !\$door\$\}/)
+	// **the door is derived off the roster alone** (the owner, after casting a
+	// picture from this very page: *"the cast button of the inspector grays out
+	// forever afterwards making me unable to cast anything else"*): the hand's
+	// attachment is not an input of the fold, and no press pokes the word —
+	// `hand.js::tell_door` runs on every roster push, so the store cannot stick
+	assert.match(CUE, /export function cast_door_of\(rows, \{ me = "", now = Date\.now\(\) \} = \{\}\)/)
+	assert.match(SCREENS, /door\$\.set\(cast_door_of\(rows, \{ me: get\(device\$\) \}\)\)/)
+	assert.doesNotMatch(SCREENS, /cast_door_of\(rows, \{[^}]*attached/)
+	assert.doesNotMatch(SCREENS, /attached\$\.subscribe\(\(\) => tell_door/)
 	assert.match(INSPECTOR, /import \{ cast_of \} from "\.\.\/talebox\/stage\.js"/)
 	assert.match(INSPECTOR, /data-cast-page/)
 	assert.match(INSPECTOR, /data-cast-record=\{media\?\.id \?\? ""\}/)
@@ -185,7 +194,8 @@ test("the card lives in the machine's corner, and the sound slot is its door", (
 	assert.match(PILL, /on:click=\{\(\) => dispatch\("open", \{ el: root \}\)\}/)
 	assert.match(SLOT, /on:click=\{toggle_card\}/, "the hand's own strip hands its press to the card")
 	// **a door exists only if it can act** (`cue.js::cast_door_of`): the room's own
-	// row wears the word only while another screen is up and none is attached
+	// row wears the word only while another screen is up (attached or not — an
+	// attached hand's press says *put this there instead*)
 	assert.match(SLOT, /aria-label=\{\$door\$\}/)
 	assert.match(SLOT, /\{#if \$door\$\}/)
 	assert.match(SHELL, /<Screens\b/, "the launcher's corner mounts the room")

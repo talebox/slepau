@@ -82,7 +82,6 @@
 	import { screen_door } from "@stores/screen_door";
 	import { duration_pretty } from "@utils/media";
 	import { SCREEN } from "@comps/marks.js";
-	import { dip } from "@utils/dip";
 
 	/** **The attach mark** — the let-go drawn the other way round: the let-go is a
 	 *  screen with an arrow *leaving* it, this is the same screen with the arrow
@@ -498,11 +497,24 @@
 				     stopped room is words, and its row says what kind of thing it is
 				     (the owner: *"the seeker is still visible even for an unsekable
 				     media kind? … does the screen state not say what kind of media it
-				     has?"*, 2026-11-27). **The floor arrives and leaves as ink**
-				     (`@utils/dip`): the drawing plays its own intro and this host the
-				     outro — a component cannot, so its box is where it goes. -->
+				     has?"*, 2026-11-27).
+
+				     **The face arrives as ink and is let go as a cut** — the one host
+				     in the family that does not play the outro (`@utils/dip`'s own
+				     roster: `SoundPill`, `Player`, `VidniTransport` all do). This row is
+				     a **keyed `{#each}` item**, and Svelte 4 removes such an item with
+				     `outro_and_destroy_block`: the item's DOM stays in the flow until
+				     every pending outro inside it ends. `DIP_MS` is 170 ms — **ten
+				     frames of a row that no longer exists**, still 86 px tall, under
+				     the bar that replaced it. The camera that found it (the owner's
+				     17.78 s of home, `#268`): the attach at 6.567 s put every strip
+				     below the room **122 px** below where it stood, and let it **93 px**
+				     back up at 6.750 s; the wave is the only thing the outro draws, and
+				     the row's ink is at full strength in the frames it fades over. A
+				     room's row leaving is a *cut*, like the bar's (`{#if}`, which Svelte
+				     removes at once) — `apps/talebox/screens.test.js` holds it. -->
 				{#if transport_of(row)}
-					<span class="wave" aria-hidden="true" out:dip>
+					<span class="wave" aria-hidden="true">
 						<Waveform
 							pose="strip"
 							peaks={peaks_of_row(row)}

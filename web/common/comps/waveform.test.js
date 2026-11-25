@@ -152,11 +152,20 @@ test("a face arrives as ink, and the box a caller gave it leaves as ink", () => 
 		["SoundPill", PILL, '<div class="wavebox" out:dip>'],
 		["Player", PLAYER, '<div class="wavebox ringbox" out:dip>'],
 		["VidniTransport", TRANSPORT, '<div class="dial" data-vidni-ring={ring_up ? "up" : "down"} out:dip>'],
-		["Screens", SCREENS, '<span class="wave" aria-hidden="true" out:dip>'],
 	]) {
 		has(src, 'from "@utils/dip"', `${file} imports the gesture`);
 		has(src, box, `${file} plays the out on the box that holds the face`);
 	}
+	// **except the one host whose box is a list item** — the room's row
+	// (`apps/talebox/Screens.svelte`). Svelte 4 removes a keyed `{#each}` item with
+	// `outro_and_destroy_block`, which keeps the item's DOM in the flow until every
+	// pending outro inside it ends; a row is in the flow, so its 170 ms guest was
+	// ten frames of a row that no longer exists, standing 122 px below where the
+	// page's strips had been and 93 px below where they settle (the owner's 17.78 s
+	// of home, `#268`). The bar the row leaves
+	// for is an `{#if}`, which Svelte removes at once — so the room's two surfaces
+	// are both cuts, and its cell is `apps/talebox/screens.test.js`'s.
+	assert.doesNotMatch(SCREENS, /\bout:dip\b/, "a row leaves as a cut: its box is the list's");
 	// **reduced motion cuts the decoration, and only the decoration**: the query
 	// lives in one place and zeroes the transition there
 	has(DIP, '"(prefers-reduced-motion: reduce)"');

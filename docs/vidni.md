@@ -3091,6 +3091,26 @@ at the same place on every kind of row.
 control on a live row is that screen's own transport (`cue.js::press_of`), sent
 at the device and attaching nothing.
 
+**A row that leaves leaves in one frame** (`#268`, the owner's 17.78 s of home at
+60 fps). The bar and the row are two surfaces of one slot, and the room plays no
+outro on either: the bar is an `{#if}` (Svelte removes it at once) and the row is
+a **keyed `{#each}` item**, which Svelte 4 removes with `outro_and_destroy_block`
+— *the item's DOM stays in the flow until every pending outro inside it ends*.
+A guest on a row is therefore a layout decision, not an ink one. Measured, before
+the rule: the attach at 6.567 s mounted the bar in one frame, and the row it
+replaced stood under it at **full ink for ten frames** (n=395…404) — 86 px tall,
+so every strip below the room sat **122 px** below where it had been (and
+**93 px** below where it settles) until the row went at 6.750 s — while only the
+wave inside it was actually fading (`@utils/dip`'s 170 ms). So the
+row's wave draws no `out:` (`apps/talebox/screens.test.js` holds the compiled
+surface to it), and the room's transitions are one frame wide. **What still
+moves, and is the state change**: the bar is a taller object than the row it
+replaces — 115 px against 86 px, the 38 px strip being the difference — so
+attaching pushes the page's strips below the room down **29 px** in the same
+frame, and detaching brings them up the same 29. Reserving that band in every
+detached row would say *the strip is here* about a card that has none, so the 29
+stays.
+
 **Attached is one object.** The bar and the strip under it are one card: the
 screen plays in the bar, and the strip *is* the screen it plays on — `▭ Kitchen`
 and the **let-go** at its right end, in a word, where a thumb releases a thing

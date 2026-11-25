@@ -181,7 +181,7 @@ test("a screen holding nothing leads with its name and tails with where it rests
 	assert.doesNotMatch(ROOM, /class="where own"/, "the hand's own sound owns no strip");
 });
 
-test("the row is the door, and the only control on it is the glyph", () => {
+test("the row is the door, and its transport is three glyphs, dimmed where they cannot act", () => {
 	// **the door is a sibling under everything the row draws** (the pill's own
 	// shape): the wave, the words and the readings fall through to it, so aiming at
 	// the screen attaches. **The markup is `ScreenRow.svelte`'s** (4a) — a *location*
@@ -193,20 +193,30 @@ test("the row is the door, and the only control on it is the glyph", () => {
 		/\.wave,\s*\n\t*\.what,\s*\n\t*\.say \{[^}]*pointer-events: none/,
 		"the row's ink falls through to the door",
 	);
-	// …and the one control stands above it
-	const glyph = ROW.slice(ROW.indexOf("{#if toggle}"), ROW.indexOf("{#if toggle}") + 600);
-	assert.match(glyph, /class="go"/, "the glyph is inside the transport's gate");
-	assert.match(glyph, /on:click=\{\(\) => dispatch\("toggle"\)\}/);
+	// …and **the transport is a fixed shape** (the owner, 2026-11-29: *"for the rows
+	// make them so the next/prev buttons don't hide but look disabled"*): back,
+	// play/pause, next, in the pill's order — and a glyph whose flag is false is
+	// `disabled` rather than absent, so no row changes shape when a screen stops
+	// being able to act (§7.3's gate is still the store's: `press_of` says *nothing
+	// to press*, and the row draws that as a dimmed glyph, not as a hole)
+	assert.equal((ROW.match(/class="go"/g) ?? []).length, 3, "back, play/pause, next");
+	assert.match(ROW, /disabled=\{!prev\}/);
+	assert.match(ROW, /disabled=\{!toggle\}/);
+	assert.match(ROW, /disabled=\{!skip\}/);
+	assert.match(ROW, /on:click=\{\(\) => dispatch\("prev"\)\}/);
+	assert.match(ROW, /on:click=\{\(\) => dispatch\("toggle"\)\}/);
+	assert.match(ROW, /on:click=\{\(\) => dispatch\("skip"\)\}/);
+	assert.match(row_css, /\.go\[disabled\] \{[^}]*opacity/, "a glyph with nothing to do holds no press and dims");
 	assert.match(ROOM, /on:toggle=\{\(\) => press\(row\)\}/, "the room's press is that screen's transport");
 	assert.match(row_css, /\.go \{[^}]*z-index: 2/);
-	// **nothing else is a press on a live row**: a door and a glyph, an idle row is a
-	// name, the let-go on the bar that has nothing to play (one: the *reading's* is
-	// the pill's own `cast` door now, which is `SoundPill`'s button and not this
+	// **nothing else is a press on a live row**: a door and three glyphs, an idle row
+	// is a name, the let-go on the bar that has nothing to play (one: the *reading's*
+	// is the pill's own `cast` door now, which is `SoundPill`'s button and not this
 	// file's), a blank bar, and the hand's own row carries its cast. **The three
 	// detached buttons moved into the row with the markup** (4a): two here, three
-	// there, the same five presses
+	// there, and the transport's two ends came back as disabled glyphs
 	const buttons = ((ROOM + ROW).match(/<button/g) ?? []).length;
-	assert.equal(buttons, 5, "door, glyph, idle, let-go, cast");
+	assert.equal(buttons, 7, "door, three glyphs, idle, let-go, cast");
 });
 
 test("a row is a sample, two lines, and a thumb's height", () => {

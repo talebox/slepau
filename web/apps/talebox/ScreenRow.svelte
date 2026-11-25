@@ -62,8 +62,16 @@
 	/** the door: "" when the row is not a press (the attached head, a pose row).
 	 *  The word is the row's whole label, so a row with no facts wears it too. */
 	export let attach = "";
-	/** **the row's own glyph** — the screen's transport, never a cast */
+	/** **the row's transport is three glyphs, always** (the owner, 2026-11-29: *"for
+	 *  the rows make them so the next/prev buttons don't hide but look disabled"*):
+	 *  back, play/pause, next, in the pill's own order (`SoundPill`, §7.3). A flag
+	 *  that is false draws the glyph **disabled** — dimmed and unpressable — never
+	 *  absent: a row that loses a control moves every word and wave under it, and a
+	 *  room whose rows change shape reads as a room that changed what it is. `skip`
+	 *  is a session's next item or a film's own +10 s (§7.9). */
+	export let prev = false;
 	export let toggle = false;
+	export let skip = false;
 	/** this hand's own row's door (the cast card), said — "" draws none */
 	export let open = "";
 
@@ -133,22 +141,42 @@
 					<span class="clock">{clock}</span>
 				{/if}
 			</span>
-			<!-- **the one control** (the owner): a press here is that screen's
-			     transport and nothing is claimed or attached. It exists only where
-			     the caller found something to press (`cue.js::press_of`) — a screen
-			     showing a photograph over a stopped room gets none. -->
-			{#if toggle}
-				<button
-					class="go"
-					type="button"
-					on:click={() => dispatch("toggle")}
-					aria-label={wave?.playing ? "Pause" : "Play"}
-					title={wave?.playing ? "Pause" : "Play"}
-				>
-					{#if wave?.playing}<span class="pause" aria-hidden="true"></span>{:else}
-						<span class="play" aria-hidden="true"></span>{/if}
-				</button>
-			{/if}
+			<!-- **the transport is three glyphs in one order** (the pill's own, §7.3),
+			     and a row that cannot act keeps its shape: a glyph whose flag is false
+			     is `disabled` and dims, rather than vanishing with the press. The
+			     middle one is that screen's own transport — nothing is claimed and
+			     nothing is attached by pressing it. -->
+			<button
+				class="go"
+				type="button"
+				disabled={!prev}
+				on:click={() => dispatch("prev")}
+				aria-label="previous"
+				title="previous"
+			>
+				<span class="back" aria-hidden="true"></span>
+			</button>
+			<button
+				class="go"
+				type="button"
+				disabled={!toggle}
+				on:click={() => dispatch("toggle")}
+				aria-label={wave?.playing ? "Pause" : "Play"}
+				title={wave?.playing ? "Pause" : "Play"}
+			>
+				{#if wave?.playing}<span class="pause" aria-hidden="true"></span>{:else}
+					<span class="play" aria-hidden="true"></span>{/if}
+			</button>
+			<button
+				class="go"
+				type="button"
+				disabled={!skip}
+				on:click={() => dispatch("skip")}
+				aria-label="next"
+				title="next"
+			>
+				<span class="skip" aria-hidden="true"></span>
+			</button>
 		</div>
 		<!-- **the wave is the row's floor**: a seeker only where there is something
 		     to seek (`wave` is null for a picture over a stopped room) — words, not
@@ -397,13 +425,56 @@
 		outline: 2px solid currentColor;
 		outline-offset: 1px;
 	}
+	/* **a glyph that cannot act is disabled, not absent** — the row keeps one shape
+	   across every state (the owner, 2026-11-29), so a press the caller did not
+	   offer stands there dimmed and holds nothing: never a hole where a next would
+	   have been. */
+	.go[disabled] {
+		opacity: 0.3;
+		cursor: default;
+	}
+	/* …and the two ends are the pill's own marks (`SoundPill`), the `|◁`/`▷|` pair
+	   drawn rather than typed: one ink, no font to drift */
+	.skip {
+		position: relative;
+		width: 0;
+		height: 0;
+		border-left: 0.5em solid currentColor;
+		border-top: 0.34em solid transparent;
+		border-bottom: 0.34em solid transparent;
+	}
+	.skip::after {
+		content: "";
+		position: absolute;
+		right: -0.3em;
+		top: -0.34em;
+		width: 0.13em;
+		height: 0.68em;
+		background: currentColor;
+	}
+	.back {
+		position: relative;
+		width: 0;
+		height: 0;
+		border-right: 0.5em solid currentColor;
+		border-top: 0.34em solid transparent;
+		border-bottom: 0.34em solid transparent;
+	}
+	.back::after {
+		content: "";
+		position: absolute;
+		left: -0.3em;
+		top: -0.34em;
+		width: 0.13em;
+		height: 0.68em;
+		background: currentColor;
+	}
 	.play {
 		width: 0;
 		height: 0;
 		border-left: 0.6em solid currentColor;
 		border-top: 0.38em solid transparent;
 		border-bottom: 0.38em solid transparent;
-		margin-left: 0.14em;
 	}
 	.pause {
 		width: 0.52em;
@@ -439,6 +510,15 @@
 	.screen.idle:focus-visible {
 		outline: 2px solid currentColor;
 		outline-offset: 2px;
+	}
+	/* **the page's own button margin is not this row's** — `water.css` gives every
+	   `button` `margin-right/bottom: 6px` (the panel's form grammar), and inside a
+	   card that is a control drifting off its own grid: the row places its presses
+	   with its own grid and gaps, so they carry no margin of their own (§7.3's
+	   three glyphs, the door, the idle name). */
+	.screen button,
+	.screen.idle {
+		margin: 0;
 	}
 	.screen.idle .where.lead {
 		flex: 1 1 auto;

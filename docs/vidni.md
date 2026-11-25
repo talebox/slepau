@@ -1721,9 +1721,26 @@ attached to that exact screen (`hand.js`'s claim publishes `remote$` only for
 the screen a hand is on — and that gate is the bar's semantics, unchanged). The
 fold reads a `stage` row and never writes `attached$`: following a screen is
 *seeing* it, not joining it, so it is no second vote on *which screen a hand is
-on*. A **list** bed names no record here (its item ids live at the list's
-owner), and a row with no transport names no clock — the honest edges a pure
-fold keeps.
+on*. A **list** bed names no item ids either (they live at the list's owner) —
+but it names a *list*, and the page that asks resolves it once, at the owner,
+and keeps the answer: **`@stores/bar::bed_at`** caches one entry per
+`(kind, source)` above `@stores/lists::items_of`, so the bar's own fold and the
+roster's question read **one** resolution (a screen cast an album is followed by
+that track's own player), a roster of ten screens on one album is one read, and
+a surface never asks per frame. A row with no transport names no clock — the
+honest edge the pure fold keeps.
+
+**`blank` is the screen's nothing, and *not yet* has its own word.** A bed that
+names a list is **playing a track of an album**, and the item's words are the
+list owner's — so until they land, the bar says `reading the list…` and, when the
+owner answers nothing at all, `the list is gone` (a refusal, not a blank). The
+fold keeps the state: `blank` (a gear or an empty bed, no presentation), beside
+it `unresolved` and `gone`; `channels_of` folds them into the words
+(`cue_said.js::LIST_WORDS`), and no surface re-derives any of the three. The
+transport follows the body the bar can **name** — a list whose item is unread
+lends none (`press.js`'s own rule: a list this page has not resolved names no
+item to step to), and the session is the reference's `kind:key` from the first
+echo, so a container's ring follows the screen before the read lands.
 
 ### 7.3 The stage has two channels
 
@@ -3191,6 +3208,7 @@ took it* on home; a **holder is also a row's tail** (`held by tablet`, §7.4).
 |---|---|---|
 | **a bed playing** (album, playlist) | sleeve, item title, artist, `2 of 6`, clock, ■/▶, the wave; the whole row attaches | the bar's clock and place, back (`0:00` this song, or the item before inside its first ten seconds — `press.js::press_act`, `stage.js::left_of`), next (`index + 1`, and nothing at the last item), the same four acts the room's arrows press |
 | **a bed paused** | the same row, the wave quiet, the glyph is ▶ | the bar, paused, the same three presses |
+| **a bed whose list this page has not read** | — (the bar's own state; a roster row resolves its words at the list's owner) | the name line says `reading the list…` (or `the list is gone`, a refusal), no transport and no place: the item's words are the owner's, and `blank` is not their word |
 | **a lone record** | sleeve, its name, its artist, the wave | back is the record's start; **no next** — a record has no list |
 | **a film** | poster, the film's name, `a video on the screen`, the film's own clock, ▶/■ (its own `present_toggle`) | the film's own clock, −10 s / +10 s, no next item |
 | **a still** (a picture, a note) **over nothing** | the sleeve is the picture; the row is **words, not a clock**: `a picture` / `a note`, no wave, no seeker, no glyph | no seek, no clock, no play: `a picture` on the line, the let-go on the strip |

@@ -22,7 +22,7 @@ import { BED_KINDS, channel_of as kind_channel, chunk_owned, exclusive_of, prese
 import { KINDS as SESSION_KINDS, expected_at } from "./session.js"
 import { GROUPS, num, bed_of, show_of, patched } from "./cue_acts.js"
 import { AUTHORITY_MS, contested, fresh_rows, seen_at } from "./cue_age.js"
-import { POSE_WORDS, ERRORS, bed_said_of, error_said_of, home_said_of, present_said_of, ROOM_POSES, state_said } from "./cue_said.js"
+import { POSE_WORDS, ERRORS, bed_said_of, error_said_of, home_said_of, list_said_of, present_said_of, ROOM_POSES, state_said } from "./cue_said.js"
 
 /**
  * A chunk note's family word. A note is the one record that is not kurji's, so
@@ -558,7 +558,12 @@ export function drawn_row(row, heard = null, drawn = null) {
 	const answer = heard != null && outranks(heard?.at, row?.at ?? 0) ? heard : row
 	const state = row_of(answer)
 	const patch = drawn?.patch
-	if (!state || !patch || typeof patch !== "object") return answer
+	// **an act nobody took is said, never drawn** (`docs/vidni.md` §7.2):
+	// `pending_of` calls an act lost after one beat of no answer, and a refused
+	// write is not in flight at all — a drawing that outlived either would show
+	// the *wanted* state under a sentence saying the screen did not take it. The
+	// glass goes back to the row the box holds, and the two agree again.
+	if (!state || !patch || typeof patch !== "object" || drawn?.lost) return answer
 	const groups = Array.isArray(drawn.groups) ? drawn.groups : []
 	const stamps = drawn.stamps && typeof drawn.stamps === "object" ? drawn.stamps : null
 	const at = Number(drawn.at) || Date.now()
@@ -845,6 +850,10 @@ const noun_of = (kind) => word_of(kind).replace(/^an?\s+/, "")
  * - **a bed alone** is loud, and the faint line is `""` — the surface's own
  *   `album · artist` (its provenance) takes that line, or a list with no clock
  *   says what it is (`a slideshow`);
+ * - **a bed that names a list this page has not read** (`unresolved`) says *not
+ *   yet* on the loud line (`reading the list…`) with nothing faint, and one whose
+ *   owner answered nothing (`gone`) says the refusal — `blank` is neither: it is
+ *   the screen's true nothing;
  * - **a screen at its gear** is the screen's name and where it rests.
  *
  * `holds` is *does the bed hold a body* — the third input `present_said_of`
@@ -872,6 +881,12 @@ export function channels_of(bar) {
 	// the card's `.over` and the roster's rows draw, so one screen is not described
 	// two ways
 	const phrase = present ? present_said_of(present, { transport: true, holds }) : ""
+	// **a bed whose list this page has not read** (§7.2) — the bar's second word:
+	// *not yet* is said on the name line (there is no title to say), and the place
+	// and the presentation's sentence stay honest about what is not known. `gone`
+	// is the refusal: the owner answered nothing, and the screen is not *at its
+	// gear* — a bed named a list, so `blank` is somebody else's word.
+	const unknown = list_said_of(bar)
 	if (film)
 		return {
 			loud: { name: String(bar?.title ?? ""), clock, place: "", playing },
@@ -883,7 +898,7 @@ export function channels_of(bar) {
 		// it is the only thing up, and only its shot is a name
 		if (holds)
 			return {
-				loud: { name: String(bar?.title ?? ""), clock, place: String(bar?.place ?? ""), playing },
+				loud: { name: unknown || String(bar?.title ?? ""), clock, place: unknown ? "" : String(bar?.place ?? ""), playing },
 				faint: { said: phrase, kind: String(present.kind), act },
 				over: phrase,
 			}
@@ -897,6 +912,12 @@ export function channels_of(bar) {
 		return {
 			loud: { name: String(bar?.name ?? ""), clock: nothing, place: "", playing: false },
 			faint: { said: home_said_of(bar?.home), kind: "", act: "" },
+			over: "",
+		}
+	if (unknown)
+		return {
+			loud: { name: unknown, clock, place: "", playing },
+			faint: { said: "", kind: "", act: "" },
 			over: "",
 		}
 	// **a bed alone** — a list whose kind has no clock (a reel) says what it is

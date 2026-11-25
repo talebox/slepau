@@ -302,7 +302,12 @@
 		     *"it says its in the gear and after attaching it still lets me seek?"*):
 		     the bar's line is where it rests and nothing else, and the one control
 		     the pair keeps is the let-go — no wave to seek, no transport to press at
-		     a screen with nothing to play. -->
+		     a screen with nothing to play. **A screen playing a track of a cast
+		     album is not that screen**: its bed names a list, so `blank` is false
+		     and the pill draws — the item's words while the owner is read
+		     (`reading the list…`, or the refusal when it cannot be), the item
+		     itself once it lands. A surface never decides which of the three it is;
+		     `$bar` says it. -->
 		<div class="screen bar" data-screen={attached} data-attached="1" data-blank={$bar.blank ? "1" : ""}>
 			<div class="top">
 				{#if $bar.blank}

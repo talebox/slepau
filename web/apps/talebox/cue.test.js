@@ -23,6 +23,9 @@ import {
 	STAGE_LATE_MS,
 	QUIET_SAID,
 	LOST_SAID,
+	LIST_WORDS,
+	list_said_of,
+	channels_of,
 	act_of,
 	age_said_of,
 	bed_of,
@@ -1405,6 +1408,61 @@ test("a still over a sound says so; a bed alone says nothing", () => {
 	assert.equal(present_said_of(null), "")
 })
 
+test("a bed that names a list says *not yet* — never the gear, never the screen's name twice", () => {
+	// **one word or the other, and neither of them `blank`** (`docs/vidni.md` §7.2):
+	// a screen cast a list is playing a track of an album, and the item's words are
+	// the list owner's — so *not yet* is said on the name line (there is no title
+	// to say), with the refusal beside it for a list nobody can answer.
+	const waiting = {
+		remote: true,
+		device: "tv",
+		name: "TV",
+		id: "",
+		kind: "",
+		title: "reading the list…",
+		place: "",
+		playing: false,
+		position: 0,
+		duration: 0,
+		present: null,
+		home: "gear",
+		error: "",
+		transport: false,
+		holds: true,
+		blank: false,
+		unresolved: true,
+		gone: false,
+		session: "album:k",
+	}
+	const { loud, faint } = channels_of(waiting)
+	assert.equal(loud.name, "reading the list…");
+	assert.equal(faint.said, "", "there is no other channel to say");
+	assert.equal(faint.act, "");
+	assert.equal(LIST_WORDS.unresolved, "reading the list…");
+	assert.equal(list_said_of(waiting), "reading the list…");
+	// **the refusal**, not a blank: the owner answered nothing
+	const gone = { ...waiting, title: "the list is gone", unresolved: false, gone: true }
+	assert.equal(channels_of(gone).loud.name, "the list is gone")
+	assert.equal(LIST_WORDS.gone, "the list is gone")
+	assert.equal(list_said_of(gone), "the list is gone")
+	// **a picture over an unread list is still the other channel** (§12.1): the
+	// phrase is the faint line while the name line says *not yet*
+	const picture = { ...waiting, present: { record: "pic_1", kind: "raster" } }
+	assert.equal(channels_of(picture).loud.name, "reading the list…")
+	assert.equal(channels_of(picture).faint.said, "a picture over the music", "the bed names a body, so the phrase says *over*")
+	// **`blank` keeps its one job**: the gear is the screen's name and its home,
+	// and a bar that names no list has neither of the two words
+	const gear = { ...waiting, title: "", holds: false, blank: true, unresolved: false, gone: false, session: "" }
+	assert.equal(channels_of(gear).loud.name, "TV")
+	assert.equal(channels_of(gear).faint.said, "home: the gear")
+	assert.equal(list_said_of(gear), "")
+	assert.equal(list_said_of(null), "", "no bar, no word");
+	// **and the strip reads the fold**, so the card and rilti's bar say the same
+	assert.equal(strip_of_bar(waiting).title, "reading the list…")
+	assert.equal(strip_of_bar(waiting).blank, false)
+	assert.equal(strip_of_bar(gone).title, "the list is gone")
+});
+
 test("a sentence sits on the channel whose act it was", () => {
 	// **B7's one rule** (§12.4.9): a transport's act is the loud channel's, and a
 	// presentation's is the faint one — a lost `dismiss` said on the song's line is
@@ -1533,8 +1591,43 @@ test("a press is drawn from the act it already holds, and only while the echo is
 	assert.equal(bed_of(drawn_row(drawn, null, twice).bed).index, 2)
 })
 
-/** the flight `@stores/screens` keeps for a hand's press, as `drawn_row` folds it */
-const act_flight = (verb, opts = {}) => {
+test("a lost act is said, never drawn: the glyph and the sentence are one state", () => {
+	// **the lost-flight pair** (`docs/vidni.md` §7.2, `docs/ui/rilti.md` §12.4.9):
+	// the bar's glyph is `channels_of`'s `playing`, drawn from the row the page
+	// *draws* (a press is projected on it at once), and its sentence is
+	// `pending_said(pending_of(...))`, derived from the row the box *holds*. One
+	// act, two answers: a press the screen never took kept its projection (the
+	// glyph showed the **wanted** pause) while the sentence said *the screen didn't
+	// take it* — the bar denying in words what its button was wearing. A lost act is
+	// now **said, never drawn**: the glass goes back to the heard row, so the two
+	// directions say one state each.
+	const row = state({ bed: list_bed({ at, playing: true, position: 30 }), show: null, when: at })
+	const flight = act_flight("pause")
+	assert.deepEqual(flight.patch.bed, { playing: false }, "a pause names one word")
+	// **in flight**: the wanted state is on the glass, and the sentence says it is on
+	// its way — the pair a person reads as *the press went out*
+	const sent = pending_of(flight, row, flight.at + 1)
+	assert.equal(sent.lost, false)
+	assert.equal(pending_said(sent), PENDING_SAID)
+	assert.equal(bed_of(drawn_row(row, null, flight).bed).playing, false, "the glyph shows the wanted pause")
+	// **lost**: one beat, no answer — the sentence is the refusal, and the glass is
+	// the row the box holds (the bed is still playing)
+	const lost = { ...flight, lost: true }
+	const gone = pending_of(lost, row, lost.at + STAGE_BEAT_MS)
+	assert.equal(gone.lost, true)
+	assert.equal(pending_said(gone), LOST_SAID)
+	assert.equal(bed_of(drawn_row(row, null, lost).bed).playing, true, "no projection: the bed is the screen's")
+	// **the reverse direction**: an act the box answered is not "sending…" and its
+	// projection is a no-op over the row that reaches it
+	const landed = { ...flight, stamps: { bed: at + 100 } }
+	const caught = state({ bed: list_bed({ at: at + 100, playing: false }), show: null, when: at + 100 })
+	assert.equal(pending_of(landed, caught, landed.at + 1), null, "sent and answered is silent")
+	assert.equal(pending_said(null), "")
+	assert.equal(drawn_row(caught, null, landed), caught, "and the heard row is the glass")
+	assert.equal(bed_of(drawn_row(caught, null, landed).bed).playing, false, "the glyph is the heard pause")
+});
+
+/** the flight `@stores/screens` keeps for a hand's press, as `drawn_row` folds it */const act_flight = (verb, opts = {}) => {
 	const act = act_of(verb, { at: opts.at ?? at, by: "phone", ...opts })
 	assert.ok(act, `${verb} asks for something`)
 	const groups = GROUPS.filter((group) => group in act)

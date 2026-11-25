@@ -200,6 +200,27 @@ export const pending_said = (pending) =>
  *  press is not in flight any more: it is the screen that did not take it. */
 export const LOST_SAID = "the screen didn't take it"
 
+/** **A bed whose list this page has not read yet** (`docs/vidni.md` §7.2) — the
+ *  bar's second word beside [`state_said`]'s three, and the reason *not yet* is
+ *  no longer said as *nothing*: a screen cast a list is **playing a track of an
+ *  album**, and the item's words are the list owner's, not the bed's. The two
+ *  words are the *name* line's while they stand (there is no title to say yet),
+ *  which is exactly what the bar's buttons act on: a bed that names a list.
+ *
+ *  **`gone` is a refusal, never a blank** — the owner answered nothing (a list
+ *  deleted, a shelf this page cannot reach), and a screen holding nothing at all
+ *  is [`state_said`]'s third word on a `blank` bar, not this. */
+export const LIST_WORDS = {
+	unresolved: "reading the list…",
+	gone: "the list is gone",
+}
+
+/** **What a bar says while its bed's list is not in hand** — the word for the
+ *  fold's `unresolved`/`gone`, `""` for every other bar (a gear, a lone record,
+ *  a list already read). One owner, so a surface never spells *not yet* itself. */
+export const list_said_of = (bar) =>
+	bar?.unresolved ? LIST_WORDS.unresolved : bar?.gone ? LIST_WORDS.gone : ""
+
 /** **A screen picked a beat ago, whose first echo has not landed** (`room_pose`'s
  *  `landing`) — the one state the room can draw and the bar cannot: there is no
  *  reading yet, so the row is the screen's name, this sentence, and the let-go. */

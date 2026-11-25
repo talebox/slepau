@@ -49,10 +49,10 @@ import {
 	row_of,
 	witness_of,
 } from "../../apps/talebox/cue.js"
-import { bar_at, item_of, place_of, queue_of, session_key, session_of } from "../../apps/talebox/session.js"
+import { bar_at, place_of, queue_of, session_key, session_of } from "../../apps/talebox/session.js"
 import { exclusive_of } from "../../apps/talebox/stage.js"
 import { bar_state, press_act } from "./press.js"
-import { attach$, bar$, remote$ } from "./bar.js"
+import { attach$, bar$, bed_at, beds$, remote$ } from "./bar.js"
 import { attached$, route_music, take } from "./queue.js"
 import { door$ } from "../../apps/talebox/cast.js"
 import {
@@ -63,7 +63,7 @@ import {
 	sound,
 	toggle as sound_toggle,
 } from "./sound.js"
-import { forget_list, items_of, watch_lists } from "./lists.js"
+import { forget_list, items_of } from "./lists.js"
 import { me, present_step_here, present_toggle_here } from "./screen.js"
 import { maybe_request_update, send, subscribeTo } from "./wire.js"
 
@@ -148,6 +148,11 @@ export const screens$ = readable([], (set) => {
 	// answer is folded over the roster without waiting for a ping that will never
 	// come (`answered`)
 	const stop_stamp = stamped$.subscribe(push)
+	// **a bed's list landed, or was forgotten** — `@stores/bar`'s cache is the one
+	// resolution (`bed_at`), and a roster that did not repaint when it landed would
+	// leave a record's own face asking (`playing_on`) until the next wire beat:
+	// a screen cast an album is followed the moment its item is read
+	const stop_beds = beds$.subscribe(push)
 	// **a hand is never offered itself** — and this page only knows its own name
 	// once the boot settled it, so the list is re-judged when it does
 	const stop_device = device$.subscribe(push)
@@ -156,6 +161,7 @@ export const screens$ = readable([], (set) => {
 		clearInterval(beat)
 		stop()
 		stop_stamp()
+		stop_beds()
 		stop_device()
 	}
 })
@@ -264,6 +270,13 @@ export { remote$ }
 /** Each live `claim`'s repaint by device, so an act shows its `pending` on the
  *  next frame rather than after the write's round trip. */
 const publishers = {}
+
+// **a bed's list landing, or a refusal, repaints every claim's reading**
+// (`@stores/bar::beds$`): the item's words are this publish's, and a read that
+// landed is news about the bar — the same one resolution (`bed_at`), fanned out.
+beds$.subscribe(() => {
+	for (const publish of Object.values(publishers)) publish()
+})
 
 /** My own last write per screen, the **box's** stamp of it — what "another hand
  *  took it" is later *than*. */
@@ -717,9 +730,6 @@ attached$.subscribe((on) => {
  *  repaint — and hand back the one way to stop it. */
 function open_claim(device) {
 	let state = null
-	/** The bed's `kind:source` this reading last saw — the claim's list mirror is
-	 *  per device, so a change of shape drops it (see the row handler below). */
-	let bed_seen = ""
 	/** **Whose hand this reading is** — read once, when the reading opens, and
 	 *  never again. A browser's device id is constant, so this is the same word
 	 *  every row; a page that plays two of them (a test's room) has to pin it, or
@@ -746,14 +756,19 @@ function open_claim(device) {
 		// glass at the speed of a press, and the projection is a no-op the moment
 		// the echo catches up.
 		const seen_row = quiet ? null : drawn_row(state, answered[device], null)
-		const drawn = quiet ? null : drawn_row(seen_row, null, acts[device])
-		heard_of[device] = quiet ? null : seen_row
-		rows_of[device] = quiet ? null : drawn
 		// **"sending…" is derived from the row the box holds**, never from the
 		// projection: a projected group would answer the act at once. An act
 		// nobody answered inside a beat is *lost*, said (`cue.js::LOST_SAID`) —
 		// deleting it here was what hid a dead screen's press.
 		const want = quiet ? null : pending_of(acts[device], seen_row, Date.now())
+		// **an act nobody took is said, never drawn** (§7.2): the lost act is marked
+		// on the flight so `drawn_row` stops projecting it, and the glass goes back
+		// to the row the box holds — the glyph and the sentence cannot say two
+		// states then (a press still on its way *is* drawn: the sentence sends it).
+		if (acts[device]) acts[device].lost = !!want?.lost
+		const drawn = quiet ? null : drawn_row(seen_row, null, acts[device])
+		heard_of[device] = quiet ? null : seen_row
+		rows_of[device] = quiet ? null : drawn
 		if (acts[device] && !want && !quiet) {
 			delete acts[device]
 			// **the picker's row stops projecting the moment it is answered**
@@ -809,8 +824,14 @@ function open_claim(device) {
 		// screen has no bar to lend: the palm's own sound stands.
 		if (quiet || get(attached$) !== device || !drawn) return remote$.set(null)
 		const bed = drawn.bed
-		const list = listed(bed) ? held_list(device, bed) : null
-		const item = list ? item_of(list, bed.index) : null
+		// **the list behind the bed, read at its owner once and kept** (§7.2): the
+		// cache is `@stores/bar`'s ([`bed_at`], one entry per `kind:source`), so this
+		// publish and the bar's own fold draw one item, and a roster of screens on
+		// one album is one read. `held.state` is the word a bar says while the read
+		// is out (`unresolved`) or could not answer (`gone`).
+		const held = listed(bed) ? bed_at(bed, bed.index) : null
+		const list = held?.list ?? null
+		const item = held?.item ?? null
 		// **a bare bed still has a body** (the owner's report, *“Rilti's player
 		// still don't show cover for cast music”*): a single record has no list to
 		// name it with, and the row's own `record` is the id the bar wears.
@@ -838,6 +859,10 @@ function open_claim(device) {
 			// so a hand's own queue and the screen's list are the same word when they
 			// are the same album
 			session: list ? session_key(list.kind, list.key) : "",
+			// **the bed's list, as a reference** (`{kind, source}`) — the wire's own two
+			// fields, carried so `@stores/bar` can say *not yet* (and read the item
+			// itself) instead of reading a list bed's empty `id` as *nothing at all*
+			list: listed(bed) ? { kind: String(bed.kind), source: String(bed.source) } : null,
 			index: bed.index,
 			title: String(item?.title ?? ""),
 			artist: String(item?.artist ?? ""),
@@ -901,15 +926,6 @@ function open_claim(device) {
 		// this reading exists for would be folded away and the bar would draw
 		// `landing` — *waiting for the screen…* — on a screen it is reading fine.
 		state = { ...row, device }
-		// **a bed that changes its list, or leaves one, is a new question** (§7.2):
-		// the claim's mirror above `items_of` is per device, so one entry must not
-		// serve two beds — a list → record → the *same list* is a list the owner
-		// may have moved while the screen was on something else
-		const bed_key = `${row.bed.kind}:${row.bed.source}`
-		if (bed_key !== bed_seen) {
-			bed_seen = bed_key
-			delete held_lists[device]
-		}
 		const held = holder_of(row, device)
 		if (held.from) spoke[device] = { from: held.from, at: held.at }
 		if (mine_id && row.by === mine_id) {
@@ -986,10 +1002,6 @@ function open_claim(device) {
 		if (publishers[device] === publish) delete publishers[device]
 		delete rows_of[device]
 		delete heard_of[device]
-		// **the bed's resolved list goes with the claim** (`docs/vidni.md` §7.2): a
-		// mirror that outlived its reading served a later attach an answer the
-		// owner may since have changed
-		delete held_lists[device]
 		// **the claim's own memory goes with it**: an act nobody answered is this
 		// reading's, and a screen this hand let go of owes it no sentence
 		delete acts[device]
@@ -997,46 +1009,6 @@ function open_claim(device) {
 		remote$.set(null)
 	}
 }
-
-/** **How long a list its owner could not resolve is trusted as unresolved**,
- *  ms — not a page tick (one request a second at a list that cannot answer) and
- *  not forever (a bed dead until reload). `@stores/screens::held_list`. */
-const LIST_RETRY_MS = 5_000
-
-/** The bed's resolved list for a claim, asking once and republishing when it
- *  lands: a strip's words arriving a beat late beats a store that waits.
- *
- * **A failure is retried, and nothing is cached forever** (`docs/vidni.md`
- *  §7.2): the mirror above `items_of` is what lets a publish draw a list's words
- *  synchronously, and it is dropped by [`watch_lists`] when the owner's copy
- *  moves (`./lists.js::forget_list`) and by `open_claim` when the bed changes
- *  shape. An answer nobody could give (a `null`: offline, or a list its owner
- *  has not got) is asked again after [`LIST_RETRY_MS`]. */
-const held_lists = {}
-function held_list(device, bed) {
-	const key = `${bed.kind}:${bed.source}`
-	const now = Date.now()
-	let entry = held_lists[device]
-	if (entry?.key === key && (!entry.failed || now - entry.failed < LIST_RETRY_MS)) return entry.list
-	if (entry?.key !== key) held_lists[device] = entry = { key, list: null, failed: 0 }
-	items_of(bed).then((list) => {
-		if (held_lists[device] !== entry) return
-		entry.list = list
-		entry.failed = list ? 0 : Date.now()
-		publishers[device]?.()
-	})
-	return null
-}
-
-// **one event, every mirror** (`./lists.js::watch_lists`): a forgotten list drops
-// the claim's copy for that list, and the publish that follows asks again
-watch_lists((key) => {
-	for (const [device, entry] of Object.entries(held_lists))
-		if (entry.key === key) {
-			delete held_lists[device]
-			publishers[device]?.()
-		}
-})
 
 /**
  * **The film's transport, pressed from a hand** (§7.3: a film's transport is

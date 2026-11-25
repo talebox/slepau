@@ -16,6 +16,7 @@ import {
 	artist_facts,
 	at_rest,
 	blurb_of,
+	can_go_up,
 	count_said,
 	identity_said,
 	into_album,
@@ -27,11 +28,22 @@ import {
 	level_of,
 	library_said,
 	lists_said,
+	mine_of,
+	offset_of,
 	open_album,
+	PLACE_KEY,
+	press_moves,
 	screen_level,
+	same_snapshot,
+	snapshot_of,
+	standing_of,
+	stamp_of,
+	tab_of,
+	TABS,
 	to_tab,
 	title_of,
 	up_of,
+	up_standing,
 	up_word_of,
 } from "./drill.js";
 
@@ -169,6 +181,10 @@ test("the back chip wears the level it goes back to", () => {	assert.equal(up_wo
 	// a band the fold no longer names still names the album's own artist
 	assert.equal(up_word_of("tracks", undefined, ALBUM), "Mira Vane");
 	assert.equal(up_word_of("albums", BAND, ALBUM), "Artists");
+	// **a list's page wears the tab it goes back to** (§3.6), whatever level the
+	// shelf says the drill is standing on
+	assert.equal(up_word_of("artists", null, null, true), "Playlists");
+	assert.equal(up_word_of("tracks", BAND, ALBUM, true), "Playlists");
 });
 
 test("one plural, in one place", () => {
@@ -240,6 +256,181 @@ test("the artists' root's kinds are three counted words, and their own levels (C
 	assert.equal(at.kind, "tracks");
 	assert.equal(at.tab, "play");
 	assert.equal(into_kind(at_rest(), "nonsense").kind, "artists");
+});
+
+test("a place is written down whole, and a Back lands on no half-place", () => {
+	// **the owner, 2026-12-03**: *Browser Back doesn't go up a level at all.* A
+	// level is an entry now (`Index.svelte`'s `go`): the six words a press can
+	// change are all in it — the tab, the drill's two, the root's kind, the open
+	// list and the search — and a word the tab it belongs to cannot use is
+	// dropped rather than carried.
+	assert.deepEqual(snapshot_of(at_rest()), {
+		tab: "play",
+		artist: null,
+		album_key: null,
+		kind: "artists",
+		list: null,
+		query: "",
+	});
+	// the artists' root carries the search and the kind (§3.2b)
+	assert.deepEqual(
+		snapshot_of({ tab: "artists", artist: null, album_key: null, kind: "albums" }, null, "mira"),
+		{ tab: "artists", artist: null, album_key: null, kind: "albums", list: null, query: "mira" },
+	);
+	// a drilled level never carries the search (the field is the root's, §3.2b)
+	assert.deepEqual(
+		snapshot_of({ tab: "artists", artist: "Mira Vane", album_key: "nf", kind: "albums" }, null, "mira"),
+		{ tab: "artists", artist: "Mira Vane", album_key: "nf", kind: "albums", list: null, query: "" },
+	);
+	// **a list's page is a place of its own** (§3.6), and the drill's words do
+	// not ride under the Playlists tab — the tab cannot use them
+	assert.deepEqual(
+		snapshot_of({ tab: "playlists", artist: "Mira Vane", album_key: "nf", kind: "tracks" }, "l1", "mira"),
+		{ tab: "playlists", artist: null, album_key: null, kind: "artists", list: "l1", query: "" },
+	);
+	// a list id is not a word off the Playlists tab
+	assert.equal(snapshot_of({ tab: "artists", artist: "Mira Vane" }, "l1").list, null);
+	// the blank artist tag is a level, not the root (`browse.js::artist_of`)
+	assert.equal(snapshot_of({ tab: "artists", artist: "" }).artist, "");
+	// a torn state lands on a screen the page can draw
+	assert.deepEqual(snapshot_of(null), snapshot_of(at_rest()));
+	assert.equal(snapshot_of({ tab: "ebooks" }).tab, "play");
+	assert.deepEqual(TABS, ["play", "artists", "playlists"]);
+	assert.equal(tab_of({}), "play");
+
+	// …and the same six words come back as the three the page stands on
+	assert.deepEqual(standing_of(null), { place: at_rest(), list: null, query: "" });
+	for (const [place, list, query] of [
+		[at_rest(), null, ""],
+		[{ tab: "artists", artist: "Mira Vane", album_key: null, kind: "artists" }, null, ""],
+		[{ tab: "artists", artist: "Mira Vane", album_key: "nf", kind: "artists" }, null, ""],
+		[{ tab: "playlists", artist: null, album_key: null, kind: "artists" }, "l1", ""],
+	]) {
+		const back = standing_of(snapshot_of(place, list, query));
+		assert.deepEqual(back, { place, list, query }, `round trip ${JSON.stringify(place)}`);
+	}
+	// a state an older build wrote is adopted whole, never half
+	assert.deepEqual(standing_of({ tab: "artists", artist: 7, album_key: null }), {
+		place: { tab: "artists", artist: null, album_key: null, kind: "artists" },
+		list: null,
+		query: "",
+	});
+});
+
+test("an entry is ours only when it wears our key, and the shell's flag rides along", () => {
+	// **the shell's launcher keeps `overlay` in the same state object**
+	// (`apps/talebox/Shell.svelte`): its pop must not move the place, and ours
+	// must not erase its flag. The key is the whole difference.
+	const snap = snapshot_of(at_rest());
+	assert.equal(mine_of(null), null, "the first entry of a tab has no state at all");
+	assert.equal(mine_of({}), null);
+	assert.equal(mine_of({ overlay: true }), null, "the launcher's own entry is not ours");
+	assert.equal(mine_of("rilti"), null);
+	assert.deepEqual(mine_of({ overlay: true, [PLACE_KEY]: snap }), snap);
+	assert.equal(PLACE_KEY, "rilti", "the key the shell's spread could ever carry");
+
+	// one entry's state: what it already carried, and our place + offset
+	assert.deepEqual(stamp_of({ overlay: true }, snap, 120), {
+		overlay: true,
+		[PLACE_KEY]: { ...snap, at: 120 },
+	});
+	assert.deepEqual(stamp_of(null, snap), { [PLACE_KEY]: { ...snap, at: 0 } }, "no state is an empty entry");
+	// a number that is not an offset is 0, never `NaN` in a state
+	assert.equal(stamp_of(undefined, snap, -4).rilti.at, 0);
+	assert.equal(offset_of({ at: 120 }), 120);
+	for (const bad of [null, {}, { at: -3 }, { at: "9" }, { at: Infinity }]) {
+		assert.equal(offset_of(bad), 0, `offset of ${JSON.stringify(bad)}`);
+	}
+});
+
+test("a press that changes nothing does not move the place", () => {
+	// **one entry per move, never one per press**: Back from a tab press must
+	// land on the level underneath, so a press that is already that place must
+	// not stack an entry Back would walk through for nothing.
+	const root = at_rest();
+	assert.equal(press_moves(snapshot_of(root), snapshot_of(at_rest())), false, "the same root twice");
+	assert.equal(press_moves(snapshot_of(root), snapshot_of(to_tab(root, "play"))), false, "the tab you are on");
+	const album = open_album({ tab: "artists", artist: "Mira Vane" }, ALBUM);
+	assert.equal(press_moves(snapshot_of(album), snapshot_of(album)), false, "a re-press of the same album");
+	// …and the moves that must stack one, including a tab press that resets a
+	// drill on purpose (`drill.js::to_tab`) — a Back returns to the drill
+	assert.equal(press_moves(snapshot_of(root), snapshot_of(to_tab(root, "artists"))), true);
+	assert.equal(
+		press_moves(snapshot_of(album), snapshot_of(to_tab(album, "artists"))),
+		true,
+		"the drill's place stays under it",
+	);
+	assert.equal(
+		press_moves(snapshot_of(to_tab(root, "artists")), snapshot_of({ tab: "artists", artist: "Mira Vane" })),
+		true,
+	);
+	assert.equal(
+		press_moves(
+			snapshot_of({ tab: "artists", artist: null, album_key: null, kind: "albums" }),
+			snapshot_of({ tab: "artists", artist: null, album_key: null, kind: "albums" }, null, "mira"),
+		),
+		true,
+		"a search is a place",
+	);
+	assert.equal(
+		press_moves(snapshot_of({ tab: "playlists" }), snapshot_of({ tab: "playlists" }, "l1")),
+		true,
+		"a list opens",
+	);
+	// **where the hand was is not where the hand is**: the entry's offset rides
+	// beside the words (`stamp_of`) and two snapshots of one place are one place
+	const stamped = { ...snapshot_of(album), at: 480 };
+	assert.equal(same_snapshot(stamped, snapshot_of(album)), true);
+	assert.equal(press_moves(stamped, snapshot_of(album)), false);
+	assert.equal(same_snapshot(null, snapshot_of(root)), false);
+});
+
+test("the chip is drawn wherever a press up can land", () => {
+	// **the owner, 2026-12-03**: *the only way up is that tiny chip in the
+	// corner.* The chip is everywhere a level below a root can be left upward —
+	// the drill's albums and tracks, and a list's page — and nowhere a root is,
+	// where the tab strip (or the kind switch, §2.2 #8) is the way back.
+	assert.equal(can_go_up("artists", "artists"), false, "the artists' root");
+	assert.equal(can_go_up("artists", "albums"), true);
+	assert.equal(can_go_up("artists", "tracks"), true);
+	assert.equal(can_go_up("play", "artists"), false, "Play has no levels");
+	assert.equal(can_go_up("playlists", "artists"), false, "the tab's own root");
+	assert.equal(can_go_up("playlists", "artists", true), true, "a list's page");
+	assert.equal(can_go_up("artists", "tracks", true), true);
+
+	const band = { tab: "artists", artist: "Mira Vane", album_key: null, kind: "artists" };
+	const album = { tab: "artists", artist: "Mira Vane", album_key: "nf", kind: "artists" };
+	const list = { tab: "playlists", artist: null, album_key: null, kind: "artists" };
+	assert.deepEqual(up_standing(album, "tracks"), { place: band, list: null }, "an album to its artist");
+	assert.deepEqual(
+		up_standing(band, "albums"),
+		{ place: { tab: "artists", artist: null, album_key: null, kind: "artists" }, list: null },
+		"an artist to the root",
+	);
+	assert.deepEqual(
+		up_standing(list, "artists", "l1"),
+		{ place: list, list: null },
+		"a list's page to its tab",
+	);
+	// the list is the level's own: it wins over whatever the shelf says the drill
+	// is standing on (a page is a place, not a level of the drill)
+	assert.equal(up_standing(album, "tracks", "l1").place.tab, "playlists");
+	assert.equal(up_standing(at_rest(), "artists"), null, "nothing above a root");
+	// …and the two agree: a chip is drawn exactly where the press has a place
+	for (const [tab, level, open] of [
+		["artists", "artists", false],
+		["artists", "albums", false],
+		["artists", "tracks", false],
+		["play", "artists", false],
+		["playlists", "artists", false],
+		["playlists", "artists", true],
+	]) {
+		assert.equal(
+			can_go_up(tab, level, open),
+			!!up_standing({ tab, artist: null, album_key: null, kind: "artists" }, level, open ? "l1" : null),
+			`${tab}/${level}${open ? "/list" : ""}`,
+		);
+	}
 });
 
 test("the root's lede is a fact about the library, not a sentence about taps (C13)", () => {

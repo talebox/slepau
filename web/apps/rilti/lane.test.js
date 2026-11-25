@@ -195,11 +195,36 @@ test("the panel is the bar expanded: one sleeve, one name, one clock, one transp
 	assert.equal(count(/class="place"/g), 1, "one place");
 	assert.equal(count(/class="main"/g), 1, "one play/pause");
 	// …and the family `Player` is gone from the sheet: the wave is the family's own
-	// drawing at `strip` pose, with the sheet's seek on it (the owner: the pill at
-	// `scale=1.6` read as a dead black box)
+	// drawing — **the strip on the hand, the dial at the desk** (`docs/ui/rilti.md`
+	// §11.1), one component in its own two poses, chosen once at mount by
+	// `matchMedia` (the house's road) so a resize never re-poses a panel under a
+	// finger — and the panel's layout follows that choice (`.now.desk`), not a
+	// second media query
 	assert.doesNotMatch(BAR, /from "@comps\/Player\.svelte"/);
 	assert.doesNotMatch(BAR, /class="sheet-acts"|class="sheet-player"|class="shade"/);
-	has_all(BAR, ['<Waveform', 'pose="strip"', "on:seek={(e) => seek(e.detail)}"]);
+	has_all(BAR, [
+		'<Waveform',
+		'pose="strip"',
+		'pose="ring"',
+		"on:seek={(e) => seek(e.detail)}",
+		'window.matchMedia?.("(min-width: 40rem)")',
+		"class:desk",
+		".now.desk .queue {",
+	]);
+	// **the two clocks are the drawings' own ends** (§11.1): two `.end` spans in
+	// `.wave` at both poses — the strip's grid ends on a hand, the dial's hollow at
+	// a desk — so `wave.ends` reads two numbers wherever the panel is. Written
+	// once per pose in the source (four), two drawn.
+	assert.equal(
+		count(/class="end(?: here)?"/g),
+		4,
+		"two clocks (one wears `.here`) in each of the two poses"
+	);
+	// **the one new press this slice adds** (§11.2): `＋ Play next` on every queue
+	// row, a sibling of the row's play button, writing the store's own `queue_after`
+	// through `play_next` — the same act the track menu's *Play next* has, and its
+	// undo is the tail's ✕ one section down
+	has_all(BAR, ['class="next"', 'aria-label="Play next"', "play_next(queued(track"]);
 	// **one transport, and every glyph able to act**: no second acts row in the
 	// sheet, no ■ at a screen (a screen keeps playing when the hand lets go, so its
 	// row ends with the let-go)

@@ -1911,6 +1911,14 @@ record.
   the panel                                   730.9   ≤ 732.5 = 844 − 99.5 − 12
 ```
 
+*(As built, 2026-12-02: a `2.6rem` row is **44.2 px** at the 17 px hand, not 44,
+so the nine rows are **413.7** with their eight 2 px seams — and the panel
+measures **726.7** of the 732.5 ceiling (the head 120.6 ✓, the two section
+lines 25 each and the empty tail's band 54.3 rather than the 26.9/58 above).
+The arithmetic above is the 44 px ideal; either way the ninth row is whole and
+nothing else had to be trimmed. The lane's measured frame: the queue's content
+413.69 in a 414 box, row 9's box ending on the list's own bottom edge.)*
+
 The ceiling is `calc(100% - var(--gear-notch-h, 44px) - var(--notch-clear-gap,
 12px))` — the gear's corner plus the house's own breath. That is **86.6 %** of
 the island at 390, against today's arbitrary 78 %, and it is *why* the nine
@@ -2035,6 +2043,71 @@ That is **~14 lines in `web/e2e/pixels/rilti.mjs`**, all inside `PANEL` and
 the owner would rather not touch the walk this round, **the fallback is a strip
 at the desk too** (1164×132, zero edits) — and the cost is the pretty view he
 asked for by name, at the one size where there is room for it.
+
+**As built (the panel, 2026-12-02).** `Bar.svelte`'s body is §11.1–§11.4 as
+drawn. One `Waveform`, its pose read **once at mount**
+(`matchMedia("(min-width: 40rem)")`, the house's road), and the body's own rules
+follow that flag (`.now.desk`) rather than a second query — so the markup and the
+boxes cannot disagree, and a resize cannot re-pose a panel under a finger. The
+**strip** on the hand measures **250.7 × 103.7** at 390 and the drawing is
+stretched into it; the **dial** at the desk is **319 × 319** at x 1113.7–1432.7,
+its hollow holding the two clocks and no transport. The ceiling is the gear's
+corner (`calc(100% - var(--gear-notch-h) - var(--notch-clear-gap))`): the open
+panel measures **726.7 px of the 732.5 the ceiling allows** at 390 (the head's
+own 120.6 + the body's 606.1) and **455.9** at 1600, so the page keeps 544. The
+queue is **44.2 px rows at a 46.2 px pitch** in its own thin scroller, the tail
+is pinned under it with its three-row cap, and the desk's list is `columns: 2` of
+**435.2** beside the dial. One new press: `＋ Play next` on every row
+(`play_next(queued(track, …))`, the menu's own act), whose undo is the tail's ✕ —
+the lane drives the round trip and the bar's place counts it (`1 of 9 + 1`).
+
+**The numbers, measured.** Both clocks at the hand are **16.15 px** in
+`--text-main`, the position **600** and the duration 400 (§11.4's table); at the
+desk **21.85 px 600 `--text-bright`** over **18.05 px 400 `--text-main`**. The
+queue's scroller holds **413.69 px of rows in a 414 px box** at 390 (the frame
+that failed was 421 in 395), and row 9's box ends on the list's own bottom edge
+(789.7 = 789.7): nothing is cut. The row's length is 0.82em (13.9 px) muted, a
+fact, as the table says.
+
+**Two things the browser corrected.** (1) §11.3's 1.2em fade cannot be an
+unconditional `mask-image`: the mask fades the list's last 1.2em whether or not a
+row sits under it, and an album whose nine rows fit would wear a dimmed ninth row
+— the same cut in a softer costume. The first measured frame did exactly that.
+The fade is a class (`.list.more`), set from `scrollHeight > clientHeight` on
+open, on a queue change and on resize. (2) A `height: 100%` on the row's play
+button resolved against a row that was still being sized: Chromium made the
+button **50.19 px in a 44.2 px row**, a 6 px overflow that gave the queue the
+scrollbar and the fade in the first place. The row now `align-self: stretch`es
+into its 44 px box — the same defect, one line, found in the measured numbers.
+
+**The lane (§11.5).** The three named edits are in `PANEL`/`drive_panel`, and one
+of them was re-read against the browser: `aria-valuenow`/`aria-valuemax` are
+**whole seconds** (`Math.round(position)`/`Math.round(secs)`), and the lane's
+corpus is two-second tones — 60 % of a track is `1 of 2`, a half-track
+granularity that cannot assert a 60 % seek. The walk reads the component's
+`[data-scrub][data-played]` (published in **both** poses — the `<g>` on the
+dial), six decimals of the fraction the ink is drawn at, and keeps the slider's
+two numbers as their own fact (± 0.5 s, the round's own granularity). The dial's
+paint is a fourth, unnamed edit: the ring has no `g.played` scaleX window (its
+played arc is a mask sweep), so `ink` reads `1 − stroke-dashoffset /
+stroke-dasharray` there. The rest of the read is pose-aware — the head's fraction
+from `translateX`/`rotate`, the press at `x = cx + sin(0.6·2π)·r`, `y = cy −
+cos(0.6·2π)·r`, `r = 0.786 · w/2`, and the face assertion `≥ 100 points + the
+hollow's two `.end` clocks` on the dial. New cells, all of them what a person
+sees: the face's box, both clocks' size/weight/ink (against live `--text-main`,
+`--text-bright` and `--text-muted` references), the hand's nine whole rows, the
+desk's two 435 columns, the `＋` on every row, and the `＋`/✕ round trip through
+the store. It is more than the ~14 lines this section costed; the three edits
+are there, and every assertion that moved is a designed number above.
+
+**What the design left open, and how it reads on the glass.** The tail's desk
+row: §11.3's prose says two lines *"because the column is 319 wide"*, but the
+tail is pinned across the panel's second row (its own sentence, and the drawing),
+not in the dial's column — at 1248 px it is one line, and the two-line form is
+only where a row is narrow. And the dial's *shape* on the lane's corpus is an
+almost flat ring: the tones are constant-amplitude, so the rim sits at one radius
+(the strip likewise draws one flat line at y = 25.88 of 40). The box is the fix
+the design asked for (54.4 → 103.7 tall); a recording with dynamics fills it.
 
 ### 11.6 The tuning of every other screen — ranked by looks per unit of cost
 

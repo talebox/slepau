@@ -54,6 +54,7 @@
 	 * `photo` of the door (`@stores/screen_door`): the attach press here and the
 	 * corner's pills give back the same claim.
 	 */
+	import { tick } from "svelte";
 	import { sound, resume, seek, stop as sound_stop } from "@stores/sound";
 	import { as_named, facts_of } from "@stores/facts";
 	import { peaks_of } from "@stores/peaks";
@@ -65,6 +66,7 @@
 		item_of,
 		next,
 		place_of,
+		play_next,
 		previous,
 		queue$,
 		step,
@@ -83,8 +85,9 @@
 		QUIET_SAID,
 		strip_of_bar,
 	} from "../talebox/cue.js";
-	import { BACK, CROSS, FORWARD, HEARD, PAUSE, PLAY, SCREEN, STOP } from "@comps/marks.js";
+	import { BACK, CROSS, FORWARD, HEARD, PAUSE, PLAY, PLUS, SCREEN, STOP } from "@comps/marks.js";
 	import Waveform from "@comps/Waveform.svelte";
+	import { queued } from "./menu.js";
 	import Cover from "./Cover.svelte";
 
 	/** the bar's own height, in px — the corner door (`ScreenDoor`) sits above it */
@@ -442,6 +445,42 @@
 		e.currentTarget.releasePointerCapture?.(e.pointerId);
 	}
 
+	/** **The panel's pose, chosen once** (`docs/ui/rilti.md` §11.1): the strip on
+	 *  the hand, the dial at the desk. One component, its own two poses, picked at
+	 *  mount by the house's own road (`Menu.svelte` reads the pointer the same way)
+	 *  — **never re-chosen on resize**, because a panel must not re-pose its face
+	 *  under a finger. The layout's own rules follow this flag (`.now.desk`), not a
+	 *  second media query, so the markup and the boxes cannot disagree. */
+	let desk = typeof window !== "undefined" && !!window.matchMedia?.("(min-width: 40rem)").matches;
+
+	/** **Play next, from the queue's own row** (`docs/ui/rilti.md` §11.2, the only
+	 *  new press this slice adds): the same `@stores/queue::queue_after` — through
+	 *  `play_next`, the store's own verb — that the track menu's *Play next* calls,
+	 *  with the same entry (`menu.js::queued`), so the act has one name and two
+	 *  homes. The record appears in *After this* under the queue, where its ✕ is the
+	 *  undo. **The row's place, not a new queue**: the album is untouched. */
+	function queue_next(track) {
+		play_next(queued(track, { title: $queue$?.title, artist: $queue$?.artist }));
+	}
+
+	/** **The queue's scroller says so only when it has something to say**
+	 *  (§11.3's 1.2em fade). A mask fades the list's last 1.2em whether or not a row
+	 *  is under it, and an album whose nine rows fit exactly would wear a dimmed
+	 *  ninth row — the very cut this slice removes. So the fade is a class, set from
+	 *  the one thing the browser will tell us (`scrollHeight > clientHeight`), and
+	 *  re-taken when the panel opens, the queue changes (a row, a tail entry) and the
+	 *  window resizes. */
+	let list_el = null;
+	let more_below = false;
+	const measure_more = async () => {
+		await tick();
+		more_below = !!list_el && list_el.scrollHeight > list_el.clientHeight + 1;
+	};
+	$: if (open && list_el) {
+		$queue$;
+		measure_more();
+	}
+
 	const shut = () => (open = false);
 	/** **One Escape closes one level** (`docs/ui/chrome.md` §The ladder, `[spec]`
 	 *  §2.3): with a surface above the panel — a row's `⋯`, the delete's confirm —
@@ -456,7 +495,10 @@
 	const STOPPED_SAID = "The sound stopped — the box isn't answering.";
 </script>
 
-<svelte:window on:keydown={(e) => e.key === "Escape" && !surface_up() && shut()} />
+<svelte:window
+	on:keydown={(e) => e.key === "Escape" && !surface_up() && shut()}
+	on:resize={() => open && measure_more()}
+/>
 
 {#if on_bar}
 	<!-- The bar's own numbers, as hooks: the pixels lane (`web/e2e/pixels/rilti.mjs`)
@@ -472,6 +514,7 @@
 	     `""`, and `data-track` is that record's own id. -->
 	<div
 		class="now"
+		class:desk
 		bind:clientHeight={bar_h}
 		data-playing={playing}
 		data-track={on_bar.id}
@@ -617,47 +660,69 @@
 				{/if}
 			</span>
 		</div>
-		<!-- **The panel's body** — the bar grown upward: the wave, then the album's
-		     own records. It is one state of the strip above, not a second surface,
-		     and it sits in the page's own flow (the column above shrinks), so there
-		     is no shade and no floating sheet. -->
+		<!-- **The panel's body** — the bar grown upward: the face, then the album's
+		     own records and the hand's tail. It is one state of the strip above, not
+		     a second surface, and it sits in the page's own flow (the column above
+		     shrinks), so there is no shade and no floating sheet. -->
 		{#if open && own && queue_item}
 			<div class="body">
-				<!-- **The sound's face, and its own seeker** — the family's drawing
-				     (`@comps/Waveform`), not a player: the head already says what this is
-				     and the transport is in the strip, so the wave is only the shape and
-				     the seconds, with the clock at its two ends. -->
+				<!-- **The face** (`docs/ui/rilti.md` §11.1): the family's one drawing, in
+				     its own two poses. **The strip on the hand** — 250×104 of drawing that
+				     costs the album no record at all, and a thumb seeks across a rectangle
+				     (the gesture the whole world uses). **The dial at the desk** — 319×319
+				     in the column that was the dead third, its hollow holding the two
+				     clocks and no transport (the head already has one: two play buttons on
+				     one surface are the owner's “two transports”). Neither pose overrides
+				     the drawing's ink: its colour is its level, in both schemes. -->
 				<div class="wave">
-					<span class="end">{duration_pretty(shown_at.position) ?? "0:00"}</span>
-					<span class="floor">
-						<Waveform
-							pose="strip"
-							peaks={face?.peaks ?? null}
-							secs={wave_secs}
-							position={shown_at.position}
-							playing={playing}
-							on:seek={(e) => seek(e.detail)}
-						/>
-					</span>
-					<span class="end">{duration_pretty(shown_at.duration) ?? "—:—"}</span>
+					{#if desk}
+						<span class="floor">
+							<Waveform
+								pose="ring"
+								peaks={face?.peaks ?? null}
+								secs={wave_secs}
+								position={shown_at.position}
+								playing={playing}
+								on:seek={(e) => seek(e.detail)}
+							>
+								<span slot="centre" class="ends">
+									<span class="end here"
+										>{duration_pretty(shown_at.position) ?? "0:00"}</span
+									>
+									<span class="end">{duration_pretty(shown_at.duration) ?? "—:—"}</span>
+								</span>
+							</Waveform>
+						</span>
+					{:else}
+						<span class="end here">{duration_pretty(shown_at.position) ?? "0:00"}</span>
+						<span class="floor">
+							<Waveform
+								pose="strip"
+								peaks={face?.peaks ?? null}
+								secs={wave_secs}
+								position={shown_at.position}
+								playing={playing}
+								on:seek={(e) => seek(e.detail)}
+							/>
+						</span>
+						<span class="end">{duration_pretty(shown_at.duration) ?? "—:—"}</span>
+					{/if}
 				</div>
-				<!-- **What is next, and what is after it** (`docs/ui/rilti.md` §3.9, §7
-				     C7/C12): two sections with their own lines, because *what happens next* is
-				     the one question a listening person has at 0:02 of the last track —
-				     and today the answer was a strip that vanished (F5). The records sit
-				     on the left, *After this* on the right at a desk and under them on a
-				     hand. The after-list is `@stores/queue`'s `after` — the records a hand
-				     put there, each with a ✕ — and when nothing is queued the section says
-				     the album's own end, which is the fact the lane's `through` checkpoint
-				     pins. **Nothing is ever queued by itself**: an album with no tail ends
-				     where it ends. -->
+				<!-- **What's on** (`docs/ui/rilti.md` §11.3): the queue, and it is the only
+				     thing in the panel that scrolls. A row is 44 px at a 46 px pitch, the
+				     number becomes a PLAY mark under a mouse, the row that is on wears the
+				     plate and the mark, and every row carries the one new press this slice
+				     adds — `＋ Play next` (44×44, a sibling of the row's play button, never
+				     inside it). Nine records fit whole at a 390 hand; a tenth starts the
+				     scroller and the 1.2em fade above its last visible row. -->
 				<div class="panel">
-					<div class="half on">
-						<h2 class="section">What's on</h2>
+					<h2 class="section">What's on</h2>
+					<div class="list" class:more={more_below} bind:this={list_el}>
 						<ol class="queue" aria-label="The album's records">
 							{#each $queue$?.tracks ?? [] as track, i (track.id)}
 								<li class:on={i === $queue$.index} class:past={i < $queue$.index}>
 									<button
+										class="row"
 										on:click={() => begin_at($queue$, i)}
 										title={`Play from “${track.title}”`}
 									>
@@ -667,51 +732,74 @@
 													><path d={HEARD} /></svg
 												>
 											{:else}
-												{i + 1}
+												<!-- **the row says it plays** (§11.3): the order at rest, the
+												     PLAY mark under a pointer or the focus — the album page's
+												     own swap (`Tracks.svelte`'s `.no`), so a mouse learns on
+												     the first row that the row is a press. -->
+												<span class="num">{i + 1}</span>
+												<svg class="go" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+													><path d={PLAY} /></svg
+												>
 											{/if}
 										</span>
 										<span class="title">{track.title}</span>
 										<span class="time">{duration_pretty(track.duration) ?? ""}</span>
 									</button>
+									<button
+										class="next"
+										on:click={() => queue_next(track)}
+										aria-label="Play next"
+										title="Play next"
+									>
+										<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+											><path d={PLUS} /></svg
+										>
+									</button>
 								</li>
 							{/each}
 						</ol>
 					</div>
-					<div class="half off">
-						<h2 class="section">After this</h2>
-						{#if $queue$.after?.length}
-							<!-- **The hand's tail** (§3.9, §4.5, §7 C12): each record the hand put
-							     after the album, with the album it came from and a ✕ that drops it.
-							     The one the queue is standing on wears the meter's ink, the ones it
-							     has left are quiet — the same marks *What's on* uses one half over. -->
-							<ul class="tail" aria-label="Queued after the album">
-								{#each $queue$.after as one, i (one.id + ":" + i)}
-									<li class:on={i === tail_at} class:past={tail_at !== null && i < tail_at}>
-										<span class="title">{one.title}</span>
-										<span class="over">{one.album}</span>
-										<!-- **the row's place, not the record's id** (§4.5): *Play next* does not
-										     dedupe, so the same record can stand twice in the tail — the ✕ drops the
-										     row it belongs to, never the first copy of its id (which may be the one
-										     playing). -->
-										<button
-											class="drop"
-											on:click={() => drop_after(i)}
-											aria-label={`Drop “${one.title}”`}
-											title={`Drop “${one.title}”`}
+				</div>
+				<!-- **After this** (§11.3): pinned to the panel's bottom, never scrolled
+				     away with the queue — the queue is *what is on*, the tail is *what is
+				     after*, and the second question is only useful at 0:02 of the last
+				     record. It keeps its three-row cap and scrolls inside itself past
+				     three, so a five-record tail cannot eat the queue; empty, it says the
+				     album's own end, verbatim (the lane's `through` fact). -->
+				<div class="after">
+					<h2 class="section">After this</h2>
+					{#if $queue$.after?.length}
+						<!-- **The hand's tail** (§3.9, §4.5, §7 C12): each record the hand put
+						     after the album, with the album it came from and a ✕ that drops it.
+						     The one the queue is standing on wears the meter's ink, the ones it
+						     has left are quiet — the same marks *What's on* uses one column over. -->
+						<ul class="tail" aria-label="Queued after the album">
+							{#each $queue$.after as one, i (one.id + ":" + i)}
+								<li class:on={i === tail_at} class:past={tail_at !== null && i < tail_at}>
+									<span class="title">{one.title}</span>
+									<span class="over">{one.album}</span>
+									<!-- **the row's place, not the record's id** (§4.5): *Play next* does not
+									     dedupe, so the same record can stand twice in the tail — the ✕ drops the
+									     row it belongs to, never the first copy of its id (which may be the one
+									     playing). -->
+									<button
+										class="drop"
+										on:click={() => drop_after(i)}
+										aria-label={`Drop “${one.title}”`}
+										title={`Drop “${one.title}”`}
+									>
+										<svg
+											viewBox="0 0 16 16"
+											fill="currentColor"
+											aria-hidden="true"><path d={CROSS} /></svg
 										>
-											<svg
-												viewBox="0 0 16 16"
-												fill="currentColor"
-												aria-hidden="true"><path d={CROSS} /></svg
-											>
-										</button>
-									</li>
-								{/each}
-							</ul>
-						{:else}
-							<p class="nothing">Then it ends — the album runs out.</p>
-						{/if}
-					</div>
+									</button>
+								</li>
+							{/each}
+						</ul>
+					{:else}
+						<p class="nothing">Then it ends — the album runs out.</p>
+					{/if}
 				</div>
 				<!-- **The corner's door, said in words where it used to float.** The pill
 				     is hidden while the panel is up (a fixed thing over a list is a row
@@ -756,7 +844,14 @@
 		flex: none;
 		flex-direction: column;
 		box-sizing: border-box;
-		max-height: min(78%, 44em);
+		/* **The panel's ceiling is the machine's corner, not a percentage**
+		   (`docs/ui/rilti.md` §11.3, §11.0's second rule): a panel may not cover the
+		   gear whose notch the shell reserves (`--gear-notch-h`, the machine's own
+		   number, 99.5 px at 390) plus the house's 12 px of breath. That is 86.6 %
+		   of the island at 390 — against the arbitrary 78 % — and it is *why* the
+		   album's nine records fit whole. Below that line the panel is as tall as
+		   its content, and only its list scrolls. */
+		max-height: calc(100% - var(--gear-notch-h, 44px) - var(--notch-clear-gap, 12px));
 		padding-bottom: env(safe-area-inset-bottom, 0px);
 		background: var(--background);
 		box-shadow: 0 -1px 0 0 var(--border);
@@ -1030,43 +1125,67 @@
 			animation: none;
 		}
 	}
+	/* **The face's two poses, one component** (`docs/ui/rilti.md` §11.1). On the
+	   hand the strip is a grid of `2.6em | 1fr | 2.6em`: the clock at each end,
+	   the drawing between them, 250 px of it at a 390 hand (was 276) and 104 px
+	   tall (`6.1em`, was 54.4) — 26 px of width traded for +25 % on the numbers
+	   and +73 % of drawing area. The box's stretch is the component's
+	   (`preserveAspectRatio="none"`, the stroke exempt): nothing in
+	   `@comps/Waveform.svelte` changes to draw 104 px of amplitude. */
 	.wave {
 		display: grid;
 		flex: none;
-		grid-template-columns: auto minmax(0, 1fr) auto;
+		grid-template-columns: 2.6em minmax(0, 1fr) 2.6em;
 		align-items: center;
-		gap: 0.7em;
+		gap: 0.35em;
 		box-sizing: border-box;
 		width: 100%;
 		max-width: 68em;
 		margin: 0 auto;
 		padding: 0.15em 1.15em 0.4em;
 	}
-	/* **The wave's thickness is the panel's own measure** (`3.2em`): a seeker at
-	   strip size (`SoundPill`'s 1.1em floor) is a line a hand cannot aim at, and
-	   a tile's height would make the panel a picture with a list under it. This
-	   is the size at which the shape reads and the finger still lands. */
+	/* **The drawing's box is the drawing's height.** 6.1em = 104 px at a 390
+	   hand; the strip's own units are stretched to it, so the wave's amplitude
+	   uses the whole box instead of a 54 px band. */
 	.floor {
 		display: flex;
-		height: 3.2em;
+		height: 6.1em;
 		min-width: 0;
 	}
+	/* **A number a person seeks by is never the quietest ink** (§11.0's first
+	   rule, §11.4): both clocks are 0.95em (16.15 px at the hand, was 12.92) in
+	   `--text-main` — 11.1:1 light, 11.4:1 dark, against the muted ink's 4.24:1
+	   the old `.end` wore. Muted ink is for captions now. */
 	.wave .end {
-		color: var(--text-muted);
-		font-size: 0.76em;
+		color: var(--text-main);
+		font-size: 0.95em;
 		font-variant-numeric: tabular-nums;
 		line-height: 1;
+		white-space: nowrap;
 	}
-	/* **The panel's two sections** (`docs/ui/rilti.md` §3.9, §7 C7): *What's on*
-	   is the album's own order down the left, *After this* the right third at a
-	   desk and the line under it on a hand. One column on the phone, two at
-	   `40rem`; both are the queue's own facts, never a second copy of the strip
-	   above. */
+	/* **the position is the louder of the two** (§11.4's table): 600 at the hand,
+	   600 at the desk, the duration 400 under it — the same grammar the bar's own
+	   `.at` uses (its clock is the heavier line), one number a person seeks by and
+	   one they glance at */
+	.wave .end.here {
+		font-weight: 600;
+	}
+	/* the duration hugs the strip's right edge, so the two numbers bracket the
+	   drawing rather than floating in their cells */
+	.wave > .end:last-of-type {
+		justify-self: end;
+	}
+	/* **The queue** (`docs/ui/rilti.md` §11.3): *What's on*, and it is the panel's
+	   only scroller — the head, the face, the section lines and the tail do not
+	   move. The scroller is the wrapper, the list inside it is the content: on a
+	   hand one column, at a desk two (`columns: 2`, column-major — 1–5 down the
+	   left, 6–9 down the right — which is the Playlists tab's own idiom and reads
+	   in queue order). DOM order is untouched, so every hook the lane holds
+	   (`ol.queue > li`, `.no`, `.title`, `.time`, `li.on`) reads the same list. */
 	.panel {
-		display: grid;
+		display: flex;
 		flex: 1 1 auto;
-		grid-template-columns: minmax(0, 1fr);
-		grid-template-rows: minmax(0, 1fr) auto;
+		flex-direction: column;
 		min-height: 0;
 		box-sizing: border-box;
 		width: 100%;
@@ -1078,20 +1197,37 @@
 		   name */
 		padding: 0 0.7em;
 	}
-	@media (min-width: 40rem) {
-		.panel {
-			grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-			grid-template-rows: minmax(0, 1fr);
-			column-gap: 1.4em;
-		}
+	.list {
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		/* the scroller is thin and the house's own colour, both schemes */
+		scrollbar-width: thin;
+		scrollbar-color: var(--scrollbar-thumb) transparent;
 	}
-	.half {
+	/* **A cut that says so** (§11.3): the last 1.2em of the queue fades instead of
+	   guillotining a row — **only while there is more to scroll**. The class is
+	   `scrollHeight > clientHeight`'s (`measure_more`): an album whose nine rows
+	   fit would otherwise wear a dimmed ninth row, which is the same cut in a
+	   softer costume. */
+	.list.more {
+		-webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.2em), transparent);
+		mask-image: linear-gradient(to bottom, #000 calc(100% - 1.2em), transparent);
+	}
+	/* **After this** (§11.3): pinned to the panel's bottom, never scrolled away with
+	   the queue. The queue is *what is on*, the tail is *what is after*, and the
+	   second question is only useful at 0:02 of the last record. */
+	.after {
 		display: flex;
+		flex: none;
 		flex-direction: column;
 		min-height: 0;
-	}
-	.half.on {
-		flex: 1 1 auto;
+		box-sizing: border-box;
+		width: 100%;
+		max-width: 68em;
+		margin: 0 auto;
+		padding: 0 0.7em;
 	}
 	/* **a section line, not a label** (§3.9): 0.82em, muted, 600 — a reading
 	   aid said once each, and the only place these two words appear. */
@@ -1118,21 +1254,29 @@
 	   the panel's edges fighting themselves. */
 	.tail {
 		flex: none;
-		/* a tail long enough to run past the panel scrolls inside it — the wave and
-		   the strip above stay put, the same discipline `What's on` keeps */
-		max-height: 40vh;
+		/* **three rows, then it scrolls** (§11.3): 3 × the 44 px floor + the 2 px
+		   seams. A tail long enough to run past that scrolls inside itself — the
+		   face and the strip above stay put, the same discipline the queue keeps. */
+		max-height: calc(3 * 2.6rem + 4px);
 		overflow-y: auto;
 		overscroll-behavior: contain;
+		scrollbar-width: thin;
+		scrollbar-color: var(--scrollbar-thumb) transparent;
 		margin: 0;
 		padding: 0;
 		list-style: none;
 	}
+	/* **One line on the hand** (§11.3): `title · album` and the ✕ at the row's
+	   right, the row itself 44 px tall (the floor, because the row holds a press).
+	   At the desk the same row is two lines (`title` over `album`, the ✕ spanning
+	   both), because there the tail has a name's room and a length's. */
 	.tail li {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) auto 2.6rem;
 		align-items: center;
 		gap: 0.45em;
-		padding: 0.15em 0 0.15em 0.45em;
+		height: 2.6rem;
+		padding: 0 0 0 0.45em;
 		font-size: 0.9em;
 	}
 	.tail .title {
@@ -1181,34 +1325,53 @@
 		width: 0.85em;
 		height: 0.85em;
 	}
-	.tail .drop:hover {
+	.tail .drop:hover,
+	.tail .drop:focus-visible {
 		color: var(--text-bright);
 		background: color-mix(in srgb, var(--tone-bad, var(--text-main)) 14%, transparent);
+	}
+	.tail .drop:focus-visible {
+		outline: 2px solid var(--focus);
+		outline-offset: -2px;
 	}
 	.tail .drop:active {
 		background: color-mix(in srgb, var(--tone-bad, var(--text-main)) 24%, transparent);
 	}
-	/* **What is next**: number, name, length — the album's own order down the
-	   panel, the row that is on marked, the ones behind it quiet. **No hairlines**
+	/* **What is on**: number, name, length, and the one new press — **44 px rows at
+	   a 46 px pitch** (§11.3): a 2 px seam under each row, a 44 px box, radius 8.
+	   The row that is on wears the plate; the ones behind it are quiet; the title
+	   is `--text-main` because the queue is read, not glanced at. **No hairlines**
 	   (the owner: *"no hairlines fighting the panel's edges"*): the list is rows
-	   of air, and the playing row's own ink is the one rule on it. The first row
-	   sits flush under the wave — no band between the transport and the list. */
+	   of air, and the playing row's own ink is the one rule on it. */
 	.queue {
-		flex: 1 1 auto;
-		min-height: 0;
-		overflow-y: auto;
-		overscroll-behavior: contain;
 		margin: 0;
 		padding: 0;
 		list-style: none;
 	}
-	.queue button {
+	.queue li {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) 2.6rem;
+		align-items: center;
+		height: 2.6rem;
+		margin-bottom: 2px;
+		border-radius: 8px;
+	}
+	.queue li:last-child {
+		margin-bottom: 0;
+	}
+	.queue .row {
 		display: grid;
 		grid-template-columns: 1.7em minmax(0, 1fr) auto;
 		align-items: center;
+		/* the row fills its 44 px box by *stretching* into it, never by a
+		   percentage height: a `height: 100%` on a grid item whose row is
+		   auto-sized resolves against a box that is still being sized, and
+		   Chromium settled on a 50.19 px button in a 44.2 px row — a 6 px
+		   overflow that gave the queue a scrollbar and a faded ninth row */
+		align-self: stretch;
 		gap: 0.7em;
-		width: 100%;
-		padding: 0.5em 0.45em;
+		box-sizing: border-box;
+		padding: 0 0.45em;
 		border: 0;
 		border-radius: 8px;
 		background: none;
@@ -1217,12 +1380,20 @@
 		text-align: left;
 		cursor: pointer;
 	}
-	.queue button:hover {
+	.queue .row:hover {
 		background: color-mix(in srgb, var(--text-muted) 9%, transparent);
 	}
-	.queue button:active {
+	.queue .row:active {
 		background: color-mix(in srgb, var(--text-muted) 16%, transparent);
 	}
+	.queue .row:focus-visible {
+		outline: 2px solid var(--focus);
+		outline-offset: -2px;
+	}
+	/* **The row says it plays** (§11.3): the order at rest, the PLAY mark under a
+	   pointer or the focus — `Tracks.svelte`'s own swap, so a mouse learns on the
+	   first row that the row is a press. A hand has no hover: there the `:active`
+	   plate is the whole row. */
 	.queue .no {
 		display: grid;
 		place-items: center;
@@ -1234,15 +1405,80 @@
 		width: 0.95em;
 		height: 0.95em;
 	}
+	.queue .no .go {
+		display: none;
+	}
+	@media (hover: hover) {
+		.queue li:hover .no .num,
+		.queue li:focus-within .no .num {
+			display: none;
+		}
+		.queue li:hover .no .go,
+		.queue li:focus-within .no .go {
+			display: block;
+		}
+	}
 	.queue .title {
 		overflow: hidden;
+		color: var(--text-main);
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
 	.queue .time {
 		color: var(--text-muted);
-		font-size: 0.8em;
+		/* §11.4's table: a row's length is a *fact* about a record you have not
+		   reached, 0.82em (13.9 px at the hand) in the muted ink — a caption, never
+		   the number you seek by */
+		font-size: 0.82em;
 		font-variant-numeric: tabular-nums;
+	}
+	/* **`＋` Play next** (§11.2): the one new press this slice adds — a 2.6rem
+	   (44.2 px) square at the row's right end, the `PLUS` mark, muted at rest and
+	   bright under a pointer or the focus. It is a **sibling** of the row's play
+	   button, never inside it (one focusable control per press): its press puts the
+	   record in *After this*, where its ✕ is the undo. Drawn always on a hand
+	   (there is no hover) and on hover/focus at a desk, where a mouse makes the
+	   row's own press the first one. */
+	.queue .next {
+		display: grid;
+		place-items: center;
+		box-sizing: border-box;
+		width: 2.6rem;
+		height: 2.6rem;
+		padding: 0;
+		border: 0;
+		border-radius: 999px;
+		background: none;
+		color: var(--text-muted);
+		cursor: pointer;
+		transition:
+			color 0.12s ease,
+			background 0.12s ease,
+			opacity 0.12s ease;
+	}
+	.queue .next svg {
+		width: 0.95em;
+		height: 0.95em;
+	}
+	@media (hover: hover) {
+		.queue .next {
+			opacity: 0;
+			pointer-events: none;
+		}
+		.queue li:hover .next,
+		.queue li:focus-within .next {
+			opacity: 1;
+			pointer-events: auto;
+		}
+	}
+	.queue .next:hover,
+	.queue .next:focus-visible {
+		color: var(--text-bright);
+		background: color-mix(in srgb, var(--text-muted) 14%, transparent);
+	}
+	.queue .next:focus-visible {
+		outline: 2px solid var(--focus);
+		outline-offset: -2px;
 	}
 	/* the row that is on: the meter in the accent where its number was
 	   (`Tracks.svelte`'s mark, one page, one convention), its title in the ink */
@@ -1255,10 +1491,124 @@
 	}
 	.queue li.on {
 		background: color-mix(in srgb, var(--serration) 7%, transparent);
-		border-radius: 8px;
 	}
 	.queue li.past .title {
 		color: var(--text-muted);
+	}
+	/* **The one dark relation the plate owes** (§11.4): `--serration` is
+	   `oklch(0.72…)` in dark — louder than light's 0.55 — so 7 % of it over 0.23
+	   is invisible and the on-row's plate takes 12 % of its own. Everything else
+	   in the panel is a relation the tokens already carry (ground, clocks,
+	   captions, scroller, focus), and the drawing's ink stays `currentColor`. */
+	@media (prefers-color-scheme: dark) {
+		.queue li.on,
+		.tail li.on {
+			background: color-mix(in srgb, var(--serration) 12%, transparent);
+		}
+	}
+	/* **The desk** (`docs/ui/rilti.md` §11.1–§11.3, `.now.desk`): the face is the
+	   dial in the column that was the dead third, and the queue is two columns of
+	   435 beside it — the head's two clusters then stand over the body column they
+	   belong to (the words over the queue, the place and the acts over the dial).
+	   The body is one grid: row 1 = queue + dial, row 2 = the tail, pinned across
+	   both. `.now.desk` — not a media query — because the pose is chosen once at
+	   mount (`desk`), and a box that re-posed on resize would be a second pose. */
+	.now.desk .body {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) 319px;
+		grid-template-rows: minmax(0, 1fr) auto auto;
+		grid-template-areas:
+			"panel wave"
+			"after after"
+			"foot foot";
+		box-sizing: border-box;
+		width: 100%;
+		max-width: 68em;
+		margin: 0 auto;
+		padding: 0 0.7em;
+		column-gap: 2em;
+	}
+	.now.desk .wave {
+		grid-area: wave;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 0;
+		padding: 0;
+		max-width: none;
+	}
+	/* the dial is the column's width and as tall as it is wide: one square, its
+	   ring fitted to it by the component (`min(100%, 21rem)` is the shell's; here
+	   the column already is square) */
+	.now.desk .wave .floor {
+		height: auto;
+		aspect-ratio: 1;
+	}
+	/* **the clocks in the dial's hollow** (§11.4): the position at 1.15em
+	   (21.85 px) 600 in `--text-bright` — 17.7:1 light, 16.0:1 dark — and the
+	   duration at 0.95em (18.05) in `--text-main` (11.1 / 11.4). The head already
+	   has a transport; two play buttons on one surface would be the owner's
+	   *two transports* wearing a circle. */
+	.now.desk .wave .end {
+		font-size: 0.95em;
+	}
+	/* the hollow's two clocks, stacked (`Waveform`'s `centre` slot is one child,
+	   so the pair is the child's own grid) */
+	.now.desk .wave .ends {
+		display: grid;
+		justify-items: center;
+		gap: 0.3em;
+	}
+	.now.desk .wave .end.here {
+		color: var(--text-bright);
+		font-size: 1.15em;
+		font-weight: 600;
+	}
+	.now.desk .panel {
+		grid-area: panel;
+		padding: 0;
+		max-width: none;
+		margin: 0;
+	}
+	.now.desk .after {
+		grid-area: after;
+		padding: 0;
+		max-width: none;
+		margin: 0;
+	}
+	.now.desk .foot {
+		grid-area: foot;
+		padding: 0.1em 0 0.5em;
+		max-width: none;
+		margin: 0;
+	}
+	/* **two columns of 435** (§11.3): column-major (1–5 down the left, 6–9 down
+	   the right), the Playlists tab's own idiom, DOM order untouched. The list is
+	   the content of the scroller, so a 40-record album still scrolls as a block. */
+	.now.desk .queue {
+		columns: 2;
+		column-gap: 2em;
+	}
+	.now.desk .queue li {
+		break-inside: avoid;
+	}
+	/* the tail's row has a name's room at the desk: two lines, the ✕ spanning both */
+	.now.desk .tail li {
+		grid-template-columns: minmax(0, 1fr) 2.6rem;
+		grid-template-rows: auto auto;
+		align-content: center;
+		row-gap: 0;
+	}
+	.now.desk .tail .title {
+		grid-column: 1;
+		grid-row: 1;
+	}
+	.now.desk .tail .over {
+		grid-column: 1;
+		grid-row: 2;
+		max-width: none;
+	}
+	.now.desk .tail .drop {
+		grid-column: 2;
+		grid-row: 1 / span 2;
 	}
 	/* **The door, at the foot of the sheet** — where the corner's floating pill
 	   used to be, and part of the panel rather than over it. Wide and quiet: a

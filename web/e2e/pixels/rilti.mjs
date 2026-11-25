@@ -178,21 +178,27 @@
  *             queue_item}` body), the redesign's biggest new surface and the
  *             one the walk never opened. The album's ▶ starts this hand's own
  *             queue, the bar's head is pressed, and the unit proves the panel
- *             is up (the wave, *What's on*, *After this*, the record that is
- *             on), that its wave is a face drawn from the record's own peaks
- *             (not the hairline `peaks = null` falls back to), that a real
- *             press 60% across the wave moves the head, the clock and the
- *             **played ink** (`data-played`, the fraction the drawing is
- *             painted at) to 60% of the track, that an empty tail says *Then
- *             it ends — the album runs out.*, that `Home` + `ArrowRight` step
- *             the head by their own five seconds (clamped to the track's
- *             end), and — the rebuild's own claim — that **the ink advances
- *             between the clock's ticks** (two `data-played` reads 300 ms apart
- *             differ while `data-position` does not) and **stands still while
- *             paused**. Shoots the panel at rest and mid-seek in both schemes —
- *             the dark pass is `Emulation.setEmulatedMedia`'s
- *             `prefers-color-scheme: dark`, restored to the harness's
- *             reduced-motion set before the unit ends.
+ *             is up (its face, *What's on*, *After this*, the record that is
+ *             on); that the face is **the designed box in the pose that size
+ *             wears** (`docs/ui/rilti.md` §11.1: the strip 250×104 on the hand,
+ *             the dial 319×319 at the desk, both from the record's own peaks);
+ *             that both clocks are the designed size and `--text-main` or
+ *             brighter (§11.4); that **nine records fit whole at the hand and
+ *             the ninth is not cut**, and that the desk's queue is two columns
+ *             of 435 beside the dial (§11.3); that a real press 60% of the way
+ *             — across the strip, round the dial's band — moves the head, the
+ *             clock and the **played ink** (“data-played”, the fraction the
+ *             drawing is painted at) to 60% of the track; that an empty tail
+ *             says *Then it ends — the album runs out.*; that **`＋ Play next`**
+ *             puts a row in the tail (and the ✕ takes it back — the one new
+ *             press); that `Home` + `ArrowRight` step the head by their own five
+ *             seconds (clamped to the track's end); and — the rebuild's own
+ *             claim — that **the ink advances between the clock's ticks** (two
+ *             `data-played` reads 300 ms apart differ while `data-position` does
+ *             not) and **stands still while paused**. Shoots the panel at rest
+ *             and mid-seek in both schemes — the dark pass is
+ *             `Emulation.setEmulatedMedia`'s `prefers-color-scheme: dark`,
+ *             restored to the harness's reduced-motion set before the unit ends.
  *
  * **`--only <unit>`** runs one unit from a cold page (repeatable; a substring of
  * the unit's name). Today the selectable units are `cast` and `panel`; an
@@ -2913,13 +2919,20 @@ async function drive_cast(page, size, shoot, ctx = {}) {
  *  picture cannot carry.
  *
  *  **Two of those numbers are the rebuild's** (`Waveform.svelte`, tonight): the
- *  played fraction is published as `data-played` on the scrub region (the
- *  strip's `<svg>`), six decimals of the fraction the ink is *drawn* at, and
- *  the old clip `<rect>` whose width this walk used to divide is gone — the
- *  played portion is a group under a composited `scaleX` in a static clip, so
- *  there is no width to read. The head is one fixed `<line x1=0 x2=0>` moved by
- *  `translateX(f·W)`, so its place is read off that transform, never off `x1`
- *  (which is a constant `0` now). */
+ *  played fraction is published as `data-played` on the scrub region, six decimals
+ *  of the fraction the ink is *drawn* at — on the strip the `<svg>` itself *is*
+ *  the scrub region, on the dial it is the ring's grip `<g>`, so the read is the
+ *  same `[data-scrub][data-played]` in both poses and the old clip `<rect>` whose
+ *  width this walk used to divide is gone. The *paint* is pose-specific (a
+ *  `scaleX` window on the strip, the mask's sweep on the dial) and is read as the
+ *  fraction each one draws. The head is one fixed mark moved by one transform (a
+ *  `translateX` on the strip, a `rotate` on the dial), so its place is read off
+ *  that transform, never off `x1` (which is a constant `0` now).
+ *
+ *  **The slider's own numbers** (`aria-valuenow`/`aria-valuemax`) are read too —
+ *  they are the ring's legal contract — but they are **whole seconds**: on this
+ *  corpus' two-second tones that is a half-track granularity, so they are their own
+ *  fact, never the drawn fraction. */
 const PANEL = `(() => {
 	const now = document.querySelector(".now")
 	const body = now?.querySelector(".body")
@@ -2930,35 +2943,54 @@ const PANEL = `(() => {
 		return { x: +r.x.toFixed(1), y: +r.y.toFixed(1), w: +r.width.toFixed(1), h: +r.height.toFixed(1) }
 	}
 	const text = (el) => (el?.textContent || "").trim().replace(/\\s+/g, " ")
+	const css = (el) => {
+		if (!el) return null
+		const s = getComputedStyle(el)
+		return { size: +Number.parseFloat(s.fontSize).toFixed(2), weight: s.fontWeight, color: s.color }
+	}
 	const wave = body.querySelector(".wave")
 	const floor = wave?.querySelector(".floor")
 	const svg = floor?.querySelector("svg")
 	const quiet = svg?.querySelector("path.quiet")
 	const nums = (quiet?.getAttribute("d") || "").match(/-?[0-9.]+/g) || []
 	const ys = nums.filter((_, i) => i % 2 === 1).map(Number)
-	// **the played fraction is a published hook now** (Waveform's data-played,
-	// on the scrub region the strip's svg *is*): the component draws the played
-	// ink as a group scaled by scaleX, so the old clip rect's width — the number
-	// this walk used to read — no longer exists to read.
-	const played = svg?.dataset.played != null ? Number(svg.dataset.played) : null
-	// …and the composited window itself: the played ink is a group clipped to the
-	// whole box and scaled from the left edge, so its scaleX is the same fraction
-	// in geometry (the other half of the same claim: the hook and the paint agree).
-	const ink = svg?.querySelector("g.played")
-	const ink_style = ink?.getAttribute("style") || ""
-	const ink_at = ink_style.indexOf("scaleX(")
-	const ink_fraction = ink_at >= 0 ? +Number.parseFloat(ink_style.slice(ink_at + 7)).toFixed(3) : null
+	// **which pose the panel wears** ('docs/ui/rilti.md' §11.1): the strip's svg is
+	// '.bar', the dial's '.dial' — the component's own names.
+	const dial = !!svg?.classList.contains("dial")
+	// **the played fraction, both poses**: the component's published hook rides the
+	// scrub region in both ('<svg>' on the strip, '<g>' on the ring) — the exact
+	// number the drawing is painted at, which the rounded 'aria' pair is not.
+	const scrub = wave?.querySelector("[data-scrub][data-played]")
+	const played = scrub?.dataset.played != null ? Number(scrub.dataset.played) : null
+	// …and the paint itself: the strip's window is a 'scaleX' group in a static
+	// clip, the dial's is the mask's one-dash sweep ('stroke-dashoffset' of the
+	// band's whole rim) — the same fraction by the mark each pose has.
+	const window_el = svg?.querySelector("g.played")
+	const window_style = window_el?.getAttribute("style") || ""
+	const window_at = window_style.indexOf("scaleX(")
+	const swept = svg?.querySelector("circle.swept")
+	const sweep_len = Number(swept?.getAttribute("stroke-dasharray"))
+	const sweep_off = Number(swept?.getAttribute("stroke-dashoffset"))
+	const ink_fraction =
+		window_at >= 0
+			? +Number.parseFloat(window_style.slice(window_at + 7)).toFixed(3)
+			: sweep_len > 0
+				? +(1 - sweep_off / sweep_len).toFixed(3)
+				: null
 	const vb = (svg?.getAttribute("viewBox") || "").split(/\\s+/).map(Number)
 	const head = svg?.querySelector("line.head")
-	// **where the head is drawn**, off its composed transform: the line itself is
-	// fixed at x1=0 and moved by translateX(played · W) each frame, so the
-	// transform is the geometry a person sees and x1 is a constant.
+	// **where the head is drawn**, off its one composed transform: the strip's line
+	// is fixed at x1=0 and moved by 'translateX(f · W)'; the dial's is fixed and
+	// turned by 'rotate(f · 360deg)'. Reading either is reading the same fraction.
 	const head_style = head?.getAttribute("style") || ""
 	const head_at = head_style.indexOf("translateX(")
+	const turn_at = head_style.indexOf("rotate(")
 	const head_fraction =
 		head_at >= 0 && vb.length === 4 && vb[2] > 0
 			? +(Number.parseFloat(head_style.slice(head_at + 11)) / vb[2]).toFixed(3)
-			: null
+			: turn_at >= 0
+				? +(Number.parseFloat(head_style.slice(turn_at + 7)) / 360).toFixed(3)
+				: null
 	const el = document.querySelector("[data-sound]")
 	const head_btn = now.querySelector("button.what")
 	const queue = body.querySelector("ol.queue")
@@ -2987,12 +3019,15 @@ const PANEL = `(() => {
 		},
 		body: box(body),
 		strip: box(now.querySelector(".strip")),
+		list: box(body.querySelector(".list")),
 		wave: {
 			box: box(wave),
 			floor: box(floor),
 			svg: box(svg),
+			dial,
 			view: vb.length === 4 ? { w: vb[2], h: vb[3] } : null,
 			ends: [...(wave?.querySelectorAll(".end") || [])].map(text),
+			end_css: [...(wave?.querySelectorAll(".end") || [])].map(css),
 			risen: !!quiet?.classList.contains("risen"),
 			points: ys.length,
 			y: ys.length
@@ -3032,7 +3067,20 @@ const PANEL = `(() => {
 			title: text(li.querySelector(".title")),
 			time: text(li.querySelector(".time")),
 			box: box(li),
+			// **the one new press** (§11.2): '＋ Play next', a sibling of the row's own
+			// play button — its box and its own name
+			next: li.querySelector(".next")
+				? { ...box(li.querySelector(".next")), label: li.querySelector(".next").getAttribute("aria-label") }
+				: null,
 		})),
+		// **the panel's own ink references** (§11.4): one live element per token in
+		// this state — a row's title is '--text-main', the head's name '--text-bright',
+		// a section line '--text-muted'. The clocks are asserted against these.
+		ink: {
+			main: css(body.querySelector("ol.queue > li:not(.on) .title")),
+			bright: css(now.querySelector(".what strong")),
+			muted: css(body.querySelector("h2.section")),
+		},
 		nothing: text(body.querySelector("p.nothing")) || null,
 		tail: [...body.querySelectorAll("ul.tail > li")].map((li) => ({
 			title: text(li.querySelector(".title")),
@@ -3043,7 +3091,19 @@ const PANEL = `(() => {
 			? { text: text(body.querySelector(".foot .toward")), box: box(body.querySelector(".foot .toward")) }
 			: null,
 		focused: document.activeElement === svg,
-		scroll: queue ? { scrollH: queue.scrollHeight, clientH: queue.clientHeight } : null,
+		// **the queue's own box numbers** (§11.3): the scroller's content against its
+		// box — the fact the old frame failed on ('421 in 395') — and the list's own
+		// height, so a reader can see the ninth row's box end inside it
+		scroll: (() => {
+			const list = body.querySelector(".list")
+			const queue = body.querySelector("ol.queue")
+			if (!list) return null
+			return {
+				scrollH: list.scrollHeight,
+				clientH: list.clientHeight,
+				contentH: queue ? +queue.getBoundingClientRect().height.toFixed(2) : null,
+			}
+		})(),
 		viewport: { w: innerWidth, h: innerHeight },
 		doc: { scrollW: document.documentElement.scrollWidth, clientW: document.documentElement.clientWidth },
 	}
@@ -3176,10 +3236,25 @@ async function drive_panel(page, size, shoot, ctx = {}) {
 		await wait_for(page, `!!document.querySelector(".now .body")`, "the bar's panel", 10000)
 		// The face is a fetch: `peaks_of` answers one ask per record, and the strip
 		// draws the hairline until it lands (`@utils/peaks`' own fallback). Waited
-		// for, never assumed — the assertion below is about the face.
+		// for, never assumed — the assertion below is about the face. **Both poses**:
+		// the strip's own word is `risen`; the dial has no such class (it is drawn
+		// from the ring's points), so its word is the rim leaving the floor radius
+		// (`FLOOR` 0.06 puts an empty payload at 64 + 26 × 0.06 ≈ 65.6, a real one out
+		// toward 90).
 		await wait_for(
 			page,
-			`(() => { const p = document.querySelector(".now .body .wave svg path.quiet"); return !!p && p.classList.contains("risen") })()`,
+			`(() => {
+				const svg = document.querySelector(".now .body .wave .floor svg")
+				if (!svg) return false
+				const quiet = svg.querySelector("path.quiet")
+				if (!quiet) return false
+				if (!svg.classList.contains("dial")) return quiet.classList.contains("risen")
+				const nums = (quiet.getAttribute("d") || "").match(/-?[0-9.]+/g) || []
+				let far = 0
+				for (let i = 0; i + 1 < nums.length; i += 2)
+					far = Math.max(far, Math.hypot(Number(nums[i]), Number(nums[i + 1])))
+				return far > 70
+			})()`,
 			"the wave's peaks to answer",
 			20000
 		).catch(() => {})
@@ -3209,38 +3284,139 @@ async function drive_panel(page, size, shoot, ctx = {}) {
 				`the bar's data-track is ${paused.track}, “${track.title}”`
 		)
 
-		// ── 2. the wave is a face, not a hairline ──
-		// The component's own discriminator is the `risen` class (`class:risen={!!peaks}`) —
-		// its word that `peaks_of` answered — and the fallback it names is the floor: a
-		// payload with no numbers folds to zeroes and draws the hairline at 0.94 of the
-		// box (`@utils/peaks`'s `FLOOR`). The corpus' tones are constant-amplitude, so
-		// their real face is one flat column height (the `distinct` in the evidence):
-		// this assertion is that the face is *real*, never that it has a shape.
+		// ── 2. the face, and the box the design gives it ──
+		// **§11.1's one decision**: the strip on the hand (250×104 of drawing, the box
+		// the peaks are stretched into, and a thumb seeking across a rectangle), the
+		// dial at the desk (319×319, the column that was the dead third, its hollow
+		// holding the two clocks and no transport). The strip's own discriminator that
+		// `peaks_of` answered is its `risen` class; on the dial the real fact is the
+		// hollow — its two `.end` clocks inside the ring — with the rim's points.
 		const H = open.wave.view?.h ?? 0
+		const face_ok = open.wave.dial
+			? open.wave.points >= 100 && open.wave.ends.length === 2
+			: open.wave.risen && open.wave.points >= 100 && !!open.wave.y && H - open.wave.y.min > H * 0.05
 		add(
 			"panel: the wave is a face from the record's own peaks, not the hairline",
-			open.wave.risen &&
-				open.wave.points >= 100 &&
-				!!open.wave.y &&
-				H - open.wave.y.min > H * 0.05,
-			`the strip draws ${open.wave.points} columns, y ${JSON.stringify(open.wave.y)} of the ` +
+			face_ok,
+			`the ${open.wave.dial ? "dial" : "strip"} draws ${open.wave.points} points, its two ends ` +
+				`${JSON.stringify(open.wave.ends)}; the strip's y ${JSON.stringify(open.wave.y)} of the ` +
 				`${H}-unit box (the flat hairline a face with no payload falls back to sits at ` +
 				`y ${+(H * 0.94).toFixed(1)}); its path wears the risen class ${open.wave.risen}, ` +
-				`and the wave's box is ${JSON.stringify(open.wave.svg)}`
+				`and the face's box is ${JSON.stringify(open.wave.svg)}`
+		)
+		add(
+			"panel: the face's box is the designed one",
+			open.wave.dial
+				? Math.abs(open.wave.floor.w - 319) <= 1 &&
+					Math.abs(open.wave.floor.h - 319) <= 1 &&
+					open.wave.floor.x > open.body.x + open.body.w / 2
+				: Math.abs(open.wave.floor.w - 250) <= 1.5 && Math.abs(open.wave.floor.h - 104) <= 1.5,
+			`the ${open.wave.dial ? "dial" : "strip"}'s box is ${JSON.stringify(open.wave.floor)} ` +
+				`(designed ${open.wave.dial ? "319×319, in the column that was the dead third" : "250×104"})`
+		)
+		// **§11.4's rule**: a number a person seeks by is `--text-main` or brighter,
+		// never the muted ink (4.24:1) the old `.end` wore. The panel has one live
+		// reference for each token in this state — a row's title is `--text-main`, the
+		// head's name `--text-bright`, a section line `--text-muted` — so the check is
+		// the relation the table states, and it moves with the palette.
+		const ends = open.wave.end_css
+		const ink_ref = open.ink
+		const clocks_ok = open.wave.dial
+			? ends.length === 2 &&
+				Math.abs(ends[0].size - 21.85) <= 0.3 &&
+				ends[0].weight === "600" &&
+				ends[0].color === ink_ref.bright.color &&
+				Math.abs(ends[1].size - 18.05) <= 0.3 &&
+				ends[1].weight === "400" &&
+				ends[1].color === ink_ref.main.color
+			: ends.length === 2 &&
+				ends.every((e) => Math.abs(e.size - 16.15) <= 0.3) &&
+				ends[0].weight === "600" &&
+				ends[1].weight === "400" &&
+				ends.every((e) => e.color === ink_ref.main.color) &&
+				ends.every((e) => e.color !== ink_ref.muted.color)
+		add(
+			"panel: both clocks are 16.15 px or bigger and --text-main or brighter",
+			clocks_ok,
+			`the clocks are ${JSON.stringify(ends)} (designed ${open.wave.dial ? "21.85 px 600 / 18.05 px" : "16.15 px each"}); ` +
+				`--text-main is ${ink_ref.main.color}, --text-bright ${ink_ref.bright.color}, ` +
+				`a caption's --text-muted ${ink_ref.muted.color}`
+		)
+
+		// ── 2b. the queue: nine whole records on the hand, two columns at the desk ──
+		const q = open.queue
+		const last_row = q[q.length - 1]?.box
+		// the house's floor is `2.6rem` — 44.2 px at a 390 hand, 49.4 at a 1600 desk
+		const rows_tall = q.every((r) => r.box && r.box.h >= 44 && r.box.h <= 50)
+		if (open.wave.dial) {
+			// §11.3: `columns: 2` on the same list — 1–5 down the left, 6–9 down the
+			// right, each column 435 px, the two tops level (column-major reads in queue
+			// order).
+			const left = q[0]?.box
+			const right = q[5]?.box
+			add(
+				"panel: the desk's queue is two columns of 435",
+				rows_tall &&
+					!!left &&
+					!!right &&
+					Math.abs(left.w - 435) <= 4 &&
+					Math.abs(right.w - 435) <= 4 &&
+					right.x > left.x + 400 &&
+					Math.abs(right.y - left.y) <= 1,
+				`row 1 ${JSON.stringify(left)}, row 6 ${JSON.stringify(right)} — want two 435-wide ` +
+					`columns, column-major and level; the rows are ${q.map((r) => r.box?.h).join(", ")} tall`
+			)
+		} else {
+			// **the number this slice is about**: nine records whole in the box, and the
+			// ninth's own box inside the scroller's — `queue scrollHeight 421 vs
+			// clientHeight 395` was the frame that failed, and its row 9 was cut by the
+			// box's edge.
+			const pitch = q.length > 1 ? q[1].box.y - q[0].box.y : 0
+			add(
+				"panel: nine records fit whole, and the ninth is not cut",
+				q.length === 9 &&
+					rows_tall &&
+					Math.abs(pitch - 46) <= 1 &&
+					!!open.scroll &&
+					open.scroll.scrollH <= open.scroll.clientH + 1 &&
+					!!open.list &&
+					!!last_row &&
+					last_row.y + last_row.h <= open.list.y + open.list.h + 0.5,
+				`the queue's content is ${open.scroll?.scrollH} in a ${open.scroll?.clientH} box ` +
+					`(${open.scroll?.contentH} px of rows; was 421 in 395); row 9 ends at ` +
+					`${last_row ? +(last_row.y + last_row.h).toFixed(1) : "?"}, the ` +
+					`list at ${open.list ? +(open.list.y + open.list.h).toFixed(1) : "?"}; the rows are ` +
+					`${q.map((r) => r.box?.h).join(", ")} tall at a ${+pitch.toFixed(1)} px pitch`
+			)
+		}
+		add(
+			"panel: every row carries its own ＋ Play next",
+			q.every((r) => r.next && r.next.w >= 44 && r.next.h >= 44 && r.next.w <= 50 && r.next.label === "Play next"),
+			`the ＋ presses are ${JSON.stringify(q.map((r) => (r.next ? [r.next.w, r.next.h, r.next.label] : null)))}`
 		)
 
 		await rest()
 		const m = await shoot("panel", size)
 		no_overflow("panel", m)
 
-		// ── 3. the seek: a real press 60% across the wave's own box ──
-		// The wave's box *is* the seek surface (`Waveform` measures the svg and the
-		// whole box is its own pointer target), so the press is placed at 0.6 of
-		// that box, mid-height: the strip's `pointerdown` reads `clientX` against it.
+		// ── 3. the seek, as the pose's own gesture ──
+		// The strip: a press 60% across its own box, mid-height (its `pointerdown`
+		// reads `clientX`). The dial: a press on the band's middle, 60% of the way
+		// round from 12 o'clock (`turn_at`'s own arithmetic) — `r = 0.786 · w/2`, which
+		// is `(R + IN) / 2 = 77` of the 196-unit viewBox, the band's own centre.
 		const box = open.wave.svg
 		const want = 0.6 * (open.bar.duration || 0)
 		const tol = Math.max(0.5, 0.3 * (open.bar.duration || 0))
-		await page.click_at(box.x + box.w * 0.6, box.y + box.h / 2)
+		const press = open.wave.dial
+			? (() => {
+					const r = 0.786 * (box.w / 2)
+					return {
+						x: box.x + box.w / 2 + Math.sin(0.6 * 2 * Math.PI) * r,
+						y: box.y + box.h / 2 - Math.cos(0.6 * 2 * Math.PI) * r,
+					}
+				})()
+			: { x: box.x + box.w * 0.6, y: box.y + box.h / 2 }
+		await page.click_at(press.x, press.y)
 		await wait_for(
 			page,
 			`(() => {
@@ -3260,13 +3436,28 @@ async function drive_panel(page, size, shoot, ctx = {}) {
 				Math.abs((seeked.wave.head?.fraction ?? -1) - 0.6) <= 0.05 &&
 				Math.abs((seeked.element?.time ?? -99) - want) <= tol &&
 				seeked.element?.paused === true,
-			`the press landed at ${JSON.stringify({ x: +(box.x + box.w * 0.6).toFixed(1), y: +(box.y + box.h / 2).toFixed(1) })} ` +
+			`the press landed at ${JSON.stringify({ x: +press.x.toFixed(1), y: +press.y.toFixed(1) })} ` +
 				`of the wave's box ${JSON.stringify(box)}; the bar's clock is ${seeked.bar.position}s of ` +
 				`${seeked.bar.duration}s (want ${want}s ± ${tol}), the played ink is ` +
-				`${seeked.wave.played} of the strip (data-played, want 0.6) and the window's own ` +
-				`transform draws ${seeked.wave.ink}, the head stands at ` +
+				`${seeked.wave.played} of the ${open.wave.dial ? "dial" : "strip"} (data-played, want 0.6) ` +
+				`and the face's own paint draws ${seeked.wave.ink}, the head stands at ` +
 				`${seeked.wave.head?.fraction} of it (its ${seeked.wave.head?.transform ?? "(none)"}), the ` +
 				`element is at ${seeked.element?.time}s (paused ${seeked.element?.paused})`
+		)
+		// **the slider's own numbers** (§11.5's edit, honestly): `aria-valuenow`/
+		// `max` are the ring's legal contract at both poses, but the component rounds
+		// them to whole seconds — on this corpus' two-second tones that is a
+		// half-track granularity, so the fact asserted is that they name this track's
+		// length and the second the head is in (not the drawn fraction above, which is
+		// exact).
+		add(
+			"panel: the seek surface is a slider naming the track's own seconds",
+			seeked.wave.aria?.label === "seek" &&
+				+seeked.wave.aria.max === Math.round(seeked.bar.duration) &&
+				Math.abs(+seeked.wave.aria.now - want) <= 0.5,
+			`the slider says aria-valuenow ${seeked.wave.aria?.now} of ${seeked.wave.aria?.max} ` +
+				`("${seeked.wave.aria?.label}"); the bar's clock is ${seeked.bar.position}s of ` +
+				`${seeked.bar.duration}s — whole seconds by the component's own spelling, so ± 0.5 s`
 		)
 		await rest()
 		// The bar's top hairline draws the same position a second time and it
@@ -3281,6 +3472,57 @@ async function drive_panel(page, size, shoot, ctx = {}) {
 			"panel: an empty tail says the album runs out",
 			open.nothing === "Then it ends — the album runs out." && open.tail.length === 0,
 			`*After this* draws ${open.tail.length} row(s), and the sentence reads “${open.nothing}”`
+		)
+
+		// ── 4b. the one new press: ＋ Play next writes *After this*, ✕ is the undo ──
+		// **§11.2's reason**: the panel is the only place the tail is visible, so the
+		// tail must be writable from it — otherwise *After this* is a section written by
+		// a menu two places away. The press is the row's own `＋`, a sibling of the play
+		// button; at the desk it is drawn on the row's hover, so the pointer is taken
+		// there first, the way a mouse reaches it.
+		const first_next = open.queue[0]?.next
+		if (first_next) {
+			await page.cmd("Input.dispatchMouseEvent", {
+				type: "mouseMoved",
+				x: first_next.x + first_next.w / 2,
+				y: first_next.y + first_next.h / 2,
+			})
+			await page.settle(200)
+		}
+		await page.click_at(first_next.x + first_next.w / 2, first_next.y + first_next.h / 2)
+		await wait_for(
+			page,
+			`!!document.querySelector(".now .body ul.tail > li")`,
+			"the row's ＋ Play next to land in the tail",
+			5000
+		).catch(() => {})
+		const queued_up = await page.eval(PANEL)
+		const first_row = open.queue[0]
+		add(
+			"panel: ＋ Play next puts the record in After this",
+			queued_up.tail.length === 1 &&
+				queued_up.tail[0].title === first_row?.title &&
+				queued_up.tail[0].over === night.title &&
+				/\+ 1$/.test(queued_up.bar.place),
+			`*After this* draws ${queued_up.tail.length} row(s): ${JSON.stringify(queued_up.tail)} — ` +
+				`pressed on “${first_row?.title}” of “${night.title}”; the bar's place reads ` +
+				`“${queued_up.bar.place}” (want “1 of ${night.tracks.length} + 1”)`
+		)
+		await page.click_expr(`document.querySelector(".now .body ul.tail > li .drop")`)
+		await wait_for(
+			page,
+			`!!document.querySelector(".now .body p.nothing")`,
+			"the tail row's ✕ to drop it",
+			5000
+		).catch(() => {})
+		const dropped = await page.eval(PANEL)
+		add(
+			"panel: the tail's ✕ is the undo of the same press",
+			dropped.tail.length === 0 &&
+				dropped.nothing === "Then it ends — the album runs out." &&
+				!/\+ 1$/.test(dropped.bar.place),
+			`after the ✕ *After this* draws ${dropped.tail.length} row(s), says “${dropped.nothing}”, ` +
+				`and the bar's place reads “${dropped.bar.place}”`
 		)
 
 		// ── the owner's own scheme: the same panel in dark ──
@@ -3497,7 +3739,7 @@ async function drive_panel(page, size, shoot, ctx = {}) {
 				sections: open.sections,
 				box: open.body,
 				strip: open.strip,
-				wave: open.wave,
+				face: open.wave,
 				queue: open.queue.map((r) => ({
 					on: r.on,
 					past: r.past,
@@ -3506,12 +3748,21 @@ async function drive_panel(page, size, shoot, ctx = {}) {
 					title: r.title,
 					time: r.time,
 					box: r.box,
+					next: r.next,
 				})),
 				nothing: open.nothing,
 				tail: open.tail,
 				foot: open.foot,
 				head: open.head_btn,
+				list: open.list,
 				scroll: open.scroll,
+				ink: open.ink,
+				after: {
+					queued: queued_up.tail,
+					place: queued_up.bar.place,
+					dropped: dropped.tail,
+					place_after_drop: dropped.bar.place,
+				},
 				viewport: open.viewport,
 			},
 			seek: {

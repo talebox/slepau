@@ -57,8 +57,9 @@ test("the pill is one component, and the room under *you* is the only place it i
 	assert.match(pill, /data-play="clock"/);
 	assert.match(pill, /class="words"/);
 	assert.match(pill, /class="door"/);
-	// one clock, one rule: the length while paused, the head while playing
-	assert.match(pill, /playing \|\| scrubbing\s*\?\s*duration_pretty\(Math\.floor\(position\)\)/);
+	// one clock, one rule: the length while paused, the head while playing — and
+	// both through the house's played second, which floors them together
+	assert.match(pill, /playing \|\| scrubbing\s*\?\s*played_pretty\(position\)/);
 	// …and the room hands the cast card a press that says what it does: **the
 	// pill's own cast door** (`SoundPill`'s `cast`, left of ⏮), because the strip
 	// that said *this hand* and *Cast* in a word is gone (the owner, 2026-12-03:
@@ -78,8 +79,9 @@ test("the clock is the house's, never a spelling of its own", () => {
 		["Player.svelte", read("./Player.svelte")],
 		["SoundPill.svelte", read("./SoundPill.svelte")],
 	]) {
-		assert.match(src, /import \{[^}]*duration_pretty[^}]*\} from "@utils\/media"/, `${name} does not read the house's clock`);
-		assert.doesNotMatch(src, /padStart\(2, "0"\)/, `${name} spells an m:ss of its own again — @utils/media::duration_pretty is the spelling`);
+		assert.match(src, /import \{[^}]*played_pretty[^}]*\} from "@utils\/media"/, `${name} does not read the house's played second`);
+		assert.doesNotMatch(src, /padStart\(2, "0"\)/, `${name} spells an m:ss of its own again — @utils/media::played_pretty is the spelling`);
+		assert.doesNotMatch(src, /Math\.floor\(/, `${name} floors a second at the call site again — played_pretty owns the floor`);
 		assert.doesNotMatch(src, /\bconst mss\b/, `${name} has grown a local clock again`);
 	}
 });

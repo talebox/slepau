@@ -753,20 +753,20 @@ test("the sound slot's three presses are the store's, read by the one room compo
 });
 
 /**
- * **The room's clock is the house's spelling** (`@utils/media::duration_pretty`,
- * the clock `Player.svelte`/`SoundPill.svelte` and kurji's rows draw). Three
- * faces still floored `m:ss` by hand — `cue.js::clock`, `VidniNowPlaying` and
- * `VidniTransport` — so a television could drift a second from the pill behind
- * it and a fix to one spelling was three edits.
+ * **The room's clock is the house's spelling** — `@utils/media::played_pretty`,
+ * the one played second every face reads (`Player.svelte`'s strip,
+ * `SoundPill`, rilti's bar). Three faces had floored `m:ss` by hand
+ * (`cue.js::clock`, `VidniNowPlaying`, `VidniTransport`) and the floors lived at
+ * the call sites, so a television could drift a second from the pill behind it
+ * and a fix to one spelling was three edits.
  *
- * **The second shown stays floored, and the dash stays absent**: the floor is
- * passed into the owner at the call site (the shape the first pass gave
- * `Player.svelte`/`SoundPill.svelte`), and an unknown length is `0:00` on the
- * TV rather than the owner's `—:—` — a room that says "nothing" is worse than a
- * room saying zero. `cue.test.js` holds the behaviour (`clock(61.7)` is
- * `1:01`, a number the owner refuses is `0:00`).
+ * **The floor is the door's own now, and the dash stays absent**: `clock` adds
+ * only the room's `0:00` for a number it cannot read rather than the owner's
+ * `—:—` — a room that says "nothing" is worse than a room saying zero.
+ * `cue.test.js` holds the behaviour (`clock(61.7)` is `1:01`, a number the owner
+ * refuses is `0:00`), and `media.test.js` the floor itself.
  */
-test("the room's clock is @utils/media's, floored at the call site, never a dash", () => {
+test("the room's clock is @utils/media's played second, and never a dash", () => {
 	assert.doesNotMatch(vidni_stage, /padStart\(2, "0"\)/, "a Vidni face spells m:ss of its own again");
 	assert.match(
 		vidni_stage,
@@ -778,10 +778,10 @@ test("the room's clock is @utils/media's, floored at the call site, never a dash
 	const cue = ["./cue.js", "./cue_acts.js", "./cue_read.js", "./cue_age.js", "./cue_said.js"].map(raw).join("\n");
 	assert.match(
 		cue,
-		/export const clock = \(seconds\) =>\n?\s*duration_pretty\(Math\.floor\(/,
-		"cue.js::clock passes the floored second to the owner",
+		/export const clock = \(seconds\) => played_pretty\(/,
+		"cue.js::clock is the house's played second, floored once",
 	);
-	assert.match(cue, /import \{[^}]*\bduration_pretty\b[^}]*\} from "\.\.\/\.\.\/common\/utils\/media\.js"/);
+	assert.match(cue, /import \{[^}]*\bplayed_pretty\b[^}]*\} from "\.\.\/\.\.\/common\/utils\/media\.js"/);
 	assert.doesNotMatch(cue, /padStart\(2, "0"\)/, "cue.js spells m:ss of its own again");
 });
 

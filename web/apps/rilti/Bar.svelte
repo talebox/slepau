@@ -201,7 +201,10 @@
 	$: line_tone = refused_said && line_said === refused_said ? "refused" : "sending";
 	/** **the clock the bar draws** — the screen's own sample (a film's included),
 	 *  and only where there is a transport (§7.3): a picture over a stopped room
-	 *  is words, not seconds. */
+	 *  is words, not seconds. Both roads floor the second
+	 *  (`@utils/media::played_pretty`): the strip's is `cue.js::clock_of`'s, and
+	 *  this hand's own is `time_readout`'s, so a bar and a pill never read a
+	 *  second apart. */
 	$: shown_at = strip
 		? { position: strip.position, duration: strip.duration }
 		: pose === "own"
@@ -578,8 +581,9 @@
 	     asserts the bar against the shell's one sound store, and a picture of a bar
 	     cannot say which track it is on, where in it the element is, or that
 	     `$sound.playing` is true. `data-position`/`data-duration` are the *track's*
-	     clock in whole seconds — rounded exactly as the words are
-	     (`@utils/media::duration_pretty`) — and `data-place` is the album's place
+	     clock in whole seconds — **floored exactly as the words are**
+	     (`@utils/media::played_pretty`), so a hook and the clock it stands under
+	     cannot read a second apart — and `data-place` is the album's place
 	     (`2 of 9`): two different numbers, the whole of the owner's report.
 	     While a cast stands these are the **echo's** numbers, not the element's,
 	     and a record played on its own has no queue to number — so
@@ -594,8 +598,8 @@
 		data-index={in_queue}
 		data-tracks={of_queue}
 		data-album={queue_key}
-		data-position={Math.round(shown_at.position)}
-		data-duration={Math.round(shown_at.duration)}
+		data-position={Math.floor(shown_at.position)}
+		data-duration={Math.floor(shown_at.duration)}
 		data-place={place}
 	>
 		<!-- **The row**: the sleeve and its two words are ONE press — the album's

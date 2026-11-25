@@ -1110,6 +1110,9 @@ test("a screen's transport is for a screen making a sound, and a film's is the f
 test("the clock is m:ss / m:ss, and never a dash", () => {
 	assert.equal(clock(0), "0:00")
 	assert.equal(clock(61.7), "1:01")
+	// **the second that has not elapsed is not on the clock**: the floor is
+	// `@utils/media::played_pretty`'s, so no face reads ahead of the sound
+	assert.equal(clock(59.9), "0:59")
 	assert.equal(clock(-4), "0:00")
 	assert.equal(clock("nope"), "0:00")
 	assert.equal(clock_of(161, 252), "2:41 / 4:12")

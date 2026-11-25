@@ -17,6 +17,7 @@ import {
 	fullscreen_of,
 	kind_of,
 	landed,
+	played_pretty,
 	poster_need,
 	poster_at,
 	poster_q,
@@ -75,6 +76,23 @@ test("durations read like a player, not like a number", () => {
 	// a length nobody knows is no length at all — the same `undefined` says so
 	assert.equal(duration_pretty(Infinity), undefined, "a live body has no length to draw, and `NaN:NaN` is not a clock")
 	assert.equal(duration_pretty(NaN), undefined)
+
+	// **A played second is the one that has passed** (`played_pretty`): the
+	// playhead *and* the player's total floor together, so two faces of one page
+	// cannot say two seconds for one sound, and a face never reads ahead of the
+	// sound. A bare length, with no playhead beside it, still rounds.
+	assert.equal(played_pretty(65.4), "1:05")
+	assert.equal(played_pretty(65.9), "1:05", "a second that has not elapsed is a lie")
+	assert.equal(played_pretty(59.9), "0:59", "…so the last second is not the next one")
+	assert.equal(duration_pretty(65.9), "1:06", "a length with no head beside it is a measurement")
+	assert.equal(played_pretty(3723.8), "1:02:03")
+	assert.equal(played_pretty("61.7"), "1:01", "the strip's numbers arrive as either kind")
+	// …and the same refusals: a thing nobody can read is no clock at all
+	assert.equal(played_pretty(0), undefined)
+	assert.equal(played_pretty(-4), undefined)
+	assert.equal(played_pretty(undefined), undefined)
+	assert.equal(played_pretty(Infinity), undefined)
+	assert.equal(played_pretty("nope"), undefined)
 })
 
 test("an area bound is not a width", () => {
@@ -195,6 +213,8 @@ test("the player's clock and the two full-screen roads", () => {
 	// The clock: what has played, and the whole — and a length nobody knows yet
 	// is the clock alone, never a `0:00` that reads as "nothing"
 	assert.equal(time_readout(7, 44), "0:07 / 0:44")
+	// the pair floors together, so the head and the whole it stands in agree
+	assert.equal(time_readout(7.9, 44.9), "0:07 / 0:44")
 	assert.equal(time_readout(0, 3965), "0:00 / 1:06:05")
 	assert.equal(time_readout(7, 0), "0:07")
 	assert.equal(time_readout(7, undefined), "0:07")

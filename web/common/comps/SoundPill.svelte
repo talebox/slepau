@@ -59,7 +59,7 @@
 	import { dip } from "@utils/dip";
 	import { id_of, peaks_of } from "@stores/peaks";
 	import { as_named, facts_of } from "@stores/facts";
-	import { duration_pretty } from "@utils/media";
+	import { played_pretty } from "@utils/media";
 
 	/** the whole body — the download's href, and the record the face is asked of */
 	export let src = "";
@@ -192,17 +192,15 @@
 	/** **Total while paused, current while playing or scrubbing** (the owner's
 	 *  sketch): an idle strip is a thing's length, a live one is where you are.
 	 *
-	 *  **The spelling is `@utils/media::duration_pretty`'s** — the same clock
-	 *  `Player.svelte` draws, so the pill and the player behind it cannot say two
-	 *  seconds for one sound. The second shown stays **floored** here too
-	 *  (`Player.svelte`'s note says why): `duration_pretty` rounds, and this face
-	 *  has always played the second it is in. A length nobody knows is `—:—`,
-	 *  never a `0:00` that reads as "nothing". */
+	 *  **Both halves are `@utils/media::played_pretty`'s** — the one played
+	 *  second the player behind this pill reads too, so the two cannot say two
+	 *  seconds for one sound. A length nobody knows is `—:—`, never a `0:00`
+	 *  that reads as "nothing". */
 	$: clock = refused
 		? "unavailable"
 		: playing || scrubbing
-			? duration_pretty(Math.floor(position)) ?? "0:00"
-			: duration_pretty(Math.floor(total)) ?? "—:—";
+			? played_pretty(position) ?? "0:00"
+			: played_pretty(total) ?? "—:—";
 </script>
 
 <div

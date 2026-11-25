@@ -26,9 +26,9 @@
 	/** `"ring"` under the dial, `"corner"` while a note/picture holds the room. */
 	export let shape = "ring";
 
-	/** `m:ss`, the house's one clock spelling (`@utils/media::duration_pretty`, the
+	/** `m:ss`, the house's one clock spelling (`@utils/media::played_pretty`, the
 	 *  same readout `SoundPill` and the strip draw — `cue.js::clock_of`). The
-	 *  second stays floored, and there is no dash: an unknown length draws no
+	 *  door floors the second and there is no dash: an unknown length draws no
 	 *  clock at all here (the `{#if}` below), and a position the owner refuses is
 	 *  `0:00`, never `—:—`. */
 	import { clock_of } from "./cue.js";

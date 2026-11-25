@@ -827,8 +827,9 @@ const act = (label) =>
  *  `data-track` has to agree with. */
 const record_of = (src) => /\/kurji\/kurji\/([^?/]+)/.exec(String(src ?? ""))?.[1] ?? null
 
-/** `m:ss` — the bar's clock, as `@utils/media::time_readout` writes it (whole
- *  seconds). Used to hold the words to the hooks. */
+/** `m:ss` of a whole number of seconds — the shape a player's clock is in
+ *  (`@utils/media::played_pretty`, and `duration_pretty` for a bare length).
+ *  Used to hold the words to the hooks. */
 const mss = (n) => {
 	const t = Math.max(0, Math.round(Number(n) || 0))
 	return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`
@@ -3643,13 +3644,13 @@ async function drive_panel(page, size, shoot, ctx = {}) {
 		// owner's bug. Tonight's face advances the *drawing* from the sample's own
 		// instant, at the frame rate, and never writes the fact back. Only a reading
 		// taken twice can prove it, so this is the lane's own cell: two reads of
-		// `data-played` 300 ms apart must **differ while `data-position` — the rounded
+		// `data-played` 300 ms apart must **differ while `data-position` — the floored
 		// second the bar says — does not**. The window is placed honestly, not found
-		// by luck: the corpus' tones are 2 s and round through two seconds, so the
+		// by luck: the corpus' tones are 2 s and run through two seconds, so the
 		// pair starts just after a tick (a change of `data-position`) and the next
-		// rounding boundary is a whole second off — 300 ms of headroom on a 2 s
-		// track. A window that happens to straddle a tick is re-taken from 0:00, and
-		// the evidence says how many tries it took.
+		// tick is a whole second off — 300 ms of headroom on a 2 s track. A window
+		// that happens to straddle a tick is re-taken from 0:00, and the evidence
+		// says how many tries it took.
 		//
 		// **Under `prefers-reduced-motion: reduce`**, which the harness sets on every
 		// page for stable layout (`cdp.mjs`): the advance is the sound's *data*, not
@@ -3698,8 +3699,8 @@ async function drive_panel(page, size, shoot, ctx = {}) {
 					5000
 				)
 				await press_transport("true")
-				// **The tick**: `data-position` is `Math.round($sound.position)`, so it
-				// changes at the half-second — and the pair must sit inside the second
+				// **The tick**: `data-position` is `Math.floor($sound.position)`, so it
+				// changes at the whole second — and the pair must sit inside the second
 				// it changes into.
 				const at_start = await page.eval(INK)
 				const until = Date.now() + 2500

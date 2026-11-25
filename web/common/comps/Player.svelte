@@ -118,7 +118,7 @@
 	import SoundPill from "./SoundPill.svelte";
 	import { peaks_of } from "@stores/peaks";
 	import { record_id } from "@utils/record";
-	import { duration_pretty, poster_at } from "@utils/media";
+	import { played_pretty, poster_at } from "@utils/media";
 	// The cover is the one thing this strip fetches through an element of its
 	// own, so it wears the loopback origin (`@utils/origin::media_url`); the body
 	// it covers is the shell's element, mapped there.
@@ -387,17 +387,14 @@
 	/** A dial cannot say “0:05 / 4:47” by turning, so the ring keeps both — and a
 	 *  video's timeline keeps the pair it has always shown.
 	 *
-	 *  **The spelling is `@utils/media::duration_pretty`'s** — the house's one
-	 *  clock, the same one kurji's badge, rilti's rows and `@comps/SoundPill`
-	 *  say. This file spelled `m:ss` of its own, and a local clock is a face that
-	 *  drifts a second from the row above it. The *second shown* stays floored,
-	 *  though: `duration_pretty` rounds, and a strip that read a second ahead is
-	 *  a display nobody asked to change — so the floor stays here, at the call
-	 *  site, and only the spelling is shared. A length nobody knows, or one the
-	 *  clock refuses, is `—:—` and never a `0:00` that reads as "nothing". */
+	 *  **The spelling is `@utils/media::played_pretty`'s** — the one played
+	 *  second the house reads, the same one rilti's bar and `@comps/SoundPill`
+	 *  say. This file spelled `m:ss` of its own once, and a local clock is a face
+	 *  that drifts a second from the row above it. A length nobody knows, or one
+	 *  the clock refuses, is `—:—` and never a `0:00` that reads as "nothing". */
 	$: clock_both = refused
 		? "unavailable"
-		: `${duration_pretty(Math.floor(current)) ?? "0:00"} / ${duration_pretty(Math.floor(length)) ?? "—:—"}`;
+		: `${played_pretty(current) ?? "0:00"} / ${played_pretty(length) ?? "—:—"}`;
 	$: ring_face = kind === "audio" && !compact && pose === "ring";
 	/** **The name in the wave** (the owner's sketch: the sound's own word, small
 	 *  and faint, woven through the shape — not a heading over it). The pill draws

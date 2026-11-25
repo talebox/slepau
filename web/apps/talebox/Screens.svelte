@@ -80,7 +80,6 @@
 	import { bar_prev, bar_seek, bar_skip, bar_toggle, cast, claimed$, let_go_here, me, screens$ } from "@stores/screens";
 	import { attached$ } from "@stores/queue";
 	import { screen_door } from "@stores/screen_door";
-	import { duration_pretty } from "@utils/media";
 	import { SCREEN } from "@comps/marks.js";
 
 	/** **The attach mark** — the let-go drawn the other way round: the let-go is a
@@ -97,6 +96,7 @@
 		age_said_of,
 		channel_of,
 		claim_said,
+		clock,
 		error_said_of,
 		held_said_of,
 		holds_of,
@@ -295,7 +295,6 @@
 	 *  clock) is smooth *and* true. One arithmetic, shared with the claimed bar
 	 *  (`@stores/screens::claim`). */
 	const at_of = (row, now) => (transport_of(row) ? row_at(channel_of(row), row, now) : 0);
-	const clock_of = (row, now) => duration_pretty(Math.floor(at_of(row, now))) ?? "0:00";
 	const peaks_of_row = (row) => face[word(row, "record")]?.peaks ?? null;
 	const secs_of_row = (row) =>
 		face[word(row, "record")]?.secs || Number(said[row.device]?.duration) || 0;
@@ -510,7 +509,7 @@
 				     where the attached card says it too -->
 				<span class="say">
 					{#if transport_of(row)}
-						<span class="clock">{clock_of(row, now)}</span>
+						<span class="clock">{clock(at_of(row, now))}</span>
 					{/if}
 				</span>
 					<!-- **the one control** (the owner): a press here is that screen's

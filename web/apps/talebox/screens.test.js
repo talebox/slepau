@@ -193,8 +193,12 @@ test("a row is a sample, two lines, and a thumb's height", () => {
 	// a minute off still counts the seconds it has played, and the strip drawn from
 	// it (`@comps/Waveform`'s drawing clock) is smooth *and* true
 	assert.match(ROOM, /const at_of = \(row, now\) => \(transport_of\(row\) \? row_at\(channel_of\(row\), row, now\) : 0\)/);
-	assert.match(ROOM, /const clock_of = \(row, now\) =>/);
-	assert.match(ROOM, /<span class="clock">\{clock_of\(row, now\)\}<\/span>/);
+	// **and the reading itself is the house's played second** — `cue.js::clock`,
+	// the one the claimed bar and the strip draw, so a row and a bar cannot read a
+	// second apart. The local `clock_of` this file kept is gone: it was one of the
+	// six spellings, and a copy is the way they drifted.
+	assert.match(ROOM, /import \{[^}]*\bclock\b[^}]*\} from "\.\/cue\.js"/);
+	assert.match(ROOM, /<span class="clock">\{clock\(at_of\(row, now\)\)\}<\/span>/);
 	assert.match(ROOM, /position=\{at_of\(row, now\)\}/);
 	assert.match(ROOM, /setInterval\(\(\) => \(now = Date\.now\(\)\), 1000\)/);
 	assert.match(css, /\.top \{[^}]*min-height: 44px/, "a row is a thumb's target");

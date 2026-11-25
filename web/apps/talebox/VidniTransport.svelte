@@ -19,7 +19,7 @@
 	import { createEventDispatcher } from "svelte";
 	import Waveform from "@comps/Waveform.svelte";
 	/** The film's clock, `0:07 / 0:44` — `cue.js::clock_of`, the house's readout
-	 *  (`@utils/media::duration_pretty`, floored at the call site). */
+	 *  (`@utils/media::played_pretty`, the one floored second every face reads). */
 	import { clock_of } from "./cue.js";
 	import { dip } from "@utils/dip";
 

@@ -36,6 +36,7 @@ const MENU = read("./Menu.svelte");
 const PICKER = read("./Picker.svelte");
 const LISTS_JS = read("./lists.js");
 const MODAL = read("../../common/comps/Modal.svelte");
+const DOOR = read("../../common/comps/ScreenDoor.svelte");
 
 const has = (src, shown) => assert.ok(src.includes(shown), `lost ${shown}`);
 const has_all = (src, list) => list.forEach((one) => has(src, one));
@@ -833,4 +834,26 @@ test("the ranker's seed is the element's word, never the queue's place", () => {
 	// element's own two words.
 	has_all(INDEX, ['playing: $sound.playing ? $sound.id : ""']);
 	assert.doesNotMatch(INDEX, /playing: track_of\(\$queue\$\)/);
+});
+
+test("the corner door's near-misses are the door's, and a press is a press", () => {
+	// **the hole** (the owner: *"look at how buggy the taps here feel"*): the
+	// corner was `pointer-events: none` with `auto` on each pill alone, so a
+	// thumb 3px off a pill — or in the 0.35rem between two — fell through to the
+	// scroll column behind it and pressed a list row or an album card. The
+	// wrapper is the door's box now, its transparent pad takes the near-miss, and
+	// the negative margin keeps the pills where they were; no surface is painted.
+	const css = DOOR.slice(DOOR.indexOf("<style>"), DOOR.indexOf("</style>"));
+	const wrapper = css.match(/\.screen-marks \{([^}]*)\}/)?.[1] ?? "";
+	has(wrapper, "pointer-events: auto");
+	has(wrapper, "padding: 0.5rem");
+	has(wrapper, "margin: -0.5rem");
+	assert.doesNotMatch(wrapper, /pointer-events: none/);
+	// **and a press is a press**: the pill had hover, focus and *here*, and no
+	// `:active` — the one door a thumb reaches for never moved under it. It wears
+	// the bar's own gesture (`.acts button:active`): the 22% muted wash, the
+	// `scale(0.92)` — one spelling of *pressed*, not a second.
+	const pressed = css.match(/\.screen-mark:active \{([^}]*)\}/)?.[1] ?? "";
+	has(pressed, "transform: scale(0.92)");
+	has(pressed, "color-mix(in srgb, var(--text-muted) 22%, transparent)");
 });

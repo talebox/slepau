@@ -25,7 +25,8 @@
  * the card's question). A surface that draws more than one door makes **one**
  * hold and shares it — two holds on one page would claim twice.
  */
-import { attach, claim, detach, me, refresh_screens } from "./screens.js";
+import { attach, claim, detach, refresh_screens } from "./hand.js";
+import { me } from "./screen.js";
 
 /**
  * **One hold, held by one surface.** The release it keeps is this page's to
@@ -82,8 +83,13 @@ export function screen_door() {
 export function marks_of(rows, attached = "") {
 	// **a hand is never offered itself** (§7.1): the row of the device this page
 	// *is* is the palm's own sound, and a press at it would claim itself, attach,
-	// pause the palm and sit in `landing` for 45 s
+	// pause the palm and sit in `landing` for 45 s. **Not before the boot settles
+	// the name** (`@stores/pose::device$` is "" until then): an empty `who`
+	// filters nothing, so the list would offer the device this page is — the
+	// very press the guard exists to prevent. A corner with no known name has no
+	// safe list, and an empty one is the one that waits.
 	const who = me();
+	if (!who) return [];
 	const out = (Array.isArray(rows) ? rows : []).filter(
 		(row) => row?.device && String(row.device) !== who,
 	);

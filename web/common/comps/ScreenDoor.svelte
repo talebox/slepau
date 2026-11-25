@@ -92,7 +92,17 @@
 		justify-content: flex-end;
 		gap: 0.35rem;
 		z-index: 20;
-		pointer-events: none;
+		/* **the corner takes its own near-misses** (the owner: *"look at how buggy
+		   the taps here feel"*): the wrapper used to be a hole (`none`), so a thumb
+		   3px off a pill's edge — or in the 0.35rem between two — fell through to
+		   the scroll column behind it and pressed a list row or an album card.
+		   The box is the door's now (the gaps are the wrapper's), and the
+		   transparent padding is its near-miss skin: pills keep their own boxes
+		   and the 44px floor, and no new surface is painted. The negative margin
+		   gives the padding back to the layout, so the pills do not move. */
+		pointer-events: auto;
+		padding: 0.5rem;
+		margin: -0.5rem;
 	}
 	.screen-mark {
 		pointer-events: auto;
@@ -117,7 +127,8 @@
 		opacity: 0.55;
 		transition:
 			opacity 0.25s ease,
-			border-color 0.25s ease;
+			border-color 0.25s ease,
+			transform 0.12s ease;
 	}
 	.screen-mark .name {
 		overflow: hidden;
@@ -141,6 +152,16 @@
 	.screen-mark:focus-visible {
 		border-color: color-mix(in srgb, var(--text-main) 40%, transparent);
 		opacity: 1;
+	}
+	/* **a press is a press** (the bar's own gesture, `Bar.svelte`'s
+	   `.acts button:active:not(:disabled)`): the pill answered no press at all
+	   before this, so the one door a thumb reaches for was the only control in
+	   the room that did not move under it. The ink is the bar's — the same 22%
+	   muted wash, the same scale — never a second spelling of *pressed*. */
+	.screen-mark:active {
+		color: var(--text-bright);
+		background: color-mix(in srgb, var(--text-muted) 22%, transparent);
+		transform: scale(0.92);
 	}
 	/* **breathing, one breath a bar** (the owner: *"active ones maybe pulsing
 	   based on … current play state"*): a playing screen moves, a paused one is

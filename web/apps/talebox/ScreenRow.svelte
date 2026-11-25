@@ -35,15 +35,6 @@
 
 	const dispatch = createEventDispatcher();
 
-	/** **The attach mark** — the let-go drawn the other way round: the let-go is a
-	 *  screen with an arrow *leaving* it, this is the same screen with the arrow
-	 *  going *in* — and, since the owner's second look (2026-11-28), standing at the
-	 *  row's top centre with the arrow facing **up**, so the mark reads as the card's
-	 *  own edge taking the press. It is the door's own hint (a detached row is one
-	 *  press), drawn here beside the row rather than in `marks.js`, which holds the
-	 *  marks more than one surface says. */
-	const ATTACH = "M4.1 1.6h7.8v7.1H4.1zM8 14.3v-5.6M5.4 10.8 8 8.2l2.6 2.6";
-
 	/** the screen this row is about — the `{#each}` key and the door's target; ""
 	 *  for this hand's own sound */
 	export let device = "";
@@ -94,8 +85,8 @@
 		<!-- **the row is the door**: aiming at the screen takes it. A sibling under
 		     everything this row draws, exactly as the pill's own door is, so the wave,
 		     the words and the clock are all the same press — and its accessible name
-		     is where *Attach to Local* is said: a screen whose row already draws every
-		     fact it has wears no second mark. -->
+		     is where *Attach to Local* is said: the row wears no control of its own,
+		     only the hint below. -->
 		{#if attach || open}
 			<button
 				class="door"
@@ -103,7 +94,24 @@
 				on:click={() => (attach ? dispatch("take") : dispatch("open", { el: root }))}
 				aria-label={attach || open}
 				title={attach || open}
-			/>
+			>
+				<!-- **the door says it is one** (the owner, 2026-11-28: *"can we add
+				     (tastefully) a low opacity attach icon behind a detached screen to
+				     show that tapping anywhere in it will attach"*) — and, since the
+				     owner's third look, the plain **screen mark** rather than the attach
+				     arrow: every row in the room is a screen, so the glyph's job is *what
+				     kind of thing this is*, never the verb. Low and at the card's top
+				     centre, on the door's own layer, so it sits under every word the row
+				     draws and is never a control of its own. -->
+				{#if attach}
+					<svg
+						class="hint"
+						viewBox="0 0 16 16"
+						fill="currentColor"
+						aria-hidden="true"><path d={SCREEN} /></svg
+					>
+				{/if}
+			</button>
 		{/if}
 		<div class="top">
 			<!-- **the sleeve first** (the owner: *"can't we just pull the
@@ -178,15 +186,9 @@
 		aria-label={attach}
 		title={attach}
 	>
-		<!-- the same door, the same hint (the mark bled off the card's edge, under
-		     the ink) -->
-		<svg
-			class="hint"
-			viewBox="0 0 16 16"
-			fill="none"
-			stroke="currentColor"
-			stroke-width="1.4"
-			aria-hidden="true"><path d={ATTACH} /></svg
+		<!-- the same door, the same hint (the screen's mark, low, under the ink) -->
+		<svg class="hint" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+			><path d={SCREEN} /></svg
 		>
 		<span class="where lead" title={name}>
 			<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
@@ -315,6 +317,21 @@
 		opacity: 0.7;
 		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
+	}
+	/* **the door's own hint** (the owner, 2026-11-28: *"can we add (tastefully) a
+	   low opacity attach icon behind a detached screen to show that tapping
+	   anywhere in it will attach"*) — the screen's mark at the card's top centre,
+	   low enough to read as the card's own edge and never as a control: it sits on
+	   the door's layer, under every word the row draws, and takes no pointer. */
+	.hint {
+		position: absolute;
+		left: 50%;
+		top: 0.15em;
+		width: 2.2em;
+		height: 2.2em;
+		transform: translateX(-50%);
+		opacity: 0.12;
+		pointer-events: none;
 	}
 	/* **which screen it is** — the family's screen mark and the name a hand gave it
 	   (§7.13), at every row's right end: *what* on the left, *where* on the right.

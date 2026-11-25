@@ -206,11 +206,11 @@ re-casts).
   timer costs a hand a stale *sample*, never a stale second.
 - **A write is an act, not a verb**: `{at, by, …only the groups it changes}`.
   `skip` is a bed naming its index, `pause` a bed naming `playing: false`,
-  `present` a `show`, `dismiss` a `show: null`, `load` one act naming both groups
-  — and a row naming no group is refused, because there is no verb list left to
-  fall back on. §7.2 is the merge rule (each group **patched**, each stamped with
-  the box's own clock, arrival the order, `null` clearing a field) and the reason
-  the verbs could go.
+  `present` a `show`, `dismiss` a `show: null`, `load` the bed alone (what is on
+  top stays up over it) — and a row naming no group is refused, because there is
+  no verb list left to fall back on. §7.2 is the merge rule (each group
+  **patched**, each stamped with the box's own clock, arrival the order, `null`
+  clearing a field) and the reason the verbs could go.
 - **A list is a reference, never a copy.** The bed names its album's or
   playlist's **key** (`{kind, source}`) and a `show` or an `idle` names a reel's;
   the items and their display words stay with the service that owns them
@@ -1546,7 +1546,7 @@ list and a lone record at once:
 | `seek` | `{bed: {position: s}}` |
 | `present` | `{show: {record, kind, list: null, until: null, position: 0, duration: 0, sampled_at: 0}}` — a body is a new clock: the old film's seconds and their anchor must not stand on the new one |
 | `dismiss` | `{show: null}` |
-| `load` | `{bed: {kind, source, record: null, index: 0, position: 0, playing: true}, show: null}` |
+| `load` | `{bed: {kind, source, record: null, index: 0, position: 0, playing: true}}` — and **no `show`**: a new bed is not a new screen, so a note or a picture that is up stays up over it (§7.3) |
 | `name` | `{name: "Kitchen"}` (`null` or `""` un-names it) |
 | `pin` | `{idle: {record, kind}}`, `{idle: {kind, source}}`, or `{idle: "gear"}` |
 | a device's sample (the beat, the re-anchor after a seek it obeyed, the one a start writes) | `{bed: {body, position, duration, sampled_at, playing?}}` — `body` is the guard §7.1 describes: the body the seconds were read from, left aside with them when it is not the body that stands; a film's is `{show: {body, position, duration, sampled_at, playing?}}` |
@@ -1579,9 +1579,12 @@ the box compares:
    news the room has not had. It cannot half-apply (an act names the groups it
    changes and lands whole), and a late sample of an old bed cannot move the
    note that is up (it does not name `show`).
-2. An act may name **two groups at once**, and then it lands whole: a `load` is
-   `{bed, show: null}` in one act, so a reader never sees a new song under a dead
-   picture.
+2. An act may name **two groups at once**, and then it lands whole: a `stop` is
+   `{bed: null-fields, show: null}` in one act, so a reader never sees a dead
+   picture over a bed that is gone. **A bed-setting act names the bed alone**
+   (`load`, `play`, `skip`, `pause`, `seek`): it cannot touch the show, so a
+   picture or a note that is up plays on under the new bed — the owner's ask of
+   2026-11-28.
 3. A **redelivered act is idempotent** — the same clock, author and words is the
    same act, and the box keeps the last eight it accepted per screen to know one
    (`ActId`, `SAID_KEEP`). A resubscribe, a focus re-read or a reconnect cannot
@@ -1679,9 +1682,14 @@ that music, though this probably wouldn't be true for a video/movie"*.
 
 Rules the owner settled:
 
-- **A bed action never dismisses a note.** Skip advances the bed and the note
-  stays until `dismiss` — or until a new bed `load`, because asking for a song
-  is asking for the song.
+- **A bed action never dismisses a note** — and **a new bed does not take what is
+  on top down either**. Skip advances the bed and the note stays, and a `load` or
+  a `play` of a song lands on the bed group alone, so a **note or a picture stays
+  up with the new music playing under it** (the owner, 2026-11-28: *"make the
+  screen not change the view to the music when setting a new bed and instead keep
+  showing the cast (what's on top)"* — *a picture over the music* is the design's
+  own state). What takes a show down is an act that **names** it: `dismiss` (a
+  hand), and `stop`/`release`/`pin` (§7.2's table).
 - **Anything with a clock that runs out is cleared** (the owner, 2026-11-28:
   *"keep this as a rule for the screen if something is playing when it finishes
   playing, its cleared. Example if a movie finished playing we either go to the
@@ -1718,11 +1726,13 @@ Rules the owner settled:
   - **pin** — a cast that survives a dismiss and the hand walking away (§7.5).
 
   The reasons `screens.js::end_show` answers in, one per mode: a **cast**
-  ends on `dismissed` (a hand), `bed` (a new bed) or `home` (a release/stop), and
-  never on a clock; a **reel** ends each item on `held` (its own clock, then the
-  next item) and its last item is where it stops, while a video's `ended` is its
-  own end; a **pin** ends on `held`/`ended` and is redrawn or looped, never taken
-  down by a dismiss.
+  ends on `dismissed` (a hand) or `home` (a release/stop) — never on a clock,
+  and **never on a new bed**, which names no `show` at all; a bed *item* that is
+  not a sound is not a cast — the drawing the bed itself made is the one its next
+  body takes with it (`bed`); a **reel** ends each item on `held` (its own clock,
+  then the next item) and its last item is where it stops, while a video's
+  `ended` is its own end; a **pin** ends on `held`/`ended` and is redrawn or
+  looped, never taken down by a dismiss.
 - **The bed's own transport is the ring** (§1): one transport, not two — the
   centred strip is gone, the dial is the same three buttons' home, and the
   *hairline* it becomes under a note or a picture is the same three buttons,
@@ -2569,7 +2579,7 @@ and none of the three is a wire field.
 | **what is nominated** | `{record, kind, title, at}` — the id a cue names, the kind the surface believes (the same hint §4 gates against the record's probe), and the words the picker says back (`Present *the wall* on the screen…`). `at` is when, and it is the only reason the store holds a clock: the sentence and the picker are about *this* press |
 | **who writes it now** | **the record's own page**, through `cast.js::ask_cast`, when it has **no screen yet**: a press with nowhere to send opens the card on the record (or the reel) instead of asking a question first. An open album is a **session**, and `nominate` carries it too (`{session}`), because a reel is not a record |
 | **who clears it** | the press that uses it (a nomination is an act, not a mode); **a different nomination** (there is one — a second picture replaces the first); and **the page that wrote it leaving** (`cast.js`'s `ask$` is spent or dropped, and only its own: a newer page's nomination is newer news). A card closed over it clears it too — the person had the choice and did not press |
-| **who does *not* clear it** | **the screen dismissing the presentation.** By then it is spent: the cue was written, the screen answered, and what a screen does next is the screen's (§7.3's `until`, a hand's `dismiss`, or a new bed). A hand whose record was taken down reads that off the echo, not off its own local hope |
+| **who does *not* clear it** | **the screen dismissing the presentation.** By then it is spent: the cue was written, the screen answered, and what a screen does next is the screen's (§7.3's `until`, a hand's `dismiss`, a `stop`). A hand whose record was taken down reads that off the echo, not off its own local hope |
 | **page-session?** | yes, exactly as `attached$` and `queue$` are (§7.2): it replicates to nobody, it is not in a cue row, and a reload loses it. A reloaded hand opens the record's page and presses again — and it still sees the screen, because the screen is still echoing `stage` |
 
 The alternative — putting the picture into `@stores/sound` so the existing
@@ -2643,7 +2653,7 @@ drift apart:
 
 | the record's kind | the cue | what the screen does |
 |---|---|---|
-| music / audio | **`play`** | takes the music's place — the bed *is* this channel (§7.3), and asking for a song is asking for the song |
+| music / audio | **`play`** | takes the music's place — the bed *is* this channel (§7.3); what is on top (a note, a picture) stays up over it |
 | note / text | `present` | shows over the music until a hand takes it down |
 | image (`raster`, `raw`, `vector`) | `present` | full-bleed over the music, until something replaces it or a hand dismisses it — a cast has no clock (§7.3) |
 | video | `present` | takes the screen, pauses the music, resumes it when the clip ends |

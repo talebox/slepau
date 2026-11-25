@@ -93,7 +93,13 @@ export const me = () => get(device$)
  *  playing, and the show is `{mode: "note" | "image" | "video" | "unknown",
  *  item, record, kind, at, until}` or `null`. `Vidni.svelte` draws them as two
  *  channels (`vidni.js::next_layers` reads `show` — the vocabulary is the
- *  row's: `show`, not `present`). */
+ *  row's: `show`, not `present`).
+ *
+ *  Two fields on the show are **drawings and never wire values**: `pinned` (the
+ *  screen's idle drew it, §7.5) and `bed` (the **bed's own body** did — a bed item
+ *  that is not a sound borrows this channel, and the body that drew it is the one
+ *  that takes it away). A **cast** is neither, which is why a new bed never takes
+ *  it down. */
 export const showing$ = writable({ bed: null, show: null })
 
 /** **The show video's own clock** — `{playing, position, duration}` of the one
@@ -840,7 +846,7 @@ async function start_bed_inner(bed, gen) {
 	const truth = await truth_of(record, kind)
 	if (gen !== generation) return false
 	if (truth.error) return failed(truth.error, truth, record, kind)
-	const ok = await bed_start(truth, record, kind, { clears: true })
+	const ok = await bed_start(truth, record, kind)
 	if (!ok) return false
 	// **the row's second is where this page starts** (§7.1): a screen that reloaded
 	// mid-song carries on where it was, and a hand's `load` names 0
@@ -855,20 +861,33 @@ async function start_bed_inner(bed, gen) {
 	return true
 }
 
-/** **A song is the bed** (§7.3): it replaces what the bed held. A **new bed**
- *  replaces a note or an image with it — asking for a song is asking for the
- *  song — while a **film** owns the screen until it ends or a hand stops it, so a
- *  bed item arriving under one changes the bed and never the screen. */
-async function bed_start(truth, record, said_kind, { clears = false } = {}) {
+/** **A song is the bed** (§7.3): it replaces what the bed held, and **nothing
+ *  else** — a new bed is not a new screen. A **note or a picture** that is up
+ *  stays up with the song playing under it (the owner, 2026-11-28: *"keep
+ *  showing the cast (what's on top)"*), and a **film** owns the screen until it
+ *  ends or a hand stops it, so a bed item arriving under one changes the bed and
+ *  never the screen.
+ *
+ *  **The one drawing a new bed does take is the bed's own** ([`bed_drawn`]): a bed
+ *  body with no element (a still in a playlist) borrows the presentation channel
+ *  because nothing else is on it, and it belongs to the body that was there — the
+ *  next body leaves it, exactly as the row leaves it (`bed` is `end_show`'s
+ *  reason). A **cast** is never the bed's, so it stays; what takes a cast down is
+ *  an act that names the show (§7.2: `dismiss`, `stop`/`release`, `pin`). */
+async function bed_start(truth, record, said_kind) {
 	const state = shown_of({ record, kind: said_kind }, truth)
 	if (state.mode !== "sound") {
-		// the hint disagreed with the bytes (§4): a sentence, not a sound
-		await present_truth(truth, record, said_kind, {})
+		// **a body with no element is not a new screen** (§4): the hint disagreed
+		// with the bytes, so this is a sentence, not a sound — drawn on the
+		// presentation channel **only when that channel is free or already the
+		// bed's own**. A picture or a note a hand cast is what is on top, and a bed
+		// item arriving under it does not get to replace it.
+		if (stage.show && !stage.show.bed) return true
+		await present_truth(truth, record, said_kind, { bed: true })
 		return true
 	}
-	// **a new bed clears a note or an image — never a film** (§7.3): a film owns
-	// the screen until it ends
-	if (clears && stage.show && !exclusive_of(stage.show.kind)) end_show("bed")
+	// **the bed's own drawing leaves with the body it belonged to**
+	if (stage.show?.bed) end_show("bed")
 	idle_drawn = ""
 	const before = String(get(sound).id ?? "")
 	await sound_play({
@@ -892,7 +911,7 @@ async function bed_start(truth, record, said_kind, { clears = false } = {}) {
 
 /** **A record drawn on the channel its own kind decides** (§7.3) — the one place
  *  the two channels are chosen, for a hand's act and for the idle alike. */
-async function draw_truth(truth, record, said_kind, { reel = false, pin = false, clears = false } = {}) {
+async function draw_truth(truth, record, said_kind, { reel = false, pin = false } = {}) {
 	if (channel_of(truth.kind) === "bed") {
 		// **the screen's own home takes the element** (`docs/rilti.md` §1): a pin
 		// that is a sound replaces whatever the bed was singing, so the listen a
@@ -900,7 +919,7 @@ async function draw_truth(truth, record, said_kind, { reel = false, pin = false,
 		// outside `draw_bed` (a pin of a note or a picture leaves the music playing
 		// under it, and is not asked).
 		left_bed("stop")
-		return bed_start(truth, record, said_kind, { clears })
+		return bed_start(truth, record, said_kind)
 	}
 	await present_truth(truth, record, said_kind, { reel, pin })
 	return true
@@ -981,7 +1000,7 @@ async function start_show(show, gen) {
  * bed and takes the cover away (no cover behind it); a note, an image or a
  * sentence leaves the music playing and the cover behind it.
  */
-async function present_truth(truth, record, said_kind, { reel = false, pin = false, at = 0, until = 0, list = null, index = null } = {}) {
+async function present_truth(truth, record, said_kind, { reel = false, pin = false, bed = false, at = 0, until = 0, list = null, index = null } = {}) {
 	const state = shown_of({ record, kind: said_kind }, truth)
 	const kind = String(truth.kind ?? "unknown")
 	const hold = Number(until) > 0 ? { at: Number(at) || Date.now(), until: Number(until) } : hold_of(kind, Number(at) || Date.now(), { reel, pin })
@@ -995,6 +1014,10 @@ async function present_truth(truth, record, said_kind, { reel = false, pin = fal
 		at: Number(at) || Date.now(),
 		until: hold ? hold.until : 0,
 		pinned: !!pin,
+		// **drawn by the bed's own body**, never by a hand (`bed_start`): a bed
+		// item that is not a sound borrows this channel, and the body that drew it
+		// is the one that takes it away. A drawing, never a wire value.
+		bed: !!bed,
 	})
 }
 
@@ -1420,7 +1443,7 @@ async function draw_idle(gen = generation) {
 	const truth = await truth_of(pin.record, pin.kind)
 	if (gen !== generation) return again()
 	bed_now = null
-	const ok = await draw_truth(truth, pin.record, pin.kind, { pin: true, clears: true })
+	const ok = await draw_truth(truth, pin.record, pin.kind, { pin: true })
 	if (gen !== generation) return again()
 	return ok
 }

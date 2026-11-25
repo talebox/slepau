@@ -157,6 +157,14 @@ export function act_of(verb, { at = Date.now(), by = "", row = null, record = ""
 					},
 					bed: { ...NO_BED },
 				}
+			// **a new bed is not a new screen** (the owner, 2026-11-28: *"make the
+			// screen not change the view to the music when setting a new bed and
+			// instead keep showing the cast (what's on top)"*): the act names the
+			// `bed` group and **no `show`** — a patch cannot touch a group it does not
+			// name, so a picture (or a note) stays up and plays under the new bed. A
+			// film is exclusive by its own rule (`stage.js::exclusive_of`), and the
+			// acts that do take a show down say `show: null` (`dismiss`, `stop`,
+			// `release`, `pin`) — the two spellings are two different words
 			return {
 				...act,
 				bed: {
@@ -169,11 +177,12 @@ export function act_of(verb, { at = Date.now(), by = "", row = null, record = ""
 					duration: 0,
 					playing: true,
 				},
-				show: null,
 			}
 		}
 		// **A single record takes the bed's body** (§7.2): a bed names a list or a
-		// record, never both, so the list's two fields are cleared by name
+		// record, never both, so the list's two fields are cleared by name. **The
+		// `show` group is not named here either** — a song asked for under a picture
+		// leaves the picture up, with the song playing beneath it (`load` says why)
 		case "play":
 			if (!record) return { ...act, bed: { playing: true } }
 			return {

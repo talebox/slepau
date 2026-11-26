@@ -826,22 +826,31 @@ test("the room's drop batches through post_many and fences the whole list", () =
 // the adopt decision is `save.js`'s `listed_record` (pinned in
 // save.test.js), and this is the wiring that has to make it — with the very
 // question the head calls unsaved, so an un-edited room follows the record
-// and a dirty one keeps its own narrowing.
+// and a dirty one keeps its own narrowing. **The listing's edge is a
+// subscription, not a `$:`**: `question$.set` inside a reactive statement
+// dies inside the update pass that ran it (`svelte`'s scheduler drops
+// `$$.dirty` right after `$$.update()`), so `view` moved and `question`
+// did not — the old list under the new fence, and the autosave writing the
+// old question back.
 test("the room adopts a second tab's record off the views listing", () => {
 	assert.match(
 		room_src,
-		/adopt_listing\(view, \$list\$, dirty \|\| in_flight\)/,
-		"the listing is read with the room's own owed question",
+		/list\$\.subscribe\(\(list\) => \{/,
+		"the listing is read outside the update pass, or its write is invisible here",
 	)
 	assert.match(
 		room_src,
-		/const fresh = listed_record\(on_hand, list, owed\)/,
-		"the decision is the pure one, not a second comparison inline",
+		/const fresh = listed_record\(view, list, dirty \|\| in_flight\)/,
+		"the listing is read with the room's own owed question, and the decision is the pure one",
 	)
 	assert.match(
 		room_src,
 		/question\$\.set\(question_of\(fresh\)\)/,
 		"an adopted record brings its question, or the room reads narrowed against what it just adopted",
+	)
+	assert.ok(
+		!/adopt_listing\(view, \$list\$/.test(room_src),
+		"no `$:` adoption survives beside it — a store written there is a write nothing reads",
 	)
 })
 

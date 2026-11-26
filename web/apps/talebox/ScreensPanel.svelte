@@ -70,6 +70,9 @@
 	 * device's own pose above it.
 	 */
 	import { onDestroy, onMount } from "svelte";
+	// the stores' own read, for the subscriptions below: they run before the update
+	// that would refresh this render's derived values (`up_now` says why)
+	import { get } from "svelte/store";
 	import { sound } from "@stores/sound";
 	import { pose$ } from "@stores/pose";
 	import { attached$, queue$ } from "@stores/queue";
@@ -146,33 +149,53 @@
 	 *  ends by another surface's press (`Screens.svelte`'s rule, §7.2) */
 	let claimed_for = "";
 
+	/** the fold `up` states: the panel is always up, the card only as a hand */
+	// Declared with its first value so a subscription created below — which runs once
+	// at init, *before* the first update pass — reads the real mode instead of
+	// `undefined`. `up_now` is exactly what those callbacks ask.
+	let popup = mode !== "panel";
 	$: popup = mode !== "panel";
 	$: hand = $pose$ === "hand";
-	// A hand is the only pose with a card: everything it holds goes with the pose.
-	$: if (popup && !hand) put_away();
 	$: held = !!$sound.src;
 	/** **the screen this hand is on** — the attachment itself, never the last pick */
 	$: on = String($attached$ ?? "");
 	$: up = !popup || (hand && $card$);
 	$: roster = ($screens$ ?? []).filter((row) => row?.device);
-	/** **the claim about *this* screen** — `claimed$` is one slot for every open
+	/** **The claim about *this* screen** — `claimed$` is one slot for every open
 	 *  reading (`@stores/screens::claim`), so a room's other screen is never read
 	 *  as a fact about the one this hand is on (§7.1, §7.4) */
 	$: claim = $claimed$ && String($claimed$.device ?? "") === on ? $claimed$ : null;
+	/** **is the card drawn right now** — the fold `up` states, asked of the stores
+	 *  instead of this render: a subscription runs *before* the update that would
+	 *  refresh the derived value, so it must not read `up` itself. */
+	const up_now = () => !popup || (get(pose$) === "hand" && get(card$));
 	/** **Whoever draws the strip holds the claim** (§7.2): the row this hand is on
 	 *  is the bar's, so a drawn panel takes the claim when the attachment lands and
 	 *  gives it back when another surface lets go or the panel goes away — the
-	 *  same edges `Screens.svelte` keeps. */
-	$: if (!up && claimed_for) {
-		claimed_for = "";
-		hold.let_go();
-	} else if (up && on && on !== claimed_for) {
-		claimed_for = on;
-		hold.take(on);
-	} else if (up && !on && claimed_for) {
-		claimed_for = "";
-		hold.let_go();
-	}
+	 *  same edges `Screens.svelte` keeps.
+	 *
+	 *  **As a subscription, not a `$:`** (the rule the ask taught this file): these
+	 *  are *writes* (`hold.take` claims and attaches), and a store written inside a
+	 *  component's own update pass is invisible to that component — `svelte`'s
+	 *  `update()` drops the dirty array right after `$$.update()` runs, so `$claimed$`
+	 *  raised here died with it and the strip's claim was a cycle stale. */
+	const hold_claim = () => {
+		const here = String(get(attached$) ?? "");
+		if (!up_now()) {
+			if (claimed_for) {
+				claimed_for = "";
+				hold.let_go();
+			}
+			return;
+		}
+		if (here && here !== claimed_for) {
+			claimed_for = here;
+			hold.take(here);
+		} else if (!here && claimed_for) {
+			claimed_for = "";
+			hold.let_go();
+		}
+	};
 	/** the bar's strip — the same derivation the sound slot draws (§7.13) */
 	$: strip = strip_of_bar($bar);
 	/** **every screen, the one this panel picked first** — the row a thumb just
@@ -195,19 +218,61 @@
 		row_facts(row, { now, written, holders: $holders$, on, strip })
 	);
 	/** **who holds each screen the panel lists** (§7.4) — each screen's own stage
-	 *  row, watched for exactly the rows on screen, and released when they go. */
-	$: watch_holders(up ? drawn.map((row) => row.device) : []);
+	 *  row, watched for exactly the rows on screen, and released when they go.
+	 *  `watch_holders` is an idempotent set-diff (`hand.js`), so asking it on every
+	 *  notification below is safe — and it is asked of the stores, never of `drawn`:
+	 *  that fold is a render's, and a subscription runs before the render. */
+	const watch_drawn = () => {
+		if (!up_now()) return watch_holders([]);
+		const list = (get(screens$) ?? []).map((row) => row?.device).filter(Boolean);
+		const here = String(get(attached$) ?? "");
+		// the screen this hand is on keeps a row after its echo aged out (§7.1)
+		return watch_holders(here && !list.includes(here) ? [...list, here] : list);
+	};
+	/** **The claim and the watch ride one subscription set** — both write stores this
+	 *  panel reads (`hold.take` raises `claimed$` and the bar's `remote`;
+	 *  `watch_holders` opens each screen's stage row), and a store written from the
+	 *  update pass is invisible to the component that wrote it (`hold_claim` above
+	 *  says the whole of why). */
+	const react = () => {
+		hold_claim();
+		watch_drawn();
+	};
+	const stop_react = [attached$, card$, pose$, screens$].map((one) => one.subscribe(react));
 	$: for (const row of drawn) ask(row);
-	/** **a nomination is spent by a press or not at all** (§7.12): a card put away
-	 *  over one is the person having had the choice and not pressing. */
-	$: if (popup && !$card$ && $nomination$) drop_nomination();
+	/** **A nomination is spent by a press or not at all** (§7.12): a card put away
+	 *  over one is the person having had the choice and not pressing — a write, so
+	 *  a subscription (`open_card`/`close_card` are stores this panel reads). */
+	const stop_nom = card$.subscribe((open) => {
+		if (popup && !open && get(nomination$)) drop_nomination();
+	});
 	/** **A record a page's own press bound** (`./cast.js`): sent to the screen this
 	 *  hand was last on, or shown here so the one question left is which. */
 	let seen_ask = null;
-	$: if (popup && $ask$ && $ask$ !== seen_ask) {
-		seen_ask = $ask$;
-		cast_asked($ask$);
-	}
+	/** **A page's own press is answered from a subscription, never from `$:`**
+	 *  (`docs/vidni.md` §7.12). A store written *inside* a reactive statement is
+	 *  invisible to the component that wrote it: `svelte`'s `update()` throws its
+	 *  dirty array away the line after `$$.update()` runs, and `make_dirty` only
+	 *  queues a component whose dirty array is still `[-1]` — so the bit raised by
+	 *  the component's own write dies with that array and nothing re-renders. The
+	 *  answer to an ask *writes* (`open_card`, the nomination, the claim), and this
+	 *  panel reads those same stores, so answering it in a `$:` opened a card
+	 *  nothing would draw — the box took the cast, `cast.js`'s own subscriber
+	 *  fired, and no card and no picker appeared (the owner, 2026-11-26).
+	 *
+	 *  `$:` is for deriving values. A side effect belongs where a person caused
+	 *  it: here, the ask's own notification, which runs outside the update pass.
+	 */
+	const stop_ask = ask$.subscribe((want) => {
+		if (!want || !popup || want === seen_ask) return;
+		seen_ask = want;
+		cast_asked(want);
+	});
+	/** **A hand is the only pose with a card**: everything it holds goes with the
+	 *  pose, so a screen pose puts the card away — a write, so a subscription. */
+	const stop_pose = pose$.subscribe((word) => {
+		if (popup && word !== "hand") put_away();
+	});
 
 	// **The hand's own transport state, for the one Cast press** (§7.13's row 2,
 	// §7.2): the queue's session when the element is carrying the queue's own
@@ -260,6 +325,11 @@
 	});
 
 	onDestroy(() => {
+		// the ask, the claim and the opens are this component's to stop reading
+		stop_ask();
+		stop_pose();
+		stop_nom();
+		for (const stop of stop_react) stop();
 		// the claim is this surface's to give back (§7.2); the attachment is the
 		// session's. A popup also owns the card it was opened by.
 		hold.let_go();
@@ -392,7 +462,6 @@
 		drop_nomination();
 	}
 
-	/** One write at one screen. A failed write is said, never swallowed. */
 	async function write(target, verb, extra = {}) {
 		if (!target) return false;
 		busy = true;

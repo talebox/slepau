@@ -602,13 +602,28 @@
 	// write the old question straight back over the other tab's), while a
 	// dirty one keeps its own and lets the existing “narrowed — not saved”
 	// line stand (`save.js`'s `listed_record`).
-	$: adopt_listing(view, $list$, dirty || in_flight);
-	function adopt_listing(on_hand, list, owed) {
-		const fresh = listed_record(on_hand, list, owed);
-		if (!fresh || fresh === on_hand) return;
+	//
+	// **A subscription, not a `$:`**. `svelte`'s scheduler runs a component's
+	// `$$.update()` and sets `$$.dirty = [-1]` on the very next line, while
+	// `make_dirty` only *queues* a component whose dirty array is still `[-1]`: a store
+	// written from the update pass is invisible to the component that wrote
+	// it, and nothing heals it. `question$` is written below and read by the
+	// mirror `$: question = $question$` *above* this loop, so on a `$:` the
+	// adoption moved `view` but not `question` — the sweep drew the old list
+	// under the new fence, the head said “narrowed — not saved” over an
+	// unchanged record, and the autosave re-offered the old question: on a
+	// fresh room that PATCHed straight back over the other tab's edit.
+	//
+	// `dirty`/`in_flight` read fine from this closure (they are this
+	// surface's own, asked when the listing fires), and their own edges owe
+	// the adoption nothing: this room's write lands through `landed()`, the
+	// door's answer, never through the listing it is about to be handed.
+	const stop_adopt = list$.subscribe((list) => {
+		const fresh = listed_record(view, list, dirty || in_flight);
+		if (!fresh || fresh === view) return;
 		view = fresh;
 		question$.set(question_of(fresh));
-	}
+	});
 
 	// ── naming is the mint (docs/room.md §1) ────────────────────────────
 	async function save_name(name) {
@@ -1003,6 +1018,7 @@
 	});
 	onDestroy(() => {
 		ro?.disconnect();
+		stop_adopt();
 		ask_settling.cancel();
 		clearTimeout(ask_timer);
 		flush_patch();

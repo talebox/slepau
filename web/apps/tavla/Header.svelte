@@ -76,7 +76,16 @@
 	// A room's faces want auth's photos, and the roster is one request a
 	// session (`store.js`): asked the moment a room on screen holds people,
 	// and never for the assistant's own chat.
-	$: if ($room.others.length) load_people()
+	//
+	// **A subscription, not a `$:`**: `load_people` writes `people$`, which the
+	// faces row above reads. `svelte`'s scheduler sets `$$.dirty = [-1]` on the
+	// line after a component's `$$.update()` runs, and only a still-`[-1]` dirty
+	// array makes `make_dirty` queue it — so a store written from the update pass
+	// is invisible to the component that wrote it: the roster arrived and the
+	// faces stayed the ones from before it. A subscription runs outside that pass.
+	const stop_people = room.subscribe((one) => {
+		if (one?.others?.length) load_people()
+	})
 
 	/** **Is this chat hers** — `lib/rooms.js::box_thread` (`docs/tavla.md` §0):
 	 *  you and the box, nobody else. The one chat whose name *is* her, and the gate
@@ -164,6 +173,7 @@
 	}
 
 	onDestroy(() => {
+		stop_people()
 		clearTimeout(copy_timer)
 	})
 </script>

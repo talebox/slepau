@@ -139,7 +139,18 @@ test("each record's own page carries one pressed button, and it binds its own re
 
 test("the shell sends the page's record — to the screen this hand is on, else the picker on it", () => {
 	assert.match(CAST, /import \{ ask\$, card\$, close_card, open_card \} from "\.\/cast\.js"/)
-	assert.match(CAST, /if \(popup && \$ask\$ && \$ask\$ !== seen_ask\)/)
+	// **the ask is answered from the subscription, never from a `$:`** — a store
+	// written inside a component's own update pass is invisible to that component
+	// (`svelte`'s `update()` throws the dirty array away the line after
+	// `$$.update()` runs, and `make_dirty` only queues a component whose array is
+	// still `[-1]`), so answering it there opened a card nothing would draw: the
+	// box took the cast and no card and no picker appeared (2026-11-26). `$:` derives;
+	// the side effect belongs to the notification that caused it.
+	assert.match(CAST, /ask\$\.subscribe\(\(want\) => \{/)
+	assert.match(CAST, /if \(!want \|\| !popup \|\| want === seen_ask\) return;/)
+	assert.match(CAST, /seen_ask = want;\s*\n\s*cast_asked\(want\);/)
+	assert.match(CAST, /stop_ask\(\)/, "the subscription is the component's to release")
+	assert.doesNotMatch(CAST, /\$: if \(popup && \$ask\$/, "a press is not a derivation")
 	assert.match(CAST, /async function cast_asked\(want\)/)
 	// one press, no question when the hand has a screen; the picker on the record
 	// when it does not — the same rule §7.12 gave the corner act

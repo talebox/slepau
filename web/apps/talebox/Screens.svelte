@@ -19,6 +19,9 @@
 	 * landed, a screen that went quiet, another hand's hold, an act in flight.
 	 */
 	import { onMount } from "svelte";
+	// the stores' own read, for the subscriptions below: they run before the update
+	// that would refresh this render's derived values (`attached_now` says why)
+	import { get } from "svelte/store";
 	import ScreenRow from "./ScreenRow.svelte";
 	import { peaks_of } from "@stores/peaks";
 	import { bar$ as bar } from "@stores/bar";
@@ -73,6 +76,7 @@
 		return () => {
 			clearInterval(tick);
 			// the claim this page took is the page's to give back (§7.2)
+			for (const stop of stop_claim) stop();
 			hold.let_go();
 		};
 	});
@@ -221,13 +225,32 @@
 	// the shell's pose again shows it as detached…? huh."*). So the surface that
 	// shows the bar asks again: one claim at a time, released when the attachment
 	// ends or this page goes away.
-	$: if (attached && attached !== claimed_for) {
-		claimed_for = attached;
-		hold.take(attached);
-	} else if (!attached && claimed_for) {
-		claimed_for = "";
-		hold.let_go();
-	}
+	//
+	// **As a subscription, not a `$:`** — the claim writes (`hold.take`/`let_go`
+	// raise `claimed$` and the bar's `remote`), and every one of those is read
+	// *above* this block (`attached`, `quiet`, `ours`, `pose`, the head's words and
+	// door). `svelte`'s scheduler sets `$$.dirty = [-1]` on the line after
+	// `$$.update()` runs, and `make_dirty` only queues a component whose dirty
+	// array is still `[-1]`, so a store written from the update pass is invisible
+	// to the component that wrote it: the head's words, `ours` and the head's door
+	// lagged one attachment behind and healed only on the claim's one-second
+	// repaint. `attached_now` reads the stores themselves — a subscription runs
+	// *before* the update that would refresh `$bar`/`$attached$`.
+	const attached_now = () => {
+		const b = get(bar);
+		return b.remote ? String(b.device ?? "") : String(get(attached$) ?? "");
+	};
+	const hold_claim = () => {
+		const here = attached_now();
+		if (here && here !== claimed_for) {
+			claimed_for = here;
+			hold.take(here);
+		} else if (!here && claimed_for) {
+			claimed_for = "";
+			hold.let_go();
+		}
+	};
+	const stop_claim = [bar, attached$].map((one) => one.subscribe(hold_claim));
 
 	/** Ask one row's owner for its words, once per state it names (`items_of` and
 	 *  `facts_of` cache; this guard keeps a one-second tick from asking at all). */

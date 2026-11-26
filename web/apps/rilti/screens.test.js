@@ -32,6 +32,10 @@ const LIST_PAGE = read("./ListPage.svelte");
 const LIBRARY = read("./Library.svelte");
 const LATELY = read("./Lately.svelte");
 const BAR = read("./Bar.svelte");
+/** **the drawing is `ScreenRow`'s** (`docs/ui/rilti.dedup.md` §3, the owner's
+ *  *bar too*): a cell about a glyph, a line or a box reads the row, and a cell
+ *  about the fold or the wrapper's hooks reads `Bar.svelte`. */
+const ROW = read("../talebox/ScreenRow.svelte");
 const MENU = read("./Menu.svelte");
 const PICKER = read("./Picker.svelte");
 const LISTS_JS = read("./lists.js");
@@ -250,18 +254,17 @@ test("the thumb floor and the heard reason (C16, C17)", () => {
 	has(PLAY, "2.6rem"); // the row's ⋯
 	has(TRACKS, "2.6rem"); // the track row's ⋯
 	// **F16's other half**: the bar's title line is a live region, so a track
-	// change is announced and not only drawn.
-	has(BAR, 'aria-live="polite"');
+	// change is announced and not only drawn — the line is the row's now.
+	has(ROW, 'aria-live="polite"');
 });
 
 test("the sound's failure line (C18)", () => {
 	has_all(BAR, [
 		"The sound stopped — the box isn't answering.",
-		'class="stopped"',
 		"$sound.error",
 		"return resume();", // ▶ retries the body (§5.3)
 	]);
-	has(BAR, "color: var(--tone-bad");
+	has_all(ROW, ['class="stopped"', "color: var(--tone-bad"]);
 });
 
 test("an empty list is not drawn with a play press that cannot act (C4)", () => {
@@ -350,8 +353,8 @@ test("the bar's failure line is the whole line, and a streamed record gets it (C
 	// drawn only for `own` — a queue — so a record streamed on its own failed
 	// silently. It replaces the line, and `$sound.error` alone gates it.
 	assert.match(
-		BAR,
-		/\{#if \$sound\.error\}[\s\S]{0,1000}?class="stopped"/,
+		ROW,
+		/\{#if row\.stopped\}[\s\S]{0,200}?class="stopped"/,
 		"the failure line stands where the album line stood",
 	);
 	assert.doesNotMatch(BAR, /own && \$sound\.error/, "a streamed record's failure is said too");
@@ -360,7 +363,7 @@ test("the bar's failure line is the whole line, and a streamed record gets it (C
 test("the bar's five acts clear the thumb floor (C16, §6)", () => {
 	// **Audit row 15**: 2.1em ≈ 35.7px at 390 — the smallest press in the room
 	// was the one a thumb needs most.
-	assert.match(BAR, /\.acts button \{[\s\S]*?width: 2\.6rem;[\s\S]*?height: 2\.6rem;/);
+	assert.match(ROW, /\.acts button \{[\s\S]*?width: 2\.6rem;[\s\S]*?height: 2\.6rem;/);
 });
 
 test("a refused list write is a sentence, and its Try again is the write (C15)", () => {
@@ -582,7 +585,8 @@ test("a page's mark is the record the bar names, never the queue's place", () =>
 		assert.doesNotMatch(page, /track_of\(\$queue\$\)/, "no private spelling of \"what is playing\"");
 	}
 	// …and the bar itself reads the same fold, so the two names cannot disagree
-	has_all(BAR, ["on_bar_of($bar, $queue$, $sound)", "{on_name}"]);
+	has(BAR, "on_bar_of($bar, $queue$, $sound)");
+	has(ROW, "{row.title}");
 });
 
 test("the place is drawn once, and it is the lane's `.at .place`", () => {
@@ -594,25 +598,24 @@ test("the place is drawn once, and it is the lane's `.at .place`", () => {
 	// numbers are its own children and its own type — the lane's selector still
 	// matches, which is the contract this cell keeps).
 	assert.match(
-		BAR,
-		/<span class="at"[^>]*>[\s\S]{0,200}?<span class="place">\{place\}<\/span>/,
+		ROW,
+		/<span class="at"[^>]*>[\s\S]{0,200}?<span class="place">\{row\.place\}<\/span>/,
 		"the lane's `.at .place` is nested where the selector reads it",
 	);
+	has_all(ROW, ['<span class="place">{row.place}</span>']);
+	// **the faint line is the other channel's** (§12.1, §12.2): while a
+	// presentation stands it is the phrase (`bar.faint.said`), and with nothing
+	// over the bed it is the record's own provenance — the place is still drawn
+	// once, in `.at`, so the bar hands the door no `place`
 	has_all(BAR, [
-		"data-place={place}",
-		'<span class="place">{place}</span>',
-		// **the faint line is the other channel's** (§12.1, §12.2): while a
-		// presentation stands it is the phrase (`bar.faint.said`), and with nothing
-		// over the bed it is the record's own provenance — the place is still drawn
-		// once, in `.at`, so the bar hands the door no `place`
 		"words_of({",
 		"bar: $bar",
 		"entry: on_bar.local",
 		"sound: $sound",
 	]);
 	assert.doesNotMatch(BAR, /strip\.over_said[^;]*strip\.place/, "the faint line repeats no place");
-	const drawn = BAR.replace(/data-place=\{place\}/g, "");
-	assert.equal((drawn.match(/\{place\}/g) ?? []).length, 1, "the place has one drawing");
+	has(BAR, "data-place={place}", "the lane's own hook is the wrapper's");
+	assert.equal((ROW.match(/\{row\.place\}/g) ?? []).length, 1, "the place has one drawing");
 });
 
 test("the bar's name is the page's tag, and the box's file name only the fallback", () => {

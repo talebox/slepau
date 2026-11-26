@@ -11,6 +11,15 @@
 	 * words goes to the album's own page instead (`on_open`): the row is a row, and
 	 * the two doors it can reach (`on_open`, `on_door`) are the page's.
 	 *
+	 * **This file no longer draws the row** (`docs/ui/rilti.dedup.md` §3, the owner's
+	 * *bar too*): the sleeve and its two words, the five presses and the band are
+	 * `ScreenRow`'s `bar` shape — a third drawing of the one card is the disease.
+	 * What is here is the **fold** (the three truths below, and the bar's own
+	 * numbers), the measured wrapper (`.now`, `bind:clientHeight`, `--bar-tint`) and
+	 * the **verbs** the row reports (`bar_press`, `go`, `door_press`, `take_down`,
+	 * `scrub_seek`/`scrub_end`, `open_press`). The drawing cannot drift from the
+	 * room's because there is only one.
+	 *
 	 * **Three truths, in this order** (§7.2, §7.3), and the first two are the
 	 * room's:
 	 *
@@ -62,9 +71,10 @@
 		strip_of_bar,
 		words_of,
 	} from "../talebox/cue.js";
-	import { BACK, CROSS, FORWARD, PAUSE, PLAY, SCREEN } from "@comps/marks.js";
-	import Waveform from "@comps/Waveform.svelte";
-	import Cover from "./Cover.svelte";
+	/** **the row draws every glyph, both words and the band** — `ScreenRow`'s
+	 *  `bar` shape (`docs/ui/rilti.dedup.md` §3, the owner's *bar too*): this file
+	 *  keeps the fold and the verbs, and hands over no markup. */
+	import ScreenRow from "../talebox/ScreenRow.svelte";
 
 	/** the bar's own height, in px — the corner door (`ScreenDoor`) sits above it */
 	export let bar_h = 0;
@@ -581,6 +591,40 @@
 	 *  bar's faint line, in the tone the refusal wears, never a suffix inside the
 	 *  album line. */
 	const STOPPED_SAID = "The sound stopped — the box isn't answering.";
+	/** **The bar's row, folded once** — every fact the drawing needs, in
+	 *  `ScreenRow`'s `bar` words, so this page hands over data and never markup.
+	 *  Each field is one of the folds above; nothing here decides anything new. */
+	$: row = {
+		// the one press: where the sleeve and its words go ("" keeps them a span)
+		open: open_say,
+		sleeve: cover,
+		sleeve_kind: cover_kind,
+		title: on_name,
+		// the two lines: an act on its way on the loud one, one sentence on the faint
+		act: loud_said,
+		said: line_said,
+		tone: line_tone,
+		line: album_line,
+		stopped: $sound.error ? STOPPED_SAID : "",
+		// the door and the five presses
+		door: door_say,
+		door_on: door_row?.act === "detach",
+		prev: live && !no_prev,
+		toggle: live,
+		skip: live && !no_next,
+		// **the two ends say what they do to this medium** (§7.3): a film steps ±10 s,
+		// a list steps an item, and the names are the lane's own (never one word for
+		// two different presses)
+		prev_say: $bar.film ? "Back 10 seconds" : "Previous track",
+		skip_say: $bar.film ? "Forward 10 seconds" : "Next track",
+		take: strip?.faint?.act ?? "",
+		// the band: the wave, the readout riding it, and *Playing on <screen>*
+		wave: { peaks: face?.peaks ?? null, secs: wave_secs, position: shown_at.position, playing },
+		readout: live && (strip ? strip.transport : true) ? clock : "",
+		place,
+		say: playing_on,
+		own,
+	};
 </script>
 
 {#if on_bar}
@@ -609,154 +653,42 @@
 		data-duration={Math.floor(shown_at.duration)}
 		data-place={place}
 	>
-		<!-- **The row**: the sleeve and its two words are ONE press — the album's
-		     own page, the door the rail's *Go to the album* opens — and the
-		     transport is the row's right end, where the numbers used to sit (the
-		     owner, 2026-11-24: *move controls to the right… the album cover/artist
-		     name area can become tappable to navigate to the album*). -->
-		<div class="strip">
-			<!-- **The sleeve and its two words are ONE press — when there is a door.**
-			     The page is the bar's own key: this hand's queue while the bar is its,
-			     else the room's **session** (`queue_key`, `kind:key` — `Index.svelte`'s
-			     `bar_open` turns it into an album's page or a list's own), so a cast bar
-			     opens the page the screen is playing from, and only a record streamed
-			     alone (or a film) has none and keeps a `span`.
-
-			     **Not a `disabled` button**: a `<button disabled>` dims everything inside
-			     it — the sleeve and both lines at the UA's own opacity — which is what
-			     made the bar look washed out on a cast (the owner, 2026-12-03: *why is
-			     the name/cover lower opacity when attached?*). The shape is `HEAD`'s own
-			     (`<svelte:element this={…}>`), and the honest one: a control that cannot
-			     act is not a control. -->
-			<svelte:element
-				this={open_say ? "button" : "span"}
-				class="open"
-				on:click={open_say ? open_press : undefined}
-				role={open_say ? "button" : undefined}
-				aria-label={open_say || undefined}
-				title={open_say || undefined}
-			>
-				<Cover src={cover} kind={cover_kind} lazy={false} />
-				<span class="what" aria-live="polite">
-					<strong
-						>{on_name}{#if loud_said}<i class="sending"> · {loud_said}</i>{/if}</strong
-					>
-					<span>
-						{#if $sound.error}
-							<span class="stopped">{STOPPED_SAID}</span>
-						{:else if line_said}
-							<span class={line_tone}>{line_said}</span>
-						{:else}
-							{album_line}
-						{/if}
-					</span>
-				</span>
-			</svelte:element>
-			<span class="acts">
-				<!-- **the door**, and it is here whenever a screen is (the owner,
-				     2026-12-03): one glyph, the accent while this hand is on a screen,
-				     and a press that asks which when there is more than one. -->
-				{#if door_row}
-					<button
-						class="attach"
-						class:on={door_row.act === "detach"}
-						on:click={door_press}
-						aria-label={door_say}
-						title={door_say}
-					>
-						<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-							><path d={SCREEN} /></svg
-						>
-					</button>
-				{/if}
-				{#if live}
-					<button
-						on:click={() => go(-1)}
-						disabled={no_prev}
-						aria-label={$bar.film ? "Back 10 seconds" : "Previous track"}
-						title={$bar.film ? "Back 10 seconds" : "Previous track"}
-					>
-						<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-							><path d={BACK} /></svg
-						>
-					</button>
-					<button
-						class="main"
-						on:click={bar_press}
-						aria-label={playing ? "Pause" : "Play"}
-						title={playing ? "Pause" : "Play"}
-					>
-						<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-							><path d={playing ? PAUSE : PLAY} /></svg
-						>
-					</button>
-					<button
-						on:click={() => go(1)}
-						disabled={no_next}
-						aria-label={$bar.film ? "Forward 10 seconds" : "Next track"}
-						title={$bar.film ? "Forward 10 seconds" : "Next track"}
-					>
-						<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-							><path d={FORWARD} /></svg
-						>
-					</button>
-				{/if}
-				{#if strip?.faint?.act}
-					<button
-						class="take"
-						on:click={take_down}
-						aria-label={strip.faint.act}
-						title={strip.faint.act}
-					>
-						<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-							><path d={CROSS} /></svg
-						>
-					</button>
-				{/if}
-			</span>
-		</div>
-		<!-- **The foot is the peaks, and the numbers ride on them** (the owner,
-		     2026-12-03: *push up those numbers into the seeker/peaks — they're not
-		     interactive anyway*): the seek is the one thing a thumb reaches for,
-		     and information that cannot be pressed does not get a line of its own.
-		     **Playing on <screen>** takes the line the numbers left, and only when
-		     the screen has a name — a device id is not a name, and small letters
-		     are not something the room should say. -->
-		<div class="foot">
-			<div class="progress" aria-hidden={own ? undefined : "true"}>
-				<Waveform
-					pose="strip"
-					peaks={face?.peaks ?? null}
-					secs={wave_secs}
-					position={shown_at.position}
-					playing={playing}
-					on:seek={(e) => scrub_seek(e.detail)}
-					on:scrub={(e) => scrub_end(e.detail)}
-				/>
-				<!-- **The numbers are information, never a press** — over the peaks,
-				     centred while they are the band's only sentence, and **sliding to
-				     the right end** when *Playing on* takes the left one (the owner,
-				     2026-12-03: *the numbers only look good on the right with the
-				     playing on text there*): one move on attach and detach, no line,
-				     no second layout. -->
-				<span class="at" class:side={!!playing_on}>
-					{#if live && (strip ? strip.transport : true)}<span class="clock">{clock}</span>{/if}
-					{#if place}<span class="place">{place}</span>{/if}
-				</span>
-				{#if playing_on}<span class="playing">{playing_on}</span>{/if}
-			</div>
-		</div>
+		<!-- **The row is `ScreenRow`'s** (`docs/ui/rilti.dedup.md` §3; the owner,
+		     2026-12-03, on the audit's advice to leave this file alone: *bar too*).
+		     What stays here is the bar's own surface: the measured wrapper
+		     (`bind:clientHeight`), the sleeve's tint and every `data-*` hook the
+		     pixels lane reads. What left is the drawing — the sleeve and its two
+		     words, the five presses, the band — because a third drawing of the same
+		     card is the disease, not a redesign. The verbs are still this page's
+		     (`bar_press`, `go`, `door_press`, `take_down`, `scrub_seek`/`scrub_end`,
+		     `open_press`): the row reports, this page decides. -->
+		<ScreenRow
+			shape="bar"
+			row={row}
+			on:open={open_press}
+			on:door={door_press}
+			on:prev={() => go(-1)}
+			on:toggle={bar_press}
+			on:skip={() => go(1)}
+			on:take={take_down}
+			on:seek={(e) => scrub_seek(e.detail)}
+			on:scrub={(e) => scrub_end(e.detail)}
+		/>
 	</div>
 {/if}
 
 <style>
-	/* ── the now bar: the room's one player strip ─────────────────────────── */
+	/* ── the now bar: the surface, not the row ───────────────────────────── */
 
 	/* It does not float in the column and it does not scroll away: the page
 	   scrolls, the strip stays at the island's bottom edge. **It wears the
 	   sleeve's own hue** (the owner, 2026-11-24): `--bar-tint` is one number
 	   sampled from the cover, spent as a wash that gives the page's own ground
-	   back before the words start, so the ink is always the ink. */
+	   back before the words start, so the ink is always the ink.
+
+	   **The drawing is `ScreenRow`'s** (`bar` shape): the band, the presses and the
+	   readout are one card's, the same component the room's rows come from. This is
+	   only the measured, tinted surface they hang on. */
 	.now {
 		position: relative;
 		display: flex;
@@ -771,266 +703,5 @@
 				var(--background) 78%
 			),
 			var(--background);
-	}
-	/* **The row**: the sleeve and the words are one press (the album's page), the
-	   transport is the row's right end, where the numbers used to sit. */
-	.strip {
-		display: flex;
-		align-items: center;
-		gap: 0.5em;
-		box-sizing: border-box;
-		width: 100%;
-		max-width: 68em;
-		margin: 0 auto;
-		padding: 0.45em 0.7em 0.2em;
-	}
-	.open {
-		flex: 1 1 auto;
-		min-width: 0;
-		display: grid;
-		grid-template-columns: auto minmax(0, 1fr);
-		align-items: center;
-		gap: 0.6em;
-		padding: 0.25em 0.35em;
-		border: 0;
-		border-radius: 8px;
-		background: none;
-		color: inherit;
-		/* **the font is inherited, like every other box here** — the sleeve is
-		   `2.35em` and the two lines `1.05em`/`0.9em` of it, and a `<button>` does
-		   not inherit a font (the UA's 13.33px would shrink the sleeve, the name and
-		   the row). That is the 59.8 against 64.5 the owner measured between the
-		   detached and attached bar: `font: inherit` is on `HEAD`'s `button.what`
-		   and it went missing in this pass's rewrite. */
-		font: inherit;
-		text-align: left;
-	}
-	/* the press is a control only where a page can open (`svelte:element` in the
-	   markup): a `span` there is the same box with no cursor and no wash */
-	button.open {
-		cursor: pointer;
-	}
-	button.open:hover {
-		background: color-mix(in srgb, var(--text-muted) 12%, transparent);
-	}
-	button.open:focus-visible {
-		outline: 2px solid var(--focus);
-		outline-offset: -2px;
-	}
-	.open :global(.cover) {
-		width: 2.35em;
-		height: 2.35em;
-	}
-	/* **The two words** — the loud line, then the faint one under it: a column,
-	   so a name and its sentence never run into one row. */
-	.what {
-		display: flex;
-		flex-direction: column;
-		justify-content: center;
-		gap: 0.1em;
-		min-width: 0;
-	}
-	.what strong {
-		overflow: hidden;
-		color: var(--text-bright);
-		font-size: 1.05em;
-		font-weight: 600;
-		line-height: 1.15;
-		white-space: nowrap;
-		text-overflow: ellipsis;
-	}
-	.what .sending {
-		color: var(--text-muted);
-		font-style: normal;
-		font-weight: 400;
-	}
-	.what > span {
-		overflow: hidden;
-		color: var(--text-muted);
-		font-size: 0.9em;
-		line-height: 1.2;
-		white-space: nowrap;
-		text-overflow: ellipsis;
-	}
-	.what .stopped {
-		color: var(--tone-bad, var(--text-main));
-	}
-	.acts {
-		flex: none;
-		display: flex;
-		align-items: center;
-		gap: 0.2em;
-	}
-	.acts button {
-		display: grid;
-		place-items: center;
-		width: 2.6rem;
-		height: 2.6rem;
-		padding: 0;
-		border: 0;
-		border-radius: 50%;
-		background: none;
-		color: var(--text-main);
-		cursor: pointer;
-	}
-	.acts button:hover {
-		color: var(--text-bright);
-		background: color-mix(in srgb, var(--text-muted) 12%, transparent);
-	}
-	.acts button:disabled {
-		opacity: 0.35;
-		cursor: default;
-	}
-	.acts button:disabled:hover {
-		background: none;
-	}
-	.acts button:focus-visible {
-		outline: 2px solid var(--focus);
-		outline-offset: 2px;
-	}
-	/* **the door is the accent's while this hand is on a screen** (the owner,
-	   2026-12-03: *make that screen icon button in the player … highlighted in a
-	   different colour when attached*) — and, since his second look at it
-	   (2026-11-25: *can we make this screen icon … not be a background and instead
-	   be a color on the stroke of the icon itself*), the colour is the **mark's**
-	   and nothing sits behind it: `--serration` is the same ink the lit sleeve and
-	   the corner's own mark wear, so one glyph carries the state. */
-	.acts button.attach.on {
-		color: var(--serration);
-	}
-	.acts button.attach.on:hover {
-		color: color-mix(in srgb, var(--serration) 80%, var(--text-bright));
-	}
-	/* **the presentation's one act** (§12.2, §12.10, B3): the `✕` that takes what
-	   is up on the screen down wears the pixel-for-pixel grammar of the panel's
-	   tail `✕` — `--text-muted` at rest, `--text-bright` on hover/focus,
-	   `--tone-bad` at 14 % as its ground — in the acts row's own 2.6rem box, so the
-	   press is born at the 44 px floor and no hit area is grown. **It is the row's
-	   one destructive act**: the three transports beside it are `--text-main`, and a
-	   press that takes a picture down must not read as one that skips a track. The
-	   grammar is the page's own too — `Index.svelte`'s `.confirm .delete` wears the
-	   same 14 % (and 24 % under a finger) — and the tail's `✕` that shared it went
-	   with the panel. */
-	.acts .take {
-		color: var(--text-muted);
-	}
-	.acts .take:hover:not(:disabled),
-	.acts .take:focus-visible {
-		color: var(--text-bright);
-		background: color-mix(in srgb, var(--tone-bad, var(--text-main)) 14%, transparent);
-	}
-	.acts .take:focus-visible {
-		outline: 2px solid var(--focus);
-		outline-offset: -2px;
-	}
-	.acts .take:active:not(:disabled) {
-		background: color-mix(in srgb, var(--tone-bad, var(--text-main)) 24%, transparent);
-	}
-	.acts svg {
-		width: 1.05em;
-		height: 1.05em;
-	}
-	.acts .main svg {
-		width: 1.3em;
-		height: 1.3em;
-	}
-	/* **The foot is the seek band itself** (the owner, 2026-12-03): the numbers
-	   used to own a line under the wave; they are information, not a press, so
-	   they ride on the peaks and the bar gives that line back. */
-	.foot {
-		box-sizing: border-box;
-		width: 100%;
-		max-width: 68em;
-		margin: 0 auto;
-		padding: 0 1.15em 0.3em;
-	}
-	/* **The numbers and the room's name ride on the peaks**: absolutely, so
-	   they take none of the band's height, at the bottom edge where the wave's
-	   floor leaves the quiet. */
-	.at,
-	.playing {
-		position: absolute;
-		bottom: 0.15em;
-		color: var(--text-muted);
-		font-size: 0.72em;
-		font-variant-numeric: tabular-nums;
-		line-height: 1;
-		pointer-events: none;
-		/* the peaks pass under the words: a soft ground-coloured halo keeps them
-		   readable without a plate of their own */
-		text-shadow:
-			0 0 5px var(--background),
-			0 1px 2px var(--background);
-	}
-	/* **centred while it is alone, to the right when the room is named** (the
-	   owner, 2026-12-03): the same element, two ends of the band, and the move
-	   between them is the attach/detach the numbers belong to. `left` and the
-	   translate are both percentages, so the slide keeps the numbers' own width
-	   and lands flush with the peaks' right end. */
-	.at {
-		left: 50%;
-		transform: translateX(-50%);
-		display: flex;
-		justify-content: flex-end;
-		gap: 0.6em;
-		/* **the box is its own width, not the band's left-over**: an absolutely
-		   positioned element shrinks to fit what is left of the containing block
-		   from `left`, so at `left: 100%` that room is zero and the numbers wrapped
-		   into a stack (the owner's screenshot: *they're all bunched up on the
-		   right*). `max-content` sizes it once and the translate slides it. */
-		width: max-content;
-		white-space: nowrap;
-		transition:
-			left 0.3s ease,
-			transform 0.3s ease;
-	}
-	.at.side {
-		left: 100%;
-		transform: translateX(-100%);
-	}
-	.playing {
-		left: 0;
-		max-width: 45%;
-		overflow: hidden;
-		white-space: nowrap;
-		text-overflow: ellipsis;
-		/* it arrives with the slide, not before it */
-		animation: settle 0.3s ease both;
-	}
-	@keyframes settle {
-		from {
-			opacity: 0;
-		}
-	}
-	/* **The seek is a finger tall** (the owner, 2026-11-24: *the tappable area of
-	   that seeker is too small — only 20px of height*): the whole band is the
-	   press — the house's 44 px floor — and the wave is drawn across all of it,
-	   so the peaks are the target and the target says so. */
-	.progress {
-		position: relative;
-		display: block;
-		box-sizing: border-box;
-		width: 100%;
-		/* a fixed band, not a minimum: the drawing has its own aspect, so a
-		   `min-height` let it grow to 80 px (the owner, 2026-11-24: *make it 40 or
-		   so*) — a definite height is what `height: 100%` on the svg resolves
-		   against. */
-		height: 2.4rem;
-		padding-bottom: 0.1em;
-	}
-	.progress :global(svg) {
-		display: block;
-		width: 100%;
-		height: 100%;
-	}
-
-	@media (prefers-reduced-motion: reduce) {
-		/* the numbers change ends without travelling, and the room's name lands */
-		.at {
-			transition: none;
-		}
-		.playing {
-			animation: none;
-		}
 	}
 </style>

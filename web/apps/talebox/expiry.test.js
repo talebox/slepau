@@ -150,12 +150,17 @@ test("the error is the device's own word, from the closed set, and the room fade
 })
 
 test("the strip draws why, beside what is over the bed", () => {
-	assert.match(CAST, /data-cast-error-said/)
-	assert.match(CAST, /strip\.error_said/)
+	// **the strip is `ScreenRow`'s `panel` shape now** (the owner's *bar too*): the
+	// drawing moved, the hooks did not. `strip` is the panel's fold
+	// (`cue.js::strip_of_bar`), handed to the row as one fact.
+	const ROW = read("./ScreenRow.svelte")
+	assert.match(ROW, /data-cast-error-said/)
+	assert.match(ROW, /row\.strip\.error_said/)
 	// the sentence is `cue.js`'s, not a second wording in a component
 	assert.match(CAST, /import \{[^}]*\} from "\.\/cue\.js"/s)
 	// and it is drawn on the hand's strip, not on the picker's rows
-	const strip = CAST.slice(CAST.indexOf("data-cast-strip"), CAST.indexOf("data-cast-name-input"))
+	const start = ROW.indexOf("data-cast-strip")
+	const strip = ROW.slice(start, ROW.indexOf("</p>", start))
 	assert.match(strip, /data-cast-error-said/)
 })
 

@@ -117,6 +117,7 @@
 	import { row_words } from "./screens_list.js";
 	import { session_of } from "./session.js";
 	import { ask$, card$, close_card, open_card } from "./cast.js";
+	import ScreenRow from "./ScreenRow.svelte";
 
 	/** **How much is drawn beside each row** — `popup` (the card) or `panel`
 	 *  (inline). The rows and the presses are the same; only the facts and the
@@ -683,66 +684,23 @@
 					     quiet, or the beat before its first echo lands — the sentence the bar
 					     cannot say, said once. -->
 					{#if status}<p class="line" data-cast-status>{status}</p>{/if}
-					{#if strip}
-						<!-- **The screen's live echo — the bar's own strip** (§7.13): the
-						     name on one line (never the id, §7.13), the session's place and
-						     the clock, and the faint line under it: the state word, what is
-						     up over the bed, why nothing played, where it lands. -->
-						<p
-							class="strip"
-							data-cast-strip
-							data-cast-index={row.row.bed?.index != null ? Number(row.row.bed.index) + 1 : ""}
-							data-cast-session={row.row.bed?.source ?? ""}
-							data-cast-over={row.row.show?.record ?? ""}
-							data-cast-home={strip.home_said}
-							data-cast-pending={claim?.pending?.verb ?? ""}
-							data-cast-pending-title={claim?.pending?.title ?? ""}
-						>
-							<span class="row">
-								<span class="who" data-cast-name>{row.name}</span>
-								<span class="clock" data-cast-clock>{strip.clock}</span>
-								{#if strip.place}<span class="place" data-cast-place>{strip.place}</span>{/if}
-							</span>
-							<span class="row">
-								<span class="what" data-cast-what>{strip.said}</span>
-								{#if row.title}<span class="title" data-cast-title>{row.title}</span>{/if}
-								{#if strip.over_said}
-									<span class="over" data-cast-over-said>{strip.over_said}</span>
-								{/if}
-								{#if strip.error_said}
-									<span class="error" data-cast-error-said>{strip.error_said}</span>
-								{/if}
-								<span class="home" data-cast-home-said>{strip.home_said}</span>
-								{#if row.held}<span class="held" data-cast-held>{row.held}</span>{/if}
-								{#if !popup && row.age}<span class="age">{row.age}</span>{/if}
-								{#if claim?.pending}
-									<span class="sending" data-cast-sending
-										>{claim.pending.title
-											? `sending ${claim.pending.title}…`
-											: "sending…"}</span
-									>
-								{/if}
-							</span>
-						</p>
-					{/if}
-				{:else}
-					<!-- **a screen holding nothing is its name and where it rests**,
-					     dimmer (§7.5), and the whole line is the door — while a screen
-					     with something on it carries the facts beside the same door. -->
-					<button
-						class="screen"
-						on:click={() => pick(row)}
-						aria-label={`Attach to ${row.name || row.device}`}
-						title={`Attach to ${row.name || row.device}`}
-					>
-						<!-- **a device id is a handle, never glass** (§7.13): the row draws
-						     the name a hand gave it and nothing when there is none; the id
-						     stays this button's label for a reader and its key above. -->
-						{#if row.name}<span class="name">{row.name}</span>{/if}
-						<span class="what">{row.state}</span>
-						<span class="home" data-cast-row-home>{row.home}</span>
-						{#if row.held}<span class="held" data-cast-held>{row.held}</span>{/if}
-					</button>
+				{/if}
+				<!-- **the row's drawing is `ScreenRow`'s** (`docs/ui/rilti.dedup.md` §3, the
+				     owner's *"bar too"*): the picker's card and the screen's live echo are its
+				     `panel` shape, and every `data-cast-*` hook moved with them. What stays
+				     here is the panel's own: the facts column, the name prompt, the presses. -->
+				<ScreenRow
+					shape="panel"
+					row={{
+						...row,
+						strip,
+						pending: claim?.pending ?? null,
+						attach: `Attach to ${row.name || row.device}`,
+						age: popup ? "" : row.age,
+					}}
+					on:take={() => pick(row)}
+				/>
+				{#if !row.here}
 					{#if !popup}
 						<!-- **the panel's whole truth beside each row** — what it is
 						     showing, its clock, its place, what is up over the bed, why
@@ -1018,8 +976,9 @@
 	}
 
 	/* **A screen's row**: the pick is the row's own width, and the presses sit
-	   under it — every row is a card of its own in the panel, and a strip of the
-	   bar's drawing when this hand is on it. */
+	   under it. **The card and the live echo are `ScreenRow`'s** (`panel`), because
+	   the row is one component (`docs/ui/rilti.dedup.md` §3); what this wrapper owns
+	   is the panel's form column — the presses and the name field under the card. */
 	.screen-row {
 		display: flex;
 		flex-direction: column;
@@ -1039,64 +998,6 @@
 		opacity: 0.72;
 	}
 
-	.screen-row .screen {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: baseline;
-		gap: 0.15rem 0.7rem;
-		width: 100%;
-		min-width: 0;
-		padding: 0.55rem 0.7rem;
-		border-radius: 0.5rem;
-		border: 1px solid transparent;
-		background: rgba(127, 127, 127, 0.12);
-		color: inherit;
-		font: inherit;
-		cursor: pointer;
-		text-align: left;
-		overflow-wrap: anywhere;
-	}
-	.inline .screen-row .screen {
-		padding: 0.45rem 0.55rem;
-		background: rgba(127, 127, 127, 0.07);
-		border-radius: 0.45rem;
-	}
-	/* **the row that can take you is a door you can see** (the owner, 2026-11-29:
-	   *"i can't really tell what attaches what doesn't"*) — the press that attaches
-	   is the only `.screen` button a row draws (the screen this hand is on wears the
-	   bar's strip instead), so the caption may be stated once, quietly, at the end of
-	   the line it belongs to */
-	.screen-row .screen::after {
-		content: "Attach";
-		margin-left: auto;
-		font-size: 0.72rem;
-		opacity: 0.5;
-		white-space: nowrap;
-	}
-	.screen:hover,
-	.screen:focus-visible {
-		background: rgba(127, 127, 127, 0.22);
-	}
-	.screen .name {
-		font-size: 0.95rem;
-		font-weight: 600;
-	}
-	/* **one line, punctuated** — state, home and holder are one quiet sentence about
-	   the name, so they carry the middot between them rather than floating as three
-	   separate words in a flex gap */
-	.screen .what::before,
-	.screen .home::before,
-	.screen .held::before {
-		content: "·";
-		margin-right: 0.4em;
-		opacity: 0.6;
-	}
-	.screen .what,
-	.screen .home {
-		font-size: 0.8rem;
-		opacity: 0.65;
-	}
-
 	/* **a sentence is not the row's headline** — the detached note is a state of the
 	   row above it, so it is smaller, quieter and marked with the rule a footnote
 	   carries, instead of reading as the card's own paragraph */
@@ -1107,74 +1008,6 @@
 		font-size: 0.78rem;
 		font-style: italic;
 		opacity: 0.7;
-	}
-	.screen .held {
-		font-size: 0.75rem;
-		opacity: 0.6;
-	}
-
-	/* The screen's live echo — legible, not a debug line: the name on one line,
-	   the session's place and the item's title, and the clock and state under it.
-	   Tabular figures so the moving seconds do not jitter. */
-	.strip {
-		margin: 0 0.2rem;
-		display: grid;
-		gap: 0.15rem 0.6rem;
-		font-variant-numeric: tabular-nums;
-	}
-	.inline .strip {
-		margin: 0;
-	}
-
-	/* **two rows** (§12.8, B6): the loud channel (the screen's name, the clock, the
-	   place) over the faint one (the state word and the phrase). A row wraps
-	   inside itself rather than turning five facts into a paragraph. */
-	.strip .row {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: baseline;
-		gap: 0.15rem 0.6rem;
-		min-width: 0;
-	}
-
-	.strip .who {
-		font-size: 0.95rem;
-		font-weight: 600;
-	}
-	.strip .place,
-	.strip .title {
-		font-size: 0.85rem;
-		opacity: 0.8;
-	}
-	.strip .clock {
-		font-size: 1.15rem;
-		letter-spacing: 0.02em;
-	}
-	.strip .what {
-		font-size: 0.82rem;
-		opacity: 0.7;
-		text-transform: lowercase;
-	}
-	/* **what is up over the bed** (§7.3, §7.12) — the echo's `present`, as one
-	   phrase: `a picture over the music`. */
-	.strip .over {
-		font-size: 0.82rem;
-		opacity: 0.85;
-	}
-	/* **why nothing played** (§7.6) — the echo's `error`, beside `over_said`. */
-	.strip .error {
-		font-size: 0.82rem;
-		opacity: 0.95;
-		font-style: italic;
-	}
-	.strip .home {
-		font-size: 0.82rem;
-		opacity: 0.7;
-	}
-	.strip .held,
-	.strip .age {
-		font-size: 0.75rem;
-		opacity: 0.6;
 	}
 
 	/* **the panel's whole truth beside a row that is not the screen this hand is

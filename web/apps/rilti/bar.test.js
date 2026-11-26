@@ -32,7 +32,12 @@ import {
 } from "../talebox/cue.js";
 
 const BAR = readFileSync(new URL("./Bar.svelte", import.meta.url), "utf8");
-/** the bar's own stylesheet, so a cell about a box reads the rules that draw it */
+/** **the drawing is `ScreenRow`'s** (`docs/ui/rilti.dedup.md` §3; the owner,
+ *  2026-12-03, overruling the audit's *"don't touch Bar.svelte"*: *bar too*). A
+ *  cell about a glyph, a line or a box reads the row; a cell about a fold, a verb
+ *  or the wrapper's hooks reads `Bar.svelte`. */
+const ROW = readFileSync(new URL("../talebox/ScreenRow.svelte", import.meta.url), "utf8");
+/** the row's own stylesheet, so a cell about a box reads the rules that draw it */
 const css_of = (source) => source.slice(source.indexOf("<style>"));
 
 /** the bar as it stands, without touching what stands — `attached$` is *which
@@ -107,7 +112,9 @@ test("the second bar is gone: rilti reads the room's fold", () => {
 	assert.match(BAR, /\$: refused_said = strip\?\.error_said/);
 	// ……and the sentence slot is one string (§12.4.9): a refusal takes it in its
 	// own tone (`line_tone`), beside an act on its way and another hand's sentence
-	assert.match(BAR, /\{line_said\}/);
+	// …the fold is the bar's, the line is the row's (`row.said` in `bar` shape)
+	assert.match(BAR, /said: line_said,/);
+	assert.match(ROW, /\{row\.said\}/);
 	assert.match(BAR, /\$: line_said = faint_said \|\| screen_said \|\| refused_said/);
 });
 
@@ -115,14 +122,18 @@ test("the bar's two lines, one sleeve, and one ✕ (§12.2, §12.4.2, B2/B3)", (
 	// **the loud line is the name the buttons act on** — `on_bar` is the room's
 	// record while a reading stands, and its `title` is the loud channel's word
 	// (`cue.js::channels_of`), so the strong line is never a file name
-	assert.match(BAR, /<strong[\s\S]{0,120}?\{on_name\}/);
+	assert.match(ROW, /<strong>\{row\.title\}/);
+	assert.match(BAR, /title: on_name,/);
 	// …and a transport's sentence rides that line, never the picture's (§12.4.9, B7)
-	assert.match(BAR, /\{#if loud_said\}<i class="sending">/);
+	assert.match(ROW, /\{#if row\.act\}<i class="sending">/);
+	assert.match(BAR, /act: loud_said,/);
 	// **the faint line is the other channel** — one span, first in `.what`, so the
 	// lane's `BAR_FIT` reads the same element it always did
-	assert.match(BAR, /<span>\s*\{#if \$sound\.error\}/);
-	assert.match(BAR, /\{:else if line_said\}/);
-	assert.match(BAR, /\{:else\}\s*\{album_line\}/);
+	assert.match(ROW, /<span>\s*\{#if row\.stopped\}/);
+	assert.match(BAR, /stopped: \$sound\.error \? STOPPED_SAID : ""/);
+	assert.match(ROW, /\{:else if row\.said\}/);
+	assert.match(ROW, /\{:else\}\s*\{row\.line\}/);
+	assert.match(BAR, /line: album_line,/);
 	assert.match(BAR, /\$: album_line = words\.faint/);
 	// **the two words are the door's** (`cue.js::words_of`): the bar hands it the
 	// facts it alone has — the hand's queue entry, its element, the facts door's
@@ -139,9 +150,12 @@ test("the bar's two lines, one sleeve, and one ✕ (§12.2, §12.4.2, B2/B3)", (
 	// **one `✕`, drawn only where a dismiss can act** — the title is the fold's
 	// (`Take the picture down`), 2.6rem like every act, and its ink is the panel's
 	// tail `✕`'s own grammar
-	assert.match(BAR, /\{#if strip\?\.faint\?\.act\}/);
-	assert.match(BAR, /class="take"[\s\S]{0,240}?on:click=\{take_down\}/);
-	assert.match(BAR, /aria-label=\{strip\.faint\.act\}/);
+	assert.match(ROW, /\{#if row\.take\}/);
+	assert.match(ROW, /class="take"[\s\S]{0,240}?dispatch\("take"\)/);
+	assert.match(ROW, /aria-label=\{row\.take\}/);
+	// …and the word and the press are the bar's fold and the bar's verb
+	assert.match(BAR, /take: strip\?\.faint\?\.act \?\? ""/);
+	assert.match(BAR, /on:take=\{take_down\}/);
 	assert.match(BAR, /function take_down\(\) \{[\s\S]{0,160}?cast\(\$bar\.device, "dismiss"\)/);
 	// **the ✕'s ink is the panel's tail `✕`'s own grammar** (§12.2, §12.10, B3):
 	// `--text-muted` at rest, `--text-bright` on hover/focus, `--tone-bad` at 14 %
@@ -149,17 +163,20 @@ test("the bar's two lines, one sleeve, and one ✕ (§12.2, §12.4.2, B2/B3)", (
 	// and the one destructive act read as the transport beside it; it is worn by
 	// the *live* ✕ again (`{#if strip?.faint?.act}` above), and the tail's own
 	// `.drop` keeps the same ink one surface over.
-	assert.match(css_of(BAR), /\.acts \.take:hover:not\(:disabled\),[\s\S]{0,120}?--tone-bad[^;]*14%/);
+	assert.match(css_of(ROW), /\.acts \.take:hover:not\(:disabled\),[\s\S]{0,120}?--tone-bad[^;]*14%/);
 	// **0 px of height, in this pass's spelling** (§12.16): the two lines keep their
 	// sizes inside `.open` (**1.05em / 0.9em, all of *its* font-size** — so a
 	// `<button>` and a `span` measure one row), the strip stays one row, and the
 	// numbers ride the peaks' band instead of owning a line of their own (the owner,
 	// 2026-12-03: *push up those numbers into the seeker/peaks — they're not
 	// interactive anyway*), so the band costs the bar no third row
-	assert.match(css_of(BAR), /\.what strong \{[^}]*font-size: 1\.05em/s);
-	assert.match(css_of(BAR), /\.what > span \{[^}]*font-size: 0\.9em/s);
-	assert.match(css_of(BAR), /\.strip \{[^}]*display: flex/s);
-	assert.match(css_of(BAR), /\.at,\s*\n\t*\.playing \{[^}]*position: absolute/s);
+	assert.match(css_of(ROW), /\.strip \.what strong \{[^}]*font-size: 1\.05em/s);
+	assert.match(css_of(ROW), /\.strip \.what > span \{[^}]*font-size: 0\.9em/s);
+	// **the room's own band is not the bar's**: the row's `.top .what` and the
+	// bar's `.strip .what` are two type scales, so one rule cannot size both
+	assert.match(css_of(ROW), /\.top \.what strong \{/, "the room's words keep their own size");
+	assert.match(css_of(ROW), /\.strip \{[^}]*display: flex/s);
+	assert.match(css_of(ROW), /\.at,\s*\n\t*\.playing \{[^}]*position: absolute/s);
 });
 
 test("a bare cast: the record at the record's name, and no second line to disagree about", () => {

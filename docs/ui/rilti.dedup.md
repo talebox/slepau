@@ -392,11 +392,19 @@ since the rule it pinned (a *second* box under the bar) no longer exists.
   sample (`position` + `sampled_at` on the device's own clock) and the only place a
   sample is created. A "one clock" pass that made the echo read a fold would put
   the page's arithmetic on the wire.
-- **Don't touch `rilti/Bar.svelte` beyond the clock spelling.** It looks like a
-  third copy of the bar (its own `shown_at`/`clock`/`wave_secs`) but it is a
-  *fixed, panel-shaped* surface with its own two-ends readout (`§11.4`, `§12.8`) —
-  it reads `strip_of_bar`, which is already the fold. Migrating it to `ScreenRow`
-  would be a redesign, and the owner asked for deduplication.
+- ~~**Don't touch `rilti/Bar.svelte` beyond the clock spelling.**~~ **Superseded by
+  the owner's word: *bar too*** (2026-12-03). The bullet looked right: the bar is a
+  *fixed, panel-shaped* surface with its own two-ends readout (§11.4, §12.8), and it
+  already reads `strip_of_bar`, which is the fold. But that is exactly the state the
+  owner called the disease — **a third drawing of the one card** — and *redesign* is
+  not what moving a drawing is: the truth was shared already, and only the **markup
+  and geometry** were a third copy. They are `ScreenRow`'s `bar` shape now.
+  `Bar.svelte` keeps what the bullet was protecting: its folds (`strip_of_bar`,
+  `on_bar_of`, `named`, `live`, `door_row`, `playing_on`, `place`, `clock`, `cover`,
+  `open_say`), its measured wrapper (`bind:clientHeight`, every `data-*` the lane
+  pins, `--bar-tint`) and its verbs. **The geometry is still the bar's** — the
+  numbers ride the peaks' band and *Playing on <screen>* takes its left end — which
+  is why the row's one `shape` branch draws that band instead of a second surface.
 - **Don't make the `{#each}` items outro.** Restated because it is the one thing
   in this list that would undo a measured fix.
 - **Don't merge `screen.js::783`'s 0.05 s with `sound`'s 1.5 s stride.** One asks

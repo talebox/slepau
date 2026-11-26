@@ -38,6 +38,10 @@ import { readFileSync } from "node:fs";
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const INDEX = read("./Index.svelte");
 const BAR = read("./Bar.svelte");
+/** **the bar's drawing is `ScreenRow`'s** (`docs/ui/rilti.dedup.md` §3, the
+ *  owner's *bar too*): the lanes' hooks are the wrapper's, the band and the words
+ *  are the row's. */
+const ROW = read("../talebox/ScreenRow.svelte");
 const PLAY = read("./Play.svelte");
 const DRILL = read("./Drill.svelte");
 const TRACKS = read("./Tracks.svelte");
@@ -69,7 +73,7 @@ test("a sleeve is one shape, and the lane's four hooks are in it", () => {
 	// …and every list draws that one shape rather than a copy of it
 	has_all(PLAY, ["<Cover ", 'class="shelf rail"']);
 	has_all(DRILL, ["<Cover "]);
-	has(BAR, "<Cover ");
+	has(ROW, "<Cover ");
 });
 
 test("the cards' own names, facts and presses", () => {
@@ -138,9 +142,11 @@ test("the bar's hooks are the queue's numbers and the element's clock", () => {
 		"data-position={Math.floor(shown_at.position)}",
 		"data-duration={Math.floor(shown_at.duration)}",
 		"data-place={place}",
+	]);
+	has_all(ROW, [
 		'class="progress"',
 		'class="what"',
-		"{on_name}",
+		"{row.title}",
 		'class="at"',
 		'class="clock"',
 		'class="place"',
@@ -149,21 +155,22 @@ test("the bar's hooks are the queue's numbers and the element's clock", () => {
 	// the transports say what they do to a screen reader first (the lane reads
 	// the `aria-label`s, never the glyphs)
 	assert.match(
-		BAR,
+		ROW,
 		/class="progress"[\s\S]{0,400}?<Waveform\b/,
 		"the band the lane measures holds the wave whose dash is the played window",
 	);
 	has_all(BAR, [
 		'"Back 10 seconds" : "Previous track"',
 		'"Forward 10 seconds" : "Next track"',
-		'playing ? "Pause" : "Play"',
 		// the presentation's one act is a labelled press, not a glyph the lane has
-		// to guess at (`aria-label={strip.faint.act}` — the fold's own words, and it
-		// is drawn only where a dismiss can act). **No ■ stop**: a screen keeps
-		// playing when this hand lets go, and the button that wrote it went with the
-		// panel.
-		"aria-label={strip.faint.act}",
+		// to guess at (`aria-label={row.take}` — the fold's own words, handed over as
+		// `take`, and drawn only where a dismiss can act). **No ■ stop**: a screen
+		// keeps playing when this hand lets go, and the button that wrote it went
+		// with the panel.
+		"take: strip?.faint?.act ?? \"\"",
 	]);
+	has(ROW, "aria-label={row.take}");
+	has(ROW, 'playing ? "Pause" : "Play"');
 });
 
 test("the corner's one mark is the door, and the bar hands it the question", () => {

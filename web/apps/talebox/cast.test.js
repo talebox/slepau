@@ -34,6 +34,10 @@ const ROW = row_of({ at: 1, by: "hand", bed: { kind: "album", source: "k", index
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8")
 
 const CAST = read("./ScreensPanel.svelte")
+/** **The one row** (`docs/ui/rilti.dedup.md` §3, the owner's *bar too*): the
+ *  picker's card and rilti's strip are drawn here now, so a cell about their
+ *  markup reads this file. */
+const CARD = read("./ScreenRow.svelte")
 const DOOR = read("./cast.js")
 const STAGE = read("./stage.js")
 /** **The barrel and its four subjects, as one text** — a cell below holds a
@@ -378,16 +382,22 @@ test("the panel reads the bar's facts, not a third copy of the echo", () => {
 	// the corrections count are gone, and the act in flight is the claim's, derived
 	// from the row's own clocks (`cue.js::pending_of`)
 	assert.doesNotMatch(CAST, /data-cast-drift|data-cast-corrections|\$: drift =/)
-	assert.match(CAST, /data-cast-pending=\{claim\?\.pending\?\.verb \?\? ""\}/)
+	// …and the act in flight is drawn where the card is now — `ScreenRow`'s `panel`
+	// shape — with the panel handing it the claim's own word (`bar too`, the owner's
+	// word on `docs/ui/rilti.dedup.md` §5): one hook, one meaning, one drawing.
+	assert.match(CAST, /pending: claim\?\.pending \?\? null/)
+	assert.match(CARD, /data-cast-pending=\{row\.pending\?\.verb \?\? ""\}/)
 })
 
 test("the card's two rows: the loud channel, then the faint one", () => {
 	// **§12.8, B6**: five facts in one wrapped paragraph were unreadable at 374 px.
 	// Two rows now — the loud channel (the screen's name, its clock, its place) and
 	// the faint one (the state word and the phrase) — and **every `data-cast-*`
-	// span keeps its name**, so the vidni lane reads the same hooks.
-	const start = CAST.indexOf('class="strip"');
-	const strip = CAST.slice(start, CAST.indexOf("</p>", start));
+	// span keeps its name**, so the vidni lane reads the same hooks. **The card is
+	// `ScreenRow`'s `panel` shape now** (the owner's *bar too*): the markup moved, the
+	// hooks did not, and this cell reads it where it is drawn.
+	const start = CARD.indexOf('class="echo"');
+	const strip = CARD.slice(start, CARD.indexOf("</p>", start));
 	assert.equal((strip.match(/class="row"/g) ?? []).length, 2, "exactly two rows");
 	for (const hook of [
 		"data-cast-name",
@@ -408,7 +418,7 @@ test("the card's two rows: the loud channel, then the faint one", () => {
 	// row 2 is the faint line: the state word, then what is up over the bed
 	const second = strip.slice(strip.indexOf('class="row"', strip.indexOf('class="row"') + 1));
 	assert.ok(second.indexOf("data-cast-what") < second.indexOf("data-cast-over-said"));
-	assert.match(CAST.slice(CAST.indexOf("<style>")), /\.strip \.row \{[^}]*display: flex/s, "a row wraps inside itself");
+	assert.match(CARD.slice(CARD.indexOf("<style>")), /\.echo \.row \{[^}]*display: flex/s, "a row wraps inside itself");
 });
 
 test("pairing left the card for the family page, roster and all", () => {
@@ -528,7 +538,10 @@ test("the card's top channel is its transport's, and one act has one word", () =
 	// `0:00 / 0:00` for every detached row
 	assert.match(CAST, /clock: String\(live\?\.clock \|\| \(at == null \? "" : clock\(at\)\)\)/)
 	assert.doesNotMatch(CAST, /words_of\(/, "a row does not draw the tier's placeholder word")
-	assert.match(CAST, /aria-label=\{\`Attach to \$\{row\.name \|\| row\.device\}\`\}/)
+	// **the picker's door says what it attaches to** (the row's only press, now
+	// `ScreenRow`'s `panel` shape): the panel hands the word, the row draws it.
+	assert.match(CAST, /attach: `Attach to \$\{row\.name \|\| row\.device\}`/)
+	assert.match(CARD, /aria-label=\{row\.attach\}/)
 	// **one act, one word** (`Cast` everywhere the pages already say it), and the
 	// sentence after it is `cast_of().said`, with no kind in brackets
 	assert.doesNotMatch(CAST, />Present</)

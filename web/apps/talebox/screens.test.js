@@ -240,7 +240,11 @@ test("a detached card is the door, and a row's transport is three glyphs, dimmed
 	// component's, and every verb comes back as an event. **4b's five buttons became
 	// four**: a detached screen's card is the door, the sentence rows draw the same
 	// three glyphs as any other row, and the release and the cast are one door.
-	const buttons = ((ROOM + ROW).match(/<button/g) ?? []).length;
+	// **the room's own branch of the row**, not the panel's or the bar's: the one
+	// component draws three surfaces now (the owner's *bar too*), so this cell reads
+	// the card's half of `ScreenRow` — from its room `{:else}` to the stylesheet.
+	const room_row = ROW.slice(ROW.indexOf('\n\t\tclass="screen"'), ROW.indexOf("\n<style>"));
+	const buttons = ((ROOM + room_row).match(/<button/g) ?? []).length;
 	assert.equal(buttons, 5, "the card's door, three glyphs, the row's one door");
 	assert.doesNotMatch(ROOM, /<button/, "the room draws no press itself");
 });

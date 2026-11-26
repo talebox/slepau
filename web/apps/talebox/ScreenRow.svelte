@@ -92,6 +92,24 @@
 			<strong title={row.title}>{row.title}</strong>
 			<span title={row.line}>{row.line}</span>
 		</span>
+		<!-- **the row's one door**: the release at a screen this hand is on, the cast at
+		     its own sound — the screen mark, in the accent where the row *is* the screen
+		     the hand is on (§3). Its word is the caller's, so no glyph stands for a door
+		     that cannot act (`cue.js::cast_door_of`). -->
+		{#if row.door}
+			<button
+				class="go"
+				class:on={shape === "read"}
+				type="button"
+				on:click={() => dispatch("door")}
+				aria-label={row.door}
+				title={row.door}
+			>
+				<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+					><path d={SCREEN} /></svg
+				>
+			</button>
+		{/if}
 		<!-- **three glyphs in the pill's own order** (§7.3), and the middle one is that
 		     screen's transport: nothing is claimed and nothing attached by pressing it -->
 		<button
@@ -125,24 +143,6 @@
 		>
 			<span class="skip" aria-hidden="true"></span>
 		</button>
-		<!-- **the row's one door**: the release at a screen this hand is on, the cast at
-		     its own sound — the screen mark, in the accent where the row *is* the screen
-		     the hand is on (§3). Its word is the caller's, so no glyph stands for a door
-		     that cannot act (`cue.js::cast_door_of`). -->
-		{#if row.door}
-			<button
-				class="go"
-				class:on={shape === "read"}
-				type="button"
-				on:click={() => dispatch("door")}
-				aria-label={row.door}
-				title={row.door}
-			>
-				<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-					><path d={SCREEN} /></svg
-				>
-			</button>
-		{/if}
 		<!-- **the reading comes last** (the owner, 2026-11-29: *"move the clock after
 		     the actions"*): the presses sit where the thumb reaches, the number is what
 		     the row has to say once the press is made. A still draws none

@@ -3,6 +3,9 @@
   "version": "0.6.0",
   "source": "src/index.html",
   "browserslist": "> 0.5%, last 2 versions, not dead",
+  "resolutions": {
+    "parcel-transformer-svelte-v4/svelte": "^4"
+  },
   "scripts": {
     "start": "parcel serve --host 0.0.0.0 --port 4005 $(node targets.js)",
     "watch": "parcel watch --public-url /web $(node targets.js)",

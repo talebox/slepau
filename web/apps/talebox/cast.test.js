@@ -335,14 +335,17 @@ test("a pick attaches; only a nomination or the card's own Cast sends", () => {
 	assert.match(CAST, /function send_current\(row\)/)
 	assert.match(CAST, /on:click=\{\(\) => send_current\(row\.row\)\}/)
 	assert.match(CAST, /on:click=\{\(\) => present_here\(row\.row\)\}/)
-	// **a gift, not a move** (the owner, 2026-12-03: *"I play some music locally but
-	// then I want to cast an image to the screen … the image casts fine but local
-	// play stops"*): presenting writes at the screen and claims nothing. A claim is
-	// what silenced the palm (`hand.js::attach` ends in `sound_pause()`), and asking
-	// for a picture is not asking to leave.
+	// **the press is the write, and the claim is `cast`'s** (the owner, 2026-12-03:
+	// *"I play some music locally but then I want to cast an image to the screen …
+	// the image casts fine but local play stops"*). The panel claims nothing itself;
+	// `present` is a cast that names a body, so `hand.js:640` attaches — and what
+	// became of the palm's music is `hand.js::hand_over`'s (moved) or `attach`'s
+	// pause (kept, paused, and drawn by `Screens.svelte`), never silence nobody can
+	// see. This panel's own road is the one that does **not** hand over (it writes
+	// without a door's `take`), which is why the pause is the honest half here.
 	const present = CAST.slice(CAST.indexOf("function present_here("), CAST.indexOf("function dismiss("))
 	assert.match(present, /write\(row\.device, "present"/)
-	assert.doesNotMatch(present, /hold\.take\(/, "presenting is not a move")
+	assert.doesNotMatch(present, /hold\.take\(/, "the press itself claims nothing: the verb does")
 	// and a pick's hold claims (and `@stores/screens::claim` is what publishes
 	// `remote$`, where `strip` and the row's transport read their truth) — one
 	// owner for that pair, not a third spelling of it here

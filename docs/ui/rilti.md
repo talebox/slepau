@@ -708,8 +708,10 @@ under both, and the kind switch under that. The drawing:
   container (`@stores/bar::lit_key_of` — the list the screen is on while a cast
   stands, this hand's queue otherwise), and the same ring is a list's row (§3.5),
   a lead pick and a `Lately` row (§3.1) and a list's page face (§3.6): one fold
-  for every sleeve that marks a container. A **picture or a film** on the screen
-  lights none of them.
+  for every sleeve that marks a container. **A film** on the screen lights none of
+  them — it is the bed's row that would ring, and the bed is paused under it
+  (`bar.js::lit_key_of`:546-548); a picture over a playing bed keeps the bed's own
+  ring, because the bed is what is playing.
 - **The verbs**: `▶ Play` (a filled pill: `--background-alt` + 1px `--border`,
   or the `--serration` ink at 1.02em/600; 44px tall, 8.5em wide) and
   `＋ Add to a list` (a quiet pill, the same height). They are **the album's own
@@ -866,9 +868,11 @@ tall, the subject as its head, a grab rule 2em wide:
 - **`Play next`** puts the track after the one on the bar (`@stores/queue`'s
   `after`, §7 C12); its words when it has nothing to follow:
   `Nothing is on this phone. Play the album to start from here.` and the row is
-  disabled with that `title`. **Over a playing screen** — the hand's queue is
-  loaded but a screen is playing it (§7.2) — the sentence is the other true
-  one: `The music is on the screen — let go to queue here.`
+  disabled with that `title`. **While a screen has the bar** — the hand's queue
+  is loaded but a screen is attached, playing or not (§7.2) — the sentence is the
+  other true one: `The music is on the screen — let go to queue here.` The gate is
+  the attachment, not a sound: `can_next = !!$queue$ && !$attached$`
+  (`Menu.svelte`:147).
 - **`Add to a list…`** moves the same surface to the picker step (§3.8) — one
   surface, two steps; Escape/back goes one step.
 - **`Go to the album`** is absent while you are already standing in that album's
@@ -1097,7 +1101,7 @@ a control that cannot act is not quiet, it is broken).
 | the sound stopped | the faint line: `The sound stopped — the box isn't answering.` (▶ retries it, `resume` — `Bar.svelte`:589-593) |
 | the panel, its `What's on` and its `After this` | **gone** (2026-12-03, §3.9): the bar does not expand, and the tail is the place's `+ n` |
 
-**Nothing the bar writes is a verb.** Attaching is a claim (`hand.js::attach`:667-700), not a cue: `attach` is no word on the wire, the hand attaches on a `load` and on a `play` that named a record (`hand.js`:634-635), `stop` is the only detach (`:636-638`), and a `present` never attaches at all. The two presses that take a screen down or send it home are the room's own rows, not the bar's (`ScreensPanel.svelte`'s `Stop`:788 and `Release to its home`:565-568).
+**Nothing the bar writes is a verb.** Attaching is a claim (`hand.js::attach`:667-700), not a cue: `attach` is no word on the wire, the hand attaches on a `load` and on a `play` that named a record (`hand.js`:634-635), `stop` is the only detach (`:636-638`), and a `present` never attaches at all. The two presses that end a screen's bed — `stop` and `release`, the same groups written twice (`cue_acts.js`:249-251) — are the room's own rows, not the bar's (`ScreensPanel.svelte`'s `Stop`:788 and `Release to its home`:565-568).
 
 ---
 
@@ -1130,7 +1134,7 @@ sentence with a capital and a full stop.
 | the confirm | `Delete “Night Ferry”?` / `It's a family list — everyone loses it.` / `Keep it` · `Delete` | not `Yes`/`No`: two words that mean the thing |
 | the undo line | `Deleted “Night Ferry”. Undo` | 8 s, then gone; the undo is a create at the same id with a newer `at` |
 | the menu's `Play next` with nothing on | `Nothing is on this phone. Play the album to start from here.` | disabled, with that `title` |
-| the menu's `Play next` over a playing screen | `The music is on the screen — let go to queue here.` | disabled, with that `title` (the tail is the phone's) |
+| the menu's `Play next` over an attached screen | `The music is on the screen — let go to queue here.` | disabled, with that `title` — the gate is `!$attached$`, playing or not (`Menu.svelte`:147) |
 | the rail row's facts | `Lady Gaga · 5 tracks · 21 min` | the count and the length: F2 |
 | the album page's facts | `Lady Gaga · 9 tracks · 34 min` | |
 | the artist page's facts | `8 albums · 44 tracks · 5 h 12 min` | |

@@ -2385,7 +2385,7 @@ exactly one home:
 | a clock | the loud channel's | `.at .clock` | once — and in the panel, once more, in the wave's two ends, never at the same time (§11.1) |
 | a place | the loud channel's | `.at .place` | once (a film and a still have none) |
 | a transport | the loud channel's | `.acts` | one cluster: `⏮ play/pause ⏭` (a film: `−10 ❚❚ +10`) |
-| an act on the presentation | the faint channel's | `.acts`' last glyph, `✕` | once, and only when `dismissable_of` says a press can act |
+| an act on the presentation | the faint channel's | `.acts`' last glyph, `✕` | once, and only when the fold says a press can act — the bar asks `dismissable_facts` of its echo's three facts (`cue_read.js`:1137-1141) |
 | the relationship (`▭`) | neither | `.acts`' door | once, as today |
 | a phrase | the faint channel's | `.what span` | once |
 
@@ -2947,7 +2947,7 @@ the owner's complaint a row removes per unit of cost*.
 |---|---|---|---|---|---|
 | **B1** | **the fold, two channels** — `@stores/bar::bar$`, `cue_read.js::strip_of_bar` | one record cannot be two channels: split `named` into `loud`/`faint`, take the clock from the loud one, and make `transport` the clock's question | `loud: {name, clock, place, playing}`; `faint: {said, kind, act}`; `id`/`track` = the transport's; `cover` = the presentation's when one stands; a still's `transport` becomes `false` | `data-track`'s meaning (it gains one), everything else | **S** |
 | **B2** | **the bar's two lines** — `apps/rilti/Bar.svelte` | the picture's file name stops being the loudest word in the player | `.what strong` = the loud name; `.what span` = the faint line; the sleeve = the presentation's while it stands; 0 px of height | `.now .what strong/span`, `BAR_FIT`, `data-*` | **S** |
-| **B3** | **the presentation's one act** — `Bar.svelte` + `dismissable_of` | a hand can take a picture off the screen from the bar it is listening on | one `✕`, 2.6 rem (44.2) at the row's end, `--text-muted` → `--text-bright`, `--tone-bad` 14 % ground, title `Take the picture down` / `Take the note down` / `Take the slideshow down` / `Take the video down` | `.acts button` (one more, none moved) | **S** |
+| **B3** | **the presentation's one act** — `Bar.svelte` + `dismissable_facts` | a hand can take a picture off the screen from the bar it is listening on | one `✕`, 2.6 rem (44.2) at the row's end, `--text-muted` → `--text-bright`, `--tone-bad` 14 % ground, title `Take the picture down` / `Take the note down` / `Take the slideshow down` / `Take the video down` | `.acts button` (one more, none moved) | **S** |
 | **B4** | **the copy's third input** — `cue_said.js::present_said_of` | `over the music` is a lie when nothing is under it | a third input — whether the bed **holds** a body — choosing between `over the music` and `on the screen`; the four existing strings do not move | the `vidni` lane's four `over_said` assertions | **S** |
 | **B5** | **the room's bar and the pill** — `apps/talebox/Screens.svelte` | the same pill says the picture's name on one surface and the song's clock on the next | `words_of`'s pair on the `read` row (`:166-171`) — the loud name over the other channel's phrase; the file name leaves by the fold (`mark_of`/`on_bar_of`, `bar.js`:420-500) | `data-play="pill"`, `data-pose`, the bare branch's rule | **S** |
 | **B6** | **the corner card's two lines** — `apps/talebox/ScreensPanel.svelte` (then `Cast.svelte`) | five facts in one wrapped paragraph are unreadable at 374 px | two rows: `.who`/`.clock`/`.place` then `.what`/`.over`; every `data-cast-*` span keeps its name | all `data-cast-*` | **S** |
@@ -2980,7 +2980,8 @@ loud line is the only place the transport can be honest. **Silence: the song.**
 **Q9 — The presentation's act is one `✕` in the transport's row.** Not a word on
 its own line (a 17.4 px line cannot hold a 44 px target without covering the
 song's name) and not a second door on the room's pill (the card is one press
-away). It is drawn only where `dismissable_of` says a dismiss can act, so a
+away). It is drawn only where the fold says a dismiss can act (`dismissable_facts`
+for the bar, `cue_read.js`:1137-1141), so a
 pinned picture wears no dead `✕`. **Silence: one `✕` in the acts row, only when
 it can act.**
 

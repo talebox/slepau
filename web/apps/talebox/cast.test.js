@@ -304,6 +304,14 @@ test("a pick attaches; only a nomination or the card's own Cast sends", () => {
 	assert.match(CAST, /function send_current\(row\)/)
 	assert.match(CAST, /on:click=\{\(\) => send_current\(row\.row\)\}/)
 	assert.match(CAST, /on:click=\{\(\) => present_here\(row\.row\)\}/)
+	// **a gift, not a move** (the owner, 2026-12-03: *"I play some music locally but
+	// then I want to cast an image to the screen … the image casts fine but local
+	// play stops"*): presenting writes at the screen and claims nothing. A claim is
+	// what silenced the palm (`hand.js::attach` ends in `sound_pause()`), and asking
+	// for a picture is not asking to leave.
+	const present = CAST.slice(CAST.indexOf("function present_here("), CAST.indexOf("function dismiss("))
+	assert.match(present, /write\(row\.device, "present"/)
+	assert.doesNotMatch(present, /hold\.take\(/, "presenting is not a move")
 	// and a pick's hold claims (and `@stores/screens::claim` is what publishes
 	// `remote$`, where `strip` and the row's transport read their truth) — one
 	// owner for that pair, not a third spelling of it here

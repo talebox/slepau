@@ -569,10 +569,18 @@
 	}
 
 	/** **C's two acts** (§7.3): show the held record *over* the screen's music — a
-	 *  note, a picture or a video — or take down what is up. */
+	 *  note, a picture or a video — or take down what is up.
+	 *
+	 *  **A gift, not a move** (the owner, 2026-12-03: *"I play some music locally but
+	 *  then I want to cast an image to the screen … the image casts fine but local
+	 *  play stops. The user just asked to cast the image, not move the music"*):
+	 *  presenting is an act *at* a screen, so it never claims one — `hold.take`
+	 *  attached the hand, and `hand.js::attach` pauses the palm's element, which is
+	 *  how a picture pushed to a screen silenced the music that was playing here.
+	 *  The panel's own `device` still moves (the person should see the screen they
+	 *  just wrote to); the attachment is the session's, and this press is not it. */
 	function present_here(row) {
 		device = row.device;
-		hold.take(row.device);
 		return write(row.device, "present", { present: $sound.id || "", kind: $sound.kind || "" });
 	}
 	function dismiss(row) {

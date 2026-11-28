@@ -61,12 +61,12 @@ const row_css = ROW.slice(ROW.indexOf("<style>"), ROW.indexOf("</style>"));
  *  cell about *the head* and a cell about *a detached row* read the same call, at
  *  its two halves of each prop. */
 const ROWS = ROOM.slice(ROOM.indexOf("{#each drawn"), ROOM.indexOf("{/each}"));
+/** **the row's shape per caller** — the two lines are assembled by a builder
+ *  (`rows.js`), so a cell about `title`/`line`/`sleeve` reads it there and the
+ *  room only hands it the facts its own folds own. */
+const ROWS_JS = read("./rows.js");
 
 const row = ({ bed = null, show = null } = {}) => ({ device: "kitchen", name: "Kitchen", bed, show });
-/** **the two lines a row draws** — the fold's `title`/`line` and nothing else: an id
- *  is the *handle* a press gets (`Cast to <id>`), never glass (`docs/vidni.md`
- *  §7.13), so the check below reads the glass and not the door's label. */
-const glass_of = (src) => src.slice(src.indexOf("title: here"), src.indexOf("clock: here"));
 /** where this hand's own sound's one call is — the header above names it in prose,
  *  so the search starts after that line */
 const own_at = ROOM.indexOf('\n\t\t<ScreenRow\n\t\t\tshape="sound"', ROOM.indexOf("<div class=\"screens\""));
@@ -174,24 +174,30 @@ test("a screen holding nothing leads with its name and tails with where it rests
 	assert.equal(rest_of(undefined), "the gear", "an idle this build cannot read is the gear");
 	// the row's two ends: the family's screen mark and the name leading, the rest as
 	// the tail — the mark drawn, never typed. **The markup moved to
-	// `ScreenRow.svelte`** (4a): a *location* change, and the id stays the handle a
-	// press and a reader get (`Cast to <id>`), never the glass (the owner,
-	// 2026-11-29: *"only show the screen name if its not an id"*)
+	// `ScreenRow.svelte`** (4a), and the two lines to its builder (`rows.js`): a
+	// *location* change, and the id stays the handle a press and a reader get
+	// (`Cast to <id>`), never the glass (the owner, 2026-11-29: *"only show the
+	// screen name if its not an id"*). A screen holding something says what the
+	// screen says; one holding nothing says the name it was given, which the room
+	// hands over as `shown_name_of` and the builder only carries.
 	assert.match(
-		ROOM,
-		/title: here \|\| holding \? words\.strong : shown_name_of\(row\)/,
+		ROWS_JS,
+		/title: holding \? \(words\.strong \?\? ""\) : name/,
 		"the reading's own word on the head, the given name on a row",
 	);
-	assert.doesNotMatch(glass_of(ROOM), /\bname_of\(row\)/, "an id is a handle, never glass");
+	assert.match(ROOM, /name: shown_name_of\(row\)/, "an id is a handle, never glass");
+	assert.doesNotMatch(ROWS_JS, /name_of|shown_name_of/, "a builder reaches for no name of its own");
 	// **one row draws two lines, not four classes**: the strong line is whatever the
 	// row has to name and the faint one is the rest (4b: `.where`/`.rest` were the
 	// sentence rows' own shapes, and one layout has one spelling)
 	assert.match(ROW, /<strong title=\{row\.title \?\? ""\}>\{row\.title \?\? ""\}<\/strong>/);
 	assert.match(ROW, /<span title=\{faint\}>\{faint\}<\/span>/);
 	assert.doesNotMatch(ROW, /class="(where|rest|what)" title=\{\w+\}/, "no row carries a second label's own class");
-	// **a screen holding nothing tails with where it rests** — the only branch the fold
-	// has, and it is the roster's own question (`holds_of`), asked once per row
-	assert.match(ROOM, /line: here \|\| holding \? words\.faint : rest_of\(row\.idle\)/);
+	// **a screen holding nothing tails with where it rests** — the only branch the
+	// builder's two lines have, and it is the roster's own question (`holds_of`),
+	// asked once per row and handed over as `holding`
+	assert.match(ROWS_JS, /line: holding \? \(words\.faint \?\? ""\) : idle/);
+	assert.match(ROOM, /idle: rest_of\(row\.idle\)/);
 	assert.match(ROOM, /\{@const holding = holds_of\(row\)\}/, "one ask, two lines");
 });
 
@@ -460,7 +466,7 @@ test("a row says what is up over the sound, and what kind of thing it is", () =>
 	// **the strong word** is the title, or the kind where a title would say nothing —
 	// and it reaches the card as the fold's own line (4b: `title_of_row` was a third
 	// call of the same words door per row per tick; the fold asks it once)
-	assert.match(ROOM, /title: here \|\| holding \? words\.strong : shown_name_of\(row\)/);
+	assert.match(ROWS_JS, /title: holding \? \(words\.strong \?\? ""\) : name/);
 	assert.equal(title_of(row({ show: { record: "pic", kind: "raster" } }), "tavla_f953e2a2.png"), "a picture");
 	// **a sleeve only where a door can answer** (`cue.js::poster_of`), and the room
 	// never asks a note's id at kurji's facts door (`chunk_owned`). **The sleeve is
@@ -468,7 +474,7 @@ test("a row says what is up over the sound, and what kind of thing it is", () =>
 	// have different answer for what the cover should be"* — and *"for the picture
 	// its correct for the cover to show the picture"*): one expression for every row,
 	// the picture first, so the attached card cannot wear another one
-	assert.match(ROOM, /sleeve: words\.cover/, "the sleeve is the row's");
+	assert.match(ROWS_JS, /sleeve: words\.cover \?\? ""/, "the sleeve is the row's");
 	assert.match(LIST, /!chunk_owned\(chan\.kind\) \? await facts_of\(record\) : null/);
 	// …and where there is no transport the row draws no seeker: words, not a clock.
 	// **The gate is the caller's and the row draws the props** (4a, a *location*
@@ -504,13 +510,13 @@ test("the room's bar draws the two channels, and the file name leaves by the fol
 		/\$: head_words = \{\s*\n\t*\.\.\.\(ours_row \? words_of_row\(ours_row\) : bar_words\),/,
 	);
 	assert.match(ROOM, /\$: head_words = \{[\s\S]{0,200}?strong: screen_name, faint: head_said/, "a pose: the name over its one sentence");
-	assert.match(ROOM, /line: here \|\| holding \? words\.faint : rest_of\(row\.idle\)/);
+	assert.match(ROWS_JS, /line: holding \? \(words\.faint \?\? ""\) : idle/);
 	// **the sleeve is the row's, attached or not** (the owner, 2026-11-29: *"detached
 	// and attached rows have different answer for what the cover should be"*): one
 	// expression, the picture of the record the row names — the screen's own row, in
 	// the same list, so the attached card cannot get a presentation's sleeve where a
 	// detached row gets the bed's
-	assert.match(ROOM, /sleeve: words\.cover/, "the sleeve is the row's");
+	assert.match(ROWS_JS, /sleeve: words\.cover \?\? ""/, "the sleeve is the row's");
 	assert.doesNotMatch(ROOM, /sleeve: here \?/);
 	// **the retired joins are gone**: no surface builds its own ` · ` line
 	assert.doesNotMatch(ROOM, /\$: bar_(sub|said|faint) =/);
@@ -549,7 +555,7 @@ test("the room's head is one of four poses, and every one of them is drawn", () 
 	// the pose (4b, §3: two markup branches and a separate `.strip` block became one row)
 	const head = ROWS;
 	assert.match(ROOM, /\$: head_said =\s*\n\t*pose === "bar"\s*\n\t*\? \$bar\.blank/);
-	assert.match(head, /title: here \|\| holding \? words\.strong : shown_name_of\(row\)/, "a pose is one sentence in the same row");
+	assert.match(head, /row=\{here \? row_of_read\(facts\) : row_of_screen\(facts\)\}/, "a pose is one sentence in the same row");
 	assert.match(ROOM, /: pose === "quiet"\s*\n\t*\? QUIET_SAID\s*\n\t*: LANDING_SAID/);
 	assert.equal(LANDING_SAID, "waiting for the screen…");
 	assert.equal(QUIET_SAID, "The screen went quiet.");

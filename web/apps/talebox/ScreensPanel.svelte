@@ -120,6 +120,10 @@
 	import { session_of } from "./session.js";
 	import { ask$, card$, close_card, last_screen$, open_card } from "./cast.js";
 	import ScreenRow from "./ScreenRow.svelte";
+	// **the picker's row is a shape of the one card** (`docs/ui/rilti.dedup.md` §3):
+	// `row_facts` below stays the owner of the facts, and the builder writes down
+	// every field the drawing reads (the `undefined` it used to inherit, 2026-12-03)
+	import { row_of_panel } from "./rows.js";
 
 	/** **How much is drawn beside each row** — `popup` (the card) or `panel`
 	 *  (inline). The rows and the presses are the same; only the facts and the
@@ -776,13 +780,19 @@
 				     here is the panel's own: the facts column, the name prompt, the presses. -->
 				<ScreenRow
 					shape="panel"
-					row={{
-						...row,
+					row={row_of_panel({
+						row: row.row,
+						here: row.here,
+						name: row.name,
+						title: row.title,
+						state: row.state,
+						home: row.home,
+						held: row.held,
+						age: popup ? "" : row.age,
 						strip,
 						pending: claim?.pending ?? null,
 						attach: `Cast to ${row.name || row.device}`,
-						age: popup ? "" : row.age,
-					}}
+					})}
 					on:take={() => pick(row)}
 				/>
 				{#if !row.here}

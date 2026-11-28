@@ -75,6 +75,10 @@
 	 *  `bar` shape (`docs/ui/rilti.dedup.md` §3, the owner's *bar too*): this file
 	 *  keeps the fold and the verbs, and hands over no markup. */
 	import ScreenRow from "../talebox/ScreenRow.svelte";
+	/** **the strip's shape is assembled, not hand-written** — every field the row
+	 *  reads has a builder with an empty word, so a fact this page forgets is a
+	 *  decision in `rows.js`, never the literal `undefined` on the glass. */
+	import { row_of_bar } from "../talebox/rows.js";
 
 	/** the bar's own height, in px — the corner door (`ScreenDoor`) sits above it */
 	export let bar_h = 0;
@@ -594,7 +598,7 @@
 	/** **The bar's row, folded once** — every fact the drawing needs, in
 	 *  `ScreenRow`'s `bar` words, so this page hands over data and never markup.
 	 *  Each field is one of the folds above; nothing here decides anything new. */
-	$: row = {
+	$: row = row_of_bar({
 		// the one press: where the sleeve and its words go ("" keeps them a span)
 		open: open_say,
 		sleeve: cover,
@@ -624,7 +628,7 @@
 		place,
 		say: playing_on,
 		own,
-	};
+	});
 </script>
 
 {#if on_bar}

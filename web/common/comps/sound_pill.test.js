@@ -147,14 +147,16 @@ test("the room draws one sound at a time: the screen's bar, or this hand's own",
 	// …and a screen with **nothing to play** says its sentence in that same row: no
 	// wave, no clock, no transport at a screen with nothing (§7.2) — **and its glyphs,
 	// dimmed** (4c: the row does not re-earn its presses by changing shape)
-	assert.match(attached, /title: here \|\| holding \? words\.strong/);
+	assert.match(attached, /row=\{here \? row_of_read\(facts\) : row_of_screen\(facts\)\}/);
 	assert.match(attached, /door: here \? head_door : "",/);
 	assert.match(read("../../apps/talebox/ScreenRow.svelte"), /<strong title=\{row\.title \?\? ""\}>/, "one card, not a card over a strip");
 	// the local row is the same card: no screen, and its cast glyph is the one press
 	// (the owner, 2026-12-03: the row that said *this hand* is gone)
 	const local = room.slice(room.indexOf("{#if held}"));
 	assert.match(local, /<ScreenRow/);
-	assert.match(room, /device: "",/, "no screen: this hand's own sound");
+	assert.match(room, /\$: own_row = row_of_sound\(\{/, "no screen: this hand's own sound");
+	// **a builder carries no device for the palm** — `rows.js`'s empty word is `""`
+	assert.match(read("../../apps/talebox/rows.js"), /device: "",/, "the palm's row has no screen to name");
 	assert.doesNotMatch(local, /class="strip"/, "one object, not a card over a strip");
 	assert.doesNotMatch(local, /let_go=/, "a detached hand has nothing to let go of");
 	assert.doesNotMatch(local, /screen=\{\$bar/, "…and no screen to name");

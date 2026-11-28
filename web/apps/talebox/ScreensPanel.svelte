@@ -573,12 +573,12 @@
 	 *
 	 *  **A gift, not a move** (the owner, 2026-12-03: *"I play some music locally but
 	 *  then I want to cast an image to the screen … the image casts fine but local
-	 *  play stops. The user just asked to cast the image, not move the music"*):
-	 *  presenting is an act *at* a screen, so it never claims one — `hold.take`
-	 *  attached the hand, and `hand.js::attach` pauses the palm's element, which is
-	 *  how a picture pushed to a screen silenced the music that was playing here.
-	 *  The panel's own `device` still moves (the person should see the screen they
-	 *  just wrote to); the attachment is the session's, and this press is not it. */
+	 *  play stops. The user just asked to cast the image, not move the music"*): the
+	 *  press claims nothing *here* and writes at that screen. **`present` is a cast
+	 *  though, and a cast attaches** (`hand.js:640` — the owner's fork 1: a cast to
+	 *  a screen makes it the screen you're on), so what became of the palm's body is
+	 *  `hand.js::hand_over`'s or `attach`'s pause — and either way it is a paused
+	 *  body with its own row (`Screens.svelte`), never music silenced invisibly. */
 	function present_here(row) {
 		device = row.device;
 		return write(row.device, "present", { present: $sound.id || "", kind: $sound.kind || "" });

@@ -16,6 +16,8 @@ import assert from "node:assert/strict"
 import { get } from "svelte/store"
 
 import { SCREEN, room } from "./room.js"
+import * as hand from "./hand.js"
+import { pause as sound_pause, play as sound_play, sound } from "./sound.js"
 
 
 const ITEM = { id: "kama_tulip", title: "Kama", artist: "Ana", duration: 190 }
@@ -70,4 +72,52 @@ test("a claim reads the screen it is on, and a quiet screen is not a screen a ha
 	assert.equal(r.bar().pose, "quiet", "attached and quiet is its own state, not a landing")
 	assert.equal(get(r.hand.remote$), null, "a quiet screen lends no bar")
 	assert.equal(r.attached(), SCREEN, "the attachment is the hand's until it lets go")
+})
+
+/**
+ * **A hand that arrives with a body playing brings it along** (`docs/vidni.md`
+ * §7.2, §7.5) — `hand.js::hand_over`, the seam every door runs beside `attach`.
+ *
+ * The bug this pins: pressing a screen while the palm was playing paused the
+ * palm and left the screen as it was, so the song a person pressed to move
+ * stopped at both ends. The handover is two acts at that device (`play` and then
+ * `seek` — `cue_acts.js:193-205` hardcodes a named record's first second) and
+ * an **empty** palm after them (`stop`, not `pause`: the body moved).
+ */
+test("the palm's body moves to the screen it is carried to, and the palm is left empty", async (t) => {
+	const r = room({ facts: { kama_tulip: { kind: "audio", name: "Kama" } } })
+	t.after(() => r.close())
+	const el = r.element()
+	await r.flush()
+
+	// a body of the hand's own, playing here (a one-off sound, not a queue)
+	await r.as_hand(() => sound_play({ id: "kama_tulip", src: "/kurji/kurji/kama_tulip", kind: "audio", title: "Kama" }))
+	el.duration = 190
+	el.fire("loadedmetadata")
+	el.currentTime = 42
+	el.fire("timeupdate")
+	await r.settle()
+	assert.equal(get(sound).playing, true, "the palm is playing")
+	const before = r.box.accepted.length
+
+	// a door's press at a screen holding nothing: the move — written inside the
+	// hand's turn and read after the flush (a press's promise *is* the box's reply)
+	r.hand_press(() => hand.hand_over(SCREEN))
+	await r.flush()
+
+	// **the hand's own two acts**, in this order — the device's beat beside them is
+	// the room's one element noticing the pause, not the handover
+	const acts = r.box.accepted
+		.slice(before)
+		.map((one) => one.act)
+		.filter((act) => act.by === r.phone)
+	assert.equal(acts.length, 2, "two acts, not one")
+	assert.equal(acts[0].bed.record, "kama_tulip", "the body, as the screen's bed")
+	assert.equal(acts[0].bed.playing, true)
+	assert.equal(acts[0].bed.position, 0, "a play always starts at the record's first second")
+	assert.equal(acts[1].bed.position, 42, "and the seek is the palm's own second")
+	// **and the palm is empty, not paused** — `stop` is `EMPTY` (`sound.js:115`)
+	assert.equal(get(sound).src, "", "nothing is held here any more")
+	assert.equal(get(sound).id, "")
+	assert.equal(get(sound).playing, false)
 })

@@ -175,6 +175,17 @@ test("the shell sends the page's record — to the screen this hand is on, else 
 	assert.match(CAST, /data-cast-nomination/)
 })
 
+test("a cast that names a body makes that screen the hand's — `load`, a `play` naming a record, `present`", () => {
+	// **the owner's fork 1**: *"a cast to a screen makes it the screen you're on"* —
+	// the attachment is what gives a picture the same destination memory a song has
+	// (§7.2: `attach`/`detach` are not verbs, the attachment is the hand's own page
+	// state). **Three spellings and no fourth**: a `load` names a list, a `play` that
+	// carries a record names a body, a `present` names what is up over it — and a
+	// `stop` is the one that gives it back.
+	assert.match(SCREENS, /if \(verb === "load" \|\| \(verb === "play" && want\.record\) \|\| verb === "present"\) \{/)
+	assert.match(SCREENS, /\} else if \(verb === "stop"\) \{/, "a stop is the screen going home, so the hand lets go")
+})
+
 test("the card's Skip names the list's length, the way the bar's own arrow does", () => {
 	// **a list is not a ring** (§7.2's act table, §7.9): `skip` is the next index,
 	// and at the last item there is no next — the act named a place no item holds

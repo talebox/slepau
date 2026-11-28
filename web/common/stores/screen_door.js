@@ -24,8 +24,17 @@
  * `cue.js::attach_row`'s own vocabulary; `false` for the acts that row says are
  * the card's question). A surface that draws more than one door makes **one**
  * hold and shares it — two holds on one page would claim twice.
+ *
+ * **A press that arrives with a body playing brings it along** ([`hand_over`],
+ * hered so no door has to remember it): attaching pauses the palm (`hand.js::
+ * attach`), which is right for a palm moving nothing and wrong for a song a
+ * person pressed to move — so the arrival is the one seam that decides, and
+ * every door in the tree (the room's row, the panel's picker, the corner door,
+ * rilti's bar) presses through it.
  */
-import { attach, claim, detach, refresh_screens } from "./hand.js";
+import { get } from "svelte/store";
+import { attach, claim, detach, hand_over, refresh_screens } from "./hand.js";
+import { attached$ } from "./queue.js";
 import { me } from "./screen.js";
 
 /**
@@ -43,13 +52,29 @@ export function screen_door() {
 		release = null;
 	};
 
-	/** **The press that attaches**: the box asked again, then claim, then
-	 *  attach — never a claim left standing behind a new one. */
+	/** **The press that attaches**: the box asked again, then claim, then the
+	 *  handover, then attach — never a claim left standing behind a new one. **A
+	 *  take of the screen this hand is already on is not a press**: a surface that
+	 *  mounts with an attachment standing asks again (`Screens.svelte`'s
+	 *  `hold_claim`), and running the press again there would pause a palm that
+	 *  never left — or, worse, hand its body over to a screen the person did not
+	 *  press.
+	 *
+	 *  **The handover comes before `attach`, and must**: `attach` ends in
+	 *  `sound_pause()` (`hand.js`), and a pause is a store write (`sound.js:218`) —
+	 *  the reading `hand_over` makes is the state the press was made in, so it has
+	 *  to be taken on the near side of it. (In a browser the `pause` *event* is
+	 *  queued and the read would survive; in a harness whose element fires it at
+	 *  once it would not, and a rule that holds only by accident of one engine's
+	 *  queueing is not a rule.)
+	 */
 	const take = (device) => {
 		if (!device) return;
+		if (String(get(attached$) ?? "") === String(device)) return;
 		let_go();
 		refresh_screens();
 		release = claim(device);
+		hand_over(device);
 		attach(device);
 	};
 

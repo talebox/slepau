@@ -20,6 +20,14 @@ import { get } from "svelte/store"
 
 import { device$ } from "./pose.js"
 import { marks_of } from "./screen_door.js"
+import { readFileSync } from "node:fs"
+
+/** **The door and its handover**, as one text: `take` is what every door presses
+ *  (`Screens.svelte`, `ScreensPanel`, the corner, rilti's bar), and the rule it
+ *  runs beside `attach` lives in `hand.js` — a rule about a body playing, which
+ *  no pure cell can hold. */
+const DOOR = readFileSync(new URL("./screen_door.js", import.meta.url), "utf8")
+const HAND = readFileSync(new URL("./hand.js", import.meta.url), "utf8")
 
 /** The picker's rows: this page's own device, and two others. */
 const ROWS = [
@@ -52,4 +60,31 @@ test("a corner with no name offers nothing, and a known one never itself", () =>
 	} finally {
 		device$.set(was)
 	}
+})
+
+test("a press that arrives with a body playing hands it over, and never steals a screen", () => {
+	// **one seam, every door**: `take` is claim, then the handover, then attach —
+	// and the handover comes before `attach`'s pause, because a pause is a store
+	// write and the reading is the state the press was made in
+	assert.match(DOOR, /release = claim\(device\);\s*\n\s*hand_over\(device\);\s*\n\s*attach\(device\);/, "the door asks, claims, hands over, attaches")
+	// **a second take of the screen this hand is already on is not a press**: a
+	// surface that mounts with an attachment standing asks again, and the press
+	// would pause a palm that never left — or move a body nobody meant to move
+	assert.ok(
+		DOOR.includes('if (String(get(attached$) ?? "") === String(device)) return;'),
+		"a re-take of the screen this hand is on is not a press",
+	)
+	// **the rule** (`docs/vidni.md` §7.2's act table): nothing playing or nothing
+	// nameable moves nothing; a screen already active is never stolen from
+	assert.match(HAND, /if \(!held\.playing \|\| !held\.id\) return Promise\.resolve\(\)/)
+	assert.match(HAND, /if \(active_of\(row\)\) return Promise\.resolve\(\)/, "a move is not a takeover")
+	// **two acts, in this order**: a `play` at the record's first second, then the
+	// `seek` that puts it where the palm was (`cue_acts.js:193-205` names no position)
+	assert.match(
+		HAND,
+		/cast\(key, "play", \{ record: held\.id, kind: held\.kind, title: held\.title \}\)\s*\n\s*\.then\(\(\) => cast\(key, "seek", \{ position: held\.position \}\)\)/,
+	)
+	// **and the palm is empty, not paused** (`sound.js::stop`): a refused write
+	// rejects, so a move that did not happen leaves the body playing here
+	assert.match(HAND, /\.then\(\(\) => sound_stop\(\)\)\s*\n\s*\/\/ .*\n\s*\.catch\(\(\) => \{\}\)/)
 })

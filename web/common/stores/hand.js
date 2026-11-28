@@ -36,6 +36,7 @@ import {
 	CLOCK_TICK_MS,
 	GROUPS,
 	act_of,
+	active_of,
 	cast_door_of,
 	channel_of,
 	claim_up,
@@ -63,6 +64,7 @@ import {
 	route_sound,
 	seek as sound_seek,
 	sound,
+	stop as sound_stop,
 	toggle as sound_toggle,
 } from "./sound.js"
 import { forget_list, items_of } from "./lists.js"
@@ -631,7 +633,13 @@ export function cast(device, verb, opts = {}) {
 	// queue's own `load` comes through here too, so a list started after an edit
 	// is the edited one.
 	if (want.session?.key) forget_list({ kind: want.session.kind, source: want.session.key })
-	if (verb === "load" || (verb === "play" && want.record)) {
+	// **a cast that names a body makes the screen the hand's** (the owner's fork 1:
+	// *"a cast to a screen makes it the screen you're on"*) — `load`, a `play` that
+	// names a record, **and `present`**: a picture given to a screen is a cast like
+	// any other, and the attachment is what gives it the destination memory a song
+	// has (`ScreensPanel::cast_asked`, and `hand_over` beneath it keeps the palm's
+	// own body from being silenced by it).
+	if (verb === "load" || (verb === "play" && want.record) || verb === "present") {
 		if (device) attach(device)
 	} else if (verb === "stop") {
 		// the screen going home is this hand letting go of it
@@ -649,6 +657,60 @@ export function cast(device, verb, opts = {}) {
 	})
 }
 
+/**
+ * **The palm's body goes where the hand goes** (`docs/vidni.md` §7.2, §7.5) —
+ * the one seam every door's press runs beside `attach`, so a hand carrying a
+ * song onto a screen brings it along instead of leaving silence behind.
+ *
+ * **`attach`'s pause is only half a handover** (§7.2): the bar becomes the
+ * screen's and this element goes quiet, which is right for a palm holding
+ * nothing and for one holding a *paused* body — that paused body is exactly
+ * what `detach` hands back. But a palm that is **playing** is a body on its
+ * way somewhere, and pausing it in place stops the song a person pressed to
+ * move: the room showed silence neither end had asked for.
+ *
+ * **The rule, and what it refuses to do**:
+ *
+ * - nothing playing, or nothing this element can name (`!playing || !id`):
+ *   nothing moves, and `attach`'s own pause stands — the body the palm's row
+ *   still draws (`Screens.svelte`).
+ * - a destination that is **already actively playing** (`cue_read.js::active_of`
+ *   — a bed making a sound, or a film of its own): a move is not a takeover, so
+ *   the screen keeps what it has and the palm is only paused.
+ * - otherwise — a paused screen and an empty one are both fair game, §7.5:
+ *   **two acts** at that device, `play` and then a `seek`, because
+ *   `cue_acts.js:193-205` hardcodes the record's first second and discards a
+ *   `position` even though `cast` carries one (`hand.js:604-616`) — a play at a
+ *   second is a play and then a seek, which is §7.2's own act table.
+ *   `sound.position` is the element's own second (`sound.js:219`, `:231`), never
+ *   an extrapolation: `row_at`/`bar_at` read a *sample*, and a hand has no
+ *   element to sample.
+ * - and then the palm is **empty, not paused** (`sound.js::stop`, `:884`):
+ *   `stop` sets `EMPTY` (`:115-132`), and that is the whole of what "the song
+ *   moved" means. A refused write rejects (`cast`), and a move the box would not
+ *   take leaves the palm exactly as it was — the body plays on here.
+ *
+ * **Why a door runs this on the near side of `attach`** (`screen_door.js::
+ * take`): `attach` ends in `sound_pause()`, and a pause is a store write
+ * (`sound.js:218`) — the state read here is the state the press was made in, and
+ * read a pause too late the palm would look like a body that was never playing.
+ * Nothing is written before claim/attach has happened, so the acts this sends
+ * land on a screen the hand is already on.
+ */
+export function hand_over(device) {
+	const key = String(device ?? "")
+	if (!key) return Promise.resolve()
+	const held = get(sound)
+	if (!held.playing || !held.id) return Promise.resolve()
+	const row = (get(screens$) ?? []).find((one) => String(one?.device) === key) ?? null
+	if (active_of(row)) return Promise.resolve()
+	return cast(key, "play", { record: held.id, kind: held.kind, title: held.title })
+		.then(() => cast(key, "seek", { position: held.position }))
+		.then(() => sound_stop())
+		// **a refused write is not a move**: the palm keeps its body (`cast` rejects)
+		.catch(() => {})
+}
+
 /** **The attachment's own reference to a reading** — one open claim while the
  *  hand is on a screen, so the bar's echo is not a surface's to lose. */
 let holding = null
@@ -656,7 +718,10 @@ let holding = null
 /**
  * **Attach the hand's bar to a screen** (§7.2) — one press: the bar becomes the
  * screen's and the hand's own element goes quiet. Its own music is not lost,
- * only paused; detaching hands the bar back to it.
+ * only paused; detaching hands the bar back to it — **and a body that was
+ * playing has already moved there** ([`hand_over`], which every door runs beside
+ * this one), so the pause here is the fallback for a palm that is moving
+ * nothing.
  *
  * **The attachment takes the reading** ([`claim`]'s lifetime rule): one open
  * reading per screen, held here for as long as the hand is on it, so a surface

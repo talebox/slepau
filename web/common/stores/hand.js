@@ -694,8 +694,9 @@ export function cast(device, verb, opts = {}) {
  * take`): `attach` ends in `sound_pause()`, and a pause is a store write
  * (`sound.js:218`) — the state read here is the state the press was made in, and
  * read a pause too late the palm would look like a body that was never playing.
- * Nothing is written before claim/attach has happened, so the acts this sends
- * land on a screen the hand is already on.
+ * Nothing is written before the claim has happened, and `cast` attaches the
+ * screen itself (`hand.js:640`) before its answer comes back — so the acts land
+ * at a screen the hand is already on.
  */
 export function hand_over(device) {
 	const key = String(device ?? "")

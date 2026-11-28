@@ -325,7 +325,7 @@ purpose**; `→` is a place change; `↩` is where you come back from.
 | 23 | a list | a track's `⋯` | *Move up*, *Move down*, *Take it off*, *Go to the album* | Escape |
 | 24 | a list | `⋯` → *Delete list…* | a confirm: *Delete “Night Ferry”? It's a family list — everyone loses it.* | *Keep it* |
 | 25 | a list | `⋯` → *Rename…* | the h1 becomes a field | Escape / Enter |
-| 26 | the bar | the sleeve, or the words beside it | the album's own page — a list's own page when a list is on the bar (`Bar.svelte`'s `open_press`/`on_open`:514-523, `Index.svelte`'s `bar_open`:619-628); a lone record and a film name no key and stay a `span` | the page's own chip (§2.3) |
+| 26 | the bar | the sleeve, or the words beside it | the album's own page — a list's own page when a list is on the bar (`Bar.svelte`'s `open_press`/`on_open`:514-524, `Index.svelte`'s `bar_open`:619-628); a lone record and a film name no key and stay a `span` | the page's own chip (§2.3) |
 | 27 | the bar | the screen glyph, first in the acts | attach, or let go: `Detach from <name>` while this hand is on a screen, else `Attach to <name>` — the one hold `@stores/screen_door` owns (`cue_read.js::attach_row`:717-747, `ScreenRow.svelte`:162-173); more than one screen and the press asks (`ScreenDoor.svelte`'s `ask`) | the same glyph |
 | 28 | the bar | ⏮ / ▶ / ⏸ / ⏭ | one fold (`@stores/screens::bar_toggle`/`bar_prev`/`bar_skip`): a cue at the screen while attached, this hand's element otherwise — the bar has no verb of its own | — |
 
@@ -469,7 +469,7 @@ section line and the first of its sleeves.
 │ today     mon     last wk  mon               │ when .72em muted
 │                                              │
 ├──────────────────────────────────────────────┤
-│  ┌────┐ Sour Candy            0:08 / 2:38 ▸  │ THE BAR (the house's)
+│  ┌────┐ Sour Candy            0:08 / 2:38    │ THE BAR (the house's)
 │  │    │ Chromatica · Lady Gaga   1 of 6      │ 116.5px, unchanged structure
 │  └────┘ ⏮  ⏸  ⏭  ▭                          │ (lane hooks, §9)
 └──────────────────────────────────────────────┘
@@ -1085,11 +1085,11 @@ a control that cannot act is not quiet, it is broken).
 | action | says |
 |---|---|
 | the album's page | the sleeve or the words — `Go to the album` / `Go to the list`, the page's `bar_open` (`Bar.svelte`:514-523, `Index.svelte`:619-628); a lone record and a film stay a `span` |
-| play / pause | ⏸ / ▶ — `bar_press` → the room's `bar_toggle` (`Bar.svelte`:344-359), and nothing at a screen that went quiet (`live`) |
-| previous / next | ⏮ / ⏭ — `bar_prev`/`bar_skip` at a screen, the queue's own `step` for this hand's (`Bar.svelte`:361-368); a film's ends are `Back 10 seconds`/`Forward 10 seconds` (`:621-622`) |
+| play / pause | ⏸ / ▶ — `bar_press` → the room's `bar_toggle` (`Bar.svelte`:343-361), and nothing at a screen that went quiet (`live`) |
+| previous / next | ⏮ / ⏭ — `bar_prev`/`bar_skip` at a screen, the queue's own `step` for this hand's (`Bar.svelte`:364-368); a film's ends are `Back 10 seconds`/`Forward 10 seconds` (`:621-622`) |
 | seek | **one press, two roads**: the band's hairline and the wave are the same handler (`Bar.svelte`:565-586) → `bar_seek` → `press_act`'s `seek` — this hand's element while the bar is the palm's, **an act at the screen while it is the screen's** |
 | attach / let go | the screen glyph first in the acts (`ScreenRow.svelte`:162-173), its word the fold's: `Attach to <name>` / `Detach from <name>`, and `<n> screens` for a question (`cue_read.js::attach_row`:717-747) |
-| the presentation | `✕` = a `dismiss`, drawn only where the fold says one can act (`ScreenRow.svelte`:217-227; `Bar.svelte`'s `take_down`:370-378) |
+| the presentation | `✕` = a `dismiss`, drawn only where the fold says one can act (`ScreenRow.svelte`:217-227; `Bar.svelte`'s `take_down`:369-378) |
 | the sound stopped | the faint line: `The sound stopped — the box isn't answering.` (▶ retries it, `resume` — `Bar.svelte`:589-593) |
 | the panel, its `What's on` and its `After this` | **gone** (2026-12-03, §3.9): the bar does not expand, and the tail is the place's `+ n` |
 

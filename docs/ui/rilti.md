@@ -61,7 +61,9 @@
    The panel that said *Then it ends.* is retired with item 1.
 9. **The corner door joins the bar.** The owner asked for it *"when rilti
    doesn't have its player out"*: a floating pill over a list is a row nobody can
-   press, and the bar already carries the same door (`Bar.svelte`'s `.attach`).
+   press, and the bar already carries the same door (`ScreenRow.svelte`'s
+   `.attach`:162-173, the bar's own row since the dedup — `Bar.svelte` draws no
+   markup).
 10. **The tab strip stops being a web nav** without leaving the house: marks,
     words, counts, a plate instead of an underline — and a refusal, with numbers,
     of the bottom tab bar everybody reaches for first (§10, Q1).
@@ -469,7 +471,7 @@ section line and the first of its sleeves.
 ├──────────────────────────────────────────────┤
 │  ┌────┐ Sour Candy            0:08 / 2:38 ▸  │ THE BAR (the house's)
 │  │    │ Chromatica · Lady Gaga   1 of 6      │ 116.5px, unchanged structure
-│  └────┘ ⏮  ⏸  ⏭  ■  ▭                       │ (lane hooks, §9)
+│  └────┘ ⏮  ⏸  ⏭  ▭                          │ (lane hooks, §9)
 └──────────────────────────────────────────────┘
 ```
 
@@ -1598,7 +1600,8 @@ it not-a-web-nav with marks, counts and a plate. The honest alternative is a
 **bottom** bar, and I refused it with numbers: at 390 the bar is **116.5px** and
 a bottom nav is 48px more, **165px = 19.5% of an 844 screen**, and the bar cannot
 shrink without losing the five acts the lane presses. *If you want it:* the bar
-must lose its second row first (⏮ and ■ into the panel), which is a bar
+must lose its second row first — the acts are one row, and the panel that would
+have taken ⏮ and the rest is retired (`Bar.svelte`:2-12, §3.9) — which is a bar
 decision and a lane change; then the nav can be 48px and the page keeps its
 height. **Silence: top, as drawn.**
 
@@ -2306,7 +2309,7 @@ dial where there is room for one. **Silence: the dial, patched as §11.5 says.**
 > It reads against `apps/rilti/Bar.svelte` (the bar and its panel), `@stores/bar`
 > with `apps/talebox/cue.js` (the fold), `@comps/SoundPill` under
 > `apps/talebox/Screens.svelte` (the room's bar and the shell's pill),
-> `apps/talebox/Cast.svelte` (the corner card), `@comps/Player`'s `pose="ring"`
+> `apps/talebox/ScreensPanel.svelte` (the corner card; it was `Cast.svelte`), `@comps/Player`'s `pose="ring"`
 > (kurji's viewer) and `apps/kurji/Room.svelte` (the grid). The two poses are
 > §11's: **the 390 hand (351 px of column, 17 px root)** and **the desk (1248 px
 > of column, 19 px root)**. Its hooks are `web/e2e/pixels/rilti.mjs`'s — no lane
@@ -2331,7 +2334,7 @@ five surfaces draw tonight, each off that one fold:
 |---|---|---|
 | the hand's bar (rilti) | `apps/rilti/Bar.svelte` | `.what strong` = the picture's facts name (`tavla_….png`), `.at .clock` = the bed's `2:42`, `.at .place` = the bed's `1 of 6`, acts = the bed's |
 | the room's bar / the shell's pill | `@comps/SoundPill` under `apps/talebox/Screens.svelte` | `strong` = the same file name; the faint line = `1 of 6 · Lady Gaga · a picture over the music` |
-| the corner card | `apps/talebox/Cast.svelte` | `.who Kitchen · .place 1 of 6 · .clock 0:13 / 2:42 · .what playing · .over a picture over the music` — five facts, one wrapped paragraph |
+| the corner card | `apps/talebox/ScreensPanel.svelte` (then `Cast.svelte`) | `.who Kitchen · .place 1 of 6 · .clock 0:13 / 2:42 · .what playing · .over a picture over the music` — five facts, one wrapped paragraph |
 | the viewer's dial | `@comps/Player`, `pose="ring"` | the record's own clock in its hollow, and nothing about the screen at all |
 | the grid's tile | `apps/kurji/Room.svelte` | nothing: no mark, no clock, no cast |
 
@@ -2431,7 +2434,7 @@ Every number below is measured or arithmetic on the built boxes (§11.2's
 │▒▒▒▒ the song's own progress (2 px, grabbable) ▒▒▒▒▒▒▒▒▒▒│
 │ ┌────┐ Sour Candy                      0:47 / 2:38      │  loud   16.15 / 600 bright
 │ │ ▤  │ Chromatica · Lady Gaga               1 of 6      │  faint  13.94 muted
-│ └────┘        ⏮    ❚❚    ⏭    ■          ▭              │  acts   44.2 each
+│ └────┘        ⏮    ❚❚    ⏭              ▭              │  acts   44.2 each
 └─────────────────────────────────────────────────────────┘
 ```
 
@@ -2458,9 +2461,10 @@ Every number below is measured or arithmetic on the built boxes (§11.2's
 - **`.at` is unchanged** — `0:47 / 2:38` over `1 of 6`, the bed's both. The
   picture gets no number: it has no clock and no place.
 - **`.acts` gains exactly one glyph**, `✕`, at the row's end: `⏮ ❚❚ ⏭ ▭ ✕` is
-  5 × 44.2 + 4 × 2.55 = **231 px of the 350.9 px row**, and `■` is already
-  absent while a screen's reading stands (`Bar.svelte`'s own rule: a screen
-  keeps playing when this hand lets go). So the row does not crowd.
+  5 × 44.2 + 4 × 2.55 = **231 px of the 350.9 px row**. There is no `■` in any
+  state, and has been none since the row became one card (`Bar.svelte`:615-624 —
+  the acts are the door, ⏮, play/pause, ⏭ and the `✕`). So the row does not
+  crowd.
 - The `✕`'s ink is `--text-muted` at rest, `--text-bright` on hover/focus,
   `--tone-bad` at 14 % as its hover ground — the pixel-for-pixel grammar of the
   panel's tail `✕` and nothing new.
@@ -2551,7 +2555,8 @@ The drawing in §12.2, top. Paused changes two things and no words: the glyph is
   `.at .place` draws nothing — the desk's `.at` is then the film's clock alone.
 - The film's sleeve is its poster (`poster_url({id, kind: "video"})`), the
   `−10/+10` labels are the built `Back 10 seconds`/`Forward 10 seconds`, and the
-  `✕` takes the film down (the screen goes home, §7.5).
+  `✕` takes the film down: a `dismiss` writes `show: null` and nothing else
+  (`cue_acts.js`:280-281), so what was under it stands as it stood.
 
 #### 12.4.6 A cast over a stopped or empty bed
 
@@ -2607,10 +2612,13 @@ stays the door's own word, never a second button.
   facts in one line* again. What the line gave up, **the sleeve still holds** —
   the picture is right there, so the phrase can stand aside for a beat.
 - **The sentence sits on the channel whose act it was.** `cue.js::pending_of`
-  already carries the verb; one pure function (`act_channel`) says which line it
-  belongs to: `play`, `pause`, `skip`, `stop`, `prev`, `seek` → the loud line's
-  channel; `present`, `dismiss` → the faint one. A lost `dismiss` said on the
-  song's line would be the same bug in a smaller font.
+  already carries the verb; one pure function says which line it belongs to —
+  `cue_said.js::act_channel` (`:148-150`) names the faint acts and nothing else:
+  `FAINT_ACTS = ["present", "dismiss"]`, every other verb — `load`, `play`,
+  `pause`, `seek`, `skip`, `stop`, `release`, `clear`, `present_toggle`,
+  `present_step`, `name`, `pin`, `pose` (`cue_acts.js::act_of`:133) — rides the
+  loud line's channel. A lost `dismiss` said on the song's line would be the same
+  bug in a smaller font.
 - `the screen didn't take it` (`LOST_SAID`) is the same slot, one beat later, in
   `--tone-bad`. So is `won't play: …` (`error_said_of`).
 
@@ -2638,7 +2646,7 @@ this row is the record of the fix, not of what stood before it.
 ```
 │ ┌────┐ Slack Tide                    1:12 / 3:14        │
 │ │ ▤  │ Night Ferry · Mira Vane        2 of 9 + 1        │  one place, one home
-│ └────┘        ⏮    ❚❚    ⏭    ■        ▭                │
+│ └────┘        ⏮    ❚❚    ⏭          ▭                │
 ```
 
 Unchanged: the place is `place_of` clamped to the list, `+ 1` is the tail's count
@@ -2943,8 +2951,8 @@ the owner's complaint a row removes per unit of cost*.
 | **B2** | **the bar's two lines** — `apps/rilti/Bar.svelte` | the picture's file name stops being the loudest word in the player | `.what strong` = the loud name; `.what span` = the faint line; the sleeve = the presentation's while it stands; 0 px of height | `.now .what strong/span`, `BAR_FIT`, `data-*` | **S** |
 | **B3** | **the presentation's one act** — `Bar.svelte` + `dismissable_of` | a hand can take a picture off the screen from the bar it is listening on | one `✕`, 2.6 rem (44.2) at the row's end, `--text-muted` → `--text-bright`, `--tone-bad` 14 % ground, title `Take the picture down` / `Take the note down` / `Take the slideshow down` / `Take the video down` | `.acts button` (one more, none moved) | **S** |
 | **B4** | **the copy's third input** — `cue_said.js::present_said_of` | `over the music` is a lie when nothing is under it | a third input — whether the bed **holds** a body — choosing between `over the music` and `on the screen`; the four existing strings do not move | the `vidni` lane's four `over_said` assertions | **S** |
-| **B5** | **the room's bar and the pill** — `apps/talebox/Screens.svelte` | the same pill says the picture's name on one surface and the song's clock on the next | `bar_sub = [artist, place, phrase]`; `strong` = the loud name; the file name leaves by the fold | `data-play="pill"`, `data-pose`, the bare branch's rule | **S** |
-| **B6** | **the corner card's two lines** — `apps/talebox/Cast.svelte` | five facts in one wrapped paragraph are unreadable at 374 px | two rows: `.who`/`.clock`/`.place` then `.what`/`.over`; every `data-cast-*` span keeps its name | all `data-cast-*` | **S** |
+| **B5** | **the room's bar and the pill** — `apps/talebox/Screens.svelte` | the same pill says the picture's name on one surface and the song's clock on the next | `words_of`'s pair on the `read` row (`:166-171`) — the loud name over the other channel's phrase; the file name leaves by the fold (`mark_of`/`on_bar_of`, `bar.js`:420-500) | `data-play="pill"`, `data-pose`, the bare branch's rule | **S** |
+| **B6** | **the corner card's two lines** — `apps/talebox/ScreensPanel.svelte` (then `Cast.svelte`) | five facts in one wrapped paragraph are unreadable at 374 px | two rows: `.who`/`.clock`/`.place` then `.what`/`.over`; every `data-cast-*` span keeps its name | all `data-cast-*` | **S** |
 | **B7** | **the sentences follow their act** — `Bar.svelte` + one pure `act_channel` | a lost `dismiss` said on the song's line is the same bug, smaller | `pending_of`'s verb → the line; the phrase yields to the sentence (the sleeve keeps the fact) | the card's `data-cast-pending` / `data-cast-pending-title` (the bar has no `data-pending` of its own) | **S** |
 | **B8** | **the dial's line and the tile's two marks** — `@comps/Player`, `apps/kurji/Room.svelte` | the viewer never says what is on the screen, and the grid never says what is on at all | one `0.85 em` line under the dial's hollow (the card's door); the tile's `lit` ring + `HEARD` meter for the bed, one `SCREEN` glyph for the presentation | the ring's `.clock`/`data-played`, `Cover`'s `.cover/.blank/.mark`, `data-vt` | **M** |
 
@@ -3240,10 +3248,12 @@ longer a line of its own under the wave: it is absolutely positioned inside
 `.progress`'s band, tiny and tabular, with a soft ground-halo because the peaks
 pass under it (`pointer-events: none`, so the band is still the seek). The line
 it frees is the room's: **`Playing on <screen>`** sits at the band's left end —
-and **only when the screen has a name**. `@stores/bar`'s `attach$` falls back to
-the device id (`row?.name || row?.device`), so the id is filtered out (`named !==
-device`): a room nobody named says nothing rather than small letters. Net: no
-new height, and the bar is one numbers-line shorter.
+and **only when the screen has a name**. `attach$` is written by
+`hand.js::attach` with the screen's name as its fallback (`row?.name || key`,
+`hand.js`:687-690; `bar.js`:104 only declares the empty shape), so the id is
+filtered out (`named !== device`, `Bar.svelte`:293-304): a room nobody named says
+nothing rather than small letters. Net: no new height, and the bar is one
+numbers-line shorter.
 
 **The numbers' end follows the sentence** (the owner, next: *i don't know how i
 feel about these numbers on the right without the Playing on <dev> line… the
@@ -3417,8 +3427,9 @@ longer vanishes whenever nothing is audible. No screen → `null`; one →
 sound); **more than one → `<n> screens` and `act: "card"`**; attached → the same
 row named after its screen, and the press lets go.
 
-**The bar draws the row whenever there is one** (`Bar.svelte`'s `.acts …
-.attach`, the screen glyph at the acts' 2.6rem): the old `door_row && act !==
+**The bar draws the row whenever there is one** (`ScreenRow.svelte`'s `.acts …
+.attach`:158-173 — the row is `ScreenRow`'s since the dedup, and the bar hands it
+the fold; the screen glyph at the acts' 2.6rem): the old `door_row && act !==
 "card"` gate is gone, so the >1 case has a button too — and its press hands the
 question up (`on_door`) instead of doing nothing. The button wears
 `class:on={door_row.act === "detach"}`: the accent's 16 % plate and
@@ -3439,10 +3450,15 @@ corner (`bind:this={corner}`), routes the bar's `on_door` to
 corner stands down while the bar is up (`quiet`), but the question still opens
 it.
 
-**The gate is the player's alone** (`Index.svelte`): `{#if !player_open}`. It used
-to be `{#if !player_open && (!on_air || !door || door.act === "card")}` — a door
-nowhere whenever the bar could not carry one — and that compound was the bug the
-owner kept finding: the corner vanished with the player open and the bar's row
+**The gate is the page's, and the door's is its own** (`Index.svelte`:1361):
+`<ScreenDoor bar_h={on_air ? bar_h : 0} {hold} quiet={on_air} bind:this={corner} />`
+— drawn on every page, and stood down by `quiet` while the bar is up
+(`ScreenDoor.svelte`:55: `drawn = marks.length > 0 && (!quiet || asking)`), so
+the page never hides the door and the corner keeps no press the bar cannot draw.
+There is no `player_open` to gate on any more — *"the player has no panel to be
+open any more"* (`Index.svelte`:1347-1349). The compound it replaced —
+`{#if !player_open && (!on_air || !door || door.act === "card")}` — was the bug
+the owner kept finding: the corner vanished with the player open and the bar's row
 missing a screen.
 
 ### 12.19 The played window is a dash, not a clip (2026-11-25)

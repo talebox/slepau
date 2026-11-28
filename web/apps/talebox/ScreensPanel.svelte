@@ -93,6 +93,7 @@
 		watch_holders,
 	} from "@stores/screens";
 	import { screen_door, marks_of } from "@stores/screen_door";
+	import { hand_over } from "@stores/hand";
 	import { cast_of } from "./stage.js";
 	import {
 		active_of,
@@ -482,6 +483,15 @@
 		return was && marks.some((row) => String(row?.device) === was) ? was : "";
 	};
 
+	/** **Does a press's act ride over the bed, or replace it?** (`stage.js::cast_of`)
+	 *  Only a `present` does. A `play`/`load` press brings the very record the
+	 *  screen is about to get, so it must not also hand the palm's body over first
+	 *  (`@stores/screen_door::take`'s `carry`): the two writes would race, the
+	 *  screen would blip the palm's record and then lose it — and the palm, emptied
+	 *  by the handover, would have nothing to go back to. A `present` is a gift
+	 *  *over* the bed, so the palm's music goes along underneath it (0a). */
+	const rides = (kind, session = null) => !session && cast_of(kind).act === "present";
+
 	/** **A page's own press** (`./cast.js`) — answered where the room says, else
 	 *  the picker *on the record*, which is the one question a press could not
 	 *  answer. A press that sends is a cast, so it **attaches** this hand to that
@@ -490,7 +500,7 @@
 		if (!want) return;
 		const target = destined();
 		if (target) {
-			hold.take(target);
+			hold.take(target, { carry: rides(want.kind, want.session) });
 			const ok = await send_named(want, target);
 			if (ok) drop_nomination();
 			return;
@@ -565,13 +575,13 @@
 		said = "";
 		name_in = row.name || row.device;
 		naming = !row.name || row.name === row.device;
-		hold.take(row.device);
+		const want = $nomination$;
+		hold.take(row.device, { carry: !want || rides(want.kind, want.session) });
 		claimed_for = row.device;
 		if (popup) {
 			close_card();
 			if (naming) open_card();
 		}
-		const want = $nomination$;
 		if (want) send_named(want, row.device).then((ok) => ok && drop_nomination());
 	}
 
@@ -647,21 +657,33 @@
 	 *  though, and a cast attaches** (`hand.js:640` — the owner's fork 1: a cast to
 	 *  a screen makes it the screen you're on), so what became of the palm's body is
 	 *  `hand.js::hand_over`'s or `attach`'s pause — and either way it is a paused
-	 *  body with its own row (`Screens.svelte`), never music silenced invisibly. */
+	 *  body with its own row (`Screens.svelte`), never music silenced invisibly.
+	 *  **The handover is this press's own** (`hand_over` before the write, §7.2):
+	 *  `attach` pauses, and a pause with no second act is the bug this closes. */
 	function present_here(row) {
 		device = row.device;
-		return write(row.device, "present", { present: $sound.id || "", kind: $sound.kind || "" });
+		// 0a — **the palm's body goes where the hand goes** (`hand.js::hand_over`):
+		// `present` attaches (`hand.js:640`), and `attach` alone only pauses the
+		// palm — a picture sent while the palm was playing left silence behind and
+		// no row saying where the music went (the owner's original bug). The
+		// destination already playing is never stolen from, and a body that is not
+		// a bed's is never handed over (§7.2).
+		return hand_over(row.device).then(() =>
+			write(row.device, "present", { present: $sound.id || "", kind: $sound.kind || "" }),
+		);
 	}
 	function dismiss(row) {
 		return write(row.device, "dismiss", { present: row.show?.record || "" });
 	}
 
 	/** **Send what the hand is holding**: the queue as a session when there is one
-	 *  (§7.2), else the single record the bed's own act sent. */
+	 *  (§7.2), else the single record the bed's own act sent. **The press brings
+	 *  its own body**, so the door carries nothing (`screen_door::take`): the
+	 *  handover's `play` would be overwritten by this press's own write. */
 	function send_current(row) {
 		const session = $queue$ ? session_of($queue$) : null;
 		device = row.device;
-		hold.take(row.device);
+		hold.take(row.device, { carry: false });
 		if (session) return write(row.device, "load", { session });
 		return write(row.device, "play", { record: $sound.id || "", kind: $sound.kind || "audio" });
 	}

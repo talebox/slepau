@@ -65,8 +65,13 @@ test("a corner with no name offers nothing, and a known one never itself", () =>
 test("a press that arrives with a body playing hands it over, and never steals a screen", () => {
 	// **one seam, every door**: `take` is claim, then the handover, then attach —
 	// and the handover comes before `attach`'s pause, because a pause is a store
-	// write and the reading is the state the press was made in
-	assert.match(DOOR, /release = claim\(device\);\s*\n\s*hand_over\(device\);\s*\n\s*attach\(device\);/, "the door asks, claims, hands over, attaches")
+	// write and the reading is the state the press was made in. **`carry: false`**
+	// is a press that brings its own body: the record it is about to send is the
+	// one the screen gets, so the palm's must not be handed over first.
+	assert.match(
+		DOOR,
+		/release = claim\(device\);\s*\n\s*if \(carry\) hand_over\(device\);\s*\n\s*attach\(device\);/, ","
+	)
 	// **a second take of the screen this hand is already on is not a press**: a
 	// surface that mounts with an attachment standing asks again, and the press
 	// would pause a palm that never left — or move a body nobody meant to move

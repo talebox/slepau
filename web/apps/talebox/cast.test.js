@@ -38,6 +38,7 @@ const CAST = read("./ScreensPanel.svelte")
  *  picker's card and rilti's strip are drawn here now, so a cell about their
  *  markup reads this file. */
 const CARD = read("./ScreenRow.svelte")
+const HAND = read("../../common/stores/hand.js")
 const DOOR = read("./cast.js")
 const STAGE = read("./stage.js")
 /** **The barrel and its four subjects, as one text** — a cell below holds a
@@ -177,7 +178,7 @@ test("the shell sends the page's record — to the screen this hand is on, else 
 	assert.match(CAST, /if \(\(get\(screens\$\) \?\? \[\]\)\.some\(\(row\) => String\(row\?\.device \?\? ""\) === was\)\) return;/)
 	assert.match(CAST, /last_screen\$\.set\(String\(target \?\? ""\)\);/, "a cast remembers where it went")
 	assert.match(CAST, /last_screen\$\.set\(String\(row\.device\)\);/, "…and a pick is a destination too")
-	assert.match(CAST, /hold\.take\(target\);\s*const ok = await send_named\(want, target\)/)
+	assert.match(CAST, /hold\.take\(target, \{ carry: rides\(want\.kind, want\.session\) \}\);\s*const ok = await send_named\(want, target\)/)
 	assert.match(CAST, /open_card\(\);\s*nominate\(want\);\s*refresh_screens\(\)/)
 	// the verb is `cast_of`'s / a `load` for a session — never a second decision
 	assert.match(CAST, /function send_named\(want, target\)/)
@@ -323,7 +324,11 @@ test("a pick attaches; only a nomination or the card's own Cast sends", () => {
 	assert.match(CAST, /function pick\(row\)/)
 	assert.match(CAST, /if \(want\) send_named\(want, row\.device\)\.then\(\(ok\) => ok && drop_nomination\(\)\);/)
 	const pick = CAST.slice(CAST.indexOf("function pick("), CAST.indexOf("function let_go("))
-	assert.match(pick, /hold\.take\(row\.device\);/)
+	// **a press with its own body carries nothing** (`screen_door::take`'s `carry`,
+	// 0c): the record this press sends is the one the screen gets, so the handover's
+	// `play` would be overwritten — except a `present`, which rides over the bed.
+	assert.match(pick, /hold\.take\(row\.device, \{ carry: /)
+	assert.match(pick, /const want = \$nomination\$;\s*\n\s*hold\.take\(row\.device/s, "the press is read before it takes")
 	// **a bare pick writes no bed or show act of the panel's** — the rule stands.
 	// What changed under it is `hand.js::hand_over`: a press that arrives with the
 	// palm *playing* brings that body along (a `play` and a `seek`), because the door
@@ -335,24 +340,27 @@ test("a pick attaches; only a nomination or the card's own Cast sends", () => {
 	assert.match(CAST, /function send_current\(row\)/)
 	assert.match(CAST, /on:click=\{\(\) => send_current\(row\.row\)\}/)
 	assert.match(CAST, /on:click=\{\(\) => present_here\(row\.row\)\}/)
-	// **the press is the write, and the claim is `cast`'s** (the owner, 2026-12-03:
-	// *"I play some music locally but then I want to cast an image to the screen …
-	// the image casts fine but local play stops"*). The panel claims nothing itself;
-	// `present` is a cast that names a body, so `hand.js:640` attaches — and what
-	// became of the palm's music is `hand.js::hand_over`'s (moved) or `attach`'s
-	// pause (kept, paused, and drawn by `Screens.svelte`), never silence nobody can
-	// see. This panel's own road is the one that does **not** hand over (it writes
-	// without a door's `take`), which is why the pause is the honest half here.
+	// **what became of the palm's music is `hand.js::hand_over`'s (moved) or
+	// `attach`'s pause** (kept, paused, and drawn by `Screens.svelte`), never
+	// silence nobody can see — and the press brings its own body, so it must not
+	// hand the palm's over first (0c: the two writes would race).
 	const present = CAST.slice(CAST.indexOf("function present_here("), CAST.indexOf("function dismiss("))
 	assert.match(present, /write\(row\.device, "present"/)
 	assert.doesNotMatch(present, /hold\.take\(/, "the press itself claims nothing: the verb does")
+	// **the palm's body is handed over before the write** (0a): `present` attaches,
+	// and `attach` alone is a pause — so a picture sent while the palm was playing
+	// has to move the music first (`hand.js::hand_over`, a no-op at a screen that
+	// is already playing and for any body that is not a bed's)
+	assert.match(present, /return hand_over\(row\.device\)\.then\(/, "the present press hands the palm's body over")
+	assert.match(HAND, /if \(cast_of\(held\.kind \|\| "audio"\)\.act !== "play"\) return Promise\.resolve\(\),?/, "a film is not handed to a bed")
+	assert.match(HAND, /if \(active_of\(row\)\) return Promise\.resolve\(\)/, "nor to a screen that is already playing")
 	// and a pick's hold claims (and `@stores/screens::claim` is what publishes
 	// `remote$`, where `strip` and the row's transport read their truth) — one
 	// owner for that pair, not a third spelling of it here
 	assert.match(CAST, /const hold = screen_door\(\)/)
 	assert.match(
 		HOLD,
-		/const take = \(device\) => \{[\s\S]{0,160}?release = claim\(device\);[\s\S]{0,40}?attach\(device\);/,
+		/const take = \(device, \{ carry = true \} = \{\}\) => \{[\s\S]{0,160}?release = claim\(device\);[\s\S]{0,80}?if \(carry\) hand_over\(device\);[\s\S]{0,20}?attach\(device\);/,
 	)
 	// **the row's own transport is `press_of`'s**, not a second reading of the bed:
 	// a film's toggle is the film's, a bed's is its pause/play

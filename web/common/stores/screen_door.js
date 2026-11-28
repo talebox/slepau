@@ -31,6 +31,15 @@
  * person pressed to move — so the arrival is the one seam that decides, and
  * every door in the tree (the room's row, the panel's picker, the corner door,
  * rilti's bar) presses through it.
+ *
+ * **A press that brings its own body carries nothing** (`carry: false`): the
+ * record the press is about to send is the one the screen gets, so handing the
+ * palm's over first is an audible blip at best and, when the write then replaces
+ * what the handover put there, a body the palm has already emptied itself of —
+ * a song that moved to a screen and was overwritten. The one body that rides
+ * rather than replaces is a `present` (§7.2: a show sits over the bed), and it
+ * keeps the handover, so a picture sent while the palm was playing brings the
+ * music along underneath it.
  */
 import { get } from "svelte/store";
 import { attach, claim, detach, hand_over, refresh_screens } from "./hand.js";
@@ -67,14 +76,19 @@ export function screen_door() {
 	 *  queued and the read would survive; in a harness whose element fires it at
 	 *  once it would not, and a rule that holds only by accident of one engine's
 	 *  queueing is not a rule.)
+	 *
+	 *  **`carry`** is the press's answer to *does the body go with me?* — `true`
+	 *  for a pure destination press (the palm's music moves), `false` for a press
+	 *  that brings its own record, which would otherwise be sent one beat after
+	 *  the palm's and lose its place (this file's own note above).
 	 */
-	const take = (device) => {
+	const take = (device, { carry = true } = {}) => {
 		if (!device) return;
 		if (String(get(attached$) ?? "") === String(device)) return;
 		let_go();
 		refresh_screens();
 		release = claim(device);
-		hand_over(device);
+		if (carry) hand_over(device);
 		attach(device);
 	};
 

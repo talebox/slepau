@@ -53,7 +53,7 @@ import {
 	witness_of,
 } from "../../apps/talebox/cue.js"
 import { bar_at, bar_held, place_of, queue_of, session_key, session_of } from "../../apps/talebox/session.js"
-import { exclusive_of } from "../../apps/talebox/stage.js"
+import { cast_of, exclusive_of } from "../../apps/talebox/stage.js"
 import { bar_state, press_act } from "./press.js"
 import { attach$, bar$, bed_at, beds$, remote$ } from "./bar.js"
 import { attached$, route_music, take } from "./queue.js"
@@ -674,6 +674,8 @@ export function cast(device, verb, opts = {}) {
  * - nothing playing, or nothing this element can name (`!playing || !id`):
  *   nothing moves, and `attach`'s own pause stands — the body the palm's row
  *   still draws (`Screens.svelte`).
+ *   `attach`'s pause, which keeps it here with a row (`Screens.svelte`); the
+ *   empty kind is the bed's, the way `screens.js`'s cast fold reads it.
  * - a destination that is **already actively playing** (`cue_read.js::active_of`
  *   — a bed making a sound, or a film of its own): a move is not a takeover, so
  *   the screen keeps what it has and the palm is only paused.
@@ -703,6 +705,10 @@ export function hand_over(device) {
 	if (!key) return Promise.resolve()
 	const held = get(sound)
 	if (!held.playing || !held.id) return Promise.resolve()
+	// **a film is not handed to a bed** (`stage.js::cast_of`): its act is
+	// `present`, and a `play` naming it would write a bed whose body the stage
+	// reads as silent — a kind the screen cannot clock, and the palm's body gone
+	if (cast_of(held.kind || "audio").act !== "play") return Promise.resolve()
 	const row = (get(screens$) ?? []).find((one) => String(one?.device) === key) ?? null
 	if (active_of(row)) return Promise.resolve()
 	return cast(key, "play", { record: held.id, kind: held.kind, title: held.title })

@@ -248,11 +248,18 @@
 	 *  music) and steps this element when none is. Attachment decides *where* the
 	 *  music goes; it does not decide whether a person has a next track. */
 	$: palm_skip = !!($queue$ && queue_next($queue$));
+	/** **the palm's faint line is the record's own** — the artist over the album, the
+	 *  pair the pill drew under its name, and `""` when neither is known (a row can
+	 *  say nothing, it cannot say `undefined`). Without this the palm's row handed
+	 *  `ScreenRow` no `line` at all and the span printed the word (the owner,
+	 *  2026-12-03). */
+	$: palm_line = [$sound.artist, $sound.album].filter(Boolean).join(" · ");
 	$: own_row = {
 		device: "",
 		door: $door$,
 		sleeve: poster_of($sound.id, $sound.kind),
 		title: $sound.title,
+		line: palm_line,
 		clock: palm_clock,
 		wave: {
 			peaks: palm_face?.peaks ?? null,
@@ -408,6 +415,16 @@
 	}
 </script>
 
+<!-- **the column exists only when something is in it** (the owner, 2026-12-03):
+     an empty `div.screens` was a box with its own gap and hairline around nothing,
+     on every page a hand opened with no screen for it. What counts as something is
+     what is *drawn*: a screen's row, or **this hand's own body** — the palm's row is
+     a row of this same list (`{#if held}` below), so a hand playing with no screen
+     in the room draws its one row instead of nothing.
+
+     The room (`all`) keeps the box for its one sentence at an empty house (§7.13):
+     *no screens yet* is a thing to say. -->
+{#if drawn.length || held || all}
 <div class="screens" data-screens={rows.length} data-pose={pose} data-attached={attached}>
 	<!-- **one list, one call** (`docs/ui/rilti.dedup.md` §3): every screen the page
 	     knows is one keyed item of one `{#each}`, the screen this hand is on first,
@@ -491,6 +508,7 @@
 		/>
 	{/if}
 </div>
+{/if}
 
 <style>
 	/* one column under the identity card: the screen this hand is on (or its own

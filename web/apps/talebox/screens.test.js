@@ -186,8 +186,8 @@ test("a screen holding nothing leads with its name and tails with where it rests
 	// **one row draws two lines, not four classes**: the strong line is whatever the
 	// row has to name and the faint one is the rest (4b: `.where`/`.rest` were the
 	// sentence rows' own shapes, and one layout has one spelling)
-	assert.match(ROW, /<strong title=\{row\.title\}>\{row\.title\}<\/strong>/);
-	assert.match(ROW, /<span title=\{row\.line\}>\{row\.line\}<\/span>/);
+	assert.match(ROW, /<strong title=\{row\.title \?\? ""\}>\{row\.title \?\? ""\}<\/strong>/);
+	assert.match(ROW, /<span title=\{row\.line \?\? ""\}>\{row\.line \?\? ""\}<\/span>/);
 	assert.doesNotMatch(ROW, /class="(where|rest|what)" title=\{\w+\}/, "no row carries a second label's own class");
 	// **a screen holding nothing tails with where it rests** — the only branch the fold
 	// has, and it is the roster's own question (`holds_of`), asked once per row

@@ -372,8 +372,11 @@
 			<!-- **the words are the elastic part**, never the wave: a title gives way with
 			     an ellipsis rather than being squeezed by a graphic -->
 			<span class="what">
-				<strong title={row.title}>{row.title}</strong>
-				<span title={row.line}>{row.line}</span>
+				<strong title={row.title ?? ""}>{row.title ?? ""}</strong>
+				<!-- **a prop a caller forgot is no word, never `undefined`**: this span drew
+				     the literal string `undefined` on the palm's own row, which handed the
+				     card no `line` at all (the owner, 2026-12-03) -->
+				<span title={row.line ?? ""}>{row.line ?? ""}</span>
 			</span>
 			<!-- **the row's one door**: the release at a screen this hand is on, the cast at
 			     its own sound — the screen mark, in the accent where the row *is* the screen

@@ -149,7 +149,7 @@ test("the room draws one sound at a time: the screen's bar, or this hand's own",
 	// dimmed** (4c: the row does not re-earn its presses by changing shape)
 	assert.match(attached, /title: here \|\| holding \? words\.strong/);
 	assert.match(attached, /door: here \? head_door : "",/);
-	assert.match(read("../../apps/talebox/ScreenRow.svelte"), /<strong title=\{row\.title\}>/, "one card, not a card over a strip");
+	assert.match(read("../../apps/talebox/ScreenRow.svelte"), /<strong title=\{row\.title \?\? ""\}>/, "one card, not a card over a strip");
 	// the local row is the same card: no screen, and its cast glyph is the one press
 	// (the owner, 2026-12-03: the row that said *this hand* is gone)
 	const local = room.slice(room.indexOf("{#if held}"));

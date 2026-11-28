@@ -2296,9 +2296,10 @@ dial where there is room for one. **Silence: the dial, patched as §11.5 says.**
 > is the **song's**, and the press acts on the **song**. Three words, two
 > channels, and not one of them true of the thing beside it.
 >
-> `docs/vidni.md` §7.3 says the room has two channels; `@stores/bar::bar$` names
-> **one** record and draws **one** clock, and `strip_of_bar` hands that one fold
-> to five surfaces. So this is not a bar tweak: **one fold, one design, five
+> `docs/vidni.md` §7.3 gives the room its cast channels (the idle is the floor
+> over them, §7.5); `@stores/bar::bar$` names **one** record and draws **one**
+> clock, and `strip_of_bar` hands that one fold to five surfaces. So this is not
+> a bar tweak: **one fold, one design, five
 > surfaces** — the hand's bar, the room's bar and the shell's pill, the corner
 > card, the viewer's dial, the grid's tile.
 >

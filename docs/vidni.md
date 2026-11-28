@@ -1608,7 +1608,7 @@ list and a lone record at once:
 | `pause` | `{bed: {playing: false}}` |
 | `seek` | `{bed: {position: s}}` |
 | `skip` | `{bed: {index: i+1, position: 0, duration: 0, playing: true}}` — and **nothing at the last item**: a list is not a ring, so a skip at the end asks for nothing (the act is `null`, and the caller does not press) |
-| `stop` / `release` | `{bed: NO_BED, show: null}` — **the two verbs write byte-identical groups** (`cue_acts.js:249-251`); what differs is the *hand*, and it is not in the act at all: a `stop` is this hand letting go of the screen (`hand.js:636-638`), a `release` leaves the attachment standing |
+| `stop` / `release` | `{bed: NO_BED, show: null}` — **the two verbs write byte-identical groups** (`cue_acts.js:253-254`); what differs is the *hand*, and it is not in the act at all: a `stop` is this hand letting go of the screen (`hand.js:644-646`), a `release` leaves the attachment standing. **No hand presses `stop` any more** (2026-11-28): the panel's one press that empties a screen is `Empty it` — a `release` — and `stop` is *take it with me*'s departure alone (`queue.js::take`), where the let-go is wanted. A press that quietly detaches beside an explicit one was two words for one act, and the silent half was the one nobody could see |
 | `present` | `{show: {record, kind, list: null, until: null, position: 0, duration: 0, sampled_at: 0}}` — a body is a new clock: the old film's seconds and their anchor must not stand on the new one |
 | `dismiss` | `{show: null}` |
 | `clear` | `{bed: {…NO_BED}}`, and **`show` is not named**: a body that reached its end leaves the bed and keeps whatever is up over it. **No hand presses it** — the screen writes its own `clear` when its element ends (`screen.js:1595-1611`) |
@@ -2101,9 +2101,9 @@ binds the **machine and the home**, and neither grows a control — §7.12's
   three shapes; a list keeps its key and its kind). A pin **takes** the screen (it
   is an act, §7.4) and casts nothing, and it **is not a move**: nothing is claimed
   and nothing attached — the class of the `present` claim deleted in `ea89ee0d`.
-- **Release to its home** — on the screen's own strip, beside *Detach* and *Take
-  it with me*. One `release` cue: whatever is cast comes off and the screen lands
-  on its home.
+- **Empty it** — on the screen's own row, beside *Let go* and *Take it with me*.
+  One `release` cue: whatever is cast comes off and the screen lands on its home,
+  and the attachment stands — letting go is its own press (§7.13).
 
 **What the screen does with it**, in the two places the difference lives: it
 **draws** the home exactly as a cast is drawn (`draw_truth`, the same kind table)
@@ -2693,7 +2693,9 @@ one. These are the decisions, and each one is mostly a deletion.
    name field + Name button — a name is asked once, by a prompt, §7.4.)*
 3. **The `⋯` holds exactly four things** — `Detach`/`Attach`, Take it with me,
    Release to its home, Another screen…. Nothing may be added to it without
-   removing one.
+   removing one. *(Superseded, 2026-11-28: the disclosure is gone — three acts
+   stand inline and the fourth was a question the room's own list answers,
+   §7.13's row 3.)*
 4. **`Present` and `Dismiss` move to the item.** Showing a note or a picture is
    the *item's* own cast control — the same act a sound already has — and "take
    it down" is that control pressed again. A panel may not offer to present
@@ -3078,6 +3080,13 @@ read off the echo's `show` and the hand's bar *is* that screen's.
 > the family page (§7.9), and so did the floating disc, its long-press and its
 > chevron.
 >
+> **Trimmed, 2026-11-28 — every press on the panel says what it does.** The
+> two `Cast` buttons became one (it sends what the hand holds), `Stop` left (it
+> wrote the same groups as `release` and differed only by a silent detach, and
+> `Let go` is that press made explicit), `More…` went with them (three rare
+> words fit one line of the card), and the words for the relationship collapsed
+> to three: `Cast to <n>`, `Cast to a screen`, `Let go`.
+>
 > **A hand holding nothing has no slot, and so no card.** The pill renders only
 > while the bar has a record (`held`, `Shell.svelte`), and the card is the pill's
 > door: a hand with nothing playing and no page press has nothing to cast and no
@@ -3088,9 +3097,9 @@ The shape, and the rule it is made of:
 
 | row | what it holds | why |
 |---|---|---|
-| 1 | the bed's transport: `Play`/`Pause`, `Skip`, `Stop` | the same three presses the screen's own hairline wears (§7.3) — the hand is a remote, and a remote has one transport |
-| 2 | **one record, one press, and its word is always `Cast`**: the queue's session when the hand's element is carrying the queue's own item (a `load`), else the record the element holds, in the verb `cast_of` decides from its kind (`play` for the bed, `present` for anything the stage draws) — plus `Dismiss` when something *is* up | **one act, one word** (`ScreensPanel.svelte:805-813`): the page's own press says `Cast` and so does this, and `cast_of`'s sentence is the button's `title` (`Cast: it shows the picture.`) — so `Play this` and `Present` standing side by side, the same offer written twice (§7.12), is gone and neither word is drawn any more. A hand can hold a queue *and* a record at once (an album queued behind the voice note in the palm), so the row says which one it means: the queue when the element is on the queue's own item — the id the queue handed `play`, which is `@stores/queue`'s own `departure` equality — else the element's record. `Dismiss` is a *different* act, so it stands beside the record's press, not in its place |
-| 3 | behind one `More…`: `Detach`, `Take it with me`, `Release to its home` — each drawn only where it can act | rare acts, one quiet press (the card's density; the panel, which has the room, stands them beside every row, `ScreensPanel.svelte:863-878`). The disclosure is an `HTMLDetailsElement` and its witnesses are inside it. **`Attach` is not here** — attaching is the row's own door (§7.14) — and neither is `Another screen…`, which was a row of the old card: the room's list is where a screen is chosen |
+| 1 | the bed's transport: `Play`/`Pause`, `Skip` (a film's own `Back`/`Forward`) | the same presses the screen's own hairline wears (§7.3) — the hand is a remote, and a remote has one transport. **No `Stop`**: it wrote byte-identical groups to `Empty it` (`cue_acts.js:253-254`) and differed only by silently letting go of the hand — which is `Let go`, a press of its own (row 3) |
+| 2 | **one record, one press, and its word is always `Cast`**: what the hand is really holding — the queue's session when the element is carrying the queue's own item (a `load`, `ScreensPanel.svelte:308`), else the record the element holds, in the verb `cast_of` decides from its kind (`play` for the bed, `present` for anything the stage draws, `ScreensPanel.svelte:310`, `:667`) — plus `Dismiss` when something *is* up | **one act, one word, one press** (`ScreensPanel.svelte:883`): the page's own press says `Cast` and so does this, and `cast_of`'s sentence is the button's `title` (`Cast: it shows the picture.`) — so `Play this` and `Present` standing side by side, the same offer written twice (§7.12), is gone and neither word is drawn any more; **the two `Cast` buttons the panel grew back** (a `data-cast-present` beside a `data-cast-play`) are one press now, and `data-cast-play` is the one hook. A hand can hold a queue *and* a record at once (an album queued behind the voice note in the palm), so the row says which one it means: the queue when the element is on the queue's own item — the id the queue handed `play`, which is `@stores/queue`'s own `departure` equality — else the element's record. **The press brings its own body**, so the door carries nothing (`screen_door.js::take`'s `carry`); the one exception is a `present`, which rides *over* the bed and so keeps the palm's handover (`hand.js::hand_over`). `Dismiss` is a *different* act, so it stands beside the record's press, not in its place |
+| 3 | inline under the row: `Let go`, `Take it with me`, `Empty it` — each drawn only where it can act | rare acts, one line (`ScreensPanel.svelte:941-950`). **The `More…` disclosure is gone** (2026-11-28): once row 2 was one press and row 1 had lost `Stop`, the three words fitted the card's own content width — 246 px of 327.6 px at `.acts`' 12.16 px type, padding, borders and gaps included, measured in a font wider than the house's — so a press that only revealed them made a person press twice. `Let go` is drawn on the screen this hand is on, `Take it with me` only with a session to carry, `Empty it` only while the screen holds something. **`Cast` is not here** — attaching is the row's own door (§7.14) — and neither is `Another screen…`, which was a row of the old card: the room's list is where a screen is chosen |
 
 **A page's record is not row 2.** Row 2 is what the *hand* is holding; a record a
 page bound goes to the screen the hand was on without ever appearing here
@@ -3129,20 +3138,19 @@ Nothing is copied into the card and nothing is remembered twice.
   acts are true and one otherwise. Had `Dismiss` *taken the place* of the
   record's verb, presenting over anything already up would have needed the
   record's own surface — a real loss for the sake of one button.
-- `Take it with me` stays **disabled without a session to carry** (a session to
-  leave behind), which is a press that says "not now" rather than a press that
-  cannot work.
+- `Take it with me` is **drawn only with a session to carry** (a session to leave
+  behind), and `Empty it` only while the screen holds something: a press that
+  cannot work is not drawn at all (§7.13's rule above).
 
 **Detached is the same three rows with row 1 absent** (§7.2's table: the hand's
 bar is its own again, and the screen keeps playing what it was), not a second
 shape — the panel used to collapse to two buttons and a sentence.
 
-**`Detach` and `Take it with me` are not the same press** (§7.2, read again
-rather than folded): detaching is the *relationship* — the hand's bar is its own
+**`Let go` and `Take it with me` are not the same press** (§7.2, read again
+rather than folded): letting go is the *relationship* — the hand's bar is its own
 and **the screen plays on**, nothing changes; taking it with me **moves the
 session** into the palm at the echo's position and sends the screen home. One is
-where the bar is, the other is where the music is, so both exist — the second in
-the disclosure, where a rare act belongs.
+where the bar is, the other is where the music is, so both exist, one word each.
 
 **One line of state, not three.** The strip already says the screen's name, its
 place, its clock and what is over the bed, so the panel no longer says `Playing
@@ -3233,12 +3241,13 @@ to attach to"*). `cue.js::attach_row` reads **every** screen the picker's own
 list holds, not only a playing one: an idle screen is where the *next* play
 lands, and the `active_of` filter it replaces is why the button vanished
 whenever nothing was audible. Four readings, one row: **no screen** → `null`;
-**one** → `Attach to <its name>`, and the press attaches there (that screen's own
+**one** → `Cast to <its name>`, and the press attaches there (that screen's own
 transport rides beside it, `control_of`, when it is making a sound); **more than
 one** → `<n> screens` and `act: "card"`, because *which* screen is a question a
 one-line row may not answer — the press opens the one picker this house has
 (`@comps/ScreenDoor`'s `ask`) instead of guessing or going quiet; **attached** →
-the same row, named after the screen it is on, and the press lets go.
+the same row and the word `Let go` (one word for one act, §7.13 — the strip
+beside it names the screen).
 
 **A row that leaves leaves in one frame** (`#268`, the owner's 17.78 s of home at
 60 fps). The bar and the row are two surfaces of one slot, and the room plays no
@@ -3279,16 +3288,16 @@ the controls like we did in rilti's player*). The strip under the pill that said
 `this hand` on one end and *Cast* on the other is gone: the cast door is the
 **first control** in the row now (`ScreenRow.svelte:159-169`, the screen glyph,
 drawn only when `$door$` says there is a door to open), before ⏮/▶/⏭ — the order
-rilti's bar settled on. **`@comps/SoundPill` still declares that control and no
-caller asks for it**: `cast`/`cast_on` (`SoundPill.svelte:123`, `:131`) draw a
-button at `:260`, and the component's one mount (`Player.svelte:668`) neither
-sets it nor listens for `on:cast` — so the pill is a transport again and that
-button is dead code the docs once took for the built door.
+rilti's bar settled on. **`@comps/SoundPill`'s own cast button was deleted**
+(2026-11-28, the audit): `cast`/`cast_on` drew a button no caller could reach —
+the component's one mount (`Player.svelte:668`) neither sets them nor listens
+for `on:cast` — and a door nothing presses is not a shape the docs may take for
+the built one.
 
-**The bar is the row's, not the pill's.** `SoundPill` still declares its `bar`
-shape (`:97`, the words out of the wave and into the layout) and the props that
-layout grew; its one mount passes none of them, and the room's two shapes — the
-bar and the strip under it — are `ScreenRow`'s (§7.15). What the pill still
+**The bar is the row's, not the pill's.** `SoundPill`'s `bar` pose (the words
+out of the wave and into the layout) went the same day and for the same reason:
+its one mount passed none of it, and the room's two shapes — the bar and the
+strip under it — are `ScreenRow`'s (§7.15). What the pill still
 shares with the row is what it always shared: the three glyphs, the seek and the
 clock in one place, so a transport cannot drift between a chat's strip and the
 room. **A film's next is its own +10 s**

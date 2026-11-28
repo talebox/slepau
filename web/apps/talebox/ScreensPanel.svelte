@@ -14,15 +14,16 @@
 	 * box's freshness window — with the screen this hand is on kept as a row even
 	 * after its echo aged out (`docs/vidni.md` §7.1), the row this panel picked
 	 * last first. The rows and the presses are the same in both modes; the
-	 * density only decides how much is drawn beside each row and how many presses
-	 * are folded behind the row's one quiet `More…`:
+	 * density only decides how much truth is drawn beside each row. **No press
+	 * is folded behind a disclosure**: `More…` went with the presses that made it
+	 * pay (2026-11-28, §7.13's row 3) — the three rare acts fit one line of the
+	 * card's own width, so the fold only made a person press twice.
 	 *
 	 * - **popup** — the card: a screen holding something is its name, its state,
 	 *   its home and who holds it, plus the transport a hand reaches for without
 	 *   attaching; the screen this hand is on keeps the strip the bar draws and
-	 *   the full control that used to be the card's detail view. Its rare acts
-	 *   (`Take it with me`, `Release to its home`, `Detach`) sit behind `More…`
-	 *   (§7.13's row 3).
+	 *   the full control that used to be the card's detail view, and its rare
+	 *   acts (`Let go`, `Take it with me`, `Empty it`) stand under it inline.
 	 * - **panel** — inline: the same rows with the *whole* truth beside each —
 	 *   what it is called, what it is showing, its state, its clock, its place,
 	 *   what is up over the bed, why nothing played, its home, who holds it, how
@@ -493,7 +494,7 @@
 	 *  (`@stores/screen_door::take`'s `carry`): the two writes would race, the
 	 *  screen would blip the palm's record and then lose it — and the palm, emptied
 	 *  by the handover, would have nothing to go back to. A `present` is a gift
-	 *  *over* the bed, so the palm's music goes along underneath it (0a). */
+	 *  *over* the bed, so the palm's music goes along underneath it (§7.2). */
 	const rides = (kind, session = null) => !session && cast_of(kind).act === "present";
 
 	/** **A page's own press** (`./cast.js`) — answered where the room says, else
@@ -589,8 +590,8 @@
 		if (want) send_named(want, row.device).then((ok) => ok && drop_nomination());
 	}
 
-	/** **Detach from a screen** (§7.2) — the row's own door once this hand is on
-	 *  it: one owner of the claim and the attachment (`screen_door::leave`). */
+	/** **Let go** (§7.2) — the row's own door once this hand is on it: one owner of
+	 *  the claim and the attachment (`screen_door::leave`). */
 	function let_go() {
 		claimed_for = "";
 		hold.leave();
@@ -659,8 +660,8 @@
 	 *  the queue's session when the hand's element is carrying the queue's own
 	 *  item, else the one record with `cast_of(kind).act`'s verb (a song plays, a
 	 *  picture presents). **The press brings its own body**, so the door carries
-	 *  nothing (`screen_door::take`, 0c) — except a `present`, which rides over the
-	 *  bed and so keeps the palm's handover (0a: `hand.js::hand_over`). The same
+	 *  nothing (`screen_door::take`'s `carry`) — except a `present`, which rides over
+	 *  the bed and so keeps the palm's handover (`hand.js::hand_over`). The same
 	 *  act the pages press for their own records (§7.12), which is the one word
 	 *  this row exists for. */
 	function send_current(row) {
@@ -925,35 +926,24 @@
 						{/if}
 					</div>
 				{/if}
-				{#if popup}
-					{#if row.here}
-						<!-- **Row 3 — the rare acts, behind one quiet press** (§7.13). -->
-						<details class="rare" data-cast-more>
-							<summary title="Detach, take it with me, release">More…</summary>
-							<div class="acts">
-								<button data-cast-detach on:click={let_go} disabled={busy}>Detach</button>
-								{#if claim?.session && !claim?.quiet}
-									<button data-cast-take on:click={take_here} disabled={busy}
-										>Take it with me</button
-									>
-								{/if}
-								{#if holds_of(row.row) && !claim?.quiet}
-									<button data-cast-release on:click={() => release_home(row.row)} disabled={busy}>
-										Empty it
-									</button>
-								{/if}
-							</div>
-						</details>
-					{/if}
-				{:else}
-					<!-- **the panel has the room**: the rare acts stand beside every row,
-					     instead of behind the one quiet press of a card 22rem wide. -->
-					<div class="acts rare">
+				<!-- **Row 3 — the rare acts, inline** (§7.13): `Let go`, `Take it
+				     with me`, `Empty it`, each drawn only where it can act. The
+				     disclosure that used to hide them bought nothing once `Cast` was one
+				     press and `Stop` was gone: the card's content
+				     is 327.6 px wide (22rem less its own 0.7rem padding and border),
+				     and these three words in `.acts`' own type (12.16 px, measured
+				     in DejaVu Sans) are 246 px with their 16 px padding, 2 px border
+				     and 5.6 px gaps — 75% of one line. A press that only reveals
+				     three presses that fit is a press that has to be pressed twice. -->
+				{#if row.here || !popup}
+					<div class="acts">
 						{#if row.here}
-							<button data-cast-detach on:click={let_go} disabled={busy}>Detach</button>
-						{/if}
-						{#if row.here && claim?.session && !claim?.quiet}
-							<button data-cast-take on:click={take_here} disabled={busy}>Take it with me</button>
+							<button data-cast-detach on:click={let_go} disabled={busy}>Let go</button>
+							{#if claim?.session && !claim?.quiet}
+								<button data-cast-take on:click={take_here} disabled={busy}
+									>Take it with me</button
+								>
+							{/if}
 						{/if}
 						{#if holds_of(row.row) && !(row.here && claim?.quiet)}
 							<button data-cast-release on:click={() => release_home(row.row)} disabled={busy}>
@@ -1180,45 +1170,4 @@
 		background: rgba(127, 127, 127, 0.16);
 	}
 
-	/* **The one quiet press** (§7.13): `Detach`, `Take it with me` and `Release
-	   to its home` are rare acts, so a card 22rem wide keeps them behind a
-	   disclosure that says only `More…` until it is opened. The summary **is** the
-	   press, and it is armed by `#chrome`'s own list (`shell.scss` names
-	   `summary`). The panel has the room and draws them beside every row. */
-	.rare {
-		margin: 0;
-		width: 100%;
-	}
-	.rare summary {
-		list-style: none;
-		width: auto;
-		padding: 0.35rem 0.2rem;
-		border-radius: 0.4rem;
-		font-size: 0.78rem;
-		line-height: 1;
-		text-align: right;
-		opacity: 0.6;
-		cursor: pointer;
-		user-select: none;
-	}
-	.rare summary::-webkit-details-marker {
-		display: none;
-	}
-	.rare summary:hover,
-	.rare summary:focus-visible,
-	.rare[open] summary {
-		opacity: 1;
-		background: rgba(127, 127, 127, 0.14);
-	}
-	.rare[open] summary {
-		margin-bottom: 0.4rem;
-	}
-	/* the rare acts stack rather than share a row: their own words are whole
-	   sentences, and a wrapped row of sentences reads as a paragraph of buttons */
-	details.rare .acts {
-		flex-direction: column;
-	}
-	details.rare .acts button {
-		flex: none;
-	}
 </style>

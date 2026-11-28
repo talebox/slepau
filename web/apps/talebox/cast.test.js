@@ -323,7 +323,7 @@ test("a pick attaches; only a nomination or the card's own Cast sends", () => {
 	assert.match(CAST, /if \(want\) send_named\(want, row\.device\)\.then\(\(ok\) => ok && drop_nomination\(\)\);/)
 	const pick = CAST.slice(CAST.indexOf("function pick("), CAST.indexOf("function let_go("))
 	// **a press with its own body carries nothing** (`screen_door::take`'s `carry`,
-	// 0c): the record this press sends is the one the screen gets, so the handover's
+	// `carry`): the record this press sends is the one the screen gets, so the handover's
 	// `play` would be overwritten — except a `present`, which rides over the bed.
 	assert.match(pick, /hold\.take\(row\.device, \{ carry: /)
 	assert.match(pick, /const want = \$nomination\$;\s*\n\s*hold\.take\(row\.device/s, "the press is read before it takes")
@@ -346,14 +346,14 @@ test("a pick attaches; only a nomination or the card's own Cast sends", () => {
 	assert.match(cast, /if \(want === "play"\) return write\(row\.device, "play"/)
 	assert.match(cast, /write\(row\.device, "present"/)
 	// **the press brings its own body**: nothing is handed over for a play/load,
-	// and a present — a show *over* the bed — keeps the palm's handover (0a/0c)
+	// and a present — a show *over* the bed — keeps the palm's handover
 	assert.match(cast, /hold\.take\(row\.device, \{ carry: want === "present" \}\)/)
 	// **the fold says which body it is, once**: the queue when the element really
 	// is on the queue's own item (`Bar.svelte`'s `on_queue`), else the record's kind
 	assert.match(CAST, /\$: on_queue = in_queue \|\| \(!held && !!session\)/)
 	assert.match(CAST, /\$: cast_act = on_queue \? "load" : held \? cast_of\(cast_kind\)\.act : null/)
 	assert.match(CAST, /\$: cast_kind = \$sound\.kind \|\| "audio"/)
-	// **the palm's body is handed over only where a body can move** (0b) — and it
+	// **the palm's body is handed over only where a body can move** (§7.2) — and it
 	// is the guard's own cell, not a second spelling in the press
 	assert.match(HAND, /if \(cast_of\(held\.kind \|\| "audio"\)\.act !== "play"\) return Promise\.resolve\(\)/, "a film is not handed to a bed")
 	assert.match(HAND, /if \(active_of\(row\)\) return Promise\.resolve\(\)/, "nor to a screen that is already playing")
@@ -604,7 +604,12 @@ test("the card's top channel is its transport's, and one act has one word", () =
 	// **a disabled press that cannot act is not drawn** (§7.13)
 	assert.doesNotMatch(CAST, /disabled=\{busy \|\| !claim\?\.session\}/)
 	assert.match(CAST, /\{#if claim\?\.session && !claim\?\.quiet\}[\s\S]{0,300}?<button data-cast-take/)
-	assert.match(CAST, /\{#if holds_of\(row\.row\) && !claim\?\.quiet\}[\s\S]{0,300}?data-cast-release/, "a quiet screen hears no release")
+	assert.match(CAST, /\{#if holds_of\(row\.row\) && !\(row\.here && claim\?\.quiet\)\}[\s\S]{0,300}?data-cast-release/, "a quiet screen hears no release")
+	// **no press is folded behind a disclosure**: the rare acts fit the
+	// card's own width, so the quiet press bought a second press for nothing and
+	// is gone (`docs/vidni.md` §7.13's row 3)
+	assert.doesNotMatch(CAST, /data-cast-more|<details/)
+	assert.match(CAST, /data-cast-detach on:click=\{let_go\} disabled=\{busy\}>Let go</)
 	// **the pin says what it is, and it is the screen's own truth** (§7.5) — the
 	// owner: *"the pin specifically doesn't seem like it works at all. All I see is
 	// always pin to gear (even if music is playing or an image is being shown)"*.

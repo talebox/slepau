@@ -27,9 +27,13 @@
 	 *   `row.place`, `row.say`). Its geometry is the bar's own, and that is the one
 	 *   reason the band is drawn here rather than in `Bar.svelte`.
 	 *
-	 * **It asks no store.** `row` is the caller's fold (`Screens.svelte`,
-	 * `ScreensPanel.svelte`, `rilti/Bar.svelte`) and every verb leaves as an event, so
-	 * the each surface keeps its own fold of the playhead.
+	 * **It asks no store for a row's facts.** `row` is the caller's fold
+	 * (`Screens.svelte`, `ScreensPanel.svelte`, `rilti/Bar.svelte`) and every verb
+	 * leaves as an event, so the each surface keeps its own fold of the playhead.
+	 * Its one subscription is the page's **upgrade pin** (`@stores/upgrade`), which
+	 * is not a fact about the row: it is how the browser's own memory of a URL is
+	 * argued with (`slepau/kurji/src/ends.rs:493-497` — the sleeve's import says
+	 * the rest).
 	 */
 	import { createEventDispatcher } from "svelte";
 	import Waveform from "@comps/Waveform.svelte";
@@ -43,6 +47,16 @@
 	 *  as a URL the caller folded (`row.sleeve`); the bar's is a record id the box
 	 *  draws, so only the bar shape reaches for the component. */
 	import Cover from "../rilti/Cover.svelte";
+	/** **The room's sleeve is a URL a stand-in may already have painted** — a rung
+	 *  still building is served as the original's bytes with `no-store` +
+	 *  `x-upgrade-eta` (`slepau/kurji/src/ends.rs:493-511`), and the browser reuses
+	 *  a same-document image by URL whatever the headers say. So the bytes shown
+	 *  come from the page's pin when there are any (`@stores/upgrade`, the very
+	 *  list `Media.svelte`'s viewer paints from), and the element asks on load
+	 *  whether the URL it just fetched was final. The `src` swap onto an
+	 *  already-fetched `blob:` is a swap, not a flash: no element is re-created, and
+	 *  the row is keyed by device (`Screens.svelte`), so it survives repaints. */
+	import { upgrade_of, upgrade_when_ready, upgraded$ } from "@stores/upgrade";
 
 	const dispatch = createEventDispatcher();
 
@@ -158,6 +172,10 @@
 	$: faint = [ident.lead, row.line].filter(Boolean).join(WORDS_SEP);
 
 	$: playing = !!row.wave?.playing;
+	/** **the sleeve's real bytes, where the page has them** — the row's own path is
+	 *  the key (`@stores/upgrade::key_of`), and a pin is only ever read here, never
+	 *  written: the ask is `upgrade_when_ready`'s, on the element's `load`. */
+	$: sleeve = upgrade_of($upgraded$, row.sleeve) ?? row.sleeve;
 </script>
 
 {#if shape === "bar"}
@@ -419,9 +437,17 @@
 		{/if}
 		<div class="top">
 			<!-- the sleeve: 2.4em of the row's own type — a record is what a hand
-			     recognises across a room (`cue.js::poster_of`) -->
+			     recognises across a room (`cue.js::poster_of`), and the bytes are the
+			     pinned ones where the page has them (see the store's import above) -->
 			{#if row.sleeve}
-				<span class="pic" aria-hidden="true"><img src={row.sleeve} alt="" loading="lazy" /></span>
+				<span class="pic" aria-hidden="true"
+					><img
+						src={sleeve}
+						alt=""
+						loading="lazy"
+						on:load={() => upgrade_when_ready(row.sleeve)}
+					/></span
+				>
 			{/if}
 			<!-- **the words are the elastic part**, never the wave: a title gives way with
 			     an ellipsis rather than being squeezed by a graphic -->

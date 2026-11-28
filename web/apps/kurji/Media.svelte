@@ -1,5 +1,4 @@
 <script context="module">
-	import { writable } from "svelte/store";
 	// **Which origin an element's body is asked on** (`@utils/origin`): the core's
 	// loopback origin serves the same node paths with real HTTP semantics, and the
 	// webview's own door does not — it buffers a whole body and caps a range at 4
@@ -9,54 +8,20 @@
 	// keeps its door paths, because the tile's keys, its `srcset` rungs and its
 	// upgrade list are the *record's* identity, not the wire's.
 	//
-	// Here in the module block, not the instance one: `key_of` below is module
-	// scope and `media_path` is what takes a mapped `currentSrc` back to the
-	// path the door serves.
-	import { media_path, media_srcset, media_url } from "@utils/origin";
-	// The browser reuses a same-document image by URL without consulting
-	// HTTP semantics — `no-store` included — so once stand-in pixels have
-	// painted under the canonical URL, that URL means the stand-in for the
-	// whole page session, whatever the network says. The antidote has the
-	// same lifetime: a page-session list of URL → object URL of the real
-	// bytes, consulted by every stage paint. Module-level on purpose —
-	// walks recreate the component; the pin (and so the list) outlives it.
-	const upgraded$ = writable(new Map());
-	// Keys are path+query: `currentSrc` reports absolute URLs, our src
-	// attributes are relative.
-	const key_of = (url) => {
-		// A mapped URL (`@utils/origin`) is a node path with the loopback origin
-		// in front of it — the key is the *path* the door serves, so the origin
-		// comes off first (`media_path`), exactly as the page's own does when the
-		// browser absolutizes a relative src. The probes below (`retry_after`,
-		// `upgrade_eta`) then ask the door, which is the machine that can answer
-		// "building, come back" rather than a second spelling of the same bytes.
-		const raw = media_path(url);
-		try {
-			const u = new URL(raw, location.origin);
-			return u.pathname + u.search;
-		} catch {
-			return raw;
-		}
-	};
-	// The element's pick is whichever candidate loaded (`currentSrc`), so
-	// an upgrade matches if *any* candidate has one.
-	const upgrade_of = (map, src, srcset) =>
-		map.get(key_of(src)) ??
-		(srcset
-			? srcset
-					.split(",")
-					.map((c) => map.get(key_of(c.trim().split(/\s+/)[0])))
-					.find(Boolean)
-			: undefined);
-	function record_upgrade(url, blob) {
-		upgraded$.update((map) => {
-			const key = key_of(url);
-			const old = map.get(key);
-			if (old) URL.revokeObjectURL(old);
-			map.set(key, URL.createObjectURL(blob));
-			return map;
-		});
-	}
+	// Here in the module block, not the instance one: these are the file's own
+	// spelling of an element's ask, shared by the markup and the walk alike.
+	import { media_srcset, media_url } from "@utils/origin";
+	// **The pin itself is the page's, not this component's** — a few lines more
+	// of why than a viewer wants in its module block, and the room's sleeve
+	// (`@stores/upgrade`, worn by `web/apps/talebox/ScreenRow.svelte`) wears the
+	// same canonical URLs. `upgraded$`, `key_of`, `upgrade_of` and
+	// `record_upgrade` moved there verbatim: a page-session list of URL →
+	// object URL of the real bytes, module-level because walks recreate this
+	// component and the pin (and so the list) outlives it. The browser reuses a
+	// same-document image by URL without consulting HTTP semantics — `no-store`
+	// included (`slepau/kurji/src/ends.rs:493-511`) — so a *different* URL is
+	// the only antidote. `check_upgrade`/`try_upgrade` below stay here: they
+	// also answer the socket's "a build finished" push.
 </script>
 
 <script>
@@ -76,6 +41,8 @@
 	} from "@utils/media";
 	import { bytes_to_pretty } from "@utils/utils";
 	import { record_id } from "@utils/record";
+	// the page's pin (the module block's own words are there, above)
+	import { key_of, record_upgrade, upgrade_of, upgraded$ } from "@stores/upgrade";
 	import { FAMILIES, OUTLINE, family_of, label_of } from "./file_icons";
 	import { as_of, auto_retry, tile_wait, waits_for_bytes } from "./lens";
 	import { make_query, query_from_uri } from "./store";

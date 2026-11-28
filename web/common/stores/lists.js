@@ -23,6 +23,12 @@
  * me* — and neither owns it, so it lives here, beside the wire and under both:
  * a function both call, holding a cache both read.
  *
+ * **A list has a sleeve, and it is a record's id.** An album's is the shelf's own
+ * `Album::cover` (`slepau/rilti/src/shelf.rs:59-71`), a playlist's its first
+ * record's album (`apps/rilti/playlists.js::cover_of`), a reel's its first slide
+ * (`apps/kurji/albums.js::parse_album`'s `cover`). Each owner already names it;
+ * [`list_cover_of`] is the one place it becomes an element's URL.
+ *
  * **The shelf is a seam** (`back_shelf`): rilti's shelf is a POST over
  * **kurji's** socket (`apps/rilti/shelf.js::load_shelf`), and a module that
  * imported that would drag kurji's socket — and chunk's — into every page that
@@ -32,9 +38,11 @@
  * bargain [`./wire.js`] makes: an owner is a call, never an import of somebody
  * else's socket.
  */
+import { get, writable } from "svelte/store"
 import { CHUNK } from "./resources/chunk.ts"
 import { fetchJson } from "../utils/network.ts"
-import { lists_of } from "../../apps/rilti/playlists.js"
+import { poster_at } from "../utils/media.js"
+import { cover_of, lists_of } from "../../apps/rilti/playlists.js"
 import { parse_album } from "../../apps/kurji/albums.js"
 import { subscribeTo } from "./wire.js"
 
@@ -93,6 +101,16 @@ export function forget_lists(kind = "") {
 
 function forget(key) {
 	lists.delete(key)
+	// **a sleeve is the list's too** — a playlist that gained a picture, or lost the
+	// track whose album had one, must not keep the one this page drew. The key is
+	// *deleted*, never blanked: a blank in [`list_covers$`] is an answer, and
+	// [`list_cover_of`] would read it as this list's for the page's life
+	if (get(list_covers$).has(key))
+		list_covers$.update((map) => {
+			const next = new Map(map)
+			next.delete(key)
+			return next
+		})
 	for (const fn of [...heard]) fn(key)
 }
 
@@ -145,6 +163,11 @@ async function album_items(source) {
 		key: source,
 		title: String(album.title ?? ""),
 		artist: String(album.artist ?? ""),
+		// **the album's own picture, kept** (`shelf.rs`'s `Album::cover`: the first
+		// track by filename that carries one). This field arrived from the shelf and
+		// was dropped here, so every sleeve downstream had to re-derive the album's
+		// art from its tracks — and a room's row could not derive it at all
+		cover: String(album.cover ?? ""),
 		items: (album.tracks ?? []).map((track) => ({
 			id: String(track.id ?? ""),
 			title: String(track.title ?? ""),
@@ -162,14 +185,36 @@ async function playlist_items(source) {
 	const answer = await fetchJson("/rilti/playlists", { method: "GET", quiet: true }).then((r) => r.json())
 	const list = lists_of(answer).find((one) => String(one?.id) === id)
 	if (!list) return null
+	// **a playlist's sleeve is the album of the first record it still names** —
+	// `cover_of`'s fold, the same one the Playlists tab draws, so the room's row and
+	// rilti's rail cannot wear two pictures for one list. The shelf is the only
+	// thing that maps a record id to its album, so a page that never backed it
+	// (`back_shelf`) has no sleeve for a playlist while its *items* still read: the
+	// items are rilti's own POST.
+	//
+	// **A shelf that fails is not a playlist that fails**: the sleeve is decoration,
+	// the items are the bed — [`shelf_for_cover`] swallows the shelf's refusal, and
+	// that is the one failure this file is allowed to swallow (a *list's* refused
+	// read is dropped, never answered — [`ask`], and `room_lists.test.js` pins it).
+	const read = shelf ? await shelf_for_cover() : null
 	return {
 		kind: "playlist",
 		key: source,
 		title: String(list.name ?? ""),
 		artist: "",
+		cover: String(cover_of(list, read?.albums, read?.rows) ?? ""),
 		items: (list.tracks ?? []).map((track) => ({ id: String(track ?? ""), title: "" })),
 	}
 }
+
+/** **The shelf, for a sleeve's sake** — `null` when it cannot answer. A playlist's
+ *  picture is an album's, so a page that never backed the shelf reader has none;
+ *  so does a shelf the box refused, and neither is a reason to lose the list. */
+const shelf_for_cover = () =>
+	shelf().then(
+		(one) => one,
+		() => null,
+	)
 
 /** **A reel, by the album note it was made from** — `album:<note id>`
  *  (`apps/kurji/albums.js::reel_of`), whose embeds are the slideshow. An item's
@@ -185,9 +230,70 @@ async function reel_items(source) {
 		key: source,
 		title: String(album.title ?? ""),
 		artist: "",
+		// **a reel's sleeve is its first slide** (`parse_album`'s own `cover`, its
+		// `ids[0]`): the note names the records it holds, and the first is the one a
+		// person sees — the same picture the device draws for a pinned reel
+		// (`screen.js:1455-1475`'s `item_of(list, 0)`)
+		cover: String(album.cover ?? ""),
 		items: (album.ids ?? []).map((one) => ({ id: String(one), title: "" })),
 	}
 }
+
+// ── a list's sleeve ──────────────────────────────────────────────────────
+/**
+ * **Every list's sleeve, per list, for the page's life** — `kind:source` → the
+ * record's poster URL, `""` for a list with no picture. The same key
+ * [`items_of`] caches by, so the sleeve and the items can never be two lists.
+ *
+ * **`""` is an answer, and it is also the ask's own reservation.** A room's row
+ * repaints on every turn of its one-second clock, so a cache that forgot a blank
+ * would be a fetch per second. The first call writes `""` and starts the read;
+ * every call after it — a repaint, a second screen resting on the same album —
+ * reads that blank and asks nothing. A landing writes the URL over it.
+ *
+ * **A failure keeps the blank too**, and that is where this parts from
+ * [`items_of`]: a list the page could not read is a bed nobody can start, so it
+ * is asked again; a *sleeve* is decoration, and a row that asks every second
+ * because a box is offline is worse than a row with no picture.
+ * [`forget_list`] is what clears either.
+ */
+export const list_covers$ = writable(new Map())
+
+/**
+ * **The sleeve of a list**, read from the cache and never from the wire: `""`
+ * while the ask is out, `""` for a list with no picture, the URL once it lands.
+ * Never a second ask — see [`list_covers$`] for why the blank is kept.
+ *
+ * `seen` is the caller's own copy of [`list_covers$`] (`$list_covers$` in a
+ * component). Svelte re-runs a `{@const}` on the names it mentions, so a fold
+ * handed the map repaints the moment an answer lands — and a fold that is not
+ * is only ever right on a repaint something else caused.
+ */
+export function list_cover_of(list, seen = get(list_covers$)) {
+	const key = cover_key_of(list)
+	if (!key) return ""
+	if (seen.has(key)) return seen.get(key)
+	list_covers$.update((map) => new Map(map).set(key, ""))
+	read_cover(list).then((url) => list_covers$.update((map) => new Map(map).set(key, url)))
+	return ""
+}
+
+/** the cache's key — the one [`forget_list`] clears, spelled once */
+const cover_key_of = (list) => {
+	const source = String(list?.source ?? "")
+	return source ? `${String(list?.kind ?? "")}:${source}` : ""
+}
+
+/** **The record a list's sleeve is drawn from, joined into a URL** — the list's
+ *  own read (never a second catalogue), and `@utils/media::poster_at`, which is
+ *  the one place a record's id and its ladder's key become a path. `""` for a
+ *  list with no record to draw: nothing is asked of a door that can only refuse
+ *  (`poster_at` is `""` without an id, as `cue_read.js::poster_of`'s gate says). */
+async function read_cover(list) {
+	const items = await items_of(list)
+	return poster_at(String(items?.cover ?? ""))
+}
+
 /** One note's own view over chunk's socket (`chunks/{id}`: `props.title` and
  *  `body`, never a text to parse). `null` when the box refuses it, and a
  *  timeout so a reading screen is never stuck on a note that will not come.

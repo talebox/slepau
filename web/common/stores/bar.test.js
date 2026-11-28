@@ -366,7 +366,7 @@ test("one truth for which screen: a bar cannot outlive it, and the door row agre
 	assert.equal(get(attach$).attached, "", "the reading's facts name no screen either");
 	const door = attach_row([row], String(get(attached$) ?? ""));
 	assert.equal(door.act, "attach", "the row says attach to the screen that is still playing");
-	assert.equal(door.say, "Attach to Kitchen");
+	assert.equal(door.say, "Cast to Kitchen");
 
 	// **the reverse**: the facts cannot lend a screen the truth does not name (a
 	// half-applied pair — the reading of another screen entirely)

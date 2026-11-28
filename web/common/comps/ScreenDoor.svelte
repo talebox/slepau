@@ -15,7 +15,10 @@
 	 * lets go; one screen → it attaches; **more than one → the list**, and each
 	 * row in that list is its own press. `ask()` opens that list from another
 	 * surface — rilti's bar hands its own button's question here, so the two
-	 * doors are one question in one place.
+	 * doors are one question in one place. **One word for one act** (§7.13): a
+	 * named screen is `Cast to <name>`, the question is `Cast to a screen`, and
+	 * letting go is `Let go` — the mark's `title` still says *on <name>* while
+	 * its accessible name is the act.
 	 *
 	 * **Where it stands**: pinned above the bar (`bar_h` is the bar's measured
 	 * height), and stood down while the bar is up (`quiet`) because the bar
@@ -96,12 +99,17 @@
 					{@const row_live = active_of(row)}
 					{@const here = on === String(row.device)}
 					<li>
+						<!-- **one word for one act** (`docs/vidni.md` §7.13): the
+						     destination is `Cast to <name>` when a screen is named, and
+						     letting go is `Let go`. `Attach to`/`Detach from` said two
+						     things about one relationship; the row names the screen, the
+						     word is the act's. -->
 						<button
 							class="choice"
 							class:live={row_live}
 							class:here
-							title={here ? `Detach from ${name_of(row)}` : `Attach to ${name_of(row)}`}
-							aria-label={here ? `Detach from ${name_of(row)}` : `Attach to ${name_of(row)}`}
+							title={here ? "Let go" : `Cast to ${name_of(row)}`}
+							aria-label={here ? "Let go" : `Cast to ${name_of(row)}`}
 							on:click={() => mark_press(row)}
 						>
 							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
@@ -121,15 +129,16 @@
 			     so it reads as one control in the corner rather than a badge with a
 			     label (`@comps/marks.js`'s `SCREEN`). It wears the accent when this
 			     hand is on a screen, and breathes while one of them is playing. -->
+			<!-- **the mark's word**: its `title` may state where the hand is, but
+			     its **accessible name is the act** (§7.13) — `Let go` while this
+			     hand is on a screen, `Cast to a screen` when it is a question. -->
 			<button
 				class="screen-mark"
 				class:active={live}
 				class:breathing={live && !on}
 				class:here={!!on}
 				title={on ? `On ${name_of(marks.find((row) => String(row.device) === on) ?? { device: on })}` : "Cast to a screen"}
-				aria-label={on
-					? `Detach from ${name_of(marks.find((row) => String(row.device) === on) ?? { device: on })}`
-					: "Cast to a screen"}
+				aria-label={on ? "Let go" : "Cast to a screen"}
 				aria-expanded={marks.length > 1 ? asking : undefined}
 				on:click={door_press}
 			>

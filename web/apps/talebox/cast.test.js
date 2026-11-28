@@ -235,17 +235,16 @@ test("the card lives in the machine's corner, and the sound slot is its door", (
 	)
 	// **opened by the sound slot** — `@comps/SoundPill`'s body dispatches `open`
 	// for the bands that have no other press (a chat's row, a note's embed), and
-	// the room's own sound row hands its press to the card from the pill's own
-	// **cast door** (`SoundPill`'s `cast`, left of ⏮) — the strip that said *this
-	// hand* and *Cast* in a word is gone (the owner, 2026-12-03: *remove the row
-	// that says this hand + cast button and instead put the cast button on the left
-	// side of the controls like we did in rilti's player*). **The room's own row no
-	// longer hands its element on** (`open` is gone from `ScreenRow`): the cast glyph
-	// is its one way in, and the element it used to carry (`{el: root}`) is read by
-	// nothing (`Shell.svelte`'s `open_overlay` takes no event), so a hand that presses
-	// the sound out of habit presses the glyph.
+	// the room's own sound row hands its press to the card from the row's own
+	// **door** (`ScreenRow`, `cue.js::cast_door_of`). **The pill's cast button is
+	// gone** (2026-11-28, the audit): no caller passed `cast`, so it was a glyph
+	// nothing could reach, and the room's card is `ScreenRow`'s. **The room's own
+	// row no longer hands its element on** (`open` is gone from `ScreenRow`): the
+	// cast glyph is its one way in, and the element it used to carry
+	// (`{el: root}`) is read by nothing (`Shell.svelte`'s `open_overlay` takes no
+	// event), so a hand that presses the sound out of habit presses the glyph.
 	assert.match(PILL, /export let open = ""/)
-	assert.match(PILL, /export let cast = ""/)
+	assert.doesNotMatch(PILL, /export let cast|\{#if cast\}/)
 	assert.match(PILL, /on:click=\{\(\) => dispatch\("open", \{ el: root \}\)\}/)
 	assert.doesNotMatch(SLOT, /\bopen=|on:open=/, "the room's own row has no element door")
 	assert.match(SLOT, /on:door=\{toggle_card\}/, "the hand's own pill hands its press to the card")
@@ -254,7 +253,6 @@ test("the card lives in the machine's corner, and the sound slot is its door", (
 	// attached hand's press says *put this there instead*), and the pill draws no
 	// button for an empty word
 	assert.match(SLOT, /door: \$door\$/)
-	assert.match(PILL, /\{#if cast\}/)
 	assert.match(SHELL, /<Screens\b/, "the launcher's corner mounts the room")
 	assert.match(HOME, /<Screens\b/, "…and home mounts the same one")
 	// The slot stays a transport and a state: while attached its faint line leads
@@ -595,7 +593,7 @@ test("the card's top channel is its transport's, and one act has one word", () =
 	assert.doesNotMatch(CAST, /words_of\(/, "a row does not draw the tier's placeholder word")
 	// **the picker's door says what it attaches to** (the row's only press, now
 	// `ScreenRow`'s `panel` shape): the panel hands the word, the row draws it.
-	assert.match(CAST, /attach: `Attach to \$\{row\.name \|\| row\.device\}`/)
+	assert.match(CAST, /attach: `Cast to \$\{row\.name \|\| row\.device\}`/)
 	assert.match(CARD, /aria-label=\{row\.attach\}/)
 	// **one act, one word** (`Cast` everywhere the pages already say it), and the
 	// sentence after it is `cast_of().said`, with no kind in brackets

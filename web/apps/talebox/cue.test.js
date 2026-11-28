@@ -1026,7 +1026,7 @@ test("the attach row reads every screen, and nothing else", () => {
 	// *"after hand detaches no more attach shown"*, 2026-11-27)
 	const lone = { device: "tv", bed: { record: "tadok_lifap", kind: "", position: 30, duration: 200, playing: true } }
 	assert.equal(active_of(lone), true, "a playing single record is active")
-	assert.equal(attach_row([lone], "").say, "Attach to tv")
+	assert.equal(attach_row([lone], "").say, "Cast to tv")
 	assert.equal(active_of({ device: "tv", bed: { record: "tadok_lifap", playing: false } }), false, "paused is not")
 	// no screen at all → no row: a line about nothing is a line spent
 	assert.equal(attach_row([], ""), null)
@@ -1034,21 +1034,21 @@ test("the attach row reads every screen, and nothing else", () => {
 	// always be there if there's any screen (active or inactive)*): it is where the
 	// next press plays, so it gets the same row and the same press
 	assert.deepEqual(attach_row([paused("porog")], ""), {
-		say: "Attach to porog",
+		say: "Cast to porog",
 		act: "attach",
 		device: "porog",
 		control: null,
 	})
-	// one playing → its name, the one press that attaches to it, and that screen's
+	// one playing → its name, the one press that casts to it, and that screen's
 	// own transport beside it (`control_of`: pause it without attaching)
 	assert.deepEqual(attach_row([playing("kitchen", "Kitchen")], ""), {
-		say: "Attach to Kitchen",
+		say: "Cast to Kitchen",
 		act: "attach",
 		device: "kitchen",
 		control: { say: "Pause", act: "bed" },
 	})
 	// the house's habit when nobody has named it (§7.4): the id stands in
-	assert.equal(attach_row([playing("kitchen")], "").say, "Attach to kitchen")
+	assert.equal(attach_row([playing("kitchen")], "").say, "Cast to kitchen")
 	// two screens, one of them passive → still a question: a row per screen would
 	// be home's second list, and the press opens the one picker this house has
 	assert.deepEqual(attach_row([paused("porog", "Porch"), playing("kitchen", "Kitchen")], ""), {
@@ -1067,16 +1067,16 @@ test("the attach row reads every screen, and nothing else", () => {
 		control: null,
 	})
 	// attached → **the same row, and its press lets go** (the owner: *"once a screen
-	// is attached i can't detach from the same place i just attached?"*): the words
-	// name the screen it is on, and the act is the detach beside the attach
+	// is attached i can't detach from the same place i just attached?"*): one word
+	// for one act (`docs/vidni.md` §7.13), and the strip beside it names the screen
 	assert.deepEqual(attach_row([playing("kitchen", "Kitchen")], "kitchen"), {
-		say: "Detach from Kitchen",
+		say: "Let go",
 		act: "detach",
 		device: "kitchen",
 		control: null,
 	})
-	// a screen gone quiet is still the one this page is attached to: let go of the id
-	assert.equal(attach_row([], "kitchen").say, "Detach from kitchen")
+	// a screen gone quiet is still the one this page is attached to: the same word
+	assert.equal(attach_row([], "kitchen").say, "Let go")
 })
 
 test("a screen's transport is for a screen making a sound, and a film's is the film's", () => {

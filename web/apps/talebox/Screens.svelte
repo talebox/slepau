@@ -126,9 +126,6 @@
 	 *  §7.13: *a device id is not a name, and small letters are not something the room
 	 *  should say*). */
 	$: screen_name = String($bar.name || ours?.stage?.name || "");
-	/** …and the handle a press and a reader get: a name, else the device that has
-	 *  none **said**, never drawn. */
-	$: on_name = screen_name || String(ours?.stage?.device || attached);
 	/** **the bar's two words for the room's head** — `cue.js::words_of`'s one ladder
 	 *  (`docs/ui/rilti.md` §12.1, §12.8): the bar's loud word over the other
 	 *  channel's phrase, with the record's own provenance when nothing else is up. */
@@ -206,9 +203,10 @@
 	 *  / detach action"*): it keeps the screen's name as its word while the row has
 	 *  transports to speak for it, and with nothing else to press it says the act
 	 *  itself — a screen that went quiet is one press from the music that was always
-	 *  this hand's (§7.1). */
+	 *  this hand's (§7.1). **One word for one act** (§7.13): letting go is `Let go`,
+	 *  and the screen's name is said by the strip beside it. */
 	$: head_door = $bar.transport
-		? `Detach from ${on_name}`
+		? "Let go"
 		: pose === "quiet" && $bar.palm
 			? "Let go and play here"
 			: "Let go";
@@ -424,7 +422,7 @@
 			shape={here ? "read" : "screen"}
 			row={{
 				device: row.device,
-				attach: here ? "" : `Attach to ${name_of(row)}`,
+				attach: here ? "" : `Cast to ${name_of(row)}`,
 				door: here ? head_door : "",
 				sleeve: words.cover,
 				title: here || holding ? words.strong : shown_name_of(row),

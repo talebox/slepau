@@ -693,7 +693,7 @@ export const poster_of = (id, kind) =>
  * is a reading of **all** of them:
  *
  * - **no screen** → `null`: a row about nothing is a row that takes up a line.
- * - **one** → `Attach to <its name>` (plus that screen's own transport,
+ * - **one** → `Cast to <its name>` (plus that screen's own transport,
  *   [`control_of`], when it is making a sound) and `act: "attach"`: the name
  *   press, and the bar is that screen's (§7.2). The name is the row's, then the
  *   device's — the house's habit wherever a screen is named (`@stores/bar`'s
@@ -703,8 +703,12 @@ export const poster_of = (id, kind) =>
  * - **more than one** → `<n> screens` and `act: "card"`: *which* screen is a
  *   question a one-line row may not answer, so the press opens the one picker
  *   this house has (§7.13) instead of guessing or going quiet.
- * - **attached** → the same row, named after the screen it is on, and its press
- *   lets go (`act: "detach"`).
+ * - **attached** → the same row, and its press lets go (`act: "detach"`, the
+ *   word `Let go`). **One word for one act** (`docs/vidni.md` §7.13): the
+ *   destination is `Cast to <name>` when a screen is named, and the question of
+ *   more than one is `Cast to a screen` (`cast_door_of`); the row does not spend
+ *   its one word on which screen the hand is already on — the strip beside it
+ *   says that (`@stores/bar`'s name).
  *
  * **A paused screen is a screen**: it used to be filtered out on the grounds
  * that only something playing is worth a line, and that is exactly the press the
@@ -723,9 +727,8 @@ export function attach_row(rows, attached = "") {
 	// detach — the same place, the same height, no trip through the card's `More…`
 	// for the act that undoes the act beside it.
 	if (attached) {
-		const row = all.find((one) => String(one?.device) === String(attached))
 		return {
-			say: `Detach from ${row ? name_of(row) : attached}`,
+			say: "Let go",
 			act: "detach",
 			device: String(attached),
 			control: null,
@@ -738,7 +741,7 @@ export function attach_row(rows, attached = "") {
 	if (!all.length) return null
 	if (all.length === 1)
 		return {
-			say: `Attach to ${name_of(all[0])}`,
+			say: `Cast to ${name_of(all[0])}`,
 			act: "attach",
 			device: String(all[0].device),
 			control: control_of(all[0]),

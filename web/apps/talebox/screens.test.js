@@ -64,7 +64,7 @@ const ROWS = ROOM.slice(ROOM.indexOf("{#each drawn"), ROOM.indexOf("{/each}"));
 
 const row = ({ bed = null, show = null } = {}) => ({ device: "kitchen", name: "Kitchen", bed, show });
 /** **the two lines a row draws** — the fold's `title`/`line` and nothing else: an id
- *  is the *handle* a press gets (`Attach to <id>`), never glass (`docs/vidni.md`
+ *  is the *handle* a press gets (`Cast to <id>`), never glass (`docs/vidni.md`
  *  §7.13), so the check below reads the glass and not the door's label. */
 const glass_of = (src) => src.slice(src.indexOf("title: here"), src.indexOf("clock: here"));
 /** where this hand's own sound's one call is — the header above names it in prose,
@@ -175,7 +175,7 @@ test("a screen holding nothing leads with its name and tails with where it rests
 	// the row's two ends: the family's screen mark and the name leading, the rest as
 	// the tail — the mark drawn, never typed. **The markup moved to
 	// `ScreenRow.svelte`** (4a): a *location* change, and the id stays the handle a
-	// press and a reader get (`Attach to <id>`), never the glass (the owner,
+	// press and a reader get (`Cast to <id>`), never the glass (the owner,
 	// 2026-11-29: *"only show the screen name if its not an id"*)
 	assert.match(
 		ROOM,
@@ -571,7 +571,7 @@ test("the room's head is one of four poses, and every one of them is drawn", () 
 	// the accent on its own door, and its word keeps the screen's name while the row
 	// has transports to speak for it
 	assert.match(head, /on:door=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/);
-	assert.match(ROOM, /`Detach from \$\{on_name\}`/);
+	assert.match(ROOM, /\$: head_door = \$bar\.transport\s*\n\t*\? "Let go"/);
 });
 
 test("a bar holding nothing is the same row: its sentence, and the press it keeps", () => {
@@ -676,7 +676,7 @@ test("the bar that is already the screen's is not a door to *where to?*", () => 
 	assert.match(own_call, /on:door=\{toggle_card\}/, "…the same press the pill's body was");
 	// the attached head *has* a door, and it is the release: the screen mark at the
 	// row's end, one press, in the accent (the owner, 2026-11-29)
-	assert.match(ROOM, /`Detach from \$\{on_name\}`/);
+	assert.match(ROOM, /\$: head_door = \$bar\.transport\s*\n\t*\? "Let go"/);
 	assert.match(head, /on:door=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/);
 });
 

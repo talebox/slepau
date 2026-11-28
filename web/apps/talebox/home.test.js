@@ -125,7 +125,7 @@ test("every screen is a door under *you*, and a house with none gets no row", ()
 	// other (the owner, 2026-12-03) — the `active_of` filter is why the button
 	// vanished whenever nothing was audible
 	assert.deepEqual(attach_row([paused("porog", "Porch")], ""), {
-		say: "Attach to Porch",
+		say: "Cast to Porch",
 		act: "attach",
 		device: "porog",
 		control: null,
@@ -136,12 +136,12 @@ test("every screen is a door under *you*, and a house with none gets no row", ()
 	// device's, and the row carries that screen's own transport beside it
 	// (`cue.js::control_of`): pause it, without attaching.
 	assert.deepEqual(attach_row([playing("kitchen", "Kitchen")], ""), {
-		say: "Attach to Kitchen",
+		say: "Cast to Kitchen",
 		act: "attach",
 		device: "kitchen",
 		control: { say: "Pause", act: "bed" },
 	})
-	assert.equal(attach_row([playing("kitchen")], "").say, "Attach to kitchen")
+	assert.equal(attach_row([playing("kitchen")], "").say, "Cast to kitchen")
 
 	// …and a passive screen standing beside it is not a second press: two screens
 	// are one question (`act: "card"`), asked by the one picker this house has
@@ -205,8 +205,8 @@ test("the row is the door, and the let-go is the bar's own last control", () => 
 	assert.doesNotMatch(SLOT, /cast=\{here|let_go=\{here/)
 	assert.match(SLOT, /on:door=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/)
 	assert.match(ROW, /dispatch\("door"\)/, "…and the row's one door says it")
-	assert.match(SLOT, /`Detach from \$\{on_name\}`/, "the release says what it lets go of")
-	assert.match(SLOT, /"Let go and play here"\s*\n\t*: "Let go"/, "…and says it in a word, not only a glyph")
+	assert.match(SLOT, /\$: head_door = \$bar\.transport\s*\n\t*\? "Let go"/, "the release says the act, not the screen")
+	assert.match(SLOT, /"Let go and play here"\s*\n\t*: "Let go"/, "…and a quiet screen keeps the press that also resumes the palm")
 	// **the word went into the press's own name** (4c): the worded `let_go` was a second
 	// look for a control the row already draws, so the release is the same glyph in
 	// every shape and its word is its accessible name and its tooltip

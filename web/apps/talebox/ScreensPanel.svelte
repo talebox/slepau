@@ -781,7 +781,7 @@
 						...row,
 						strip,
 						pending: claim?.pending ?? null,
-						attach: `Attach to ${row.name || row.device}`,
+						attach: `Cast to ${row.name || row.device}`,
 						age: popup ? "" : row.age,
 					}}
 					on:take={() => pick(row)}

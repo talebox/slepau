@@ -35,9 +35,10 @@
 	 * same bar does the same job for every medium — a sound in this hand, a
 	 * screen's session, a film on the television — so `prev`, `skip` and the wave
 	 * (the seek surface, `bar_seek`) are here once and the caller only says
-	 * *which* media it is. **Two shapes, one component** (`bar`, below): a capsule
-	 * where a sound has one line to itself (a chat's row, a note's embed), and the
-	 * room's bar, where the words are the row's two lines and the wave is its floor.
+	 * *which* media it is. **The room's own card is not this shape**: it is
+	 * `ScreenRow`'s (`docs/ui/rilti.dedup.md` §3), and the `bar` pose this file
+	 * carried for it was passable by no caller — it went with the cast button
+	 * (2026-11-28, the audit's dead props).
 	 *
 	 * **The face is asked for here.** `@stores/peaks` is one ask per record for
 	 * the whole session, so a pill beside a pill costs nothing — and the numbers
@@ -57,7 +58,6 @@
 	import { createEventDispatcher } from "svelte";
 	import Waveform from "./Waveform.svelte";
 	import Download from "./Download.svelte";
-	import { SCREEN } from "./marks.js";
 	import { dip } from "@utils/dip";
 	import { id_of, peaks_of } from "@stores/peaks";
 	import { as_named, facts_of } from "@stores/facts";
@@ -90,11 +90,6 @@
 	 *  only a list: a session's previous item, a film's own −10 s, a record's
 	 *  start. "Back" always means something (§7.3). */
 	export let prev = false;
-	/** **the room's shape, not the capsule** (`bar`) — see the CSS's own note: the
-	 *  words come out of the wave and into the layout, the sleeve gets a box, and the
-	 *  wave becomes the bar's floor. One component, one set of handlers, two shapes:
-	 *  a chat's row keeps a capsule where the sound has one line to itself. */
-	export let bar = false;
 	/** the download's filename; `""` draws none */
 	export let name = "";
 	/** **the sleeve of what this pill names** (`@stores/bar::cover`, kurji's rung):
@@ -115,27 +110,6 @@
 	 *  the screen* (the owner: *"does the screen state not say what kind of media
 	 *  it has?"*, 2026-11-27). */
 	export let said = "";
-	/** **The cast door, before the transports** — the owner, 2026-12-03: *remove the
-	 *  row that says this hand + cast button and instead put the cast button on the
-	 *  left side of the controls like we did in rilti's player*. The caller names it
-	 *  (`""` draws none — a door that cannot act is not a control) and hears the
-	 *  press as `cast`.
-	 *
-	 *  **And no caller names it, at `ea89ee0d`.** This component's one mount is
-	 *  `Player.svelte:668` (a chat's strip or a tile), which passes no `cast` and
-	 *  listens for no `on:cast`; the room's rows are `ScreenRow`'s and their door is
-	 *  its own (`docs/vidni.md` §7.13). So the button drawn below is reachable by
-	 *  nothing today — kept, not rewritten, because a spec's sentence is not a
-	 *  reason to delete a component's shape. */
-	export let cast = "";
-	/** **Is the door the accent's?** — true while this hand *is* on a screen, so the
-	 *  one glyph says which way it will act (the owner, 2026-11-25: *that screen
-	 *  icon … as a screen with zero colour it just looks like the act of attaching
-	 *  to it as u press it*). rilti's bar wears the same state on the same glyph
-	 *  (`Bar.svelte`'s `.attach.on`): one mark, one hue, one meaning —
-	 *  `--serration`, the lit sleeve's own, on a faint plate so the state reads at
-	 *  rest as well as under a thumb. */
-	export let cast_on = false;
 	/** the capsule's size, in em — `1` is the shell's pill, and a body in a
 	 *  conversation is sized by its own length (`@utils/media::strip_scale`) */
 	export let scale = 1;
@@ -202,8 +176,8 @@
 	$: titled = words.strong;
 	/** **the faint half of the words**: where in a session it is and what kind of
 	 *  thing is up (`2 of 9`, `a picture over the music`) — the door's line, so
-	 *  the capsule, the bar and the room's own head read one order. In the capsule
-	 *  it is the rest of the woven line; in the bar it is the row's second line. */
+	 *  the capsule and the room's own head read one order. It is the rest of the
+	 *  woven line. */
 	$: sub = words.faint;
 	$: on_wall = words_line(words);
 	/** …and the name a save lands as: the caller's own filename, else the
@@ -227,11 +201,10 @@
 
 <div
 	class="pill"
-	class:bar
 	bind:this={root}
 	style={`--strip-scale:${scale}`}
 	data-play="pill"
-	data-pose={bar ? "bar" : "capsule"}
+	data-pose="capsule"
 	aria-label={on_wall || titled || "audio"}
 >
 	{#if open}
@@ -255,23 +228,6 @@
 	     previous item, a film's −10 s, a record's start. -->
 	{#if cover}
 		<span class="thumb" aria-hidden="true"><img src={cover} alt="" loading="lazy" /></span>
-	{/if}
-	<!-- **the door leads the transports** (`@comps/marks.js`'s screen, the same glyph
-	     rilti's bar wears): one press, the cast card, before ⏮/▶/⏭ — the order the
-	     room's own player settled on. -->
-	{#if cast}
-		<button
-			class="go"
-			class:on={cast_on}
-			type="button"
-			on:click={() => dispatch("cast")}
-			aria-label={cast}
-			title={cast}
-		>
-			<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-				><path d={SCREEN} /></svg
-			>
-		</button>
 	{/if}
 	{#if transport && prev}
 		<button
@@ -330,10 +286,10 @@
 			/>
 		</div>
 	{/if}
-	<!-- **The words, once.** In the capsule they are the sound's own name, faint and
-	     woven through the wave; in the bar they are the row's two lines — what is
-	     on, then where in it (`sub`, the caller's place and kind). **A bar with
-	     nothing to press says what kind of thing is up** (`said`), never the
+	<!-- **The words, once.** They are the sound's own name, faint and woven
+	     through the wave, with where in the session it is under it (`sub`, the
+	     caller's place and kind). **A pill with nothing to press says what kind of
+	     thing is up** (`said`), never the
 	     record's name: a picture's name is the file it was uploaded as
 	     (`tavla_f953e2a2-…`), and the sleeve beside it already says which picture it
 	     is (the owner: *"look at how ugly the attached now looks"*, 2026-11-27). -->
@@ -504,17 +460,6 @@
 		outline: 2px solid currentColor;
 		outline-offset: 1px;
 	}
-	/* **the door is the accent's while this hand is on a screen** — and it is the
-	   mark's colour, never a plate behind it (the owner, 2026-11-25: *can we make
-	   this screen icon … not be a background and instead be a color on the stroke
-	   of the icon itself*). `--serration` is the lit sleeve's own, so the one glyph
-	   says which way it will act without growing a second button. */
-	.go.on {
-		color: var(--serration);
-	}
-	.go.on:hover {
-		color: color-mix(in srgb, var(--serration) 80%, var(--text-bright));
-	}
 	/* a triangle against the bar it skips to — `▷|` read left to right */
 	.skip {
 		position: relative;
@@ -659,88 +604,5 @@
 	.get {
 		flex: 0 0 auto;
 		font-size: 0.7em;
-	}
-
-	/* ── the bar pose (`bar`) ─────────────────────────────────────────────────
-
-	   **The room's own shape**: the capsule is a *strip* (a chat's row, a note's
-	   embed) where the sound has one line to itself; the room is a *list* of
-	   screens, and a screen's bar there is a card with two lines and a wave under
-	   them. The owner, looking at the list (2026-11-28): *"now look how ugly the
-	   row is in home"* — a 580 px capsule that was 90% wave, with the name a faint
-	   almost-invisible string inside it and the sleeve a dot.
-
-	   So the words come out of the wave and into the layout, the sleeve gets a box
-	   of its own, and the wave becomes the bar's **floor**: the whole width, the
-	   height of a seeker, under the words rather than beside them. The transport is
-	   the same three buttons in the same order — one component, one set of
-	   handlers, two shapes, and the caller says which. */
-	.pill.bar {
-		/* the wave takes its own line, so the words get the width */
-		flex-wrap: wrap;
-		align-items: center;
-		row-gap: 0;
-		padding: 0.3em 0.45em 0;
-	}
-	/* the sleeve leads, the words take the slack, the glyphs and the clock end it */
-	.pill.bar .thumb {
-		order: 0;
-	}
-	.pill.bar .words {
-		order: 1;
-		position: static;
-		flex: 1 1 0;
-		min-width: 0;
-		/* the reading is the room's type, not the strip's: the scale is the caller's
-		   size, and a bar's words do not shrink with it */
-		font-size: 0.86em;
-		line-height: 1.3;
-		text-align: left;
-		opacity: 1;
-		white-space: normal;
-		animation: none;
-		pointer-events: none;
-	}
-	.pill.bar .words strong,
-	.pill.bar .words span {
-		display: block;
-		min-width: 0;
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-	.pill.bar .words strong {
-		font-weight: 600;
-	}
-	.pill.bar .words span {
-		font-size: 0.85em;
-		opacity: 0.6;
-	}
-	/* a still has no transport to wear, so its kind word is the whole of the bar and
-	   it leans like the caption it stands in for */
-	.pill.bar .words.bare strong {
-		opacity: 0.75;
-		font-weight: 500;
-	}
-	.pill.bar .words strong + span::before {
-		content: none;
-	}
-	.pill.bar .go {
-		order: 2;
-	}
-	.pill.bar .clock {
-		order: 3;
-	}
-	.pill.bar .get {
-		order: 4;
-	}
-	.pill.bar .wavebox {
-		order: 9;
-		flex: 1 0 100%;
-		min-width: 0;
-		margin-top: 0.28em;
-	}
-	.pill.bar .wavebox :global(.face) {
-		height: 1.1em;
 	}
 </style>

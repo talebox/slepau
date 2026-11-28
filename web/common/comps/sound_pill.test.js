@@ -67,11 +67,12 @@ test("the pill is one component, and the room under *you* is the only place it i
 	// button on the left side of the controls like we did in rilti's player*)
 	assert.match(room, /on:door=\{toggle_card\}/);
 	// **a door exists only if it can act** (`cue.js::cast_door_of`): the word the
-	// room's own row wears comes from the screens, not from a literal, and the pill
-	// draws no button for an empty word
-	assert.match(pill, /export let cast = ""/);
+	// room's own row wears comes from the screens, not from a literal. **The
+	// pill's own cast button is gone** (2026-11-28, the audit): no caller passed
+	// `cast`, so it was a glyph nothing could reach — the room's rows are
+	// `ScreenRow`'s and their door is its own (`docs/vidni.md` §7.13).
 	assert.match(room, /door: \$door\$/);
-	assert.match(pill, /\{#if cast\}/);
+	assert.doesNotMatch(pill, /export let cast|\{#if cast\}/);
 });
 
 test("the clock is the house's, never a spelling of its own", () => {
@@ -141,7 +142,7 @@ test("the room draws one sound at a time: the screen's bar, or this hand's own",
 		/skip: here \? head_skip/,
 		"a next is drawn only where there is one: a list is not a ring",
 	);
-	assert.match(room, /`Detach from \$\{on_name\}`/);
+	assert.match(room, /\$: head_door = \$bar\.transport\s*\n\t*\? "Let go"/);
 	assert.match(attached, /on:door=\{\(\) => \(pose === "quiet" \? let_go_here\(\) : hold\.leave\(\)\)\}/);
 	// …and a screen with **nothing to play** says its sentence in that same row: no
 	// wave, no clock, no transport at a screen with nothing (§7.2) — **and its glyphs,
@@ -181,18 +182,19 @@ test("the pill's transport is one row for every medium, and the wave is its floo
 	const body = pill.slice(pill.indexOf('data-play="pill"'));
 	assert.ok(body.indexOf('dispatch("prev")') < body.indexOf('dispatch("toggle")'), "back sits before play");
 	assert.ok(body.indexOf('dispatch("toggle")') < body.indexOf('dispatch("skip")'), "next sits after play");
-	// **the let-go is not a verb of the pill's own**: the room names it as the pill's
-	// `cast` door (*Detach from <screen>*), so the capsule has no release glyph of
-	// its own between the transports
+	// **the let-go is not a verb of the pill's own**: the room's own row names it
+	// (`Let go`, §7.13), so the capsule has no release glyph of its own between the
+	// transports
 	assert.doesNotMatch(pill, /export let detach|dispatch\("detach"\)/);
 
 	// **one box for the glyph buttons** — two spellings of one button is how a row
 	// goes ragged (the `.next` box this replaced was the second)
 	assert.match(pill, /\.go \{/);
 	assert.doesNotMatch(pill, /\.next \{|\.drop \{/, "no second or third box grew back");
-	// **the bar pose**: the wave moves out of the line and becomes the bar's floor
-	assert.match(pill, /\.pill\.bar \.wavebox \{[^}]*flex: 1 0 100%/);
-	assert.match(pill, /\.pill\.bar \.words \{[^}]*flex: 1 1 0/);
+	// **there is one shape**: the `bar` pose this file carried was passed by no
+	// caller once the room's cards became `ScreenRow`'s, and it went with the
+	// prop (2026-11-28)
+	assert.doesNotMatch(pill, /export let bar|\.pill\.bar /);
 	assert.match(pill, /\.thumb \{[^}]*width: 2\.2em/, "the sleeve has a size of its own — a dot was the bug");
 
 	// **back is a `skip` that names its index** (§7.2, §7.3): the wire has no

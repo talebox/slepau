@@ -28,6 +28,11 @@
 	import { bar_prev, bar_seek, bar_skip, bar_toggle, cast, claimed$, let_go_here, me, screens$ } from "@stores/screens";
 	import { attached$ } from "@stores/queue";
 	import { screen_door } from "@stores/screen_door";
+	import { press_act } from "@stores/press";
+	// **this hand's own body** (§7.2): the row the palm draws is the element's, so its
+	// facts and its presses are the element's too — never `$bar`'s, which while
+	// attached is the *screen's* record (`bar.js:758`)
+	import { seek as sound_seek, sound, toggle as sound_toggle } from "@stores/sound";
 
 	import { toggle_card, door$ } from "./cast.js";
 	import {
@@ -109,8 +114,12 @@
 				...rows.filter((row) => String(row.device) !== attached),
 			]
 		: rows;
-	/** **this hand's own sound** — and only while it is detached (§7.2) */
-	$: held = pose === "own" && !!$bar.src;
+	/** **this hand's own body** — and the gate is the element itself, never the pose
+	 *  (the owner: *"if the palm is playing a song we shouldn't hide the palm's row
+	 *  when attached … it makes the user think that nothing was playing locally"*).
+	 *  A *paused* body counts: it is exactly what `detach` hands back, and
+	 *  `@stores/bar`'s `palm` says the same fact for the quiet pose. */
+	$: held = !!$sound.src;
 	/** the one sentence a hand is owed about the screen it is on (§7.4) */
 	$: told = claim_said(ours);
 	/** **The screen's name — the one it was given, or nothing at all** (`docs/vidni.md`
@@ -203,17 +212,50 @@
 		: pose === "quiet" && $bar.palm
 			? "Let go and play here"
 			: "Let go";
+	/** **the palm's face** — `@stores/peaks`'s one ask per record, the same door a
+	 *  screen's row asks (`face_of`). */
+	$: palm_face = $sound.id ? (face[$sound.id] ?? face_of($sound.id)) : null;
+	/** the palm's length, folded as the pill folds it: the payload's shape, then the
+	 *  element's own */
+	$: palm_secs = palm_face?.secs || Number($sound.duration) || 0;
+	/** **the palm's clock is the pill's own rule** (§12.8): the head while it plays,
+	 *  the total while it does not, the room's `—:—` for a length nobody knows. */
+	$: palm_clock = $sound.playing
+		? clock($sound.position)
+		: palm_secs > 0
+			? clock(palm_secs)
+			: "—:—";
+	/** **the press fold's state for this element** (`press.js::press_act`):
+	 *  `at: "hand"` is the one word that says *this body, not a screen's* — the bar's
+	 *  own state reads `at: "screen"` the moment it is a screen's (`press.js:184`),
+	 *  which is why the palm's row cannot borrow `bar_toggle`/`bar_seek`. */
+	$: palm_state = {
+		at: "hand",
+		playing: !!$sound.playing,
+		position: Number($sound.position) || 0,
+		duration: Number($sound.duration) || 0,
+	};
 	/** **this hand's own row** — the element's facts, not a screen's (§3, 4b): the
-	 *  cast door is its one way in, so its wave is a seeker. */
+	 *  cast door is its one way in, so its wave is a seeker. **It stays drawn while
+	 *  attached** and keeps its own clock, so a person never sees a silence that is
+	 *  not there; `on:toggle`/`on:prev` act on this element (`palm_press`), and a
+	 *  next item is not the palm's at all (`press_act` answers `null` for a hand's
+	 *  skip — a queue's step rides to the screen, §7.2), so the glyph is drawn
+	 *  disabled the way every row's unpressable glyph is. */
 	$: own_row = {
 		device: "",
 		door: $door$,
-		sleeve: $bar.cover,
-		title: $bar.under,
-		clock: bar_clock,
-		wave: bar_wave,
-		prev: true,
-		toggle: true,
+		sleeve: poster_of($sound.id, $sound.kind),
+		title: $sound.title,
+		clock: palm_clock,
+		wave: {
+			peaks: palm_face?.peaks ?? null,
+			secs: palm_secs,
+			position: Number($sound.position) || 0,
+			playing: !!$sound.playing,
+		},
+		prev: !!press_act(palm_state, "prev"),
+		toggle: !!press_act(palm_state, "toggle"),
 	};
 	$: for (const row of rows) ask(row);
 	// **Whoever draws the bar holds the claim** (`docs/vidni.md` §7.2): `attached$`
@@ -251,6 +293,24 @@
 		}
 	};
 	const stop_claim = [bar, attached$].map((one) => one.subscribe(hold_claim));
+
+	/** **A press on the palm's row acts on the palm** — the decisions are the same
+	 *  fold (`press.js::press_act`), only the road is this element's
+	 *  (`sound.js::toggle`, `:837` `seek`): a cue written from this row would drive
+	 *  the *screen* the hand happens to be on, from the row that draws this body. */
+	function palm_press(verb, seconds = 0) {
+		const act = press_act(palm_state, verb, { seconds });
+		if (!act) return Promise.resolve();
+		switch (act.do) {
+			case "toggle":
+				return Promise.resolve(sound_toggle());
+			case "seek":
+				return Promise.resolve(sound_seek(act.position, true));
+			case "start":
+				return Promise.resolve(sound_seek(0));
+		}
+		return Promise.resolve();
+	}
 
 	/** Ask one row's owner for its words, once per state it names (`items_of` and
 	 *  `facts_of` cache; this guard keeps a one-second tick from asking at all). */
@@ -404,15 +464,16 @@
 	     own: no screen, so no `data-screen` — the one row wearing `data-local`. Its
 	     cast door is `$door$` (`cue.js::cast_door_of`), and its wave is a seeker
 	     because the card has no body door (the owner, 2026-11-30: *"the hand row
-	     should have full control over seek"*). Attached, one sound is one row and the
-	     row is the screen's (§7.2). -->
+	     should have full control over seek"*). **Drawn while attached too**: one
+	     sound is one row and the screen's row is the screen's — this one is the body
+	     playing *here*, and hiding it made the room say nothing was playing locally. -->
 	{#if held}
 		<ScreenRow
 			shape="sound"
 			row={own_row}
-			on:toggle={bar_toggle}
-			on:prev={bar_prev}
-			on:seek={(e) => bar_seek(e.detail)}
+			on:toggle={() => palm_press("toggle")}
+			on:prev={() => palm_press("prev")}
+			on:seek={(e) => palm_press("seek", e.detail)}
 			on:door={toggle_card}
 		/>
 	{/if}

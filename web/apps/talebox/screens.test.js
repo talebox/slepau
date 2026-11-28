@@ -515,8 +515,13 @@ test("one sound is one row: the screen's bar, or this hand's own", () => {
 	assert.match(ROOM, /\$: pose = room_pose\(attached, \{ echo: \$bar\.remote, quiet \}\)/);
 	assert.match(ROOM, /\$: attached = \$bar\.remote \? String\(\$bar\.device \?\? ""\) : String\(\$attached\$ \?\? ""\)/);
 	assert.match(ROOM, /\{#each drawn as row \(row\.device\)\}[\s\S]*?<ScreenRow/);
-	// …and this hand's own row is drawn only while it is detached
-	assert.match(ROOM, /\$: held = pose === "own" && !!\$bar\.src/);
+	// …and this hand's own row **stays drawn while attached** (the owner: *"if the
+	// palm is playing a song we shouldn't hide the palm's row when attached … it
+	// makes the user think that nothing was playing locally"*): the gate is the
+	// element's own body, never the pose — and never `$bar`, which attached is the
+	// screen's record (`bar.js:758`)
+	assert.match(ROOM, /\$: held = !!\$sound\.src/);
+	assert.doesNotMatch(ROOM, /\$: held = pose ===/);
 	assert.match(ROOM, /\{#if held\}/);
 	// **the other screens' rows do not draw a pill**: one wave, three glyphs, one door
 	assert.match(ROWS, /<ScreenRow/);
@@ -602,6 +607,19 @@ test("the hand's own sound is the same card as a screen's, with the cast on its 
 	assert.doesNotMatch(own, /class="strip"/, "one object, not a card over a strip");
 	assert.doesNotMatch(own, /class="where own"/, "…and no row says `this hand`");
 	assert.match(own, /door: \$door\$/, "the cast is the row's door");
+	// **and its presses act on the palm** (`press.js::bar_state` reads `at: "screen"`
+	// the moment the bar is a screen's, `:184`, so `bar_toggle`/`bar_seek` from this
+	// row drove the screen the hand is on). The decisions stay the one fold
+	// (`press_act` with this element's state); only the road is `@stores/sound`'s
+	assert.match(own, /prev: !!press_act\(palm_state, "prev"\)/);
+	assert.match(own, /toggle: !!press_act\(palm_state, "toggle"\)/);
+	assert.match(ROOM, /import \{ seek as sound_seek, sound, toggle as sound_toggle \} from "@stores\/sound"/);
+	assert.match(own_call, /on:toggle=\{\(\) => palm_press\("toggle"\)\}/);
+	assert.match(own_call, /on:prev=\{\(\) => palm_press\("prev"\)\}/);
+	// …and **a next item is not the palm's** (`press_act` answers `null` for a hand's
+	// skip): the glyph is drawn and dimmed by the caller's flag, never wired
+	assert.doesNotMatch(own, /skip:/);
+	assert.doesNotMatch(own_call, /on:skip=/);
 	assert.match(own_call, /on:door=\{toggle_card\}/);
 	assert.doesNotMatch(own, /\bsrc=/, "no download chip: the row takes no `src`");
 	// **a door exists only if it can act** (`cue.js::cast_door_of`): the word and
@@ -645,7 +663,7 @@ test("the bar that is already the screen's is not a door to *where to?*", () => 
 	assert.doesNotMatch(head, /open="Cast to a screen"/, "the attached bar asks nothing");
 	assert.doesNotMatch(head, /\bon:open=/, "…and opens nothing");
 	const own_call = ROOM.slice(own_at, ROOM.indexOf("{/if}", own_at));
-	assert.match(own_call, /on:seek=\{\(e\) => bar_seek\(e\.detail\)\}/, "its wave is a seeker: no body door takes the press");
+	assert.match(own_call, /on:seek=\{\(e\) => palm_press\("seek", e\.detail\)\}/, "its wave is a seeker: no body door takes the press");
 	assert.doesNotMatch(own_call, /\bopen=|on:open=/, "no element door: the cast glyph is the card's one way in");
 	assert.match(ROOM, /door: \$door\$/, "…and that glyph is the cast door's own word");
 	assert.match(own_call, /on:door=\{toggle_card\}/, "…the same press the pill's body was");

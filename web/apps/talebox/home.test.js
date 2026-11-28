@@ -217,7 +217,11 @@ test("the row is the door, and the let-go is the bar's own last control", () => 
 		/const press = \(act, device = ""\) => \{\s*if \(act === "detach"\) return leave\(\);\s*if \(act === "attach"\) return take\(device\);/,
 	)
 	assert.match(HOLD, /const leave = \(\) => \{\s*let_go\(\);\s*detach\(\);/)
-	assert.match(HOLD, /refresh_screens\(\);\s*release = claim\(device\);\s*attach\(device\);/)
+	assert.match(HOLD, /refresh_screens\(\);\s*\n\s*release = claim\(device\);\s*\n\s*hand_over\(device\);\s*\n\s*attach\(device\);/)
+	// **and the take is the *arrival*** ([`hand_over`]): a press at the screen this
+	// hand is already on is no press at all — a surface that mounts with an
+	// attachment standing would otherwise pause a palm that never left
+	assert.ok(HOLD.includes('if (String(get(attached$) ?? "") === String(device)) return;'))
 })
 
 test("the room is one component under *you*, and home draws only what is on", () => {

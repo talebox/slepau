@@ -117,7 +117,15 @@ test("the room draws one sound at a time: the screen's bar, or this hand's own",
 	// is the attachment's (`Screens.svelte`, `cue.js::room_pose`), never the echo's:
 	// an attached hand with no reading yet is *landing*, not detached.
 	assert.match(room, /\$: pose = room_pose\(attached, \{ echo: \$bar\.remote, quiet \}\)/);
-	assert.match(room, /\$: held = pose === "own" && !!\$bar\.src/, "the local row is the detached one");
+	// **and this hand's own row is no longer the detached one** (the owner, later:
+	// *"if the palm is playing a song we shouldn't hide the palm's row when attached
+	// … it makes the user think that nothing was playing locally"*): its gate is the
+	// element's own body, and its facts are `@stores/sound`'s — `$bar` attached is the
+	// **screen's** record (`bar.js:758`), and a row drawn from it drew the screen twice
+	assert.match(room, /\$: held = !!\$sound\.src/, "the local row is the palm's body, whatever the pose");
+	assert.doesNotMatch(room, /\$: held = pose ===/);
+	assert.match(room, /sleeve: poster_of\(\$sound\.id, \$sound\.kind\)/);
+	assert.match(room, /position: Number\(\$sound\.position\) \|\| 0/, "the palm's clock is the element's");
 	// **the attached screen is the room's one list's favourite item** (§3, one call):
 	// `here` is the whole of the head, so no screen is drawn in two places and
 	// attaching cannot move it between components

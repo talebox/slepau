@@ -28,6 +28,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { compile } from "svelte/compiler";
 import { room_source } from "../../common/stores/room_source.js";
+import { strip_comments } from "../../lint_islands.js";
 import { parse as parse_js } from "acorn";
 import {
 	active_of,
@@ -538,6 +539,19 @@ test("a screen resting on a list wears the list's sleeve", () => {
 	// first), and the gear is no list and no sleeve at all
 	assert.notEqual(rest_cover_of({ record: "kama_tulip", kind: "audio" }), "");
 	assert.equal(rest_cover_of("gear"), "");
+});
+
+test("a record's facts are the store's ask, never a fetch of the room's own", () => {
+	// **one ask per record per page session** (`@stores/facts`): the room draws a
+	// bed, a show and a pin out of the same facts, and a drawing a newest row
+	// cancelled is re-driven (`screen.js::draw_bed`) — so the read goes through the
+	// store that keeps the session's answer and joins the asks in flight, the door
+	// the card's own name already asks (`sound.js::ask_name`). A `fetch` beside it
+	// was a second door for one record, and a refusal the page then forgot.
+	const STORE = strip_comments(room_source());
+	assert.doesNotMatch(STORE, /kurji\/\$\{[^}]+\}\/facts/, "the facts door is the store's to open");
+	assert.match(STORE, /import \{ facts_of \} from "\.\/facts\.js"/, "the store is the room's one way in");
+	assert.match(STORE, /const facts = await facts_of\(record\)/, "and the truth read is its answer");
 });
 
 test("the room's bar draws the two channels, and the file name leaves by the fold", () => {

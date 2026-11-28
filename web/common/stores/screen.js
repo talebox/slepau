@@ -36,7 +36,7 @@ import { get, writable } from "svelte/store"
 import { CHUNK } from "./resources/chunk.ts"
 import { device$, pose$, turn as turn_pose } from "./pose.js"
 import { kind_of, PICTURE_STAGE_Q, VIDEO_STAGE_Q } from "../utils/media.js"
-import { fetchE, fetchJson } from "../utils/network.ts"
+import { fetchJson } from "../utils/network.ts"
 import { media_url } from "../utils/origin.js"
 import {
 	act_of,
@@ -82,6 +82,7 @@ import {
 } from "./sound.js"
 import { press_act } from "./press.js"
 import { finished } from "./queue.js"
+import { facts_of } from "./facts.js"
 import { items_of, note_of } from "./lists.js"
 import { send, subscribeTo } from "./wire.js"
 
@@ -1817,11 +1818,13 @@ function failed_element(error) {
 }
 
 /**
- * **What the record is, fetched** — never what the row said. A note is chunk's
- * own view (`props.title` and `body`; the block is never text); every other
- * record is kurji's facts door, whose probe is read through the one kind check
- * (`kind_of`). A record that cannot be read is `unknown`, and `shown_of` draws it
- * as words.
+ * **What the record is** — never what the row said. A note is chunk's own view
+ * (`props.title` and `body`; the block is never text); every other record's
+ * facts come through `@stores/facts`, this page's one door to kurji's
+ * `/{id}/facts` — **one ask per record per page session**, and a refusal kept as
+ * the session's answer rather than a question each drawing asks again. Its probe
+ * is read through the one kind check (`kind_of`). A record that cannot be read is
+ * `unknown`, and `shown_of` draws it as words.
  */
 async function truth_of(record, kind) {
 	if (!record)
@@ -1836,8 +1839,25 @@ async function truth_of(record, kind) {
 			return { kind: "unknown", error: "unknown", said: "That note isn't here — nothing is drawn." }
 		return { kind: NOTE, title: view.props?.title ?? "", body: view.body ?? "" }
 	}
+	// **the box has no such record** (§7.6): an HTTP refusal is a record that will
+	// not play — `unknown`, the word `kind_of` already has for it — and not the
+	// same fact as a record the box knows and this screen cannot draw (a
+	// `document`: a sentence, and the music plays on, §4)
+	const refused = {
+		kind: "unknown",
+		error: "unknown",
+		said: "The box doesn't know that record — nothing is drawn.",
+	}
 	try {
-		const facts = await fetchE(`/kurji/kurji/${record}/facts`).then((r) => r.json())
+		// **the facts come through the store, never a fetch of our own**
+		// (`./facts.js:74`, `:76` — the session's answers and the asks in flight):
+		// the record a bed or a pin draws again costs no second ask, and a `404` is
+		// remembered as this page's word instead of being asked once per drawing
+		const facts = await facts_of(record)
+		// **`null` is a refusal and a door we never reached alike**, and the store
+		// folds both into it (`./facts.js::facts_of` — it never throws, so this is
+		// the branch, and the `catch` below is only a belt)
+		if (!facts) return refused
 		// the one check: the record's own probe row first, the mime second
 		const truth = kind_of({ meta: { type: facts.mime, probe: { kind: facts.kind } } })
 		// **a full-bleed thing is asked at the rung of the box it paints in**
@@ -1846,7 +1866,9 @@ async function truth_of(record, kind) {
 		// handing a shown picture the facts door's own `POSTER_Q` is exactly
 		// the soft, upscaled 500 the owner reported (2026-11-25). Everything
 		// else keeps the facts door's key: a sound's cover is blurred behind the
-		// room and its 500 rung is deliberate.
+		// room and its 500 rung is deliberate. That key arrives **composed** — a
+		// URL, not the door's bare `type=…&max=…` (`./facts.js`'s `poster_at`),
+		// which is what an element's `poster` may be handed.
 		const poster =
 			exclusive_of(truth)
 				? VIDEO_STAGE_Q
@@ -1855,14 +1877,6 @@ async function truth_of(record, kind) {
 					: facts.poster
 		return { kind: truth, title: facts.name ?? "", poster }
 	} catch {
-		// **the box has no such record** (§7.6): an HTTP refusal is a record that
-		// will not play — `unknown`, the word `kind_of` already has for it — and
-		// not the same fact as a record the box knows and this screen cannot draw
-		// (a `document`: a sentence, and the music plays on, §4)
-		return {
-			kind: "unknown",
-			error: "unknown",
-			said: "The box doesn't know that record — nothing is drawn.",
-		}
+		return refused
 	}
 }

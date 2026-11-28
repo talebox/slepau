@@ -53,3 +53,46 @@ test("a drawing's own sample is the start's first word", async (t) => {
 		"a sample, written as an act",
 	)
 })
+
+/** A record no other cell in this file plays — the store's answer is the page
+ *  session's, so a record already read is not a second ask's proof. */
+const LONE = "balu_tenov"
+
+const LONE_FACTS = { [LONE]: { kind: "audio", name: "Balu" } }
+
+test("a record the room draws is asked for its facts once", async (t) => {
+	// **one ask per record per page session** (`@stores/facts`): the cast's row is
+	// drawn, cancelled by the newest row and drawn again (`screen.js::draw_bed`'s
+	// re-drive), and a second cast of the same record is the same drawing — so the
+	// drawing re-reads the record while the door behind it should not open twice.
+	const r = room({ facts: LONE_FACTS })
+	// the room's own fake box is this page's whole `fetch`; the cell wraps it to
+	// count the door (`room_played.test.js`'s shape) and puts it back before
+	// `close` restores the page's own
+	const box = globalThis.fetch
+	const asked = []
+	t.after(async () => {
+		globalThis.fetch = box
+		await r.close()
+	})
+	globalThis.fetch = (url, init) => {
+		asked.push(String(url))
+		return box(url, init)
+	}
+	const door = () => asked.filter((url) => url.endsWith(`/kurji/kurji/${LONE}/facts`)).length
+	r.element()
+	await r.flush()
+	await r.as_hand(() => r.hand.attach(SCREEN))
+	await r.flush()
+
+	await r.hand_press(() => r.hand.cast(SCREEN, "play", { record: LONE, kind: "audio" }))
+	await r.flush()
+	assert.equal(bed_of(r).record, LONE, "the cast is the bed")
+	assert.equal(door(), 1, "one record, one ask — the drawing's re-read is the store's answer")
+
+	// **the same record again is the answer already held**: a hand sending the
+	// record it already cast asks nothing new of the box
+	await r.hand_press(() => r.hand.cast(SCREEN, "play", { record: LONE, kind: "audio" }))
+	await r.flush()
+	assert.equal(door(), 1, "the session's word, not a second door")
+})

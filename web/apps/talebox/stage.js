@@ -32,7 +32,7 @@
  *   (what's on top)"*). Two things do clear it — a `dismiss` (the hand taking it
  *   down) and a `release`/`stop`, which clears the whole room (§7.3: a cast ends
  *   on `home`). The acts are `cue.js::act_of`'s and the ending is
- *   `screens.js::end_show`'s; this table holds no copy of either.
+ *   `screen.js::end_show`'s; this table holds no copy of either.
  * - **the transport under a note is a hairline** ([`drawn`]): the bed's own
  *   controls, thin and quiet at the bottom of the room, still tappable.
  * - **a video's transport is a guest** ([`transport_shown`]): away while it

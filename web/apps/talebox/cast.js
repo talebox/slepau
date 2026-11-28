@@ -7,9 +7,11 @@
  *   own button binds and hands to the shell. The page knows *what* it is; the
  *   shell knows *where* it goes (the screen this hand used last, or the picker
  *   when there is none), so the press publishes and the screens panel decides. This is
- *   why the ask is a store of its own: kurji, chunk and the talebox shell all
- *   name it, and `@stores/screens` would drag chunk's socket into every island
- *   that does.
+ *   why the ask is a store of its own: `ask_cast` has exactly two callers —
+ *   kurji's `Inspector.svelte:622` and chunk's `pages/Edit.svelte:1109` — and
+ *   `@stores/screens` would drag chunk's socket into every island that names it.
+ *   **The shell never calls it**: `ScreensPanel.svelte:267` subscribes to `ask$`
+ *   and answers, which is the whole of the shell's part.
  * - **the card** — `true` while the screens panel's popup is up
  *   (`ScreensPanel.svelte`'s `mode="popup"` density). The sound slot
  *   (`@comps/SoundPill`'s `open`) and a page press with no screen both open it;

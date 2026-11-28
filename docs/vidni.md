@@ -109,13 +109,16 @@ runs the bundle in chromium, so the word is what a shot sets and the hardware
 half is the unit test.
 
 **Only the device writes its pose.** `pose/{device}` is the device's own word
-about its own hardware: **a hand cannot change any device's pose**, so the box
-refuses a write that names any other author (`slepau/chunk/src/db/cue.rs`'s
-`Cues::pose_apply` and `socket.rs`'s `Pose` arm), and the picker offers no such
-press (§7.10). A browser has no `device.json`, so its row is the only box-side
-home its word has: `@stores/pose::turn` writes it (`{word, at, by}`, authored by
-the device), and a load replays it. A row from **before** that load is the word
-the load already read — state, never news — which is what makes a kept `screen`
+about its own hardware: **a hand cannot change another device's pose** — the
+controls that change one are on the device itself (`apps/auth/Account.svelte`'s
+row at `:684`, `:690`, `:712`, `:718` and `apps/talebox/Vidni.svelte:306`, both
+through `@stores/pose::turn`) — so the box refuses a write that names any other
+author (`slepau/chunk/src/db/cue.rs`'s `Cues::pose_apply` and `socket.rs`'s
+`Pose` arm), and the picker offers no such press (§7.10). A browser has no
+`device.json`, so its row is the only box-side home its word has:
+`@stores/pose::turn` writes it (`{word, at, by}`, authored by the device), and a
+load replays it. A row from **before** that load is the word the load already
+read — state, never news — which is what makes a kept `screen`
 stick; a row written after it is the same device from another surface, and is
 applied at the next load, like every pose.
 
@@ -239,8 +242,9 @@ restart named, showing the idle it was pinned to, the moment it echoes.
   `pose` row is not a screen saying it is up.**
 - **The device's own word, and the pose's one home**: `pose/{device}` =
   `{word, at, by}`, written by the device and by nobody else (§1, §7.10). The
-  device's own surfaces read it to keep the word in step; a hand cannot write it,
-  and the stage row carries no pose — there is no second, writable copy.
+  device's own surfaces read it to keep the word in step; a hand cannot change
+  **another** device's pose, and the stage row carries no pose — there is no
+  second, writable copy.
 - **`error` is the device's own word** (§7.6): a closed set (`media`, `unknown`,
   or `""` for nothing), written by the device on the row a hand is already
   drawing. A device that cannot draw what it is told does not apply it and says
@@ -604,6 +608,17 @@ The mode is finished when, on the pixel lane, all of these hold:
    it fatal. Every incoming record is kind-checked before an element sees it.
 
 ## 6. The pixel proof, and the ledger
+
+> **The ledger's age.** From *"Slice B's checkpoints"* on, each block below is
+> the record of a walk as it ran on its own date, against the wire of that date.
+> The fields and modules it names are **that era's**: the echo's `present` and
+> `home`, the `cue/{device}` row, `screens.js::truth_of` / `end_show` /
+> `watch_note`, and `Cast.svelte`. Since §7 the presentation is the row's `show`
+> (§7.3), the home is its `idle` (§7.5), a write goes to `stage/{device}` (§7.1,
+> `web/common/stores/resources/chunk.ts:31`), `screens.js` is only the façade over
+> `hand.js` / `screen.js` / `lists.js`, and the card is `ScreensPanel.svelte`'s
+> with `ScreenRow.svelte`'s row. Read a checkpoint for what it proved, not for a
+> field's name.
 
 A screen is proved by a new flow on the pixel lane (`web/e2e/pixels/`, a
 `vidni.mjs` beside `audio.mjs`): `node web/e2e/pixels/shoot.mjs --flow vidni`
@@ -1419,7 +1434,7 @@ The four slices, §5's list cut into shippable pieces:
 |---|---|---|---|
 | 1 | the device fact: `device.json` beside `device.key`, the Kotlin hardware answer, `resolve()`, the account page's row | `resolve()`'s tests — no touch answers `screen` and offers no switch; a television answers `screen`; a tablet remembers its answer — `agent test app`, and a shot of the pose with the word forced | none |
 | 2 | the pose and the fade: `Shell.svelte`'s branch, `body[data-vidni]`, the gear at room size, the stage and its 2 s fade | the `idle` and `fade` checkpoints; the `shell.test.js` guard | none |
-| 3 | one verb end to end: the cue row on chunk's table with its generated JS copy (the redesign later split it into `stage/{device}` and `cue/{device}`, §7.1), the picker on the hand, the screen's reader | two hands fold to the later (`superseded`); a hand addressed answers `refused`; a chunk test that the row is no record and never enters the journal; the `sound` checkpoint | Q2 — whether the box keeps a cue at all |
+| 3 | one verb end to end: the cue row on chunk's table with its generated JS copy (the redesign later split it into `stage/{device}` and `cue/{device}`, §7.1 — **the `cue` row since retired: a write goes to `stage/{device}`**), the picker on the hand, the screen's reader | two hands fold to the later (`superseded`); a hand addressed answers `refused`; a chunk test that the row is no record and never enters the journal; the `sound` checkpoint | Q2 — whether the box keeps a cue at all |
 | 4 | a note and a video over the same verb, `kind_of` as the one check, `unknown` drawing no element | the `note` and `video` checkpoints; a unit test that a cue claiming `raster` for a probed video draws nothing; `agent test` on the web suite | none |
 
 ## 7. The redesign (2026-11-21) — the room is state, and one intent is left
@@ -1575,7 +1590,9 @@ The row, in full — this is the whole of what a client may read:
 
 **A write is an act, not a verb**: `{at, by, …only the groups it changes}`,
 where the groups are `bed`, `show`, `idle` and `name`. There is no verb list on
-the wire, and nothing is *executed* — so nothing can be executed twice.
+the wire, and nothing is *executed* — so nothing can be executed twice. An act
+of `null` is a press that asks for nothing this build can say (a `skip` with no
+list to step, a `seek` with no position), and the caller writes no row at all.
 
 **`bed` and `show` are patches.** An act names only the fields it changes, and
 the stored group keeps every field it did not name: a `skip` that moves the index
@@ -1584,17 +1601,36 @@ without the record under it being restated. **A field named as `null` is
 cleared** — which is also how a group changes shape, since a bed cannot be a
 list and a lone record at once:
 
-| press | the act |
+| verb | the act |
 |---|---|
-| `skip` | `{bed: {index: i+1, position: 0, duration: 0, playing: true}}` — and **nothing at the last item**: a list is not a ring, so a skip at the end asks for nothing (the act is `null`, and the caller does not press) |
+| `load` | `{bed: {kind, source, record: null, index: 0, position: 0, duration: 0, playing: true}}` — and **no `show`**: a new bed is not a new screen, so a note or a picture that is up stays up over it (§7.3). A **reel** is not a bed: it loads as `{show: {list: {kind: "reel", source}, index, record: null, kind: null, until: null}, bed: NO_BED}` |
+| `play` | naming a record, `{bed: {kind: null, source: null, record, index: 0, position: 0, duration: 0, playing: true}}`; with no record, `{bed: {playing: true}}`. **A play always starts at the record's first second** — the verb names no position of its own (`cue_acts.js:193-205`), so a play-at-a-second is a `play` and then a `seek` |
 | `pause` | `{bed: {playing: false}}` |
 | `seek` | `{bed: {position: s}}` |
+| `skip` | `{bed: {index: i+1, position: 0, duration: 0, playing: true}}` — and **nothing at the last item**: a list is not a ring, so a skip at the end asks for nothing (the act is `null`, and the caller does not press) |
+| `stop` / `release` | `{bed: NO_BED, show: null}` — **the two verbs write byte-identical groups** (`cue_acts.js:249-251`); what differs is the *hand*, and it is not in the act at all: a `stop` is this hand letting go of the screen (`hand.js:636-638`), a `release` leaves the attachment standing |
 | `present` | `{show: {record, kind, list: null, until: null, position: 0, duration: 0, sampled_at: 0}}` — a body is a new clock: the old film's seconds and their anchor must not stand on the new one |
 | `dismiss` | `{show: null}` |
-| `load` | `{bed: {kind, source, record: null, index: 0, position: 0, playing: true}}` — and **no `show`**: a new bed is not a new screen, so a note or a picture that is up stays up over it (§7.3) |
+| `clear` | `{bed: {…NO_BED}}`, and **`show` is not named**: a body that reached its end leaves the bed and keeps whatever is up over it. **No hand presses it** — the screen writes its own `clear` when its element ends (`screen.js:1595-1611`) |
+| `present_toggle` | `{show: {playing: …}}` — a film's own play/pause, and `null` unless an **exclusive** show is up: the film's clock is the film element's, so the act is the word alone |
+| `present_step` | `{show: {position: the film's own second ± s, playing}}` — a **target**, not a sample: a hand has no element, so its ±10 s is measured from where the film would be now (`expected_at`) |
 | `name` | `{name: "Kitchen"}` (`null` or `""` un-names it) |
-| `pin` | `{idle: {record, kind}}`, `{idle: {kind, source}}`, or `{idle: "gear"}` |
+| `pin` | `{idle: {record, kind}}`, `{idle: {kind, source}}`, or `{idle: "gear"}` — **and the screen is taken with it**: `{bed: NO_BED, show: null}` (`cue_acts.js:311-312`). The box parses the `idle` as the gear, a list `{kind, source}` or a record `{record, kind?}`, and refuses a value naming both (`db/cue.rs:193-230`) |
+| `pose` | `{word}`, one of `auto`, `screen`, `hand` (`cue_acts.js:322`). **No hand presses it either**: the device says its own word (`@stores/pose::turn` → `say`, `pose.js:142-152`) and the box refuses an author that is not the device the row addresses |
 | a device's sample (the beat, the re-anchor after a seek it obeyed, the one a start writes) | `{bed: {body, position, duration, sampled_at, playing?}}` — `body` is the guard §7.1 describes: the body the seconds were read from, left aside with them when it is not the body that stands; a film's is `{show: {body, position, duration, sampled_at, playing?}}` |
+
+**Those fifteen are the closed list** — `web/apps/talebox/cue_acts.js::act_of`'s
+switch and nothing else (`cue_acts.js:133` through `:323`); a verb is the surface's
+word and the act beside it is what the box hears. **`attach` and `detach` are not
+verbs**: the attachment is the hand's own page state, taken by `load` and by a
+`play` that names a record (`hand.js:634-635`), given back by `stop` (`:636`), and
+it writes no row — `screen_door.js::take` re-reads the roster, claims and attaches,
+and sends nothing (`screen_door.js:48-54`). **`pin` is not a word on the wire
+either**, and neither is any other verb: a row has no pin field, only an `idle`
+(§7.5, `slepau/chunk/src/db/device.rs:67`). **Two of the fifteen have no hand
+press**: `clear` is the screen's own act at its own element's end, and `pose` is
+the device's own word about its own hardware — a hand has no business saying
+either, and the second is refused at the box if it tries.
 
 `record: null` is "a lone record becomes a list" and `source: null` its inverse;
 `list: null` steps a show back from a reel to one record; `idle` and `name` are
@@ -1679,7 +1715,7 @@ heard of it. A writer that does not send `body` — every client before the fiel
 per-group `{at, by}` is the box's own record of the merge, but it publishes only
 the row's one `by` — the last act's — and after one beat that is the device
 itself. A hand's `held by` is therefore the reader's own memory
-(`@stores/screens::claim`'s `spoke`), which is the last row a hand wrote. **Who
+(`hand.js::claim`'s `spoke`), which is the last row a hand wrote. **Who
 may write what is a client rule**: a device's beat names the bed it is playing
 and nothing else — an echo that restated `show` or `idle` would overwrite a
 hand's act with the device's older idea of it, and the merge would let it,
@@ -1858,7 +1894,7 @@ Rules the owner settled:
     advanced by its element.
   - **pin** — a cast that survives a dismiss and the hand walking away (§7.5).
 
-  The reasons `screens.js::end_show` answers in, one per mode: a **cast**
+  The reasons `screen.js::end_show` answers in, one per mode: a **cast**
   ends on `dismissed` (a hand) or `home` (a release/stop) — never on a clock,
   and **never on a new bed**, which names no `show` at all; a bed *item* that is
   not a sound is not a cast — the drawing the bed itself made is the one its next
@@ -2095,7 +2131,7 @@ crash, and not sit mute.
 | what | judged where, against what clock | the boundary | what the person sees |
 |---|---|---|---|
 | **a row is too old to be the room** | **the screen**, at adopt-time, by its **age**: the box's `age_ms` (`now − row.at`, measured on the box's one clock and served with the row) plus the time this page has held it (`cue.js::age_of`, `stale`). The box holds the same law and the same edge (`db/cue.rs::CUE_STALE_MS`, `Stage::stale`, `Cues::fresh`) | exactly **2 minutes** old is stale; 2 min − 1 ms is not | the room is its **idle** — the gear, or the pin — and nothing starts. Nothing is written on anyone's behalf |
-| **a record that will not play** | **the screen**, at the two places a record can fail: the facts door (`screens.js::truth_of`) and the element itself (`@stores/sound`'s `error`, the presentation video's `error` event) | a closed set of **two words**: `media` (the element refused the body — a `404`, a codec, a truncated file) and `unknown` (the box has no such record) | the strip says `won't play: …`, the stage draws the record's id and one sentence (never an element, §4), and after **4 s** the room fades to its idle. The word **stays** on the row until the next thing plays |
+| **a record that will not play** | **the screen**, at the two places a record can fail: the facts door (`screen.js::truth_of`) and the element itself (`@stores/sound`'s `error`, the presentation video's `error` event) | a closed set of **two words**: `media` (the element refused the body — a `404`, a codec, a truncated file) and `unknown` (the box has no such record) | the strip says `won't play: …`, the stage draws the record's id and one sentence (never an element, §4), and after **4 s** the room fades to its idle. The word **stays** on the row until the next thing plays |
 
 - **A row older than 2 minutes is not the room.** A screen that wakes takes its
   **idle** rather than drawing a ten-minute-old film to an empty room. The window
@@ -2182,9 +2218,10 @@ crash, and not sit mute.
   hand is owed the sentence until it asks for something else. **An older act
   cannot resurrect it**: `error` is a group like any other (§7.2), so a late
   sample of a row that said `media` loses to the clearing. **The hand's sentence
-  stays readable** after the fade: `Cast.svelte`'s strip draws it beside
-  `over_said` (`won't play: the box has no such record`), which is the same two
-  rows a hand already reads.
+  stays readable** after the fade: `cue.js::error_said_of` writes it, and it
+  stands on the rows a hand already reads — the bar's words
+  (`Screens.svelte:136`) and the card's row (`ScreensPanel.svelte:393`) beside
+  `over_said` (`won't play: the box has no such record`).
 
   **One thing deliberately outside it**: a **pin** whose own record will not play
   writes no `error` and fades nowhere — the pin is the idle, and "fade home"
@@ -2611,7 +2648,7 @@ way back short of clearing the app's data.
 owner: a hand writes the *other* device's row, so a `hand` ask outlived the
 person's word and every load obeyed the ghost (the owner: *"making a browser tab
 a screen doesn't stick? a reload briefly makes it a screen and then it comes back
-as a hand"*). **A hand cannot change any device's pose** (§1): the picker's
+as a hand"*). **A hand cannot change another device's pose** (§1): the picker's
 *Switch to hand* is deleted, the box refuses a foreign author, and a television
 you cannot reach is changed by its own remote — the hold's Enter/Space — or by
 its own account page if it can draw one. `pose/{device}` is the device's own
@@ -2772,10 +2809,13 @@ the record, the page opens, the page presses.
 
 **What a press does.** With a screen this hand was last on (`device`, the bar's
 own), the press **sends**: the record goes to that screen in `cast_of`'s verb, no
-question and no picker, the nomination is never written, and the hand **attaches**
-— a press that sends is a cast, and §7.12's one consequence holds on every road
-(presenting attaches the hand, because the strip that says what is up is the
-bar's). With **no screen
+question and no picker, and the nomination is never written (`cast.js::ask_cast`).
+**A `present` sends without attaching** — the owner, 2026-12-03: *"I play some
+music locally but then I want to cast an image to the screen … the image casts
+fine but local play stops. The user just asked to cast the image, not move the
+music"* — so presenting is a gift at a screen and never a claim on it
+(`hand.js:634-635` attaches on `load` and on a record-naming `play`, and on
+nothing else; `ScreensPanel.svelte:582-585` says the same at the press). With **no screen
 yet**, the press writes the nomination and opens the card **on the record**, so
 the one question left is *which* screen. There is no third case, and no act that
 answers "nothing": a hand holding nothing presses the sound slot, which opens
@@ -2930,7 +2970,7 @@ and none of them needs a remote:
 - **live** — while a note is presented the screen subscribes to `chunks/{id}`
   and re-reads it on a write, debounced (120 ms, so a save and its props block
   are one re-render); the item on the stage is refreshed in place, so the wall
-  redraws without a reload and without a re-cast (`screens.js::watch_note`). The
+  redraws without a reload and without a re-cast (`screen.js::watch_note`). The
   crawl keeps its place rather than jumping back to the top when a note grows.
 - **fitted or scrolling** — a short note sits centred. One taller than the room
   keeps its **title pinned** and the body **crawls at `note.js::READING_PX_S`**
@@ -2942,28 +2982,27 @@ and none of them needs a remote:
   drawn from its top and cut where the room ends (`data-note-plain="cut"`),
   because a crawl is an animation and the cut is this house's one answer to one.
 
-**One consequence worth saying plainly: presenting attaches the hand** (§7.2's
-one relationship, not a second). A cast is a cast — the hand's bar becomes the
-screen's while its record is up, which is the only way the strip above can say
-what the room is showing — and the palm's own element goes quiet for the same
-reason a cast of music does. A person who wants their own music back while the
-picture stays up presses **Detach**: the screen keeps showing it, and the hand
-is itself again. The alternative — a third state, "driving the screen but still
-my own player" — is exactly the mirror §7.2 removed, with one clock in the room
-and one in the pocket.
+**And a `present` does not attach the hand** — it did when this slice was
+designed, and the owner reversed it on 2026-12-03 (§7.12: *"the user just asked
+to cast the image, not move the music"*). Presenting is a gift at a screen:
+`hand.js::cast` attaches on `load` and on a record-naming `play` and on nothing
+else (`hand.js:634-635`), so the palm's element keeps playing, the bar keeps
+drawing this hand's own sound, and what the card says about the presentation is
+read off the echo's `show` rather than off an attachment. A person who wants the
+bar to *be* the screen's presses it — the same attach every other road takes, on
+the row the screen already has (§7.13).
 
 #### At most once, and never replayed
 
-§7.2.1 holds unchanged, and there is nothing here for it to notice:
+§7.2 holds unchanged, and there is nothing here for it to notice:
 
-- **the intent is still one cue row**, keyed `(at, from)` and executed at most
-  once by the screen, exactly as `play` is — a `present` is a verb, not a
-  message with a lifetime;
+- **the intent is still one act**, applied at most once by the box — exactly as
+  `play` is — and a `present` is an act, not a message with a lifetime;
 - **the nomination is not a command.** It never leaves the hand's page, no
   socket sees it, and `at` is not compared with any cue's: it is the clock on a
   sentence;
 - **a focus or visibility re-read reads `stage` and never replays a command**
-  (§7.2.1's second rule). Coming back to a hand whose picture is still up draws
+  (§7.2's redelivery rule). Coming back to a hand whose picture is still up draws
   it from the echo's `present` — which is also why the strip's phrase comes from
   the row and not from the nomination: the nomination is gone by then (it was
   spent by the press), and the row is what is true.
@@ -3027,8 +3066,8 @@ The shape, and the rule it is made of:
 | row | what it holds | why |
 |---|---|---|
 | 1 | the bed's transport: `Play`/`Pause`, `Skip`, `Stop` | the same three presses the screen's own hairline wears (§7.3) — the hand is a remote, and a remote has one transport |
-| 2 | **one record, one press**: the queue's session when the hand's element is carrying the queue's own item (`Play this`, which sends the `load`), else the record the element holds in the verb `cast_of` decides (`Play this` for the bed, `Present` for anything the stage draws) — plus `Dismiss` when something *is* up | `stage.js::cast_of` already decides the verb from the kind, so `Play this` and `Present` standing side by side was the same offer written twice (§7.12). A hand can hold a queue *and* a record at once (an album queued behind the voice note in the palm), so the row says which one it means: the queue when the element is on the queue's own item — the id the queue handed `play`, which is `@stores/queue`'s own `departure` equality — else the element's record. `Dismiss` is a *different* act, so it stands beside the record's press, not in its place |
-| 3 | behind one `⋯`: `Detach`/`Attach`, `Take it with me`, `Release to its home`, `Another screen…` | rare acts, one quiet press. The disclosure is an `HTMLDetailsElement` and its witnesses are inside it |
+| 2 | **one record, one press, and its word is always `Cast`**: the queue's session when the hand's element is carrying the queue's own item (a `load`), else the record the element holds, in the verb `cast_of` decides from its kind (`play` for the bed, `present` for anything the stage draws) — plus `Dismiss` when something *is* up | **one act, one word** (`ScreensPanel.svelte:805-813`): the page's own press says `Cast` and so does this, and `cast_of`'s sentence is the button's `title` (`Cast: it shows the picture.`) — so `Play this` and `Present` standing side by side, the same offer written twice (§7.12), is gone and neither word is drawn any more. A hand can hold a queue *and* a record at once (an album queued behind the voice note in the palm), so the row says which one it means: the queue when the element is on the queue's own item — the id the queue handed `play`, which is `@stores/queue`'s own `departure` equality — else the element's record. `Dismiss` is a *different* act, so it stands beside the record's press, not in its place |
+| 3 | behind one `More…`: `Detach`, `Take it with me`, `Release to its home` — each drawn only where it can act | rare acts, one quiet press (the card's density; the panel, which has the room, stands them beside every row, `ScreensPanel.svelte:863-878`). The disclosure is an `HTMLDetailsElement` and its witnesses are inside it. **`Attach` is not here** — attaching is the row's own door (§7.14) — and neither is `Another screen…`, which was a row of the old card: the room's list is where a screen is chosen |
 
 **A page's record is not row 2.** Row 2 is what the *hand* is holding; a record a
 page bound goes to the screen the hand was on without ever appearing here
@@ -3205,25 +3244,31 @@ it holds (the owner's sketch: *"move it to another row at the bottom with
 corners on bottom sides that still feels like part of the control row… to give
 the idea that we're attached to another device"*). The strip is also where the
 sentences go: `sending…` for an act in flight (`cue.js::pending_said`) and the
-row's `error` (`won't play: …`). **This hand's own sound wears the same shape**
-with `this hand` on its strip and the cast card as its one press — the owner:
-the detached pill *"looks related to nothing"*. The let-go has left the capsule
-(`@comps/SoundPill` is a transport again); the pill keeps one door, on the hand's
-own sound, because the pill is the door wherever it stands.
+row's `error` (`won't play: …`). **This hand's own sound wears the same shape** with the cast card as its one
+press — the owner: the detached pill *"looks related to nothing"* — and the
+let-go gone from the capsule. It is **`ScreenRow`** that draws it now
+(`Screens.svelte:208-211`'s `own_row`, `door: $door$`, mounted at `:404-411` as
+`shape="sound"`), and the room mounts no pill at all (`screens.test.js:523`).
 
 **No foot on the hand's own card** (the owner, 2026-12-03: *remove the row that
 says this hand + cast button and instead put the cast button on the left side of
 the controls like we did in rilti's player*). The strip under the pill that said
 `this hand` on one end and *Cast* on the other is gone: the cast door is the
-**first control** in the pill's row now (`@comps/SoundPill`'s `cast`, the screen
-glyph, drawn only when there is a door to open), before ⏮/▶/⏭ — the order
-rilti's bar settled on.
+**first control** in the row now (`ScreenRow.svelte:159-169`, the screen glyph,
+drawn only when `$door$` says there is a door to open), before ⏮/▶/⏭ — the order
+rilti's bar settled on. **`@comps/SoundPill` still declares that control and no
+caller asks for it**: `cast`/`cast_on` (`SoundPill.svelte:123`, `:131`) draw a
+button at `:260`, and the component's one mount (`Player.svelte:668`) neither
+sets it nor listens for `on:cast` — so the pill is a transport again and that
+button is dead code the docs once took for the built door.
 
-**The bar has two shapes, one component.** `SoundPill`'s `bar` pose: the words
-out of the wave and into the layout, the sleeve with a size of its own, the wave
-as the bar's floor. Everything else — the three glyphs, the seek, the clock, the
-requests — is the same code the capsule draws, so a transport cannot drift
-between a chat's strip and the room. **A film's next is its own +10 s**
+**The bar is the row's, not the pill's.** `SoundPill` still declares its `bar`
+shape (`:97`, the words out of the wave and into the layout) and the props that
+layout grew; its one mount passes none of them, and the room's two shapes — the
+bar and the strip under it — are `ScreenRow`'s (§7.15). What the pill still
+shares with the row is what it always shared: the three glyphs, the seek and the
+clock in one place, so a transport cannot drift between a chat's strip and the
+room. **A film's next is its own +10 s**
 (`@stores/screens::bar_skip`): back and forward mean something on every medium
 the bar can be, the mirror of `bar_prev`'s −10 s, and no dead arrow on a film
 (§7.11.1's *±10 s for a screen with no session*, now on the bar as well as the

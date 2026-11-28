@@ -31,8 +31,10 @@
 
 1. **Rilti is three places and one surface.** *Play* (what to play now), *Artists*
    (the library: artists → albums → an album), *Playlists* (the family's lists →
-   a list) — and the **bar**, which is the room's one player at every size and
-   grows into the panel. The bar is the surface; it is never a fourth tab.
+   a list) — and the **bar**, which is the room's one player at every size — **one row, and
+   it does not expand** (the panel it used to open into was retired by the owner,
+   2026-12-03: `apps/rilti/Bar.svelte`:2-12). The bar is the surface; it is never a
+   fourth tab.
 2. **Every object gets its verbs where it is.** An album's verbs live on the
    album; a track's live on the track; a list's live on the list. Today the only
    verb anywhere is *play*, and *add to a list* has no home — that is the root
@@ -53,11 +55,15 @@
    against the shelf the page already holds. No box change.
 7. **The reasons get a second line and a when.** *you finished it last night*.
    The ranker already knows the `at`; §7's C8 is the one box change in the 20%.
-8. **The panel says what is after the album** — *Then it ends.* — and, once a
-   hand puts something there, the thing itself with a ✕.
+8. **The tail is counted, not drawn.** A record a hand puts after the album is
+   `@stores/queue`'s `after` (`queue.js`:217-249), and the bar's place is the only
+   place it shows: `1 of 6 + 2` while two wait (`apps/rilti/Bar.svelte`:249-255).
+   The panel that said *Then it ends.* is retired with item 1.
 9. **The corner door joins the bar.** The owner asked for it *"when rilti
    doesn't have its player out"*: a floating pill over a list is a row nobody can
-   press, and the bar already carries the same door (`Bar.svelte`'s `.attach`).
+   press, and the bar already carries the same door (`ScreenRow.svelte`'s
+   `.attach`:162-173, the bar's own row since the dedup — `Bar.svelte` draws no
+   markup).
 10. **The tab strip stops being a web nav** without leaving the house: marks,
     words, counts, a plate instead of an underline — and a refusal, with numbers,
     of the bottom tab bar everybody reaches for first (§10, Q1).
@@ -270,7 +276,7 @@ play is a surprise start.
 ```
                         ┌───────────────────────────────┐
                         │  THE BAR  (the room's player) │  always at the bottom edge
-                        │  collapsed ──▶ the panel      │  the panel is not a place
+                        │  one row, no panel            │  the bar is not a place
                         └───────────────────────────────┘
    Play ◀────────────▶ Artists ◀────────────▶ Playlists          (the tab strip)
     │                    │                        │
@@ -295,7 +301,7 @@ purpose**; `→` is a place change; `↩` is where you come back from.
 | # | standing in | press | lands | way back |
 |---|---|---|---|---|
 | 1 | anywhere | open the island | Play (`play`) | — |
-| 2 | Play | the lead card, anywhere ❖ | the album is the queue, playing; the bar appears (`1 of 9`) | the bar's ■, or the panel |
+| 2 | Play | the lead card, anywhere ❖ | the album is the queue, playing; the bar appears (`1 of 9`) | the bar |
 | 3 | Play | a rail row, anywhere ❖ | that album plays | as above |
 | 4 | Play | a rail row's `⋯` | the **album menu**: *Add the album to a list…*, *Go to the album* | Escape / a press outside / the same `⋯` |
 | 5 | Play | a *Lately* sleeve ❖ | that album plays | as above |
@@ -304,7 +310,7 @@ purpose**; `→` is a place change; `↩` is where you come back from.
 | 8 | Artists (root) | the kind switch *Albums* / *Tracks* | the flat grid / the flat track list (`all-albums` / `all-tracks`); the h1 says the kind | the switch back — a flat kind wears **no back chip**, because the switch is still on the screen |
 | 9 | Artists (root) | an artist card (sleeve or name) | `→ albums`: that artist's page | `‹ Artists` |
 | 10 | an artist | an album card's sleeve or name | `→ tracks`: the album page | `‹ <artist>` |
-| 11 | an album | `▶ Play` ❖ | the album is the queue from track 1 | the bar / the panel |
+| 11 | an album | `▶ Play` ❖ | the album is the queue from track 1 | the bar |
 | 12 | an album | a track row ❖ | the album at that track (`3 of 9`) | as above |
 | 13 | an album | a track's `⋯` | the **track menu**: *Play next*, *Add to a list…*, *Go to the album* | Escape / a press outside |
 | 14 | an album | `＋ Add to a list` | the **picker**: *Add 9 tracks from “Night Ferry” to…* | *Done* / Escape; the list stays where it was |
@@ -319,11 +325,11 @@ purpose**; `→` is a place change; `↩` is where you come back from.
 | 23 | a list | a track's `⋯` | *Move up*, *Move down*, *Take it off*, *Go to the album* | Escape |
 | 24 | a list | `⋯` → *Delete list…* | a confirm: *Delete “Night Ferry”? It's a family list — everyone loses it.* | *Keep it* |
 | 25 | a list | `⋯` → *Rename…* | the h1 becomes a field | Escape / Enter |
-| 26 | the bar | the title area (its `▸` turns) | the panel opens upward, the page gives way | the title area again, or Escape |
-| 27 | the panel | a record's row ❖ | the album at that record | — |
-| 28 | the panel | an *After this* row's ✕ | that item leaves the queue | — |
-| 29 | the panel | `▭ <screen>` | attach / let go (`@stores/screen_door`, as today) | the same row |
-| 30 | the bar | ⏮ / ▶ / ⏸ / ⏭ / ■ | as today (`@stores/queue`) | — |
+| 26 | the bar | the sleeve, or the words beside it | the album's own page — a list's own page when a list is on the bar (`Bar.svelte`'s `open_press`/`on_open`:514-524, `Index.svelte`'s `bar_open`:619-628); a lone record and a film name no key and stay a `span` | the page's own chip (§2.3) |
+| 27 | the bar | the screen glyph, first in the acts | attach, or let go: `Detach from <name>` while this hand is on a screen, else `Attach to <name>` — the one hold `@stores/screen_door` owns (`cue_read.js::attach_row`:717-747, `ScreenRow.svelte`:162-173); more than one screen and the press asks (`ScreenDoor.svelte`'s `ask`) | the same glyph |
+| 28 | the bar | ⏮ / ▶ / ⏸ / ⏭ | one fold (`@stores/screens::bar_toggle`/`bar_prev`/`bar_skip`): a cue at the screen while attached, this hand's element otherwise — the bar has no verb of its own | — |
+
+**The bar has no ■ and no panel.** The stop was the queue's (`stop_bar`, `sound_stop`) until the row became one card (9f3b2e74) and it went with the second surface: a queue started in rilti plays out or is replaced, and a screen is stopped from the room's card (`ScreensPanel.svelte`:788).
 
 ### 2.3 How you get *back*
 
@@ -463,9 +469,9 @@ section line and the first of its sleeves.
 │ today     mon     last wk  mon               │ when .72em muted
 │                                              │
 ├──────────────────────────────────────────────┤
-│  ┌────┐ Sour Candy            0:08 / 2:38 ▸  │ THE BAR (the house's)
+│  ┌────┐ Sour Candy            0:08 / 2:38    │ THE BAR (the house's)
 │  │    │ Chromatica · Lady Gaga   1 of 6      │ 116.5px, unchanged structure
-│  └────┘ ⏮  ⏸  ⏭  ■  ▭                       │ (lane hooks, §9)
+│  └────┘ ⏮  ⏸  ⏭  ▭                          │ (lane hooks, §9)
 └──────────────────────────────────────────────┘
 ```
 
@@ -702,8 +708,10 @@ under both, and the kind switch under that. The drawing:
   container (`@stores/bar::lit_key_of` — the list the screen is on while a cast
   stands, this hand's queue otherwise), and the same ring is a list's row (§3.5),
   a lead pick and a `Lately` row (§3.1) and a list's page face (§3.6): one fold
-  for every sleeve that marks a container. A **picture or a film** on the screen
-  lights none of them.
+  for every sleeve that marks a container. **A film** on the screen lights none of
+  them — it is the bed's row that would ring, and the bed is paused under it
+  (`bar.js::lit_key_of`:546-548); a picture over a playing bed keeps the bed's own
+  ring, because the bed is what is playing.
 - **The verbs**: `▶ Play` (a filled pill: `--background-alt` + 1px `--border`,
   or the `--serration` ink at 1.02em/600; 44px tall, 8.5em wide) and
   `＋ Add to a list` (a quiet pill, the same height). They are **the album's own
@@ -860,9 +868,11 @@ tall, the subject as its head, a grab rule 2em wide:
 - **`Play next`** puts the track after the one on the bar (`@stores/queue`'s
   `after`, §7 C12); its words when it has nothing to follow:
   `Nothing is on this phone. Play the album to start from here.` and the row is
-  disabled with that `title`. **Over a playing screen** — the hand's queue is
-  loaded but a screen is playing it (§7.2) — the sentence is the other true
-  one: `The music is on the screen — let go to queue here.`
+  disabled with that `title`. **While a screen has the bar** — the hand's queue
+  is loaded but a screen is attached, playing or not (§7.2) — the sentence is the
+  other true one: `The music is on the screen — let go to queue here.` The gate is
+  the attachment, not a sound: `can_next = !!$queue$ && !$attached$`
+  (`Menu.svelte`:147).
 - **`Add to a list…`** moves the same surface to the picker step (§3.8) — one
   surface, two steps; Escape/back goes one step.
 - **`Go to the album`** is absent while you are already standing in that album's
@@ -941,26 +951,30 @@ at the right:
   holds, a search field, and a selection model. It can ship after everything
   else; until it does, §3.6's empty state names the other way in.
 
-### 3.9 The bar, and its panel (both sizes; the house's, kept)
+### 3.9 The bar (both sizes; the house's, kept)
 
-> **§11.1–§11.5 supersedes this section.** The head and the contract it keeps
-> are this section's; the face, the list, the numbers and the desk's layout are
-> §11's, and §11.0 counts what the first photographs of this panel say is wrong
-> with the drawings below.
+> **The panel is retired** (the owner, 2026-12-03: `apps/rilti/Bar.svelte`:2-12,
+> `apps/rilti/Index.svelte`:1347-1349). The bar is one row and **does not expand**,
+> so everything this section used to design below the collapsed strip — the open
+> panel, its body, the desk's two columns — is *history*: what was built on
+> 2026-12-02 and taken off the page the day after. What the tail *was* is still
+> state: `@stores/queue`'s `after` (`queue.js`:217-249), counted in the bar's
+> place and drawn nowhere else.
 >
 > **§12 supersedes this section's *one record* rule** (and every `1 of 6` drawn on
 > the second line below): the bar names the channel the clock and the transport
 > belong to, and says the other channel on its faint line — so a picture over the
 > music wears the *song's* name and the picture's phrase, never the reverse.
 
-**Collapsed** — unchanged in structure and in height (the lane reads it):
+**One row** — the sleeve and its words as one press, the two numbers riding the
+peaks' band, the door and the transport (`ScreenRow.svelte`'s `bar` shape):
 
 ```
  390 ──────────────────────────────────────────
 │▒▒▒▒ the track's own progress (2px, grabbable) ▒▒▒│
-│ ┌────┐ Sour Candy                   0:08/2:38  ▸ │  ▸ = the panel, on the
-│ │    │ Chromatica · Lady Gaga        1 of 6      │  title's press (the
-│ └────┘ ⏮  ⏸  ⏭  ■  ▭                           │  chevron turns over)
+│ ┌────┐ Sour Candy                   0:08/2:38  ▭ │  the sleeve/the words open
+│ │    │ Chromatica · Lady Gaga        1 of 6      │  the album's own page;
+│ └────┘ ⏮  ⏸  ⏭                                   │  ▭ = the screen door
 ```
 
 - **The clock is bigger.** `.at` goes from 0.78em to **0.86em**, its `.clock`
@@ -968,8 +982,8 @@ at the right:
   title) in `--text-bright`, and `.place` stays 0.9em of `.at` (**13.6px**) in
   muted ink. A number you check is bright; a number you glance at is faint. This
   is F15, and it keeps the lane's `.at .clock` / `.at .place` hooks.
-- **`1 of 6` becomes `1 of 6 + 2`** when two tracks wait in *After this* (and
-  only then).
+- **`1 of 6` becomes `1 of 6 + 2`** when two tracks wait in the queue's `after`
+  (and only then: `waiting_of` → the bar's `place`, `Bar.svelte`:249-255).
 - **The name is the record's own tag, and the faint line is its `album ·
   artist`.** The box names a record by its *file name* (`07 Take My Pain
   Away.flac`) and a playlist's items by no title at all; the bar asks the hand's
@@ -978,61 +992,15 @@ at the right:
   never the list's name and its author (`Favorites · rubend`). The box's raw
   name is the fallback **only** for a record this page cannot name. **The place
   is drawn once**, in `.at .place`: the faint line does not repeat it.
-- **The corner door is the bar's** while the bar is up: `Bar.svelte`'s `.attach`
-  is drawn (it already is), and `Index.svelte` draws the floating pill **only
-  when the bar is not on screen** (`{#if !player_open && !on_air}`). One door,
-  one home. The pill's copy is the shell's (`Attach to <screen>`); the bar's
-  arrow is the same.
+- **The corner door is `@comps/ScreenDoor`'s, and the bar carries the same one**
+  while it is up: the bar's acts lead with the screen glyph (`ScreenRow.svelte`'s
+  `.attach`:162-173) and its word is `cue_read.js::attach_row`'s (`Attach to
+  <name>` / `Detach from <name>` / `<n> screens`); the corner is drawn on the page
+  always and stood down while the bar is up (`Index.svelte`:1361 — `quiet={on_air}`),
+  and the bar's press with more than one screen hands the question back to it
+  (`ScreenDoor.svelte`'s `ask`). One door, one home — and **no pencil for a device
+  id**: the words are the fold's, never a `▭ <id>`.
 
-**Open: the panel** (the bar grown upward; nothing floats; the page gives way):
-
-```
- 390 ──────────────────────────────────────────
-│ Sour Candy                     ▾  (the head, unchanged)
-│ Chromatica · Lady Gaga   1 of 6 + 2
-│ ⏮  ⏸  ⏭  ■                     ▭ jokik_tajas  │ ← the door stays in the strip
-│ ───────────────────────────────────────────── │
-│ 0:01  ~~~~~~ the wave, the seeker ~~~~~ 2:38  │  the clock at its two ends
-│ ───────────────────────────────────────────── │
-│ What's on                                     │  section line .78em muted
-│  1  Sour Candy                        2:38    │
-│ ▍2  Stupid Love                       3:14 ▍  │  the on-row wears the meter
-│  3  Rain On Me                        3:02    │  in the accent where its number
-│ …                                             │  was (today's mark)
-│ ───────────────────────────────────────────── │
-│ After this                                    │  section line
-│  Venus · ARTPOP                           ✕   │  44px rows, ✕ 44×44
-│  Then it ends.                                │  when the list is empty:
-│                                               │  muted, 0.86em
-```
-
-- **`What's on` / `After this` are section lines, not labels**: 0.82em,
-  `--text-muted`, 600 — a reading aid, once each. The panel's body is the only
-  place the words *What's on* and *After this* appear.
-- The panel is `own` only (this hand's queue, no screen owning it) — unchanged
-  (`Bar.svelte`'s gate, #220).
-- **The `After this` rows are the queue's `after` list** (C12): each with the
-  record's name and its album, and a ✕ that removes it. Empty, the line is
-  `Then it ends — the album runs out.` (the album's end is a fact, and it is the
-  fact the `through` checkpoint pins).
-**The panel at the desk** — the same head, one row (the strip is one row at
-1600), the body in two columns so the panel is not a ribbon under a wide bar:
-
-```
-┌──────────────────────────────────────────────────────────────────────────┐ 1248
-│ ┌────┐ Sour Candy            0:01 / 2:38  ⏮ ⏸ ⏭ ■  ▭ jokik_tajas   ▾     │
-│ │    │ Chromatica · Lady Gaga                 1 of 6 + 2                 │
-│ └────┘                                                                    │
-│ ~~~~~~ the wave (full width, the clock at its two ends) ~~~~~~~~~~~~~~~~~ │
-│ What's on                              │ After this                        │
-│  1  Sour Candy                   2:38  │  Venus · ARTPOP              ✕    │
-│ ▍2  Stupid Love                  3:14  │                                   │
-│  3  Rain On Me                   3:02  │  Then it ends.                    │
-└──────────────────────────────────────────────────────────────────────────┘
-```
-
-- The records take the left 2/3, *After this* the right 1/3; both are the queue's
-  own facts, and the panel's head is the bar's row, never a second copy of it.
 
 ### 3.10 The two overlays' *shapes* are the difference
 
@@ -1102,25 +1070,30 @@ a control that cannot act is not quiet, it is broken).
 | delete it | the page's `⋯` → *Delete list…* | `Delete “Night Ferry”? It's a family list — everyone loses it.` then `Deleted “Night Ferry”. Undo` |
 | who made it, how long | the row and the page | `alice · 9 tracks · 34 min` |
 
-### 4.5 A queue item (the panel's rows, and *After this*)
+### 4.5 A queue item (the tail, and *After this*)
 
 | action | from | says |
 |---|---|---|
-| play it | the row (an album or list record) | the queue moves there (`begin_at`) |
-| drop it | an *After this* row's ✕ | it leaves the queue; the album's records cannot be dropped (the album is the queue) |
-| the album's own end | — | `Then it ends.`; the bar goes (the lane's `through`) |
+| play it | the queue's own order — the bar's ⏭ (`@stores/queue`'s `step`) | the queue moves there (`begin_at`) |
+| drop it | **nowhere**: the panel's ✕ was the only press | `@stores/queue::after_dropped` is still the store's (`queue.js`:230-241), and no surface presses it |
+| the album's own end | — | the queue ends there; the bar has nothing left to step to |
 
-### 4.6 The bar / the panel (the surface's own acts)
+**The tail is a count, not a list** (2026-12-03, §3.9): `@stores/queue` keeps `after` and `after_dropped` (`queue.js`:217-241) and the panel that drew their rows is retired — the one surface that still counts them is the bar's place (`+ n`, `Bar.svelte`:249-255).
+
+### 4.6 The bar (the surface's own acts)
 
 | action | says |
 |---|---|
-| open / close the panel | the title area (`aria-expanded`), Escape |
-| play / pause | ⏸ / ▶ (the room's `bar_toggle`) |
-| previous / next | ⏮ / ⏭ |
-| stop the album | ■ (`Stop the album`) |
-| seek | the top hairline (this hand's own queue), the wave (in the panel) |
-| attach / let go | `▭ <screen>` (the bar's arrow, the panel's named foot) |
-| the sound stopped | the line under the title: `The sound stopped — the box isn't answering.` (▶ retries) |
+| the album's page | the sleeve or the words — `Go to the album` / `Go to the list`, the page's `bar_open` (`Bar.svelte`:514-523, `Index.svelte`:619-628); a lone record and a film stay a `span` |
+| play / pause | ⏸ / ▶ — `bar_press` → the room's `bar_toggle` (`Bar.svelte`:343-361), and nothing at a screen that went quiet (`live`) |
+| previous / next | ⏮ / ⏭ — `bar_prev`/`bar_skip` at a screen, the queue's own `step` for this hand's (`Bar.svelte`:364-368); a film's ends are `Back 10 seconds`/`Forward 10 seconds` (`:621-622`) |
+| seek | **one press, two roads**: the band's hairline and the wave are the same handler (`Bar.svelte`:565-586) → `bar_seek` → `press_act`'s `seek` — this hand's element while the bar is the palm's, **an act at the screen while it is the screen's** |
+| attach / let go | the screen glyph first in the acts (`ScreenRow.svelte`:162-173), its word the fold's: `Attach to <name>` / `Detach from <name>`, and `<n> screens` for a question (`cue_read.js::attach_row`:717-747) |
+| the presentation | `✕` = a `dismiss`, drawn only where the fold says one can act (`ScreenRow.svelte`:217-227; `Bar.svelte`'s `take_down`:369-378) |
+| the sound stopped | the faint line: `The sound stopped — the box isn't answering.` (▶ retries it, `resume` — `Bar.svelte`:589-593) |
+| the panel, its `What's on` and its `After this` | **gone** (2026-12-03, §3.9): the bar does not expand, and the tail is the place's `+ n` |
+
+**Nothing the bar writes is a verb.** Attaching is a claim (`hand.js::attach`:667-700), not a cue: `attach` is no word on the wire, the hand attaches on a `load` and on a `play` that named a record (`hand.js`:634-635), `stop` is the only detach (`:636-638`), and a `present` never attaches at all. The two presses that end a screen's bed — `stop` and `release`, the same groups written twice (`cue_acts.js`:249-251) — are the room's own rows, not the bar's (`ScreensPanel.svelte`'s `Stop`:788 and `Release to its home`:565-568).
 
 ---
 
@@ -1153,7 +1126,7 @@ sentence with a capital and a full stop.
 | the confirm | `Delete “Night Ferry”?` / `It's a family list — everyone loses it.` / `Keep it` · `Delete` | not `Yes`/`No`: two words that mean the thing |
 | the undo line | `Deleted “Night Ferry”. Undo` | 8 s, then gone; the undo is a create at the same id with a newer `at` |
 | the menu's `Play next` with nothing on | `Nothing is on this phone. Play the album to start from here.` | disabled, with that `title` |
-| the menu's `Play next` over a playing screen | `The music is on the screen — let go to queue here.` | disabled, with that `title` (the tail is the phone's) |
+| the menu's `Play next` over an attached screen | `The music is on the screen — let go to queue here.` | disabled, with that `title` — the gate is `!$attached$`, playing or not (`Menu.svelte`:147) |
 | the rail row's facts | `Lady Gaga · 5 tracks · 21 min` | the count and the length: F2 |
 | the album page's facts | `Lady Gaga · 9 tracks · 34 min` | |
 | the artist page's facts | `8 albums · 44 tracks · 5 h 12 min` | |
@@ -1175,7 +1148,6 @@ sentence with a capital and a full stop.
 | Artists, a search with no match | `Nothing matches “born”.` + `Clear the search` |
 | Playlists, no lists | `No lists yet.` / `A list can start from an album's ＋, from any track's ⋯ — or right here.` / `＋ New list` |
 | a list, no tracks | `Nothing here yet.` / `Press ＋ Add tracks, or open any album and press ＋ on a track.` |
-| the panel, no after-items | `Then it ends — the album runs out.` |
 | the desk's *Your lists*, no lists | `No lists yet.` / `Make one ›` (which presses the *Playlists* lens) |
 
 ### 5.3 The refusals, and the states in flight
@@ -1211,7 +1183,6 @@ an element's centre, §9).
 | **an album** | the header, a sleeve box, plates for the rows | n/a | — | the refusal + `Try again` | a one-track album: one row, no "and more" | 9 rows: the page scrolls a little at 390 (≈736px of page in 728) |
 | **Playlists** | plates at the rows | `No lists yet.` + the three ways + `＋ New list` | — | the refusal + `Try again` | one row | 2 columns at the desk; rows scroll |
 | **a list** | the head + plates | `Nothing here yet.` + both ways in | — | the refusal + `Try again` | one row | 9 rows + the sheet's 44 rows |
-| **the panel** | — | *Then it ends.* | — | the sound's refusal line | one record | 9 + n after |
 | **the picker** | the rows are already held (no ask) | `No lists yet. Name one and this track starts it.` | — | `The box didn't take that — <why>.` at the foot | one list | the sheet scrolls; the *New list…* row is the last, always reachable |
 
 **One more state the design deliberately has**: the **partial library** is said
@@ -1625,7 +1596,8 @@ it not-a-web-nav with marks, counts and a plate. The honest alternative is a
 **bottom** bar, and I refused it with numbers: at 390 the bar is **116.5px** and
 a bottom nav is 48px more, **165px = 19.5% of an 844 screen**, and the bar cannot
 shrink without losing the five acts the lane presses. *If you want it:* the bar
-must lose its second row first (⏮ and ■ into the panel), which is a bar
+must lose its second row first — the acts are one row, and the panel that would
+have taken ⏮ and the rest is retired (`Bar.svelte`:2-12, §3.9) — which is a bar
 decision and a lane change; then the nav can be 48px and the page keeps its
 height. **Silence: top, as drawn.**
 
@@ -1681,6 +1653,15 @@ all three strings. **Silence: keep the three words.**
 > > is ok but at the very least allow seeking and use the same pretty view that
 > > the peaks /seeking allows for songs everywhere else but implemented with more
 > > space and controls here."*
+>
+> **Retired, 2026-12-03: the panel.** The surface §11.1–§11.5 designs — the bar
+> grown upward, and the `{#if open && own && queue_item}` body the list below
+> reads — was built on 2026-12-02 and taken off the page the next day
+> (`apps/rilti/Bar.svelte`:2-12; §3.9 says the same at the bar's own door). What
+> survives on the glass is the **face** (the strip, on the bar's own band:
+> `ScreenRow.svelte`'s `.foot`, `pose="strip"`) and §11.0's two rules; the
+> list, the numbers and the desk's layout are the record of a surface this page
+> no longer has.
 >
 > It reads against the two runs' own numbers
 > (`.tmp/pixels/round1/rilti-albums/measurements.json` and
@@ -2324,7 +2305,7 @@ dial where there is room for one. **Silence: the dial, patched as §11.5 says.**
 > It reads against `apps/rilti/Bar.svelte` (the bar and its panel), `@stores/bar`
 > with `apps/talebox/cue.js` (the fold), `@comps/SoundPill` under
 > `apps/talebox/Screens.svelte` (the room's bar and the shell's pill),
-> `apps/talebox/Cast.svelte` (the corner card), `@comps/Player`'s `pose="ring"`
+> `apps/talebox/ScreensPanel.svelte` (the corner card; it was `Cast.svelte`), `@comps/Player`'s `pose="ring"`
 > (kurji's viewer) and `apps/kurji/Room.svelte` (the grid). The two poses are
 > §11's: **the 390 hand (351 px of column, 17 px root)** and **the desk (1248 px
 > of column, 19 px root)**. Its hooks are `web/e2e/pixels/rilti.mjs`'s — no lane
@@ -2349,7 +2330,7 @@ five surfaces draw tonight, each off that one fold:
 |---|---|---|
 | the hand's bar (rilti) | `apps/rilti/Bar.svelte` | `.what strong` = the picture's facts name (`tavla_….png`), `.at .clock` = the bed's `2:42`, `.at .place` = the bed's `1 of 6`, acts = the bed's |
 | the room's bar / the shell's pill | `@comps/SoundPill` under `apps/talebox/Screens.svelte` | `strong` = the same file name; the faint line = `1 of 6 · Lady Gaga · a picture over the music` |
-| the corner card | `apps/talebox/Cast.svelte` | `.who Kitchen · .place 1 of 6 · .clock 0:13 / 2:42 · .what playing · .over a picture over the music` — five facts, one wrapped paragraph |
+| the corner card | `apps/talebox/ScreensPanel.svelte` (then `Cast.svelte`) | `.who Kitchen · .place 1 of 6 · .clock 0:13 / 2:42 · .what playing · .over a picture over the music` — five facts, one wrapped paragraph |
 | the viewer's dial | `@comps/Player`, `pose="ring"` | the record's own clock in its hollow, and nothing about the screen at all |
 | the grid's tile | `apps/kurji/Room.svelte` | nothing: no mark, no clock, no cast |
 
@@ -2404,7 +2385,7 @@ exactly one home:
 | a clock | the loud channel's | `.at .clock` | once — and in the panel, once more, in the wave's two ends, never at the same time (§11.1) |
 | a place | the loud channel's | `.at .place` | once (a film and a still have none) |
 | a transport | the loud channel's | `.acts` | one cluster: `⏮ play/pause ⏭` (a film: `−10 ❚❚ +10`) |
-| an act on the presentation | the faint channel's | `.acts`' last glyph, `✕` | once, and only when `dismissable_of` says a press can act |
+| an act on the presentation | the faint channel's | `.acts`' last glyph, `✕` | once, and only when the fold says a press can act — the bar asks `dismissable_facts` of its echo's three facts (`cue_read.js`:1137-1141) |
 | the relationship (`▭`) | neither | `.acts`' door | once, as today |
 | a phrase | the faint channel's | `.what span` | once |
 
@@ -2449,7 +2430,7 @@ Every number below is measured or arithmetic on the built boxes (§11.2's
 │▒▒▒▒ the song's own progress (2 px, grabbable) ▒▒▒▒▒▒▒▒▒▒│
 │ ┌────┐ Sour Candy                      0:47 / 2:38      │  loud   16.15 / 600 bright
 │ │ ▤  │ Chromatica · Lady Gaga               1 of 6      │  faint  13.94 muted
-│ └────┘        ⏮    ❚❚    ⏭    ■          ▭              │  acts   44.2 each
+│ └────┘        ⏮    ❚❚    ⏭              ▭              │  acts   44.2 each
 └─────────────────────────────────────────────────────────┘
 ```
 
@@ -2476,9 +2457,10 @@ Every number below is measured or arithmetic on the built boxes (§11.2's
 - **`.at` is unchanged** — `0:47 / 2:38` over `1 of 6`, the bed's both. The
   picture gets no number: it has no clock and no place.
 - **`.acts` gains exactly one glyph**, `✕`, at the row's end: `⏮ ❚❚ ⏭ ▭ ✕` is
-  5 × 44.2 + 4 × 2.55 = **231 px of the 350.9 px row**, and `■` is already
-  absent while a screen's reading stands (`Bar.svelte`'s own rule: a screen
-  keeps playing when this hand lets go). So the row does not crowd.
+  5 × 44.2 + 4 × 2.55 = **231 px of the 350.9 px row**. There is no `■` in any
+  state, and has been none since the row became one card (`Bar.svelte`:615-624 —
+  the acts are the door, ⏮, play/pause, ⏭ and the `✕`). So the row does not
+  crowd.
 - The `✕`'s ink is `--text-muted` at rest, `--text-bright` on hover/focus,
   `--tone-bad` at 14 % as its hover ground — the pixel-for-pixel grammar of the
   panel's tail `✕` and nothing new.
@@ -2569,7 +2551,8 @@ The drawing in §12.2, top. Paused changes two things and no words: the glyph is
   `.at .place` draws nothing — the desk's `.at` is then the film's clock alone.
 - The film's sleeve is its poster (`poster_url({id, kind: "video"})`), the
   `−10/+10` labels are the built `Back 10 seconds`/`Forward 10 seconds`, and the
-  `✕` takes the film down (the screen goes home, §7.5).
+  `✕` takes the film down: a `dismiss` writes `show: null` and nothing else
+  (`cue_acts.js`:280-281), so what was under it stands as it stood.
 
 #### 12.4.6 A cast over a stopped or empty bed
 
@@ -2625,10 +2608,13 @@ stays the door's own word, never a second button.
   facts in one line* again. What the line gave up, **the sleeve still holds** —
   the picture is right there, so the phrase can stand aside for a beat.
 - **The sentence sits on the channel whose act it was.** `cue.js::pending_of`
-  already carries the verb; one pure function (`act_channel`) says which line it
-  belongs to: `play`, `pause`, `skip`, `stop`, `prev`, `seek` → the loud line's
-  channel; `present`, `dismiss` → the faint one. A lost `dismiss` said on the
-  song's line would be the same bug in a smaller font.
+  already carries the verb; one pure function says which line it belongs to —
+  `cue_said.js::act_channel` (`:148-150`) names the faint acts and nothing else:
+  `FAINT_ACTS = ["present", "dismiss"]`, every other verb — `load`, `play`,
+  `pause`, `seek`, `skip`, `stop`, `release`, `clear`, `present_toggle`,
+  `present_step`, `name`, `pin`, `pose` (`cue_acts.js::act_of`:133) — rides the
+  loud line's channel. A lost `dismiss` said on the song's line would be the same
+  bug in a smaller font.
 - `the screen didn't take it` (`LOST_SAID`) is the same slot, one beat later, in
   `--tone-bad`. So is `won't play: …` (`error_said_of`).
 
@@ -2656,7 +2642,7 @@ this row is the record of the fix, not of what stood before it.
 ```
 │ ┌────┐ Slack Tide                    1:12 / 3:14        │
 │ │ ▤  │ Night Ferry · Mira Vane        2 of 9 + 1        │  one place, one home
-│ └────┘        ⏮    ❚❚    ⏭    ■        ▭                │
+│ └────┘        ⏮    ❚❚    ⏭          ▭                │
 ```
 
 Unchanged: the place is `place_of` clamped to the list, `+ 1` is the tail's count
@@ -2757,28 +2743,16 @@ the price of a band of nothing under two lines that already say everything.
 
 *The third line is refused. The bar is the bar.*
 
-### 12.7 The panel is the bar grown upward — and the panel is the bed's
+### 12.7 The panel is gone — and the body was the bed's
 
-The panel's head **is** the strip (§3.9: one row, never drawn twice), so:
+**Retired with the second surface** (the owner, 2026-12-03: `apps/rilti/Bar.svelte`:2-12).
+The three bullets this section carried — the head drawing the two lines while a
+body drew one channel, the body being `own` only, a slideshow's rows *being* the
+queue — are the design of a panel the page no longer has (§3.9 and §11's status
+note say the same from their ends).
 
-- **The head draws the two lines, and the panel's body draws one channel.** The
-  body is `What's on` and `After this` — the bed's queue and the bed's tail — and
-  the presentation has no rows there and needs none: it is a picture, not a list,
-  and its one act is the head's `✕` or the card's `Dismiss`.
-- **The panel is `own` only** (`Bar.svelte`'s gate), so the `✕` and the phrases
-  never appear inside it; the body's height is §11.3's, unchanged, and its nine
-  rows stay whole.
-- **A slideshow's panel** is `own` while the reel is this hand's queue — so the
-  queue's rows *are* the reel (`Hall`, `Stairs`, the track), each 44 px, with the
-  on-row wearing the meter where its number was. Nothing is added: the items are
-  records, and a row is a row.
-
-**As built, the panel does not open on a screen's bar, and that is this
-section's own answer.** The second bullet's *"`own` only"* is the gate that
-stands: the head is a `span` there, the body needs `own && queue_item`, and the ✕
-and the phrases never appear inside it. The title's *"the panel is the bed's"*
-describes which rows the body draws when it opens — the hand's own bed — not a
-second gate. Nor could a screen's panel be built without a second player: `bar$`
+**What is still true, and is why no panel comes back under a screen's bar**: it
+could not be built without a second player. `bar$`
 carries the screen's session, its index and its length, but **not the bed's
 items** (a list's catalogue lives at its owner; the fold caches the one *item*
 the screen stands on, `bar.js::bed_at`, per `(kind, source)` — never the list) —
@@ -2793,43 +2767,38 @@ and it is not in §12.12's rows.
 
 ### 12.8 One fold, three surfaces: the room's bar, the pill, and the corner card
 
-All three draw `strip_of_bar`, so all three draw the pair. What changes is only
-**which line each one has room for** — never what a fact means.
+The bar and the card both draw `strip_of_bar` (`Bar.svelte`:129,
+`ScreensPanel.svelte`:201), and the room's rows draw `words_of` — the same pair
+by the other door. What changes is only **which line each one has room for** —
+never what a fact means.
 
-**The room's bar / the shell's pill** — `@comps/SoundPill` in its `bar` pose,
-0.86 em words with `strong` = the loud line and `span` = the faint one:
+**The room's bar is not a pill.** `apps/talebox/Screens.svelte` draws one
+`<ScreenRow>` per screen (`:354-355`, the `read` shape) and hands it the two
+words `cue.js::words_of` folds (`:126-135`, `:166-169`) — the loud name over the other
+channel's phrase — so the bar's pair is the same fold and a different drawing.
+**`@comps/SoundPill` is the viewer's strip only** (`@comps/Player.svelte`:668;
+the shell and home spell no second slot — `sound_pill.test.js`:49-50), and its
+`cast` press is drawn but handed to no caller (`SoundPill.svelte`:257-270): the
+pill has no door, and the card is the one press away that acts on a screen.
 
-```
- 580 ──────────────────────────────────────────────────────
-│ ┌────┐ 15 18 (Acoustic)                          0:13 / 2:42     │
-│ │ ▨  │ Lady Gaga · 2 of 9 · a picture over the music    ❚❚       │
-│ └────┘ ~~~~~~~~ the sound's own wave, the row's floor ~~~~~~~~~~ │
-│ ▭ Kitchen                                               let go   │
-└──────────────────────────────────────────────────────────
-```
-
-- **`strong` is the bed's name and `sub` is `artist · place · the phrase`**, in
-  that order (the loud channel's facts first, the other channel last) — one
-  `bar_sub` in `Screens.svelte`, and `SoundPill` needs **no change at all**: its
-  `sub` already joins what the caller hands it, and its bare branch already
-  refuses the record's name. The file name leaves the pill by the fold, not by a
-  patch. **The bare branch is handed the loud line** (`bar_said` = `$bar.loud.name`
-  when there is no transport): the component draws one word there, and a
-  picture over a stopped bed or a reel's `Hall` must not lose it to
-  `nothing playing` or to a file name. That is a *value* the caller passes, never
-  a change to the component.
-- **The pill grows no act.** Its row already carries a sleeve, three glyphs, a
-  wave and a clock; a fourth kind of press there is the owner's *"ugly"*. The
-  presentation's act on this surface is the card's `Dismiss`, one press away
-  because the card is the row's own door (§7.13).
+- **The room's head carries the loud name and the faint phrase** — `strong` and
+  `span` are `words_of`'s (`Screens.svelte`:126-135, `:166-169`): the loud channel's facts
+  first, the other channel last, the record's own provenance when nothing else is
+  up. The file name leaves by the fold, never by a patch to a component.
+- **Neither surface grows an act for the presentation.** The pill's row already
+  carries a sleeve, three glyphs, a wave and a clock; a fourth kind of press there
+  is the owner's *"ugly"*. The presentation's act on these surfaces is the card's
+  `Dismiss`, one press away because the card is the row's own door (§7.13).
 - **The screen's own corner line** (`apps/talebox/Vidni.svelte`'s hairline
   cluster, §7.3) is untouched: on the screen the two channels are **never on one
   line** — the picture *is* the surface, and the corner line is the bed's
   (`15 18 (Acoustic).flac · 0:13 / 2:42`, which is why the owner's screenshot's
   right-hand side already reads true).
 
-**The corner cast card** (`apps/talebox/Cast.svelte`) is the same fold as two
-rows instead of a wrapped paragraph:
+**The corner cast card** (`apps/talebox/ScreensPanel.svelte` in its popup mode —
+the file that was `Cast.svelte`, `ScreensPanel.svelte`:4-11; its rows are
+`ScreenRow.svelte`'s `panel` shape, `:276-336`) is the same fold as two rows
+instead of a wrapped paragraph:
 
 ```
  390 ────────────────────────────── the machine's corner, 22rem = 
@@ -2851,8 +2820,11 @@ rows instead of a wrapped paragraph:
   `-over-said`, `-home-said`, `-title`, `-pending`): the **words** do not move,
   only the line they stand on.
 - **`Dismiss` keeps its place in row 2** (§7.13) and is the same act as the bar's
-  `✕` — one verb, one word per surface, one fold (`dismissable_of`) deciding
-  whether either is drawn.
+  `✕` — one verb, one word per surface, and **two entries of one rule**: the card
+  asks `dismissable_of` of a whole stage row (`ScreensPanel.svelte`:825,
+  `cue_read.js`:1061), the bar asks `dismissable_facts` of the three facts its echo
+  carries (`present`, `home`, the bed — `cue_read.js`:1137-1141), so neither can
+  wear a press the other would refuse.
 - **Row 1's transport follows the same question as the bar's** (`transport` =
   the clock's, §12.1): a *still* as the bed (a reel) has no play/pause, so the
   card's row 1 is not drawn for it. That is one cell to re-read in the `vidni`
@@ -2975,10 +2947,10 @@ the owner's complaint a row removes per unit of cost*.
 |---|---|---|---|---|---|
 | **B1** | **the fold, two channels** — `@stores/bar::bar$`, `cue_read.js::strip_of_bar` | one record cannot be two channels: split `named` into `loud`/`faint`, take the clock from the loud one, and make `transport` the clock's question | `loud: {name, clock, place, playing}`; `faint: {said, kind, act}`; `id`/`track` = the transport's; `cover` = the presentation's when one stands; a still's `transport` becomes `false` | `data-track`'s meaning (it gains one), everything else | **S** |
 | **B2** | **the bar's two lines** — `apps/rilti/Bar.svelte` | the picture's file name stops being the loudest word in the player | `.what strong` = the loud name; `.what span` = the faint line; the sleeve = the presentation's while it stands; 0 px of height | `.now .what strong/span`, `BAR_FIT`, `data-*` | **S** |
-| **B3** | **the presentation's one act** — `Bar.svelte` + `dismissable_of` | a hand can take a picture off the screen from the bar it is listening on | one `✕`, 2.6 rem (44.2) at the row's end, `--text-muted` → `--text-bright`, `--tone-bad` 14 % ground, title `Take the picture down` / `Take the note down` / `Take the slideshow down` / `Take the video down` | `.acts button` (one more, none moved) | **S** |
+| **B3** | **the presentation's one act** — `Bar.svelte` + `dismissable_facts` | a hand can take a picture off the screen from the bar it is listening on | one `✕`, 2.6 rem (44.2) at the row's end, `--text-muted` → `--text-bright`, `--tone-bad` 14 % ground, title `Take the picture down` / `Take the note down` / `Take the slideshow down` / `Take the video down` | `.acts button` (one more, none moved) | **S** |
 | **B4** | **the copy's third input** — `cue_said.js::present_said_of` | `over the music` is a lie when nothing is under it | a third input — whether the bed **holds** a body — choosing between `over the music` and `on the screen`; the four existing strings do not move | the `vidni` lane's four `over_said` assertions | **S** |
-| **B5** | **the room's bar and the pill** — `apps/talebox/Screens.svelte` | the same pill says the picture's name on one surface and the song's clock on the next | `bar_sub = [artist, place, phrase]`; `strong` = the loud name; the file name leaves by the fold | `data-play="pill"`, `data-pose`, the bare branch's rule | **S** |
-| **B6** | **the corner card's two lines** — `apps/talebox/Cast.svelte` | five facts in one wrapped paragraph are unreadable at 374 px | two rows: `.who`/`.clock`/`.place` then `.what`/`.over`; every `data-cast-*` span keeps its name | all `data-cast-*` | **S** |
+| **B5** | **the room's bar and the pill** — `apps/talebox/Screens.svelte` | the same pill says the picture's name on one surface and the song's clock on the next | `words_of`'s pair on the `read` row (`:166-171`) — the loud name over the other channel's phrase; the file name leaves by the fold (`mark_of`/`on_bar_of`, `bar.js`:420-500) | `data-play="pill"`, `data-pose`, the bare branch's rule | **S** |
+| **B6** | **the corner card's two lines** — `apps/talebox/ScreensPanel.svelte` (then `Cast.svelte`) | five facts in one wrapped paragraph are unreadable at 374 px | two rows: `.who`/`.clock`/`.place` then `.what`/`.over`; every `data-cast-*` span keeps its name | all `data-cast-*` | **S** |
 | **B7** | **the sentences follow their act** — `Bar.svelte` + one pure `act_channel` | a lost `dismiss` said on the song's line is the same bug, smaller | `pending_of`'s verb → the line; the phrase yields to the sentence (the sleeve keeps the fact) | the card's `data-cast-pending` / `data-cast-pending-title` (the bar has no `data-pending` of its own) | **S** |
 | **B8** | **the dial's line and the tile's two marks** — `@comps/Player`, `apps/kurji/Room.svelte` | the viewer never says what is on the screen, and the grid never says what is on at all | one `0.85 em` line under the dial's hollow (the card's door); the tile's `lit` ring + `HEARD` meter for the bed, one `SCREEN` glyph for the presentation | the ring's `.clock`/`data-played`, `Cover`'s `.cover/.blank/.mark`, `data-vt` | **M** |
 
@@ -3008,7 +2980,8 @@ loud line is the only place the transport can be honest. **Silence: the song.**
 **Q9 — The presentation's act is one `✕` in the transport's row.** Not a word on
 its own line (a 17.4 px line cannot hold a 44 px target without covering the
 song's name) and not a second door on the room's pill (the card is one press
-away). It is drawn only where `dismissable_of` says a dismiss can act, so a
+away). It is drawn only where the fold says a dismiss can act (`dismissable_facts`
+for the bar, `cue_read.js`:1137-1141), so a
 pinned picture wears no dead `✕`. **Silence: one `✕` in the acts row, only when
 it can act.**
 
@@ -3274,10 +3247,12 @@ longer a line of its own under the wave: it is absolutely positioned inside
 `.progress`'s band, tiny and tabular, with a soft ground-halo because the peaks
 pass under it (`pointer-events: none`, so the band is still the seek). The line
 it frees is the room's: **`Playing on <screen>`** sits at the band's left end —
-and **only when the screen has a name**. `@stores/bar`'s `attach$` falls back to
-the device id (`row?.name || row?.device`), so the id is filtered out (`named !==
-device`): a room nobody named says nothing rather than small letters. Net: no
-new height, and the bar is one numbers-line shorter.
+and **only when the screen has a name**. `attach$` is written by
+`hand.js::attach` with the screen's name as its fallback (`row?.name || key`,
+`hand.js`:687-690; `bar.js`:104 only declares the empty shape), so the id is
+filtered out (`named !== device`, `Bar.svelte`:293-304): a room nobody named says
+nothing rather than small letters. Net: no new height, and the bar is one
+numbers-line shorter.
 
 **The numbers' end follows the sentence** (the owner, next: *i don't know how i
 feel about these numbers on the right without the Playing on <dev> line… the
@@ -3451,8 +3426,9 @@ longer vanishes whenever nothing is audible. No screen → `null`; one →
 sound); **more than one → `<n> screens` and `act: "card"`**; attached → the same
 row named after its screen, and the press lets go.
 
-**The bar draws the row whenever there is one** (`Bar.svelte`'s `.acts …
-.attach`, the screen glyph at the acts' 2.6rem): the old `door_row && act !==
+**The bar draws the row whenever there is one** (`ScreenRow.svelte`'s `.acts …
+.attach`:158-173 — the row is `ScreenRow`'s since the dedup, and the bar hands it
+the fold; the screen glyph at the acts' 2.6rem): the old `door_row && act !==
 "card"` gate is gone, so the >1 case has a button too — and its press hands the
 question up (`on_door`) instead of doing nothing. The button wears
 `class:on={door_row.act === "detach"}`: the accent's 16 % plate and
@@ -3473,10 +3449,15 @@ corner (`bind:this={corner}`), routes the bar's `on_door` to
 corner stands down while the bar is up (`quiet`), but the question still opens
 it.
 
-**The gate is the player's alone** (`Index.svelte`): `{#if !player_open}`. It used
-to be `{#if !player_open && (!on_air || !door || door.act === "card")}` — a door
-nowhere whenever the bar could not carry one — and that compound was the bug the
-owner kept finding: the corner vanished with the player open and the bar's row
+**The gate is the page's, and the door's is its own** (`Index.svelte`:1361):
+`<ScreenDoor bar_h={on_air ? bar_h : 0} {hold} quiet={on_air} bind:this={corner} />`
+— drawn on every page, and stood down by `quiet` while the bar is up
+(`ScreenDoor.svelte`:55: `drawn = marks.length > 0 && (!quiet || asking)`), so
+the page never hides the door and the corner keeps no press the bar cannot draw.
+There is no `player_open` to gate on any more — *"the player has no panel to be
+open any more"* (`Index.svelte`:1347-1349). The compound it replaced —
+`{#if !player_open && (!on_air || !door || door.act === "card")}` — was the bug
+the owner kept finding: the corner vanished with the player open and the bar's row
 missing a screen.
 
 ### 12.19 The played window is a dash, not a clip (2026-11-25)

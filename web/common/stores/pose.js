@@ -41,7 +41,8 @@ export const WORDS = POSE_WORDS;
 
 /**
  * **This device's name**, in a browser's own store — the id a cue is
- * addressed to (`docs/vidni.md` §7.1: `stage/{device}`, `cue/{device}`). In the app it is the
+ * addressed to (`docs/vidni.md` §7.1: the row is `stage/{device}`, and there is
+ * no `cue` row). In the app it is the
  * shell's `ShellState::device` (`babab-dabab`, the name every entry the device
  * queues is signed under); a browser has none, so it mints one and keeps it,
  * exactly as it keeps the pose *word* and for the same reason — the pixel lane
@@ -134,8 +135,9 @@ function settle(word, pose, touch, device_id = "") {
  * row is a word the next load replays (the owner: *"making a browser tab a
  * screen doesn't stick? a reload briefly makes it a screen and then it comes
  * back as a hand"*). **The device is the row's only author**: a hand cannot
- * change any device's pose, so a browser speaks for its own row and nothing
- * else. Fire-and-forget: a page with no box behind the wire still keeps the
+ * change *another* device's pose, so a browser speaks for its own row and nothing
+ * else (its own settings row is where its own word is chosen, `@stores/pose::turn`).
+ * Fire-and-forget: a page with no box behind the wire still keeps the
  * word locally (`keep` above), and a word the box refuses only means the row
  * that stands is the answer.
  */

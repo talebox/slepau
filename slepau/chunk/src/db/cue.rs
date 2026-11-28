@@ -36,8 +36,9 @@
 //! `{word, at, by}` — **the device is its one author and its one reader**, later
 //! wins by `(at, by)` — and **that row is the one home of the pose**: [`Stage`]
 //! carries no `pose` field, so there is no second, writable copy for a hand to
-//! fill and none for a reader to trust. **A hand cannot change any device's
-//! pose** (`docs/vidni.md` §1): a write naming any other author is refused. A
+//! fill and none for a reader to trust. **A hand cannot change *another* device's
+//! pose** (`docs/vidni.md` §1; its own is changed from its own settings row, and
+//! the act is the device's): a write naming any other author is refused. A
 //! refusal is not a row verb either: a device that cannot draw what it is told
 //! does not apply it and says why in [`ERRORS`]' own word on its row, and a hand
 //! reads that.
@@ -1049,8 +1050,9 @@ impl Stage {
 
 /// **One device's word about its own hardware** — `pose/{device}` =
 /// `{word, at, by}` (`docs/vidni.md` §1, §7.10), the one home of the pose.
-/// **The device is its one author**: a hand cannot change any device's pose, so
-/// `by` must be the device the row belongs to and the box refuses anything else
+/// **The device is its one author**: a hand cannot change *another* device's
+/// pose, so `by` must be the device the row belongs to and the box refuses
+/// anything else
 /// (`socket.rs`'s `Pose` arm, [`Cues::pose_apply`]'s guard). [`Stage`] carries no
 /// `pose` field, so there is no second, writable copy to disagree with this one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

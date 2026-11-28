@@ -1,5 +1,14 @@
 # The deduplication audit (2026-11-25, read-only, at `9f3b2e74`)
 
+> **Dated audit, kept as the record it is.** Its proposal is the one that landed:
+> `apps/talebox/ScreenRow.svelte` exists, `Screens.svelte` is the room's column
+> rather than a row of its own, and `@comps/SoundPill` is no longer the room's row
+> body (its one mount is `Player.svelte:668`). **Nothing below is a rule**: the
+> playhead it inventories is `docs/vidni.md` §7.1's clock (the device's `sampled_at`,
+> the box's `at`, the page's own instant) and the row it wants is §7.15's one fold,
+> and where a sentence here disagrees with the code, §7 and the code decide it.
+> Its `file:line`s belong to `9f3b2e74`.
+
 A read-only auditor (`#280`) was asked, on the owner's word — *"does this bring out
 any simplification in the code we could do, seems to me like we could seeing as
 there's so many places the same behaviour was happening"* — to inventory every

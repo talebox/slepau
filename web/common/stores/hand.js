@@ -14,7 +14,7 @@
  *
  * **One row, and it is state.** A hand's press is translated (`cue.js::act_of`)
  * into the diff of the groups it changes and written as a value, so
- * `Shell.svelte`, `Cast.svelte`, `Vidni*.svelte`, rilti's bar and the pixel walk
+ * `Shell.svelte`, `ScreensPanel.svelte`, `Vidni*.svelte`, rilti's bar and the pixel walk
  * keep saying a verb while the wire speaks state. The box answers with the row
  * that stands, and that answer is the freshest reading of that screen this page
  * will get — the presser's row is drawn from it at once (`cue.js::drawn_row`),
@@ -506,7 +506,7 @@ export function watch_holders(devices = []) {
  *
  *  **`opts.row` is the state the press was made in, when the caller has it and
  *  this page does not.** A card's list of screens offers a transport for a screen
- *  no hand is attached to (`Cast.svelte`'s rows), and a `claim` is what usually
+ *  no hand is attached to (`ScreensPanel.svelte`'s rows), and a `claim` is what usually
  *  fills `rows_of[device]`. Without it a `pause` would name second zero —
  *  `act_of`'s `pause` extrapolates the row's own sample — and a film's toggle
  *  would find no `show` to flip at all.
@@ -953,7 +953,7 @@ function open_claim(device) {
 		}
 		claimed$.set({
 			device,
-			// the row, under the name every surface knows (`Cast.svelte` draws
+			// the row, under the name every surface knows (`ScreensPanel.svelte` draws
 			// `$claimed$.stage`), as this hand draws it — never the stale echo
 			stage: quiet ? null : drawn,
 			mine: !quiet && !!drawn && drawn.by === mine_id,

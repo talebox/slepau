@@ -1,5 +1,15 @@
 # vidni, re-audited — what the split did and did not fix
 
+> **Dated audit — it read `35a524d9`, on 2026-11-24, and was committed at
+> `b53986bb`.** Kept as the record it is: its findings were that tree's, the
+> `file:line`s below are that tree's, and **nothing here is a rule**. The
+> screen/cue/cast contract's one home is `docs/vidni.md` §7 — the row §7.1, an
+> act and the fifteen verbs §7.2, authority §7.4, the idle §7.5, expiry §7.6, the
+> drawn row §7.15 — and where a finding below is about that contract, §7 decides
+> it, not this page. **Two findings are now wrong rather than dated** (the pose's
+> "second home", F10 and §1's pose row) and are corrected in place with the code's
+> word.
+
 *Read-only audit of the room after the façade split: `web/common/stores/` (`screens.js`,
 `screen.js`, `hand.js`, `lists.js`, `wire.js`, `pose.js`, `queue.js`, `bar.js`, `room.js`),
 `web/apps/talebox/cue*.js`, `slepau/chunk/src/db/cue.rs` + `socket.rs`, against
@@ -20,7 +30,7 @@
 | **the row as drawn** | `answers`/`acts` written only in `hand.js` (`:92`, `:98`, `:385`, `:401`, `:730-747`), projected by `cue_read.js:486` (`drawn_row`), one comparison `outranks` (`:452`) | every surface that draws a screen; `flight_of` | **one fold, one comparison.** No `pressed_row`/`rows_with` survives; `answered`/`acts` are maps in `hand.js` (as §7.15 admits), not a second rule. |
 | **the clock's sample and its body** | `bed.sampled_at`/`show.sampled_at` and the `body` guard: `screen.js:579-620` only (a hand writes `sampled_at: 0` as an intent in `present`, `cue_acts.js:256`; the box clears an anchor on a position-only patch, `cue.rs:687-688`, `:801-802`) | `session.js::bar_at/expected_at`, `cue.rs::Body`, the box's guard | **one writer.** The *identity* of the body is spelled five ways: `screen.js:449` (`bed_key`), `:461` (`body_of`), `:477` (`wire_body`), `:487` (`show_key`), `cue.rs:279` (`Body::plain`), plus `room.js:295,301` — the one fact in this table with more than one spelling on both ends (§2 item 1). |
 | **freshness / `age_ms`** | the box: `Stage::json_at` (`cue.rs:1066-1077`), served at `socket.rs:663,687,716`; the page only carries it (`cue_age.js:74`) | `up`, `stale`, `fresh_rows`, `claim_up`, `age_said_of` | **freshness holds.** One formula, one served age, no reader clock. **Authority does not**: `holder_of` (`cue_read.js:151`) and `holders$`/`spoke`/`attach$.held_at` (`hand.js:330,751,756,790`; `bar.js:201`) subtract the page's `Date.now()` from the **box's** row stamp — exactly the subtraction §7.6 retired (§5, Q6). |
-| **the pose** | `pose/{device}` — a hand's ask (`hand.js:390`, `cue_acts.js:304`); read only by the device (`screen.js:275,431`, `cue_read.js:831`) into `pose$` (`pose.js:119`) | `screen.js::open_row`, `pose.js` | **two homes, one dead.** The stage row still carries a writable `pose` (`cue.rs:909,1031,1437`), `row_of` still parses it (`cue_read.js:124`), `cue.test.js:131` pins the parse, `room.js:399-402` is its only producer — **no client act writes it and nothing reads it**. §7.1/§7.4 (`vidni.md:1352,1426`) say the *device* writes its word onto the stage row; no device does. A second owner remains, empty and forgeable. |
+| **the pose** | `pose/{device}` — a hand's ask (`hand.js:390`, `cue_acts.js:304`); read only by the device (`screen.js:275,431`, `cue_read.js:831`) into `pose$` (`pose.js:119`) | `screen.js::open_row`, `pose.js` | ~~**two homes, one dead.** The stage row still carries a writable `pose` (`cue.rs:909,1031,1437`), `row_of` still parses it (`cue_read.js:124`), `cue.test.js:131` pins the parse, `room.js:399-402` is its only producer — **no client act writes it and nothing reads it**. §7.1/§7.4 (`vidni.md:1352,1426`) say the *device* writes its word onto the stage row; no device does. A second owner remains, empty and forgeable.~~ **Wrong at `ea89ee0d`:** the stage row carries **no** `pose` field (`slepau/chunk/src/db/cue.rs:37-39`), `pose/{device}` is the one home (`:1050-1055`), and the device does write it — `@stores/pose::say` (`pose.js:142-152`), refused unless `by` is the device the row addresses. One owner, one writer. |
 | **the hand's in-flight act** | `acts` (`hand.js:92`): set `:385`, cleared `:745,:951`, catchable `:470`; `answered` (`:98`) written only `:401` | `flight_of`, `drawn_rows`, `pending_of` | **one map, one module.** "sending…" is derived (`pending_of`, `cue_age.js:160`), never remembered. |
 | **the queue's place word** | `queue$.index` (`queue.js`), `remote$.index/place` (`hand.js:815-819`), one `session.js::place_of` (`queue.js:167` delegates) | `bar.js:285`, rilti's bar, the room's arrows | **one derivation for the bar.** The session *identity* (`kind:key`) is rebuilt outside it: `hand.js:815`, `session.js:71`, `Bar.svelte:284` (§2 item 9). |
 | **the play fact** | one shape (`apps/rilti/report.js:34-67`), one reporter per half: `queue.js:298-303`, `screen.js:120-155,813-819`; the element's own body decides the claim (`claim_listen`, `screen.js:813`) | `POST /rilti/played`, the ranker | **one owner per listen**, but two doors (`fetchJson` at `queue.js:301` vs `screen.js:123` with `route_played`) and two chains. The box does not dedupe; the guard is client-side. |
@@ -82,11 +92,15 @@ the page's clock from the box's** — the one place the campaign's own one-clock
 9. **The session key `kind:key`** — built at `hand.js:815` for a screen's list, `session.js:71`
    for a queue's id, and again at `Bar.svelte:284` to compare the hand's own queue with the
    screen's list. Drift makes the bar believe the hand is not on the album it is on.
-10. **`stop` / `release` / `clear`** — `cue_acts.js:235-237` folds `stop` and `release` into
-    one act; `hand.js:466` detaches only on `"stop"`; `Cast.svelte:326` sends `release`,
-    `:449` sends `stop`, `screen.js:1507` sends `clear`, `:1520` sends `release`. `queue.js:355`
-    still carries the design note *"D: replace this stop with release/home"*. Nothing binds the
-    two case labels.
+10. **`stop` / `release` / `clear`** — **still true at `ea89ee0d`, at new lines**:
+    `cue_acts.js:249-251` folds `stop` and `release` into one act; `hand.js:636-638`
+    detaches only on `"stop"`; the card's Release sends `release`
+    (`ScreensPanel.svelte:568`), its Stop sends `stop` (`:603`), `screen.js:1611`
+    sends `clear`, `:1624` sends `release`. `queue.js:337` still carries the design
+    note *"D: replace this stop with release/home"*. Nothing binds the two case
+    labels. **What the vocabulary now says**: `docs/vidni.md` §7.2's table is the
+    closed fifteen, `release` and `stop` write byte-identical groups, and what
+    differs is the hand's attachment.
 11. **The reading's facts, written into two stores** — one `publish` writes `quiet`, `held_by`
     and `taken` into `claimed$` (`hand.js:764-777`) and into `attach$` (`hand.js:785-790`,
     `:893`). Different surfaces read different copies with different guards: `Screens.svelte:154`
@@ -108,19 +122,19 @@ the page's clock from the box's** — the one place the campaign's own one-clock
 
 **Old list, checked.**
 
-- **F10 — `pose` writable on the wire, no reader: STILL TRUE, and it is the one real second
-  owner in §1.** `cue.rs:909` (`Act.pose`), `:1031` (`Stage.pose`), `:1437-1445` (applied),
-  `:964-972` (validated); `cue_read.js:124` parses it; `cue.test.js:131` pins the parse;
-  `room.js:399-402` is the only writer. `act_of` cannot produce it (`cue_acts.js:304` emits
-  `word`), `screen.js` never writes it. §7.1/§7.4 (`vidni.md:1352,1426`) say the device writes
-  it; no device does. It is a writable row field that a reader trusting the doc would find empty
-  forever, and a hand can fill it with a forge.
+- **F10 — `pose` writable on the wire, no reader: NO LONGER TRUE at `ea89ee0d`.**
+  The stage row has no `pose` field to write (`db/cue.rs:37-39`); `pose/{device}`
+  is the one home and the one writer is the device (`pose.js:142-152` → `say`),
+  whose `by` the box refuses when it is not the row's own device
+  (`db/cue.rs:1050-1055`, `socket.rs`'s `Pose` arm). §7.1/§7.4's device echo
+  exists.
 - **F11 — `retire`'s timer: GONE from the room.** No `retire` in `screen.js`/`hand.js`/`bar.js`/
   `queue.js`/`cue*.js`/`cue.rs`. The tree's one `retire` is `sound.js:661-673`, armed by
   `Shell.svelte:116` and `Home.svelte:187` and cancelled by `retire(0)`; it is a sound's own
   timer and is reachable.
-- **F12 — `stop` vs `release`: STILL TRUE** (see §2 item 10): one act, two names, a third
-  (`clear`) beside them, and only one of the two `cast` labels detaches.
+- **F12 — `stop` vs `release`: STILL TRUE at `ea89ee0d`** (see §2 item 10, whose
+  lines are corrected there): one act, two names, a third (`clear`) beside them,
+  and only one of the two labels detaches.
 - **`Cues::fresh`: STILL TRUE — test-only.** `cue.rs:1487`, callers only at `:2449,:2453,:2457`.
   The box never withholds a stale row on a read (`socket.rs:687,716` serve it whole); the page
   is the only judge (`cue_age.js:92`). That matches §7.6's prose ("the screen judges"), so this
@@ -235,8 +249,9 @@ setup, not a crate-wide refactor.
 
 **Does not hold / is client-only.**
 
-- **The stage row's `pose`** (F10 above): writable, served, unread, with no writer. §7.1/§7.4's
-  device echo does not exist.
+- **The stage row's `pose`** (F10 above): **gone at `ea89ee0d`** — `Stage` has no
+  `pose` field, so there is nothing to write and nothing to leave unread; the
+  device's own row is the only home (`db/cue.rs:34-40`).
 - **`error` is writable by a hand, and never expires.** `cue.rs:1446-1455` lands it from any
   act; only a device clears it, and there is no prune (contrast `pose`'s, `:1497-1512`).
   §7.6 says "the device, and only the device" writes it; the box does not enforce that, so a

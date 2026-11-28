@@ -58,7 +58,7 @@ export function home_said_of(home) {
 export const QUIET_SAID = "The screen went quiet."
 
 /** **The three words a screen's state is said in** — the card's own
- *  ([`shown_said`], `Cast.svelte`), home's attach row and rilti's bar: a screen
+ *  ([`shown_said`], `ScreensPanel.svelte`), home's attach row and rilti's bar: a screen
  *  making a sound is `playing`, one held somewhere past its start is `paused`,
  *  and one holding nothing is `nothing playing`. One owner, because a fourth
  *  spelling reads as a fourth state — the bar used to spell these three
@@ -72,7 +72,7 @@ export const state_said = (playing, held = 0) =>
 
 /**
  * **What a picker's row says a screen is showing** — the card's own three words
- * (`Cast.svelte`), off the same question the attach row asks ([`active_of`]):
+ * (`ScreensPanel.svelte`), off the same question the attach row asks ([`active_of`]):
  * `playing` is *a sound is coming out of it*, whichever group carries it. The
  * bed's alone used to answer, so a screen playing a film said `nothing playing`
  * or `paused` while its audio was the film's (§7.3: a film's clock and sound are

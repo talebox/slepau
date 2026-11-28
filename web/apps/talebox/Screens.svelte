@@ -379,6 +379,12 @@
 			on:toggle={() => (here ? bar_toggle() : press(row, "toggle"))}
 			on:prev={() => (here ? bar_prev() : press(row, "prev"))}
 			on:skip={() => (here ? bar_skip() : press(row, "skip"))}
+			<!-- **A row that is not this hand's draws a seeker that asks for nothing.**
+			     `ScreenRow` always offers the wave as a floor and always dispatches
+			     `seek` (`ScreenRow.svelte:433-445`), and this page answers only for the
+			     screen it is on — a *seek* is the one act a hand cannot write blind, so
+			     a detached row's wave is a picture of the second, not a control
+			     (toggle/prev/skip above do act: they are acts at a screen, §7.2). -->
 			on:seek={(e) => here && bar_seek(e.detail)}
 			on:door={() => (pose === "quiet" ? let_go_here() : hold.leave())}
 		/>

@@ -117,7 +117,7 @@ const step_of = (index, next) =>
  * the show down, `idle: "gear"` un-pins), which is why every clearing act here
  * says `null` rather than `""`.
  *
- * This is the seam the surfaces keep: `Shell.svelte`, `Cast.svelte`,
+ * This is the seam the surfaces keep: `Shell.svelte`, `ScreensPanel.svelte`,
  * `Vidni*.svelte`, rilti's bar and the pixel walk still say a verb, and a verb is
  * a diff of state and nothing else.
  *
@@ -189,6 +189,10 @@ export function act_of(verb, { at = Date.now(), by = "", row = null, record = ""
 			// hand draws *that* second and climbs from the press (`patched`) — a start
 			// extrapolated from the paused row's age read `0:28` over a paused `0:23`
 			// (the owner's recording, 2026-11-30)
+			//
+			// **A `position` is not this verb's**: `hand.js::cast` carries one in `want`
+			// (a `seek` names it), and a named record is always asked for at its own
+			// first second — so a play-at-a-second is a `play` and then a `seek`.
 			if (!record) return { ...act, bed: { playing: true } }
 			return {
 				...act,
@@ -311,10 +315,13 @@ export function act_of(verb, { at = Date.now(), by = "", row = null, record = ""
 		case "pin":
 			return home == null ? null : { ...act, idle: home_of(home), bed: { ...NO_BED }, show: null }
 		// **§7.10's one writer**: the device says its own word —
-		// `@stores/pose::say` translates this page's `pose/{device}` write, and no
-		// hand has this verb (the box refuses a pose whose author is not the device
-		// it is addressed to). The row is `Pose` on the wire — `{word, at, by}`
-		// (slepau/chunk's `db/cue.rs`) — so the act says `word`, never a
+		// `@stores/pose::turn` → `say` translates this page's `pose/{device}` write. **No
+		// hand's *cast* has this verb**: a hand's own settings row does change its own
+		// device's pose (`apps/auth/Account.svelte:684-718`, `apps/talebox/Vidni.svelte:306`),
+		// through `turn`, and the act's author is then the device itself — a row signed
+		// by any other author is refused (the box refuses a pose whose author is not
+		// the device it is addressed to). The row is `Pose` on the wire — `{word, at,
+		// by}` (slepau/chunk's `db/cue.rs`) — so the act says `word`, never a
 		// pre-migration `pose` field the box would refuse.
 		case "pose":
 			return POSE_WORDS.includes(String(pose ?? "")) ? { ...act, word: String(pose) } : null

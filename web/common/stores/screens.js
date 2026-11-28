@@ -1,7 +1,7 @@
 /**
  * **The room, in two halves and one door** (`docs/vidni.md` §7.1–§7.14) — the
  * façade every surface already imports. It keeps every name it ever had, so
- * `Shell.svelte`, `Vidni.svelte`, `Screens.svelte`, `Cast.svelte`, rilti's bar,
+ * `Shell.svelte`, `Vidni.svelte`, `Screens.svelte`, `ScreensPanel.svelte`, rilti's bar,
  * the picker's rows and the pixel walk are unchanged; behind it the store is
  * three modules with one owner each.
  *

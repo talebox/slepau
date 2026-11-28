@@ -1,5 +1,14 @@
 # The update pass eats its own writes — a reactivity audit
 
+> **Dated audit — it read `a33c8a34`, on 2026-11-26, and was committed at
+> `1afeb93b`.** Its subject is a **Svelte rule**, not the screen/cue/cast
+> contract: `$:` derives, and a side effect belongs to the handler that caused it,
+> so no section of `docs/vidni.md` supersedes it and its `file:line`s are that
+> tree's. Two of its rows are the room's, though, and their contract is §7's: the
+> cast card is `ScreensPanel.svelte`'s (§7.13) and the row a hand reads is §7.15's
+> one fold. `Cast.svelte` no longer exists, and the write it names at the panel's
+> `:207` lives at `:267` as a subscription.
+
 **Scope**: `web/apps/**` and `web/common/**`, `.svelte`/`.js`/`.ts`, minus `node_modules`.
 238 components, 155 of them with `$:` statements (1,064 statements), swept; the ones with a
 store writer in reach read in full. Read-only: no build, no test, no server.

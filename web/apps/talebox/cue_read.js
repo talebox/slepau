@@ -43,7 +43,7 @@ export const listed = (bed) => !!bed?.kind && !!bed?.source
  * pin, and a hand that drew it as one would offer a release to nowhere.
  *
  * It also accepts the shape a *surface* pins with — a resolved session
- * (`{session: {kind, key, …}}`, `Cast.svelte`'s reel) — because the press knows
+ * (`{session: {kind, key, …}}`, `ScreensPanel.svelte`'s reel) — because the press knows
  * a list by its items and the row names it by its owner's key.
  */
 export function home_of(value) {
@@ -696,8 +696,8 @@ export const poster_of = (id, kind) =>
  * - **one** → `Attach to <its name>` (plus that screen's own transport,
  *   [`control_of`], when it is making a sound) and `act: "attach"`: the name
  *   press, and the bar is that screen's (§7.2). The name is the row's, then the
- *   device's — the house's habit wherever a screen is named
- *   (`Cast.svelte::name_of`, `@stores/bar`). **Not *what* it plays**: the row
+ *   device's — the house's habit wherever a screen is named (`@stores/bar`'s
+ *   `name`, and this file's own `attach_row`). **Not *what* it plays**: the row
  *   carries no title (§7.2 — the words belong to the list's owner), and a door
  *   does not ask a catalogue to name itself.
  * - **more than one** → `<n> screens` and `act: "card"`: *which* screen is a

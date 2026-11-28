@@ -505,6 +505,19 @@ fold, its channels and its press words are `@stores/bar::bar$` and `cue.js::hold
 replaced is gone (`bar.test.js` holds that it stays gone), so the gate is one condition on one
 reading.
 
+**2026-12-03: the panel is gone** (`eee0b590`) — the owner retired the bar's expansion, so the
+2026-11-28 status line above says what was built that day and not what ships: the component has no
+`open` state, no second surface, and nothing to hide the page's corner door for
+(`web/apps/rilti/Bar.svelte:7-13`; a press on the sleeve or the words opens the album's own page).
+What the row draws is the door, prev, play/pause, next and the ✕ — and the ✕ is the presentation's
+`dismiss`, drawn only where a screen has something up (`Bar.svelte:375-378`, `:620`,
+`web/apps/talebox/ScreenRow.svelte:217-227`), so the `■` above and the "✕ that stops it" of the
+2026-11-25 strip are presses no row has: a stop is the screens panel's
+(`web/apps/talebox/ScreensPanel.svelte:603`). The band is a seek on either side —
+`hand.js::bar_act` moves this hand's element detached and casts a `seek` at the screen attached
+(`web/common/stores/hand.js:1232-1234`) — and what the screen owns is the sample it reports back
+(§7.2), not the second a hand asks for.
+
 **A cast record is the same bar, on the screen's side** (2026-11-27). The strip while a hand follows a
 screen is the *screen's*: its clock, and — when the screen is on a single record, with no session to
 name it by — **the record the screen's echo is holding**. The echo carries `record`/`kind` (the id is

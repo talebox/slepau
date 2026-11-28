@@ -6,14 +6,16 @@
 	 * dedup audit's advice to leave rilti's strip alone: *bar too* — a third drawing
 	 * of the same card is the disease, not a redesign.
 	 *
-	 * **One card, four shapes.** What a shape changes is the ink and the geometry its
+	 * **One card, five shapes.** What a shape changes is the ink and the geometry its
 	 * surface really has, never the bones: a row cannot be half-drawn because a prop
 	 * happened to be empty.
 	 *
 	 * - `read` (the screen this hand is on), `sound` (this hand's own sound) and
 	 *   `screen` (a screen it is not on) — the room's card: the sleeve where there is
 	 *   one, the two lines, the three transport glyphs, the row's one door, the clock,
-	 *   and the wave as the floor. The shape decides only the hooks and the door's ink.
+	 *   and the wave as the floor. The shape decides the hooks, the door's ink, and —
+	 *   through `identity` below — the mark the card wears and the lead of its faint
+	 *   line: a shape is an identity, not only a layout.
 	 * - `panel` — the screens panel's picker row (`docs/vidni.md` §7.10, §7.13): a
 	 *   screen holding something is its live echo (`.echo`'s two rows), a screen
 	 *   holding nothing is one press — its name, its state, its home — and **the card
@@ -31,7 +33,11 @@
 	 */
 	import { createEventDispatcher } from "svelte";
 	import Waveform from "@comps/Waveform.svelte";
-	import { BACK, CROSS, FORWARD, PAUSE, PLAY, SCREEN } from "@comps/marks.js";
+	import { BACK, CROSS, FORWARD, HAND, PAUSE, PLAY, SCREEN } from "@comps/marks.js";
+	/** **the one separator** (`cue_read.js:469`'s `WORDS_SEP`) — the faint line's
+	 *  lead joins the words the same way every other line does; the row spells no
+	 *  `" · "` of its own. */
+	import { WORDS_SEP } from "./cue.js";
 	/** **the bar's sleeve is `Cover`'s** — one drawing of a record's art, its blank
 	 *  disc and its lit meter (`docs/ui/rilti.md` §12.17). The room's sleeve arrives
 	 *  as a URL the caller folded (`row.sleeve`); the bar's is a record id the box
@@ -114,6 +120,43 @@
 	/** `"read"`, `"sound"`, `"screen"`, `"panel"` or `"bar"` — see the header. */
 	export let shape = "screen";
 
+	/** **What a shape says about itself** — and the only place that says it: the
+	 *  mark it wears, that mark's ink, and the lead of its faint line. The four
+	 *  shapes were already one card; what they were not was one *identity*, so a
+	 *  screen's row and this hand's own row drew two identical lines and nothing
+	 *  said which one was the body the page is (the owner, 2026-12-03: *how can I
+	 *  tell my hand from the screen when it just prints "" if its a hand?*).
+	 *
+	 *  - `sound` — the palm, in the row's muted ink, in the low slot a detached
+	 *    screen's door wears its frame in, and *This device* leads the faint line
+	 *    where a screen's name goes (`cue_read.js:657`, `words_of`'s `as_named`);
+	 *  - `read` — the screen's frame, in the accent: the row this hand is on;
+	 *  - `screen` — the screen's frame, unlit: a screen it is not on, and only a
+	 *    door wears it;
+	 *  - `panel`, `bar` — no mark at all: the picker and the strip are not the
+	 *    hand, and the bar already carries its own door.
+	 *
+	 *  **`This device` is a fold from the shape, never a prop**: no caller hands
+	 *  it over, so a screen's row cannot say it. It is the owner's own word
+	 *  (*Shouldn't it say This device or something in bold?*), in the slot a
+	 *  screen's name has and not in the strong line — the strong line is the
+	 *  record's title. It is not *this hand*: that row was killed on 2026-12-03. */
+	const IDENTITY = {
+		sound: { mark: HAND, ink: "muted", lead: "This device" },
+		read: { mark: SCREEN, ink: "accent", lead: "" },
+		screen: { mark: SCREEN, ink: "", lead: "" },
+		panel: { mark: null, ink: "", lead: "" },
+		bar: { mark: null, ink: "", lead: "" },
+	};
+	/** the shape's answer — an unknown shape is a screen's (`shape`'s own default) */
+	const identity = (shape) => IDENTITY[shape] ?? IDENTITY.screen;
+	$: ident = identity(shape);
+	/** **the faint line, with the lead its shape owns** — prefixed here, where the
+	 *  caller's facts stay the caller's: `Screens.svelte`'s `palm_line` is the
+	 *  artist over the album, and *This device* is the row's own word about the
+	 *  body it draws. A shape with no lead joins nothing and the line is its own. */
+	$: faint = [ident.lead, row.line].filter(Boolean).join(WORDS_SEP);
+
 	$: playing = !!row.wave?.playing;
 </script>
 
@@ -152,7 +195,7 @@
 					{:else if row.said}
 						<span class={row.tone}>{row.said}</span>
 					{:else}
-						{row.line}
+						{faint}
 					{/if}
 				</span>
 			</span>
@@ -343,6 +386,24 @@
 		data-attached={shape === "read" ? "1" : null}
 		data-local={shape === "sound" ? "1" : null}
 	>
+		<!-- **the shape's mark, in the card's low slot** — the one place the card
+		     says which of the two it is before either word does. A detached screen's
+		     door wears the screen's frame (the owner, 2026-11-28: *"a low opacity
+		     attach icon behind a detached screen"*); this hand's own body wears the
+		     palm, in the row's muted ink, because the owner's screenshot put a screen
+		     named `Local` over his own sound as two identical lines and nothing said
+		     which was his hand (2026-12-03). The row this hand is *on* wears its mark
+		     at the row's end instead (`.go.on`), and the picker and the strip are not
+		     the hand at all (`identity`). -->
+		{#if ident.mark && (row.attach || ident.ink === "muted")}
+			<svg
+				class="hint"
+				class:muted={ident.ink === "muted"}
+				viewBox="0 0 16 16"
+				fill="currentColor"
+				aria-hidden="true"><path d={ident.mark} /></svg
+			>
+		{/if}
 		<!-- **A detached screen's card is the door** (the owner, 2026-11-30: *"it
 		     should still behave the same clicking anywhere but the controls attaches"*):
 		     a sibling under everything the row draws, as the pill's own door is, and
@@ -354,14 +415,7 @@
 				on:click={() => dispatch("take")}
 				aria-label={row.attach}
 				title={row.attach}
-			>
-				<!-- **and the door says it is one** (the owner, 2026-11-28): the low screen
-				     mark at the card's top centre, on the door's own layer, under every word
-				     the row draws and no control of its own. -->
-				<svg class="hint" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-					><path d={SCREEN} /></svg
-				>
-			</button>
+			></button>
 		{/if}
 		<div class="top">
 			<!-- the sleeve: 2.4em of the row's own type — a record is what a hand
@@ -373,10 +427,11 @@
 			     an ellipsis rather than being squeezed by a graphic -->
 			<span class="what">
 				<strong title={row.title ?? ""}>{row.title ?? ""}</strong>
-				<!-- **a prop a caller forgot is no word, never `undefined`**: this span drew
-				     the literal string `undefined` on the palm's own row, which handed the
-				     card no `line` at all (the owner, 2026-12-03) -->
-				<span title={row.line ?? ""}>{row.line ?? ""}</span>
+				<!-- **a prop a caller forgot is no word, never `undefined`**: the line
+				     this span drew was the literal string `undefined` on the palm's own
+				     row (the owner, 2026-12-03); the lead and the join drop a line that is
+				     not there rather than spelling one. -->
+				<span title={faint}>{faint}</span>
 			</span>
 			<!-- **the row's one door**: the release at a screen this hand is on, the cast at
 			     its own sound — the screen mark, in the accent where the row *is* the screen
@@ -385,14 +440,14 @@
 			{#if row.door}
 				<button
 					class="go"
-					class:on={shape === "read"}
+					class:on={ident.ink === "accent"}
 					type="button"
 					on:click={() => dispatch("door")}
 					aria-label={row.door}
 					title={row.door}
 				>
 					<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-						><path d={SCREEN} /></svg
+						><path d={ident.mark} /></svg
 					>
 				</button>
 			{/if}
@@ -525,6 +580,15 @@
 		transform: translateX(-50%);
 		opacity: 0.12;
 		pointer-events: none;
+	}
+	/* **the hand's mark is the row's identity, not a door's whisper** — the same
+	   slot and the same 16×16 ink, in the row's muted colour at an opacity a glance
+	   can catch: the door's 0.12 says *this whole card is a press*, while this one
+	   has to be read beside a screen's row as *which body this is* (the owner's
+	   two identical lines, 2026-12-03). */
+	.hint.muted {
+		color: var(--text-muted);
+		opacity: 0.32;
 	}
 	.pic {
 		position: relative;

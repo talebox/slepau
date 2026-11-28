@@ -55,6 +55,11 @@
 		words_of,
 	} from "./cue.js";
 	import { row_words } from "./screens_list.js";
+	// **the row's one shape per caller** (`docs/ui/rilti.dedup.md` §3): every field
+	// `ScreenRow` reads is written down by the builder its shape has, so a fact this
+	// page forgets is a decision in `rows.js`, never the literal `undefined` on the
+	// glass (the owner's `line`, 2026-12-03)
+	import { row_of_read, row_of_screen, row_of_sound } from "./rows.js";
 
 	/** **Every screen, or only the ones with something on them** — the corner's
 	 *  list against home's (`all` is the launcher's, home passes nothing). */
@@ -254,8 +259,7 @@
 	 *  `ScreenRow` no `line` at all and the span printed the word (the owner,
 	 *  2026-12-03). */
 	$: palm_line = [$sound.artist, $sound.album].filter(Boolean).join(" · ");
-	$: own_row = {
-		device: "",
+	$: own_row = row_of_sound({
 		door: $door$,
 		sleeve: poster_of($sound.id, $sound.kind),
 		title: $sound.title,
@@ -270,7 +274,7 @@
 		prev: !!press_act(palm_state, "prev"),
 		toggle: !!press_act(palm_state, "toggle"),
 		skip: palm_skip,
-	};
+	});
 	$: for (const row of rows) ask(row);
 	// **Whoever draws the bar holds the claim** (`docs/vidni.md` §7.2): `attached$`
 	// is the attachment — the hand's own state, living as long as the page does —
@@ -435,6 +439,35 @@
 		{@const here = String(row.device) === attached}
 		{@const words = here ? head_words : words_of_row(row)}
 		{@const holding = holds_of(row)}
+		<!-- **the facts this page owns, named once** — `words_of_row`/`holds_of` fold
+		     them (a builder is not a second owner), and the two builders below
+		     assemble them into the shape one of two rows draws. `read` and `screen`
+		     take the same facts: the shape decides which of them the row is. -->
+		{@const facts = {
+			device: row.device,
+			attach: here ? "" : `Cast to ${name_of(row)}`,
+			door: here ? head_door : "",
+			words,
+			holding,
+			name: shown_name_of(row),
+			idle: rest_of(row.idle),
+			clock: here ? head_clock : transport_of(row) ? clock(screen_at(row, now)) : "",
+			wave: here
+				? bar_wave
+				: transport_of(row)
+					? {
+							peaks: peaks_of_row(row),
+							secs: secs_of_row(row),
+							position: screen_at(row, now) ?? 0,
+							playing: live_of(row),
+							// **the peaks without the press**: a screen this hand is not on
+							seekable: false,
+						}
+					: null,
+			prev: here ? $bar.transport : !!press_of_row(row, "prev", { of: of_of(row) }),
+			toggle: here ? $bar.transport : !!press_of_row(row, "toggle"),
+			skip: here ? head_skip : !!press_of_row(row, "skip", { of: of_of(row) }),
+		}}
 		<!-- **A row that is not this hand's draws the peaks and no scrubber.** A
 		     `seek` is the one act a hand cannot write blind (it names a second of a body
 		     it is not holding), so `bar_seek` — which is `press.js::bar_state`'s, and
@@ -446,30 +479,7 @@
 		     do act — they are acts at a screen (§7.2). -->
 		<ScreenRow
 			shape={here ? "read" : "screen"}
-			row={{
-				device: row.device,
-				attach: here ? "" : `Cast to ${name_of(row)}`,
-				door: here ? head_door : "",
-				sleeve: words.cover,
-				title: here || holding ? words.strong : shown_name_of(row),
-				line: here || holding ? words.faint : rest_of(row.idle),
-				clock: here ? head_clock : transport_of(row) ? clock(screen_at(row, now)) : "",
-				wave: here
-					? bar_wave
-					: transport_of(row)
-						? {
-								peaks: peaks_of_row(row),
-								secs: secs_of_row(row),
-								position: screen_at(row, now) ?? 0,
-								playing: live_of(row),
-								// **the peaks without the press**: a screen this hand is not on
-								seekable: false,
-							}
-						: null,
-				prev: here ? $bar.transport : !!press_of_row(row, "prev", { of: of_of(row) }),
-				toggle: here ? $bar.transport : !!press_of_row(row, "toggle"),
-				skip: here ? head_skip : !!press_of_row(row, "skip", { of: of_of(row) }),
-			}}
+			row={here ? row_of_read(facts) : row_of_screen(facts)}
 			on:take={() => hold.take(row.device)}
 			on:toggle={() => (here ? bar_toggle() : press(row, "toggle"))}
 			on:prev={() => (here ? bar_prev() : press(row, "prev"))}

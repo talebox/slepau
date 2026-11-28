@@ -1,0 +1,130 @@
+/**
+ * **The row's own contract** — what one `ScreenRow.svelte` reads off the object
+ * its caller hands it, and what a shape says about itself.
+ *
+ * 1. **The identity fold** — every shape's mark, that mark's ink and the lead of
+ *    its faint line, read out of the component's own table and *evaluated*: a
+ *    table is data, so a cell can check what the drawing will answer instead of
+ *    trusting a hand-kept copy of it.
+ * 2. **The builders** (`rows.js`) — one assembler per shape, each carrying
+ *    exactly the keys the component reads. A field a caller forgets is not an
+ *    error: it is the literal word `undefined` on the glass, which the owner has
+ *    hit twice (`line`; and `pending`/`clock` before it).
+ *
+ * **The key list is never typed here.** It is extracted from the component's own
+ * source — every `row.<field>` in its markup and script, comments blanked first.
+ * A plain `grep -o 'row\.[a-z_]*'` over the raw file is not quite the source of
+ * truth: the stylesheet's own comment says `.screen-row.idle`, and that reads as
+ * the field `row.idle`, which the row never reads (a builder that carried it
+ * would fail the superset rule below).
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { strip_comments } from "../../lint_islands.js";
+import { HAND, SCREEN } from "../../common/comps/marks.js";
+import * as shapes from "./rows.js";
+
+const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+const ROW = read("./ScreenRow.svelte");
+
+/** **every `row.<field>` in the component's own source** — comments blanked first,
+ *  so a CSS class (`.screen-row.idle`) is not read as a field */
+const fields_of = (src) =>
+	[...new Set([...strip_comments(src).matchAll(/\brow\.([a-z_][a-z0-9_]*)/g)].map((m) => m[1]))].sort();
+
+/** **the identity fold, evaluated** — the component's own table, with the two
+ *  marks it names bound to `marks.js`' paths. Nothing else may be in it: an
+ *  identifier the table needs that this does not bind is a throw, not a pass. */
+function identity_of(src) {
+	const at = src.indexOf("const IDENTITY = {");
+	assert.ok(at > -1, "the component has one identity table");
+	const block = src.slice(src.indexOf("{", at), src.indexOf("};", at) + 1);
+	return new Function("HAND", "SCREEN", `return (${block});`)(HAND, SCREEN);
+}
+
+/** **the fields the row reads** — the component's own, never a list here */
+const FIELDS = fields_of(ROW);
+/** **one builder per shape**, named for the shape it draws, never for a caller */
+const BUILDERS = Object.entries(shapes).filter(([name]) => name.startsWith("row_of_"));
+
+test("a shape owns its mark, its ink and its lead — and only the hand says This device", () => {
+	const IDENTITY = identity_of(ROW);
+	assert.deepEqual(
+		Object.keys(IDENTITY).sort(),
+		["bar", "panel", "read", "screen", "sound"],
+		"one entry per shape the component draws",
+	);
+	// **this hand's own body**: the palm, in the row's muted ink
+	assert.equal(IDENTITY.sound.mark, HAND, "this device wears the hand's mark");
+	assert.equal(IDENTITY.sound.ink, "muted");
+	assert.equal(IDENTITY.sound.lead, "This device");
+	// **the screen this hand is on**: the screen's mark in the accent; a screen it
+	// is not on: the same mark, unlit — and the picker and the strip are not the
+	// hand, so they wear none (the bar carries its own door)
+	assert.equal(IDENTITY.read.mark, SCREEN);
+	assert.equal(IDENTITY.read.ink, "accent");
+	assert.equal(IDENTITY.screen.mark, SCREEN);
+	assert.equal(IDENTITY.screen.ink, "");
+	for (const shape of ["panel", "bar"]) assert.equal(IDENTITY[shape].mark, null, `${shape} is not the hand`);
+	// **the negative**: no other shape leads with the word, so a screen's row
+	// cannot say it — and it is one word in the component's code, in the table:
+	// never a prop a caller hands over, never a second spelling in a comment
+	for (const shape of ["read", "screen", "panel", "bar"])
+		assert.equal(IDENTITY[shape].lead, "", `${shape} says no This device`);
+	assert.equal((strip_comments(ROW).match(/This device/g) ?? []).length, 1, "one word, in the table");
+	assert.doesNotMatch(ROW, /export let (lead|device_word|this_device)/, "the lead is not a prop");
+	// **and the table is the only thing that decides them**: the markup draws the
+	// mark and its ink from `ident`, the faint line takes the lead, and the hand's
+	// mark is in the low slot a detached screen's door wears its frame in
+	assert.match(ROW, /\$: ident = identity\(shape\)/);
+	assert.match(ROW, /<path d=\{ident\.mark\} \/>/);
+	assert.match(ROW, /class:on=\{ident\.ink === "accent"\}/);
+	assert.match(ROW, /class:muted=\{ident\.ink === "muted"\}/);
+	assert.match(
+		ROW,
+		/\{#if ident\.mark && \(row\.attach \|\| ident\.ink === "muted"\)\}/,
+		"the hand's slot — and a screen's mark only on its door",
+	);
+	assert.match(ROW, /\$: faint = \[ident\.lead, row\.line\]\.filter\(Boolean\)\.join\(WORDS_SEP\)/);
+	assert.match(ROW, /<span title=\{faint\}>\{faint\}<\/span>/);
+});
+
+test("the hand's mark is drawn on the screen's own grid, never typed", () => {
+	// `marks.js`'s header: a glyph belongs to the reader's font, so every mark is
+	// path data in `currentColor`; the palm is five subpaths on `SCREEN`'s 16×16
+	// viewBox — a glyph would be the reader's, not ours
+	assert.equal(typeof HAND, "string", "a mark is path data");
+	assert.ok(HAND.length > 20, "a path, not a dot");
+	assert.doesNotMatch(HAND, /[^\x20-\x7e]/, "no glyph");
+	assert.match(HAND, /^M/, "starts at a point");
+	assert.equal((HAND.match(/M/g) ?? []).length, 6, "a palm, four fingers and a thumb");
+});
+
+test("rows.js has one builder per shape, and each is named for the shape", () => {
+	assert.deepEqual(
+		BUILDERS.map(([name]) => name).sort(),
+		["row_of_bar", "row_of_panel", "row_of_read", "row_of_screen", "row_of_sound"],
+		"the five shapes `ScreenRow` draws, one builder each",
+	);
+	for (const [name, build] of BUILDERS) assert.equal(typeof build, "function", `${name} is a builder`);
+});
+
+// **one cell per builder**: its output must be *exactly* the keys the row reads.
+// A missing key is the literal `undefined` on the glass; a key the row never
+// reads is a fact nobody draws — both are failures, and neither is a taste.
+for (const [name, build] of BUILDERS) {
+	test(`${name} carries exactly the keys the row reads`, () => {
+		const row = build();
+		assert.deepEqual(Object.keys(row).sort(), FIELDS, `${name}: the row's keys, no more and no fewer`);
+		for (const [key, value] of Object.entries(row))
+			assert.notStrictEqual(value, undefined, `${name}.${key} has an explicit empty word`);
+	});
+}
+
+test("the builders together are the row's key list, exactly", () => {
+	// **the union is the contract's other half**: every field the component reads
+	// is built by some shape, and no builder invents one between them
+	const union = [...new Set(BUILDERS.flatMap(([, build]) => Object.keys(build())))].sort();
+	assert.deepEqual(union, FIELDS, "every key the row reads is built, and none beyond it");
+});

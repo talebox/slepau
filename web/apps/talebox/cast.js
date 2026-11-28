@@ -33,6 +33,19 @@ export const ask$ = writable(null)
 export const card$ = writable(false)
 
 /**
+ * **The screen this page last sent a cast to** (§7.12, and the owner: *"next cast
+ * asks again … ≥2 available screens remember"*) — page-session, like the ask
+ * beside it: no `localStorage`, nothing on the wire, and a reload asks again.
+ *
+ * It is a **memory, never a vote**: `@stores/queue::attached$` is the answer to
+ * *which screen a hand is on* (§7.2), and this one is only the destination a
+ * cast with nobody attached picks among several. The panel clears it when that
+ * device stops being fresh (`ScreensPanel::forget_sent`) — a screen that went
+ * away is not a place to send the next thing to.
+ */
+export const last_screen$ = writable("")
+
+/**
  * **Is there a door a cast could go to?** — the words a cast press wears, or
  * `""` when the press would have nowhere to land (`cue.js::cast_door_of`).
  *

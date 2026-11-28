@@ -142,7 +142,7 @@ test("each record's own page carries one pressed button, and it binds its own re
 })
 
 test("the shell sends the page's record — to the screen this hand is on, else the picker on it", () => {
-	assert.match(CAST, /import \{ ask\$, card\$, close_card, open_card \} from "\.\/cast\.js"/)
+	assert.match(CAST, /import \{ ask\$, card\$, close_card, last_screen\$, open_card \} from "\.\/cast\.js"/)
 	// **the ask is answered from the subscription, never from a `$:`** — a store
 	// written inside a component's own update pass is invisible to that component
 	// (`svelte`'s `update()` throws the dirty array away the line after
@@ -156,13 +156,27 @@ test("the shell sends the page's record — to the screen this hand is on, else 
 	assert.match(CAST, /stop_ask\(\)/, "the subscription is the component's to release")
 	assert.doesNotMatch(CAST, /\$: if \(popup && \$ask\$/, "a press is not a derivation")
 	assert.match(CAST, /async function cast_asked\(want\)/)
-	// one press, no question when the hand has a screen; the picker on the record
+	// one press, no question when the room answers where; the picker on the record
 	// when it does not — the same rule §7.12 gave the corner act
-	// **the screen this hand is ON is the answer to "where to?"** (the owner,
-	// 2026-11-27: *"i attached but a cast button in kurji still asking where to?"*):
-	// the target is the panel's own pick, else the hand's attachment — and the press
-	// claims it through the page's one hold, as a pick does
-	assert.match(CAST, /const target = device \|\| on \|\| ""/)
+	// **the destination is the room's answer, in one order** (§7.12, the owner:
+	// *"next cast asks again … ≥2 available screens remember"*): the hand's own
+	// attachment, else the one fresh screen, else the screen this page sent to last
+	// while it is still fresh ([`last_screen$`]). **The panel's own pick is a view,
+	// not a route**: a second `ScreensPanel` mounts on `apps/auth/Account.svelte`, so
+	// `device` routed a page's Cast to whatever that instance last looked at.
+	assert.match(CAST, /const destined = \(\) => \{\s*\n\t*const here = String\(get\(attached\$\) \?\? ""\);/)
+	assert.match(CAST, /const marks = marks_of\(get\(screens\$\) \?\? \[\], ""\)/)
+	assert.match(CAST, /const was = String\(get\(last_screen\$\) \?\? ""\)/)
+	assert.doesNotMatch(CAST, /const target = device \|\| on \|\| ""/, "a view is not a destination")
+	assert.match(CAST, /const target = destined\(\);/)
+	// **the memory is page-session** (§7.12): a plain writable beside the ask, no
+	// `localStorage` and nothing on the wire — a reloaded hand asks again — and it
+	// is cleared the moment that device leaves the picker's freshness window
+	assert.match(DOOR, /export const last_screen\$ = writable\(""\)/)
+	assert.match(CAST, /const forget_sent = \(\) => \{/)
+	assert.match(CAST, /if \(\(get\(screens\$\) \?\? \[\]\)\.some\(\(row\) => String\(row\?\.device \?\? ""\) === was\)\) return;/)
+	assert.match(CAST, /last_screen\$\.set\(String\(target \?\? ""\)\);/, "a cast remembers where it went")
+	assert.match(CAST, /last_screen\$\.set\(String\(row\.device\)\);/, "…and a pick is a destination too")
 	assert.match(CAST, /hold\.take\(target\);\s*const ok = await send_named\(want, target\)/)
 	assert.match(CAST, /open_card\(\);\s*nominate\(want\);\s*refresh_screens\(\)/)
 	// the verb is `cast_of`'s / a `load` for a session — never a second decision

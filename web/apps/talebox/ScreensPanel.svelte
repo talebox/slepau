@@ -92,7 +92,7 @@
 		take_with_me,
 		watch_holders,
 	} from "@stores/screens";
-	import { screen_door } from "@stores/screen_door";
+	import { screen_door, marks_of } from "@stores/screen_door";
 	import { cast_of } from "./stage.js";
 	import {
 		active_of,
@@ -116,7 +116,7 @@
 	} from "./cue.js";
 	import { row_words } from "./screens_list.js";
 	import { session_of } from "./session.js";
-	import { ask$, card$, close_card, open_card } from "./cast.js";
+	import { ask$, card$, close_card, last_screen$, open_card } from "./cast.js";
 	import ScreenRow from "./ScreenRow.svelte";
 
 	/** **How much is drawn beside each row** — `popup` (the card) or `panel`
@@ -230,14 +230,24 @@
 		// the screen this hand is on keeps a row after its echo aged out (§7.1)
 		return watch_holders(here && !list.includes(here) ? [...list, here] : list);
 	};
-	/** **The claim and the watch ride one subscription set** — both write stores this
-	 *  panel reads (`hold.take` raises `claimed$` and the bar's `remote`;
-	 *  `watch_holders` opens each screen's stage row), and a store written from the
-	 *  update pass is invisible to the component that wrote it (`hold_claim` above
-	 *  says the whole of why). */
+	/** **A screen that stopped being fresh is not a destination** (§7.1): the memory
+	 *  a page's cast sends to ([`last_screen$`]) is cleared on the roster's own
+	 *  edge, never trusted past it. */
+	const forget_sent = () => {
+		const was = String(get(last_screen$) ?? "");
+		if (!was) return;
+		if ((get(screens$) ?? []).some((row) => String(row?.device ?? "") === was)) return;
+		last_screen$.set("");
+	};
+	/** **The claim, the watch and the destination ride one subscription set** — all
+	 *  three write stores this panel reads (`hold.take` raises `claimed$` and the
+	 *  bar's `remote`; `watch_holders` opens each screen's stage row), and a store
+	 *  written from the update pass is invisible to the component that wrote it
+	 *  (`hold_claim` above says the whole of why). */
 	const react = () => {
 		hold_claim();
 		watch_drawn();
+		forget_sent();
 	};
 	const stop_react = [attached$, card$, pose$, screens$].map((one) => one.subscribe(react));
 	$: for (const row of drawn) ask(row);
@@ -247,8 +257,9 @@
 	const stop_nom = card$.subscribe((open) => {
 		if (popup && !open && get(nomination$)) drop_nomination();
 	});
-	/** **A record a page's own press bound** (`./cast.js`): sent to the screen this
-	 *  hand was last on, or shown here so the one question left is which. */
+	/** **A record a page's own press bound** (`./cast.js`): sent where the room says
+	 *  the destination is ([`destined`]), or shown here so the one question left is
+	 *  which screen. */
 	let seen_ask = null;
 	/** **A page's own press is answered from a subscription, never from `$:`**
 	 *  (`docs/vidni.md` §7.12). A store written *inside* a reactive statement is
@@ -422,13 +433,43 @@
 	 *  list this page has not resolved names no next item (`press.js::press_act`). */
 	const of_of = (row) => Number(written[row.device]?.of) || 0;
 
-	/** **A page's own press** (`./cast.js`) — the screen this hand was last on if
-	 *  it has one, else the picker *on the record*, which is the one question a
-	 *  press could not answer. A press that sends is a cast, so it **attaches**
-	 *  this hand to that screen, exactly as picking one does (§7.2). */
+	/**
+	 * **Where a page's cast goes** (`docs/vidni.md` §7.12) — three answers, in this
+	 * order, and only then the question:
+	 *
+	 * 1. **the hand's own attachment** (`$attached$`): attached, that is the
+	 *    destination — the hand is already on that screen, so there is nothing to
+	 *    ask.
+	 * 2. **one fresh screen**: with exactly one the picker offers, that is where it
+	 *    goes — there is nobody to ask.
+	 * 3. **the screen this page sent to last** ([`last_screen$`]), and only while it
+	 *    is still fresh: the owner's *"next cast asks again … ≥2 available screens
+	 *    remember"*.
+	 *
+	 * **`device` is not one of them** — the panel's own pick is a *view* (the row
+	 * it draws first, the name prompt's subject), and a second `ScreensPanel`
+	 * mounts on `apps/auth/Account.svelte`, so a page's Cast routed to whatever that
+	 * instance last looked at.
+	 */
+	const destined = () => {
+		const here = String(get(attached$) ?? "");
+		if (here) return here;
+		// `marks_of` is the picker's own list (a hand is never offered itself), and a
+		// read inside a subscription must ask the stores (`up_now` says why)
+		const marks = marks_of(get(screens$) ?? [], "");
+		const one = marks.length === 1 ? String(marks[0]?.device ?? "") : "";
+		if (one) return one;
+		const was = String(get(last_screen$) ?? "");
+		return was && marks.some((row) => String(row?.device) === was) ? was : "";
+	};
+
+	/** **A page's own press** (`./cast.js`) — answered where the room says, else
+	 *  the picker *on the record*, which is the one question a press could not
+	 *  answer. A press that sends is a cast, so it **attaches** this hand to that
+	 *  screen, exactly as picking one does (§7.2). */
 	async function cast_asked(want) {
 		if (!want) return;
-		const target = device || on || "";
+		const target = destined();
 		if (target) {
 			hold.take(target);
 			const ok = await send_named(want, target);
@@ -480,8 +521,11 @@
 
 	/** **Cast one record** — the verb `stage.js::cast_of` says its kind is: a
 	 *  `play` for the bed (music takes the music's place, §7.3), a `present` for
-	 *  everything the stage draws over it, and a `load` for a session. */
+	 *  everything the stage draws over it, and a `load` for a session. **The
+	 *  destination is remembered** ([`last_screen$`]): a cast is the page saying
+	 *  where it went, which is the only memory a second cast has. */
 	function send_named(want, target) {
+		last_screen$.set(String(target ?? ""));
 		if (want.session) return write(target, "load", { session: want.session });
 		const act = cast_of(want.kind).act;
 		return act === "play"
@@ -495,6 +539,10 @@
 	 *  — only a name is a question a pick cannot answer, and that re-opens it. */
 	function pick(row) {
 		device = row.device;
+		// **a pick is a cast's destination too** (the owner's *remember*): the seed,
+		// even when nothing is sent — the hand is on that screen, so the next one
+		// goes where the person just went
+		last_screen$.set(String(row.device));
 		said = "";
 		name_in = row.name || row.device;
 		naming = !row.name || row.name === row.device;

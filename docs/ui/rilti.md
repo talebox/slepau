@@ -974,7 +974,7 @@ peaks' band, the door and the transport (`ScreenRow.svelte`'s `bar` shape):
 │▒▒▒▒ the track's own progress (2px, grabbable) ▒▒▒│
 │ ┌────┐ Sour Candy                   0:08/2:38  ▭ │  the sleeve/the words open
 │ │    │ Chromatica · Lady Gaga        1 of 6      │  the album's own page;
-│ └────┘ ⏮  ⏸  ⏭                                │  ▭ = the screen door
+│ └────┘ ⏮  ⏸  ⏭                                   │  ▭ = the screen door
 ```
 
 - **The clock is bigger.** `.at` goes from 0.78em to **0.86em**, its `.clock`
@@ -1000,14 +1000,6 @@ peaks' band, the door and the transport (`ScreenRow.svelte`'s `bar` shape):
   and the bar's press with more than one screen hands the question back to it
   (`ScreenDoor.svelte`'s `ask`). One door, one home — and **no pencil for a device
   id**: the words are the fold's, never a `▭ <id>`.
-
-**The panel that grew upward is retired** (the owner, 2026-12-03: *the panel the
-bar used to open into was retired* — `Bar.svelte`:2-12). The body's rules went
-with it: there is no `What's on` list, no `After this` tail and no second
-surface; the bar's one row is the whole of it, and the tail it counted is
-`@stores/queue`'s `after` (`queue.js`:217-249) read as the place's `+ n`
-(`Bar.svelte`:249-255). §11.1–§11.5's face and numbers and §12.7's body are the
-record of what was built on 2026-12-02, not states this page has.
 
 
 ### 3.10 The two overlays' *shapes* are the difference

@@ -6,52 +6,59 @@
 	 * room's television, and everything here is either watchable from a sofa or
 	 * one of the three controls a hand sends.
 	 *
-	 * **The room's job is the parts that change the room**: the two channels'
+	 * **The room's job is the parts that change the room**: the three channels'
 	 * layer arithmetic (`vidni.js::next_layers`/`top_of`), the transport's shape
 	 * and clock, the keymap (the arrows are the timeline, the vertical axis walks
 	 * the strip), the pointer gesture, and **the way out** (§7.10 — a hold on the
 	 * ground, a sheet, ten seconds of nothing). It draws the room's own ground and
-	 * composes four drawings that each own one thing:
+	 * composes three drawings that each own one thing:
 	 *
-	 * - `VidniStage.svelte` — the layers: cover, scrim, note, image, video, unknown;
-	 * - `VidniGear.svelte` — the machine's outline gear and its own clock;
+	 * - `VidniStage.svelte` — the layers: the floor's gear, cover, scrim, note,
+	 *   image, video, unknown;
 	 * - `VidniTransport.svelte` — one set of three buttons in all three shapes;
 	 * - `VidniSheet.svelte` — the way out's one small sheet.
 	 *
-	 * **What this file does not own**: how a layer is drawn (the stage), what the
-	 * buttons look like (the transport), how the gear turns (its own rAF), or the
+	 * **What this file does not own**: how a layer is drawn (the stage, the gear's
+	 * own clock included), what the buttons look like (the transport), or the
 	 * sheet's markup (the sheet). It owns the state they read and the acts their
 	 * events become. The house's tokens are the `--vidni-*` custom properties and
 	 * `--room-dial`; nothing here invents a second vocabulary.
 	 *
-	 * **The stage has two channels since slice C** (§7.3): a **bed** (the cover,
-	 * blurred, and the music) and a **presentation** over it — a note, an image,
-	 * a video. The record's own kind decides which (`stage.js::drawn`), and what
-	 * the room wears: the **ring** over a bed, a **hairline** under a note or a
-	 * picture, a **video's own strip**, or the **gear** for nothing. Each change
-	 * is the house's one 2 s fade (`--vidni-fade`); `prefers-reduced-motion`
-	 * makes it a cut. The gear is the bed's own "nothing" and is mounted **only**
-	 * while it is that (`vidni.js::gear_of`): idle and playing cross-fade in place,
-	 * and nothing's subtree sits in the room while something is on it. A **video**
-	 * is away by default and comes back on a gesture for `STRIP_MS`
-	 * (`stage.js::transport_shown`).
+	 * **The stage has three channels** (§7.3, §7.5): the **idle** (the floor
+	 * — a pin's picture, note or film, or the gear where nothing is pinned), a
+	 * **bed** (the cover, blurred, and the music) and a **presentation** over it —
+	 * a note, an image, a video. The record's own kind decides which
+	 * (`stage.js::drawn`), and what the room wears: the **ring** over a bed on an
+	 * empty floor, a **hairline** under a note or a picture *or over a pin* (a pin
+	 * is wallpaper, and the player belongs to the screen with nothing pinned —
+	 * the owner, 2026-12-06), a **video's own strip**, or the **gear** for
+	 * nothing. Each change is the house's one 2 s fade (`--vidni-fade`);
+	 * `prefers-reduced-motion` makes it a cut. The gear is the idle channel's
+	 * empty value and is drawn **by the stage's floor layer**, so idle and playing
+	 * cross-fade in place and nothing's subtree sits in the room while something is
+	 * on it. A **video** is away by default and comes back on a gesture for
+	 * `STRIP_MS` (`stage.js::transport_shown`).
 	 */
 	import { onMount, tick } from "svelte";
+	import { get } from "svelte/store";
 	import { showing$, present$, screen_press } from "@stores/screens";
 	import { sound } from "@stores/sound";
 	import { peaks_of } from "@stores/peaks";
 	import { turn as turn_pose } from "@stores/pose";
 	import { drawn, transport_shown, STRIP_MS } from "./stage.js";
-	import { FADE, gear_of, next_layers, top_of } from "./vidni.js";
+	import { FADE, next_layers, top_of } from "./vidni.js";
 	import { on_ground, press_hold } from "./hold.js";
 	import VidniStage from "./VidniStage.svelte";
-	import VidniGear from "./VidniGear.svelte";
 	import VidniTransport from "./VidniTransport.svelte";
 	import VidniSheet from "./VidniSheet.svelte";
 	import VidniNowPlaying from "./VidniNowPlaying.svelte";
 
-	/** one entry per drawing; at most one live per channel, plus what is fading */
-	let layers = [];
+	/** one entry per drawing; at most one live per channel, plus what is fading.
+	 *  **The room opens on its floor** (§7.5): `showing$`'s first value is drawn
+	 *  on the first frame and is simply *there* — a gear that faded up from black
+	 *  was never the old room's behaviour, and a pin is wallpaper, not an
+	 *  entrance. Every layer after it arrives on the house's fade. */
+	let layers = next_layers([], get(showing$)).layers.map((one) => ({ ...one, arrived: true }));
 	/** which transport the room wears: "full" | "hairline" | "video" | "none" */
 	let transport = "none";
 	/** **when a gesture last asked for a video's transport** (`performance.now()`),
@@ -82,9 +89,14 @@
 	$: now_album = $showing$.session?.title || $sound.album || "";
 	/** is a note or an image over the cover? then the cover is dimmed under it */
 	let dim = false;
-	/** the key of the layer the room's centre shows (the presentation, else the
-	 *  bed), or `null` for the gear */
-	let top_key = null;
+	/** **The key of the layer the room's centre shows** (`top_of`: the presentation
+	 *  else the bed else the floor), or `null` for no layer at all. `"idle:gear"`
+	 *  is the room's face: the gear is the idle channel's *empty* value and the
+	 *  stage draws it on the floor layer — `top_key` is what tells that layer
+	 *  whether it is seen, and its own rAF clock is the only thing that stands
+	 *  still behind a cover (the owner, 2026-11-27: *shouldn't the screen hide the
+	 *  gear so its not eating DOM and rendering when it doesn't have to?*). */
+	let top_key = top_of(layers);
 	/** the dial's numbers, per record (`@stores/peaks`): `null` until they land,
 	 *  which `@comps/Waveform` draws as a flat line, never as a wait */
 	let face = null;
@@ -107,21 +119,12 @@
 	 *  else the element's — a face may land after the sound does */
 	$: dial_secs = face?.secs > 0 ? face.secs : $sound.duration || 0;
 
-	/** **Is there a bed on the stage at all** — live or on its way out? The
+	/** **Is the bed on the stage at all** — live as a layer, or on its way out? The
 	 *  transport stays mounted through the 2 s return so the ring can fade with
-	 *  the cover instead of vanishing under it. */
-	$: bed_here = layers.some((l) => l.channel === "bed");
-	/** **The gear's own life** (`vidni.js::gear_of`, §7.3) — §7.3's "nothing",
-	 *  which is a drawing and not furniture. While it is not the room's face its
-	 *  subtree is **gone**, not transparent: a gear at `opacity: 0` keeps its own
-	 *  rAF clock turning and its tree in the document for nobody (the owner,
-	 *  2026-11-27). `gear_in` is the one frame a *returning* gear spends at 0, so
-	 *  its arrival is the room's 2 s fade instead of landing at full ink under
-	 *  the bed that is still fading out over it; a gear the room opens on (a
-	 *  boot) is simply there. */
-	let gear = { up: true, here: true };
-	let gear_in = true;
-	let gear_tail = 0;
+	 *  the cover instead of vanishing under it — and the **state** counts too:
+	 *  over a drawn floor the bed draws no layer (its cover would hide the pin),
+	 *  and it is still the room's music (`stage.js::drawn`) */
+	$: bed_here = !!$showing$.bed?.item || layers.some((l) => l.channel === "bed");
 	/** the bed's own room-size transport — the ring — or the hairline / a video's,
 	 *  which are drawn exactly as they were */
 	$: ring_shape = bed_here && transport !== "hairline" && transport !== "video";
@@ -387,32 +390,6 @@
 		stale = setTimeout(() => (layers = layers.filter((l) => !l.leaving)), fade_ms());
 	}
 
-	/** **Does the gear's subtree belong in the room?** (`vidni.js::gear_of`) It is
-	 *  mounted while it is the face, stays for the 2 s of its own exit (the
-	 *  cross-fade's other end), and comes back a frame *before* it is shown. */
-	function settle_gear() {
-		const next = gear_of(layers);
-		if (next.up) {
-			clearTimeout(gear_tail);
-			gear_tail = 0;
-			const back = !gear.here;
-			gear = next;
-			if (!back) return;
-			// a returning gear: mounted at 0 first, then the room's own fade up
-			gear_in = false;
-			requestAnimationFrame(() => requestAnimationFrame(() => (gear_in = true)));
-			return;
-		}
-		if (!gear.here) return;
-		// it is on its way out: one timer for its own 2 s, armed once
-		gear = gear_of(layers, { tail: true });
-		if (!gear_tail)
-			gear_tail = setTimeout(() => {
-				gear_tail = 0;
-				gear = { up: false, here: false };
-			}, fade_ms());
-	}
-
 	function sync(state) {
 		const next = next_layers(layers, state);
 		layers = next.layers;
@@ -433,7 +410,6 @@
 			);
 		}
 		prune();
-		settle_gear();
 	}
 
 	onMount(() => {
@@ -449,7 +425,6 @@
 		return () => {
 			stop();
 			clearTimeout(stale);
-			clearTimeout(gear_tail);
 			mq.removeEventListener("change", on_mq);
 		};
 	});
@@ -470,14 +445,6 @@
 >
 	<VidniStage {layers} {top_key} {dim} {transport} {still} />
 
-	<!-- the machine's own gear: the room's "nothing", **mounted only while it is
-	     the room's nothing** — something on the stage unmounts it (its clock and
-	     its subtree have nothing to turn for), and it is mounted for the 2 s of
-	     its own exit so the cross-fade into the ring still has two ends (§7.3). -->
-	{#if gear.here}
-		<VidniGear up={gear.up && gear_in} {still} />
-	{/if}
-
 	<!-- **One transport for the room** (§7.3): the bed's own is the ring,
 	     `Waveform`'s dial at the gear's own diameter, the three controls in its
 	     hollow; the *same* three buttons are the hairline's under a note or a
@@ -497,7 +464,7 @@
 			secs={dial_secs}
 			present_position={$present$.position}
 			present_duration={$present$.duration}
-			present_title={$showing$.show?.item?.title ?? ""}
+			present_title={$showing$.show?.item?.title ?? $showing$.idle?.item?.title ?? ""}
 			on:seek={(e) => screen_press("seek", { seconds: e.detail })}
 			on:toggle={() => screen_press("toggle")}
 			on:back={() => screen_press("prev")}

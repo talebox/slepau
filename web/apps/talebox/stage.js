@@ -1,9 +1,10 @@
 /**
- * **The stage has two channels** (`docs/vidni.md` §7.3, §7.7 C) — the rules
- * that make a screen draw a note *over* the music it is playing, advance a
- * slideshow on its own clock, and hand the room to a video. Pure, so every one
- * of them is a cell with no browser and no box in the room (`stage.test.js`);
- * the store is `@stores/screens`, the pixels are `Vidni.svelte`.
+ * **The stage has three channels** (`docs/vidni.md` §7.3, §7.5, §7.7 C) — the
+ * rules that make a screen draw a note *over* the music it is playing, advance a
+ * slideshow on its own clock, hand the room to a video, and keep a pinned screen
+ * on its pin while a hand casts over it. Pure, so every one of them is a cell
+ * with no browser and no box in the room (`stage.test.js`); the store is
+ * `@stores/screens`, the pixels are `Vidni.svelte`.
  *
  * The owner's words, and what they became:
  *
@@ -12,7 +13,9 @@
  * > though this probably wouldn't be true for a video/movie
  *
  * so a **bed** (music, audio — the session's channel) and a **presentation**
- * (a note, an image, a video) are two things on one screen:
+ * (a note, an image, a video) are two things on one screen, and the **idle** is
+ * the floor they are drawn over (§7.5 — the owner, 2026-12-06: a pin is
+ * wallpaper, and a cast is a widget on it).
  *
  * - **the record's own kind decides the channel** ([`channel_of`]): audio is
  *   the bed, everything a screen can draw is a presentation. No verb of its
@@ -277,23 +280,45 @@ export function cast_of(kind, { reel = false } = {}) {
 }
 
 /**
- * **What the stage actually draws**, given the two channels: whether the cover
- * is behind a presentation at all (§7.3's "no cover behind it" for a video) and
- * which transport the room wears — `"video"` (the video's own), `"hairline"`
- * (the bed's, under a note or an image), `"full"` (the cover's) or `"none"`.
+ * **What the stage actually draws**, given the three channels (§7.3, §7.5):
+ * whether the cover is behind a presentation at all (§7.3's "no cover behind it"
+ * for a video), which transport the room wears — `"video"` (the video's own),
+ * `"hairline"` (the bed's, over a floor or under a note), `"full"` (the cover's
+ * and the ring's) or `"none"` — and whether a drawing stands over the cover.
+ *
+ * **The fullscreen player belongs to the empty floor** (the owner, 2026-12-06:
+ * *playing music from a hand will always bring the fullscreen audio player if a
+ * screen only has an idle value set*). A pin is wallpaper: where the row's idle
+ * is anything but the gear, a bed is a **widget** — the hairline strip and the
+ * corner's now-playing line — and only a screen with **nothing pinned** wears
+ * the ring over its cover. `home` is `cue.js::home_of`'s shape; absent (§7.3's
+ * pure callers before there was a floor) is the empty floor.
  */
-export function drawn({ bed = null, show = null } = {}) {
+export function drawn({ bed = null, show = null, idle = null, home = "gear" } = {}) {
 	const has_bed = !!bed?.item
 	const has_present = !!show?.item
-	// **one predicate for the room's one exclusive channel** (`exclusive_of`): a
-	// drawn layer carries the record's kind, so a new exclusive kind is a table's
-	// edit and not a second literal here
-	const video = has_present && exclusive_of(show.kind)
+	const floor = !!idle?.item
+	// **one predicate for the room's exclusive kind** (`exclusive_of`): a drawn
+	// layer carries the record's kind, so a new exclusive kind is a table's edit
+	// and not a second literal here. A film is exclusive wherever it is drawn — on
+	// the show channel a cast's, on the idle channel a screen pinned to one.
+	const video = (has_present && exclusive_of(show.kind)) || (floor && exclusive_of(idle.kind))
+	// **is the floor empty?** (§7.5) — the gear (or a caller with no idle channel)
+	const bare = home == null || home === "gear"
 	return {
-		cover: has_bed && !video,
-		note: has_bed && has_present && !exclusive_of(show.kind),
+		// **no cover behind a video, and none under a floor** (§7.3, §7.5): a pin is
+		// wallpaper, and the bed is the strip over it — the cover's two jobs (the
+		// ring's ground and the note's scrim) belong to the empty floor
+		cover: has_bed && !video && !floor,
+		note: has_bed && has_present && !exclusive_of(show.kind) && !floor,
 		present: has_present,
-		transport: video ? "video" : has_bed ? (has_present ? "hairline" : "full") : "none",
+		transport: video
+			? "video"
+			: !has_bed
+				? "none"
+				: has_present || !bare
+					? "hairline"
+					: "full",
 	}
 }
 

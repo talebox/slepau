@@ -1,21 +1,28 @@
 <script>
 	/**
-	 * **The room's gear** (`docs/vidni.md` §3, §7.3) — the machine's own solver
-	 * (`@utils/gears/core::gear`), drawn as an **outline** in white on black: a
-	 * stroke, never a filled disc. The room's ink is a line, and a filled gear is
-	 * a white plate on a television in a dark room. It is the room's "nothing":
-	 * `Vidni.svelte` mounts it while no layer is live — and **only** then, plus the
-	 * 2 s its own exit takes (`vidni.js::gear_of`): nothing here is in the document
-	 * to be invisible.
+	 * **The room's gear** (`docs/vidni.md` §3, §7.3, §7.5) — the machine's own
+	 * solver (`@utils/gears/core::gear`), drawn as an **outline** in white on
+	 * black: a stroke, never a filled disc. The room's ink is a line, and a filled
+	 * gear is a white plate on a television in a dark room. It is the **idle
+	 * channel's empty value** — what the floor draws when nothing is pinned — and
+	 * `VidniStage.svelte` draws it inside the floor layer, behind everything.
+	 *
+	 * **`up` is whether it is *seen*** (`vidni.js::top_of` through the stage): the
+	 * floor is always painted, so the gear's layer is always there, and what
+	 * stands still behind a cover is its **own clock** — `up` off stops the rAF
+	 * and fades the ink out (the owner, 2026-11-27: *shouldn't the screen hide the
+	 * gear so its not eating DOM and rendering when it doesn't have to?*). The
+	 * 2 s fade is the one `--vidni-fade`, so idle → playing is a cross-fade in
+	 * place.
 	 *
 	 * **What this file owns**: the path, its own weight, and the clock that turns
 	 * it. **What it does not own**: whether the gear is up (the room's `up`
 	 * prop), its 2 s cross-fade into the ring (`--vidni-fade`, the stylesheet's
-	 * shared token), whether it exists at all (the room mounts it, and unmounts
-	 * it), or whether motion is allowed (`still`, the room's media query answer)
-	 * — it obeys them. Nothing in `gears/` owns a timeline
-	 * (`Gears.svelte`, `gears/Rack.svelte` say why), so the clock is here, one
-	 * property written on the node per frame: `--phi`, transform only.
+	 * shared token), where it is mounted (the stage's floor layer), or whether
+	 * motion is allowed (`still`, the room's media query answer) — it obeys them.
+	 * Nothing in `gears/` owns a timeline (`Gears.svelte`, `gears/Rack.svelte` say
+	 * why), so the clock is here, one property written on the node per frame:
+	 * `--phi`, transform only.
 	 */
 	import { onMount } from "svelte";
 	import { gear, turn } from "@utils/gears/core";
@@ -35,7 +42,7 @@
 	 *  television. */
 	const INK = 0.3;
 
-	/** Is the gear the room's "nothing" right now? */
+	/** Is the gear *seen* — the floor's empty value with nothing live over it? */
 	export let up = false;
 	/** `prefers-reduced-motion: reduce` — stand it still (a cut, not a fade). */
 	export let still = false;
@@ -48,7 +55,9 @@
 		let raf = requestAnimationFrame(function tick(now) {
 			const dt = now - last;
 			last = now;
-			if (!still) {
+			// **a floor behind a cover is not looked at**: the clock stands still
+			// while the gear is not the face — the same rule the ink's fade obeys
+			if (!still && up) {
 				phase = (phase + dt / 9000) % 1;
 				// the machine's own idiom: one property, written on the node
 				node?.style.setProperty("--phi", String(phase));
@@ -59,12 +68,15 @@
 	});
 </script>
 
-<!-- **Mounted only while it is the room's face** (`Vidni.svelte`'s
-     `{#if gear.here}`, `vidni.js::gear_of`): nothing turns for a room that is
-     showing something else, so there is no gear at `opacity: 0` waiting here.
-     Its clock therefore starts from the first tooth on every return, which is
-     invisible — 17 identical teeth are symmetric at any phase, and it arrives
-     through the house's fade rather than landing at full ink. -->
+<!-- **Drawn by the stage's floor layer** (`VidniStage.svelte`, §7.5): the idle
+     channel's empty value, painted first like every other floor layer and seen
+     while it is the top (`vidni.js::top_of`). The floor is always in the room —
+     a pin has the standing of a cast — so what `up` switches is the ink and the
+     clock: a gear behind a cover is the floor, not a face, and it does not turn
+     for a room nobody is looking at. Its clock therefore starts from the first
+     tooth on every return, which is invisible — 17 identical teeth are symmetric
+     at any phase, and it arrives through the house's fade rather than landing at
+     full ink. -->
 <svg
 	class="gear"
 	class:up

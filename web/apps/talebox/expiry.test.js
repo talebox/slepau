@@ -123,7 +123,7 @@ test("a stale row is judged before it is drawn, and the answer is the idle", () 
 	// lands on its own idle (§7.5)
 	const branch = SCREENS.slice(guard, SCREENS.indexOf("\n\t}", guard))
 	assert.doesNotMatch(branch, /\b(db\.send|press_here|echo)\(/, "a stale row is not answered on the wire")
-	assert.match(branch, /draw_idle\(gen\)/)
+	assert.match(branch, /draw_idle\(gen, \{ own: true \}\)/, "the stale row's cast is not drawn; the pin takes its channel")
 	// …and it is said at `debug`, where a person with a console open can read it
 	assert.match(branch, /debug\(/)
 })

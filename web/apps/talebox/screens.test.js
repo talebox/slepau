@@ -1039,12 +1039,16 @@ test("a finished list leaves the bed empty, and an empty screen goes to its gear
 	// body while the clear is on its way (the replay the owner reported) — and it
 	// only ever resumes the element for **the row's own body** (a still in a bed's
 	// list is nobody's sound)
-	assert.match(STORE, /const on = !!want\.playing && on_body && !exclusive_of\(stage\.show\?\.kind\)/);
+	// **no film owns the screen**, whether the cast's or the floor's (§7.5): the
+	// predicate that answers it for both channels is `film_up`'s, so the resume
+	// cannot read a film's element as the bed's body while a pin holds the wall
+	assert.match(STORE, /const film_up = \(\) => exclusive_of\(stage\.show\?\.kind\) \|\| exclusive_of\(stage\.idle\?\.kind\)/);
+	assert.match(STORE, /const on = !!want\.playing && on_body && !film_up\(\)/);
 	// **a film that plays out is a clock too** (§7.3): a list's next item takes the
 	// screen, a lone film is cleared — one path, `advance_reel`'s own (`dismiss` at
 	// the end, `skip` inside a list, the pinned reel's loop)
 	const ended = STORE.slice(STORE.indexOf('addEventListener("ended"'), STORE.indexOf('addEventListener("timeupdate"'));
-	assert.match(ended, /if \(!exclusive_of\(stage\.show\?\.kind\)\) return/);
+	assert.match(ended, /if \(!film_up\(\)\) return/);
 	assert.match(ended, /advance_reel\(\)/);
 	// **one predicate for the room's one exclusive channel** (§7.3): the store
 	// asks `stage.js::exclusive_of` wherever a film decides the bed's fate (echo,
@@ -1056,10 +1060,24 @@ test("a finished list leaves the bed empty, and an empty screen goes to its gear
 	// home still ends (the owner's invariant)
 	assert.match(STORE, /const at = after_of\(now, \{ pin: !!stage\.show\?\.pinned \}\)/);
 	assert.doesNotMatch(ended, /press_here\("dismiss"\)/, "the one path is the reel's, never a second spelling");
-	// **the gear is the room's own home logic, no special case**: a row with nothing
-	// on either channel draws the idle, which for an unpinned screen is the gear
-	assert.match(STORE, /if \(empty\(next\)\) \{\s*\n\s*if \(idle_drawn !== home_key_of\(next\.idle\)\) draw_idle\(gen\)/);
-	assert.match(STORE, /if \(pin === "gear"\) \{/);
+	// **the idle is a channel, and it is drawn on its own edges** (§7.5): the row
+	// this page is born into, and a pin that moved — never "the room is quiet".
+	// The gear is the idle channel's empty value, which `draw_idle`'s own branch
+	// draws (an empty floor clears what a pin left)
+	assert.match(
+		STORE,
+		/if \(\(!prev \|\| owes\.idle\) && idle_drawn !== home_key_of\(next\.idle\)\) draw_idle\(gen\)/,
+		"the pin is drawn on its own edges, not as an empty room's fallback",
+	)
+	assert.match(STORE, /if \(pin === "gear"\) \{/)
+	// **a pin's note stays live on its own channel** (§7.12): the note's one
+	// subscription writes the re-read body back to *whichever* channel drew it —
+	// a write aimed at the show's slot would leave a pinned note frozen on the
+	// wall the moment it was edited
+	const live = STORE.slice(STORE.indexOf("function watch_note("), STORE.indexOf("function stop_note("));
+	assert.match(live, /const show = stage\[which\]/, "the write lands on the channel that holds the note");
+	assert.match(live, /\[which\]: \{ \.\.\.show, item \}/, "…and it is that channel's write");
+	assert.doesNotMatch(live, /stage = \{ \.\.\.stage, show:/, "never the show's slot by name");
 });
 
 test("one claim store, and every surface asks it about its own screen", () => {

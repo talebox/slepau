@@ -1,23 +1,25 @@
 <script>
 	/**
-	 * **The stage's layers** (`docs/vidni.md` §3, §7.3) — what the two channels
-	 * draw, one layer per channel, plus what is fading out of each. A bed is the
-	 * blurred cover and its scrim; a presentation is a **note** (`Note.svelte`),
-	 * an **image** (full-bleed), a **video** (full-bleed, no cover behind it), or
-	 * an `unknown` (its id and one sentence, and no element at all — §4).
+	 * **The stage's layers** (`docs/vidni.md` §3, §7.3, §7.5) — what the three
+	 * channels draw, one layer per channel, plus what is fading out of each: the
+	 * **idle** (the floor — a pin's picture, note, film or sentence, or the gear
+	 * where nothing is pinned), a **bed** (the blurred cover and its scrim), and a
+	 * **presentation** (a note, an image, a video, or an `unknown`).
 	 *
 	 * **What this file owns**: the drawing of each mode, the cover's blur and
-	 * scrim, and the **picture element's roost** (`@stores/screens::adopt_picture`
-	 * / `release_picture`: the store's one `<video>` is moved into this box, never
-	 * minted twice). **What it does not own**: which layers exist, their order or
-	 * which one is on top — that is `vidni.js::next_layers`/`top_of` in
-	 * `Vidni.svelte` — nor the transport, the gear, or the room's ground. It is
-	 * given the finished list and draws it; nothing here is derived from the
-	 * stores.
+	 * scrim, the gear's own mount (the idle channel's empty value — the room no
+	 * longer mounts it as an overlay), and the **picture element's roost**
+	 * (`@stores/screens::adopt_picture` / `release_picture`: the store's one
+	 * `<video>` is moved into this box, never minted twice). **What it does not
+	 * own**: which layers exist, their order or which one is on top — that is
+	 * `vidni.js::next_layers`/`top_of` in `Vidni.svelte` — nor the transport or
+	 * the room's ground. It is given the finished list and draws it; nothing here
+	 * is derived from the stores.
 	 */
 	import { adopt_picture, release_picture } from "@stores/screens";
 	import { exclusive_of } from "./stage.js";
 	import Note from "./Note.svelte";
+	import VidniGear from "./VidniGear.svelte";
 
 	/** The room's layers, in paint order (`vidni.js::next_layers`). */
 	export let layers = [];
@@ -61,7 +63,16 @@
 				data-vidni-channel={layer.channel}
 				data-vidni-mode={layer.mode}
 			>
-				{#if layer.mode === "sound"}
+				<!-- **the floor's empty value** (§7.5): the gear is the idle channel's
+				     own drawing, painted first like every other floor layer (and the very
+				     reason the room no longer mounts one). `up` is whether it is *seen* —
+				     `top_of` says nothing is live over it — and only its own clock obeys
+				     that: a gear behind a cover is still the floor. -->
+				{#if layer.mode === "gear"}
+					<div class="dial">
+						<VidniGear up={layer.key === top_key} {still} />
+					</div>
+				{:else if layer.mode === "sound"}
 					<!-- the cover, blurred once, on the back — a still element — and
 					     dimmed while a note or a picture stands over it -->
 					<img class="cover" src={layer.item.cover} alt="" />
@@ -132,9 +143,22 @@
 		pointer-events: none;
 	}
 
+	/* **the floor's gear is centred in the room** (§7.5): the idle layer is the
+	   room's whole box, so the gear sits in the same place at the same diameter
+	   the ring lands in — idle → playing is a cross-fade in place (`Vidni.svelte`)
+	   and not a resize */
+	.dial {
+		position: absolute;
+		inset: 0;
+		display: grid;
+		place-items: center;
+	}
+
 	/* a note and a picture are looked at, not pressed: the room's own controls
-	   stay the ones a hand sent (`@stores/screens`) */
-	.layer[data-vidni-channel="present"] {
+	   stay the ones a hand sent (`@stores/screens`). The **floor** is one of
+	   them, wherever its drawing sits (§7.5) */
+	.layer[data-vidni-channel="present"],
+	.layer[data-vidni-channel="idle"] {
 		pointer-events: none;
 	}
 

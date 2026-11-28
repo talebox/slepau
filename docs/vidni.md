@@ -502,28 +502,27 @@ playing"*). They share the room's centre and one diameter (`--room-dial`:
 `min(56vmin, 42rem)`), so the dial's band lands where the gear's teeth were (its
 outer edge is the gear's radius; where *inside* that band the wave sits is the
 sound's own level, so a quiet track draws a smaller ring), the
-gear goes to `opacity: 0` on exactly the clock the ring comes up to `1` — the
-house's **2 s**, and **0** under `prefers-reduced-motion`, §7.3's law and not a
-second duration — so at any moment in between `opacity(gear) + opacity(ring) ≈
-1`. The gear's `--phi` clock keeps running while it goes, so the silhouette
-dissolves *mid-turn*; the ring does not turn, because the dial's angle **is** the
-seek position (its played arc and head are the progress) — a rotating dial would
-move the playhead. When the bed stops — a `stop`, the album's end, a `dismiss`
-that empties it — the same 2 s runs the other way, and the gear is left alone on
-the black.
+bed's layer fades in to `opacity: 1` **over the floor** on the house's **2 s**
+(**0** under `prefers-reduced-motion`, §7.3's law and not a second duration) — so
+at any moment in between the gear is still under it, and the room is a cross-fade
+in place rather than a cut — the gear does not turn as it goes, and the ring does
+not turn either: the dial's angle **is** the seek position (its played arc and
+head are the progress), and a rotating dial would move the playhead. When the bed
+stops — a `stop`, the album's end, a `dismiss` that empties it — the same 2 s runs
+the other way, the bed's layer fading out to reveal the floor it was drawn on.
 
-**The gear is a drawing, not furniture.** While something is on the stage the
-gear's subtree is **not in the document at all** (2026-11-27, the owner:
-*shouldn't the screen hide the gear so its not eating DOM and rendering when it
-doesn't have to?*): a gear mounted at `opacity: 0` still holds a path in the tree
-and runs its own `--phi` clock every frame for a room nobody is looking at. The
-rule is `vidni.js::gear_of` — `up` (is it the room's face?) and `here` (does its
-subtree belong?). The one extension of `here` past `up` is the fade itself: it
-stays mounted for the 2 s its exit takes, so the cross-fade above still has two
-ends, and comes back a frame *before* it is shown — mounted at `0`, then up — so
-the return is that same fade and never a cut. Its clock then starts from the
-first tooth, which cannot be seen: seventeen identical teeth are symmetric at
-any phase, and the arrival is a fade over black.
+**The gear is the floor's empty value, not furniture.** It used to be mounted
+only while it was the room's face (2026-11-27, the owner: *shouldn't the screen
+hide the gear so its not eating DOM and rendering when it doesn't have to?*),
+and that question still stands where it matters: since §7.5 the gear is the
+idle channel's *empty* value and the **stage** draws it inside the floor layer
+(`VidniStage.svelte:71`), so the floor is always painted (a pin has the standing
+of a cast) — and what stays conditional is the gear's **own clock**: `up` is
+`vidni.js::top_of`'s answer, so a gear behind a cover does not run its `--phi`
+clock for a room nobody is looking at, and its ink fades on the house's one
+duration with every other layer. Its clock starts from the first tooth on every
+return, which cannot be seen: seventeen identical teeth are symmetric at any
+phase.
 
 **A note: drawn as a note.** The note's view over the socket (`chunks/{id}`)
 hands `props.title` and `body` — never a text to parse (`docs/notes.md`) — so the
@@ -1540,8 +1539,10 @@ The row, in full — this is the whole of what a client may read:
 - **`show` is what is up over it** (§7.3): a note, a picture or a film, or a
   **reel** stepping through a list it names. `null` is nothing up, and it is
   said by the field being there — a reader never tells absence from silence.
-- **`idle` is where a screen goes when nobody is casting** (§7.5): the gear, a
-  list it plays through (a photo frame's reel) or one record (a fridge's list).
+- **`idle` is the screen's floor** (§7.5): the gear, a list it plays through
+  (a photo frame's reel) or one record (a fridge's list) — the pin the stage
+  paints first and a cast is drawn over (`screen.js:440-465`, `vidni.js:82`),
+  never a value that only exists while nothing is cast.
 - **`error` is the device's own word** (§7.6): the name of what it last
   refused, on the row a hand already draws. **The pose is not on this row**
   (§7.10): `pose/{device}` is its one home — the device writes its own word
@@ -1791,11 +1792,22 @@ lends none (`press.js`'s own rule: a list this page has not resolved names no
 item to step to), and the session is the reference's `kind:key` from the first
 echo, so a container's ring follows the screen before the read lands.
 
-### 7.3 The stage has two channels
+### 7.3 The stage has three channels
 
 The owner: a screen following a hand *"should probably keep playing music while
 the user navigates to a chunk … and the screen should show the note WHILE playing
 that music, though this probably wouldn't be true for a video/movie"*.
+
+**The third is the idle — the floor** (§7.5). It is painted first
+(`vidni.js::next_layers`, `web/apps/talebox/vidni.js:82`), it is the pin's
+drawing or the **gear** where nothing is pinned (`VidniStage.svelte`), and a cast
+is a widget over it: a **record** pin stays under everything
+(`web/common/stores/screen.js:1537`), and the gear is the idle channel's *empty*
+value, never an overlay that appears when the room is quiet. The one thing the
+floor changes about this section's table is the bed's **shape**: a screen with an
+idle value set wears the **hairline** and the corner's now-playing line for its
+music, because the fullscreen player belongs to the screen with **nothing
+pinned** (`stage.js:297` `drawn`; the owner, 2026-12-06).
 
 | item kind | channel | the bed | the stage draws |
 |---|---|---|---|
@@ -1873,7 +1885,8 @@ Rules the owner settled:
   end of its list, or for a lone record with no list at all, the record is
   **cleared** — the group emptied by naming its body fields `null` (§7.2's
   patch, never a pause at the end, never a replay), and a screen with nothing
-  else up rests at its gear (§7.5). Nothing is written as an `error`: a
+  else up rests at its **home** (§7.5 — the gear, or the pin the floor draws).
+  Nothing is written as an `error`: a
   finished list is not a refusal. A still or a note has **no clock**
   (`cue.js::transport_of`, `bar.js::transport`), so it never finishes: it stays
   until a hand replaces or dismisses it, and a record cleared under a still or a
@@ -1914,13 +1927,18 @@ Rules the owner settled:
   That corner also wears the sound page's own now-playing line (title, artist,
   album, `position / duration`). A video's own transport is still the video's,
   and it is a guest.
-- **The gear is the bed's "nothing"**: idle → playing and playing → idle are one
-  **2 s** cross-fade in place, the gear's outline going out as the ring comes up
-  (and back when the bed stops), so `opacity(gear) + opacity(ring) ≈ 1`
-  throughout. Under `prefers-reduced-motion` both directions are the cut this
-  section's one duration always becomes — never a second duration. It is
-  **unmounted** while it is not the room's nothing (§3, `vidni.js::gear_of`):
-  the room keeps it in the tree for the 2 s of its own exit and no longer.
+- **The gear is the idle channel's empty value** (§7.5): idle → playing and
+  playing → idle are one **2 s** cross-fade in place — the bed's layer fades over
+  the floor (or the floor's layer fades in under the bed's leaving one), so
+  `opacity(gear) + opacity(bed) ≈ 1` throughout. Under `prefers-reduced-motion`
+  both directions are the cut this section's one duration always becomes — never
+  a second duration. It is **drawn by the stage's floor layer** (`VidniStage`,
+  `web/apps/talebox/VidniStage.svelte:71`), so the floor is always painted; what
+  stays conditional is its **clock** — a gear behind a cover is the floor, not a
+  face, and it does not turn for a room nobody is looking at (the owner,
+  2026-11-27: *shouldn't the screen hide the gear so its not eating DOM and
+  rendering when it doesn't have to?* — `VidniGear.svelte`'s rAF reads `up`,
+  `top_of`'s answer).
 - **The buttons never move.** The ring may carry progress (its played arc and
   head follow the clock), but the three controls sit still while it does: a
   control moving under a hand is a bug, and the lane reads their boxes 1 s apart.
@@ -2030,9 +2048,9 @@ Rules the owner settled:
 
 ### 7.5 The home: the gear, or a pin
 
-> **Built, 2026-11-24.** The shapes, the verbs and the controls are below; the
-> proofs are §6's `pin`, `name-survives-reload`, `home-after-cast` and
-> `release`.
+> **Built, 2026-11-24; the pin became the stage's floor on 2026-12-06.** The
+> shapes, the verbs and the controls are below; the proofs are §6's `pin`,
+> `name-survives-reload`, `home-after-cast` and `release`.
 
 The owner: *"there would also be other kinds of screens, ones that will be pinned
 to a certain note (example a tablet on a fridge)"*.
@@ -2040,21 +2058,50 @@ to a certain note (example a tablet on a fridge)"*.
 - A screen's `home` is the **gear** by default, or a **pin**: a fridge tablet
   pinned to a note (a shopping list), a frame showing one **picture**, a photo
   frame pinned to a **reel** of them (a slideshow, one every 8 s).
-- A pin is drawn by the same kind table as a cast (7.3) — the pin is *what a
-  screen does when nobody is casting*, nothing more. The one difference: **a
-  pinned reel may loop**, a cast's reel does not (7.3), because a photo frame's
-  whole job is to keep going. Said once, and it is the same sentence: **a cast
-  ends; a pin does not.** Since §7.3's lifetimes split, neither a cast's nor a
-  pin's single picture has a clock — the one is ended by a hand's `dismiss`, the
-  other by nothing at all; a pinned reel goes round where a cast's stops, and a
-  pinned **film** is cleared when it ends, like any other clock that runs out
-  (§7.3's invariant — a lone film has no list to advance to, so it is emptied
-  and the screen rests at its gear).
+- **The pin is a channel, not a fallback** (the owner, 2026-12-06: *"the
+  existence of a pin/idle value should have the same importance as a cast from
+  the client and not be treated as just a rotated gear"*). The stage has three
+  channels — `idle`, `bed`, `show` — and **the idle is the floor**: it is
+  painted first, and a cast is a widget over it (`vidni.js::next_layers`,
+  `web/apps/talebox/vidni.js:82`; the store that draws it is
+  `web/common/stores/screen.js:1537`, and the gear is its *empty* value). It is
+  a pin drawn by the same kind table as a cast (7.3) — the one difference:
+  **a pinned reel may loop**, a cast's reel does not (7.3), because a photo
+  frame's whole job is to keep going. Said once, and it is the same sentence:
+  **a cast ends; a pin does not.** Since §7.3's lifetimes split, neither a
+  cast's nor a pin's single picture has a clock — the one is ended by a hand's
+  `dismiss`, the other by nothing at all; a pinned reel goes round where a
+  cast's stops, and a pinned **film** is cleared when it ends, like any other
+  clock that runs out (§7.3's invariant — a lone film has no list to advance
+  to, so it is emptied and the screen rests at its gear).
+- **A pin of one record is the floor; a pin of a list or a sound is not** (yet).
+  A picture, a note or a film pinned is drawn on the **idle** channel and stays
+  under every cast (`screen.js:513` `on_floor`). A **list** pin's items are not
+  on the wire (§7.9), so the page resolves one and draws it on the **show**
+  channel as a cast does, and a **sound** pin is the room's one element (§3), so
+  it *is* the bed — both come back when the room empties
+  (`screen.js:440-465`), which is the old edge with a new reason: not "the room
+  is quiet", but "this pin's drawing lives on a channel a cast took".
 - A hand pins it (`pin` intent) — the same reason a hand names it: the screen has
   no input.
-- A cast **takes** the screen (2 s fade) and, when it releases or ends, the screen
-  fades back to its **home**, not to a blank gear: the fridge returns to the list.
-- A **pinned film** is the `idle` group, never the `show` group: the device draws it on the presentation channel, but it states **no `show` clock** for it — a show with neither a record nor a list is a show the box refuses (`Show::validate`), and a refusal drops the whole act, the screen's own liveness with it (§7.1's body guard; `common/stores/room_pin.test.js`).
+- **A cast no longer takes the screen from a floor.** It fades in **over** it
+  (2 s) and comes down the same way, and a record pin is still drawn underneath:
+  the fridge's list does not have to be drawn again because a hand cast a
+  picture, and a cast's end no longer *restores* a home that never left
+  (`screen.js:440-465`; `end_show` redraws only a pin whose drawing was on the
+  show channel, or a film's element). What a floor does change is the bed's
+  **shape**: a screen with an idle value set draws its music as the **strip**
+  and the corner's now-playing line, never the fullscreen player — that belongs
+  to the empty floor alone (`stage.js:297` `drawn`, the owner 2026-12-06: *"I
+  just don't want this pin to be treated as a rotated gear bc that means that
+  playing music from a hand will always bring the fullscreen audio player if a
+  screen only has an idle value set"*).
+- A **pinned film** is the `idle` group, never the `show` group: the device draws
+  it on the **idle** channel (the floor — `screen.js:1133` `set_channel`), but it
+  states **no `show` clock** for it — a show with neither a record nor a list is
+  a show the box refuses (`Show::validate`), and a refusal drops the whole act,
+  the screen's own liveness with it (§7.1's body guard;
+  `common/stores/room_pin.test.js`).
 - `release` puts a screen back to its home on demand; `stop` lands there too
   (7.6), because a stop is a release with the intent "nothing more".
 
@@ -2105,16 +2152,19 @@ binds the **machine and the home**, and neither grows a control — §7.12's
   One `release` cue: whatever is cast comes off and the screen lands on its home,
   and the attachment stands — letting go is its own press (§7.13).
 
-**What the screen does with it**, in the two places the difference lives: it
+**What the screen does with it**, in the places the difference lives: it
 **draws** the home exactly as a cast is drawn (`draw_truth`, the same kind table)
-and it reads §7.5's flag at two seams — `stage.js::hold_of(kind, at, {reel,
-pin})` (a pinned record that is not in a reel has **no end**) and
-`stage.js::after_of(session, {pin})` (a pinned reel's last item is followed by
-its first; a cast's is followed by nothing). `screens.js` asks with the home's
-own flag, which is why **a cast's reel still does not loop**: the flag is not a
-mode, it is "what is on the screen is the home".
+— a pin of one record on the **idle** channel, where it is the floor and stays
+under every cast (`screen.js:1537`), and a list pin's item on the show channel
+until the room empties (`screen.js:440-465`) — and it reads §7.5's flag at two
+seams — `stage.js::hold_of(kind, at, {reel, pin})` (a pinned record that is not
+in a reel has **no end**) and `stage.js::after_of(session, {pin})` (a pinned
+reel's last item is followed by its first; a cast's is followed by nothing).
+`screens.js` asks with the home's own flag, which is why **a cast's reel still
+does not loop**: the flag is not a mode, it is "what is on the screen is the
+home".
 
-**A pin is not a cast, and a cast is not a pin.** Three consequences worth the
+**A pin is not a cast, and a cast is not a pin.** Four consequences worth the
 words:
 
 - **A hand's `dismiss` cannot take a pin down** — a dismiss takes down what a
@@ -2123,11 +2173,17 @@ words:
   **cast** comes off by being released.
 - **A release on a screen already showing its own pin is not a change**: no
   flicker, and a pinned reel keeps its place rather than starting over.
-- **A cast's end draws the home again** — of the gear it draws nothing (the
-  cover under the note is still the room), of a pin it draws the pin. That is
-  also why a pin's own reel restarts from its first picture after a cast: a home
-  is where a screen goes, and where a frame's slideshow begins is its first
-  picture.
+- **A cast's end no longer *redraws* a record pin** — it never left the floor
+  (`screen.js:440-465`); what it redraws is a pin whose drawing lives on the
+  show channel (a list's item) or a film's own element, which the cast film held
+  while it was up. That is also why a pin's own reel restarts from its first
+  picture after a cast: a list pin's item is a show-channel drawing, and a home
+  is where a screen goes.
+- **A pin's note is live, as a cast's is** — `watch_notes` subscribes to whichever
+  channel holds a note and the write after an edit names that channel
+  (`screen.js:1313` `watch_note`), so someone typing in a fridge's shopping list
+  updates it on the wall exactly where a cast's note would. A note drawn and not
+  watched would freeze at the moment it was edited.
 
 ### 7.6 Expiry and failure
 
@@ -2275,7 +2331,8 @@ crash, and not sit mute.
    it was), `reel` (a session of pictures and a track, item by item) — §6.
 4. **D — names, pins, takeover. Built** (2026-11-24). The name prompt on first
    cast, the whisper on the gear, `pin` and `release` (the closed list's twelfth
-   and thirteenth words), a screen's `home` drawn on the two channels,
+   and thirteenth words), a screen's `home` drawn on the channel it belongs to
+   (a record pin is the **idle** floor, §7.5; a list pin's item is the show's),
    authority, its **expiry** and the loser's sentence. The rules are
    `apps/talebox/stage.js::hold_of`/`after_of` (the one difference: a pin does
    not end) and `cue.js::home_of`/`held_by`/`contested`; the store is

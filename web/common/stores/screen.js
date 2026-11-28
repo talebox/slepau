@@ -4,7 +4,7 @@
  * through, and the drawings a row asks for.
  *
  * **What lives here is everything the page that owns the body owns**: the row it
- * last drew (`row`), the bed's intent (`want`), the two channels (`stage`, with
+ * last drew (`row`), the bed's intent (`want`), the three channels (`stage`, with
  * `showing$` and `present$`), the idle, the drawings' identities
  * (`bed_drawn`/`show_drawn`/`idle_drawn`), the lists they walk (`bed_now`), the
  * one film element and its roost, and the beat that says the screen is up. So
@@ -88,20 +88,30 @@ import { send, subscribeTo } from "./wire.js"
 /** This device's name, or `""` before the boot settled it. */
 export const me = () => get(device$)
 
-/** **The two channels the stage draws** (`docs/vidni.md` §7.3), as
- *  `cue.js::shown_of` and `stage.js` resolved them: `{bed, show}` — the bed is
- *  `{mode: "sound", item}` (the music and its cover) and `null` when nothing is
- *  playing, and the show is `{mode: "note" | "image" | "video" | "unknown",
- *  item, record, kind, at, until}` or `null`. `Vidni.svelte` draws them as two
- *  channels (`vidni.js::next_layers` reads `show` — the vocabulary is the
- *  row's: `show`, not `present`).
+/** **The stage's three channels** (`docs/vidni.md` §7.3, §7.5), as
+ *  `cue.js::shown_of` and the row's idle resolved them:
  *
- *  Two fields on the show are **drawings and never wire values**: `pinned` (the
- *  screen's idle drew it, §7.5) and `bed` (the **bed's own body** did — a bed item
- *  that is not a sound borrows this channel, and the body that drew it is the one
- *  that takes it away). A **cast** is neither, which is why a new bed never takes
- *  it down. */
-export const showing$ = writable({ bed: null, show: null })
+ *  - `bed` — `{mode: "sound", item}` (the music and its cover), or `null`;
+ *  - `show` — `{mode: "note" | "image" | "video" | "unknown", item, record,
+ *    kind, at, until}`, or `null` (`Vidni.svelte` draws it as the top layer —
+ *    the vocabulary is the row's: `show`, not `present`);
+ *  - `idle` — **the floor** (§7.5): the pin's own drawing, `{mode, item, key}`,
+ *    or `{mode: "gear"}` where nothing is pinned — or `null` where the pin's
+ *    drawing lives on another channel (a list's items are this page's, not the
+ *    wire's, §7.9; a sound's element is the room's one sound, §3).
+ *
+ *  `home` is the row's idle in `cue.js::home_of`'s shape (`"gear"`, a list, or
+ *  a record) — the one fact that says whether the floor is empty, which is what
+ *  decides whether a bed wears the **fullscreen player** or its **strip**
+ *  (`stage.js::drawn`; the owner, 2026-12-06: a pin is wallpaper, and the
+ *  player belongs to a screen with nothing pinned).
+ *
+ *  Two fields on a drawing are **drawings and never wire values**: `pinned` (the
+ *  screen's idle drew it on the show channel, §7.5) and `bed` (the **bed's own
+ *  body** did — a bed item that is not a sound borrows this channel, and the body
+ *  that drew it is the one that takes it away). A **cast** is neither, which is
+ *  why a new bed never takes it down. */
+export const showing$ = writable({ bed: null, show: null, idle: { mode: "gear" }, home: "gear" })
 
 /** **The show video's own clock** — `{playing, position, duration}` of the one
  *  element the show channel draws a film in. On the wire it is `show`'s own
@@ -193,10 +203,12 @@ let row = null
  *  remembered here (`stage.js::exclusive_of`), which is what lets the music come
  *  back where it was when a film ends. */
 let want = { playing: false }
-/** **The two channels** (§7.3), as the stage draws them: the bed is the music
- *  (and the cover), the show is a note, an image or a film over it. `showing$` is
- *  this object, so `Vidni.svelte` and the row read one thing. */
-let stage = { bed: null, show: null }
+/** **The three channels** (§7.3, §7.5), as the stage draws them: the bed is the
+ *  music (and the cover), the show is a note, an image or a film over it, and
+ *  the **idle** is the floor — the pin's own drawing, or the gear where nothing
+ *  is pinned. `showing$` is this object, so `Vidni.svelte` and the row read one
+ *  thing. */
+let stage = { bed: null, show: null, idle: { mode: "gear" } }
 /** **The screen's idle** (§7.5): the gear, or a pin — `{kind, source}` or
  *  `{record, kind}` (`cue.js::home_of`). It rides the row, so a rebooting screen
  *  comes back on its pin with no `boot_read` of its own. */
@@ -420,18 +432,39 @@ function heard(raw) {
 		// **a row older than two minutes is not content** (§7.6): a screen that
 		// wakes goes to its idle rather than starting a ten-minute-old film
 		debug(`a row ${age_of(next)} ms old — not drawn (§7.6)`)
-		draw_idle(gen)
+		// `own`: the row's cast is stale and is not drawn, so a pin whose drawing
+		// needs the show/bed channel takes it — the room is its idle here (§7.5)
+		draw_idle(gen, { own: true })
 		return
 	}
+	// **the idle is the floor, and it is drawn first** (§7.5, the owner
+	// 2026-12-06: *the existence of a pin/idle value should have the same
+	// importance as a cast from the client and not be treated as just a rotated
+	// gear*). Two edges, and neither is "the room is quiet": the row this page is
+	// born into, and a pin that moved. The rule this replaced was
+	// `if (empty(next))` — a pin as a fallback for an empty room — and what
+	// replaced it is the channel rule: a record pin is the **idle** channel and is
+	// painted under every cast (`vidni.js::next_layers`), so a cast cannot take it
+	// down. The identity is `home_key_of`'s, so a redelivered row is not a redraw;
+	// `idle_drawn` is only given back where a drawing really loses its place
+	// (`draw_show`/`draw_bed`), never by a cast arriving over the floor.
+	if ((!prev || owes.idle) && idle_drawn !== home_key_of(next.idle)) draw_idle(gen)
 	// **the show is a hand's, the idle is the room's**: a row with anything cast
 	// empties neither, so what the show draws is what the row says
 	if (owes.show) draw_show(next.show, gen)
 	if (owes.bed) draw_bed(next.bed, gen)
-	// **the room on its idle** (§7.5): nothing cast and nothing up, and either the
-	// cast just came off or the idle itself moved
-	if (empty(next)) {
-		if (idle_drawn !== home_key_of(next.idle)) draw_idle(gen)
-	} else idle_drawn = ""
+	// **a pin whose drawing is not the floor comes back when the room empties**
+	// (§7.5): a **list** pin's items are this page's, not the wire's (§7.9), and a
+	// **sound** pin is the room's one element (§3) — a cast there takes their
+	// place, and this edge is what draws them again. A record pin is the floor and
+	// never left it.
+	if (
+		empty(next) &&
+		home_of(idle) !== "gear" &&
+		!on_floor() &&
+		idle_drawn !== home_key_of(next.idle)
+	)
+		draw_idle(gen)
 	// the row this page was born into has been read: from here a new body is a
 	// cast, and a cast starts at its own zero
 	booting = false
@@ -471,6 +504,18 @@ function heard_pose(raw, booted_at) {
 
 /** **Nothing cast, nothing up** — the room is on its idle (§7.5). */
 const empty = (state) => !state?.bed?.record && !listed(state?.bed) && !state?.show
+
+/** **Is the pin's drawing the stage's floor?** (§7.5) — a record pin of a note,
+ *  a picture or a film is the **idle** channel and stays under every cast; a
+ *  **list** pin's items and a **sound** pin's element are drawn on the show and
+ *  bed channels (the wire carries no items, and the room has one sound), so a
+ *  cast there takes their place and `idle_drawn` goes back with it. */
+const on_floor = () => !!stage.idle?.item
+
+/** **A film owns the screen wherever it is drawn** (§7.3): on the show channel a
+ *  cast's, on the idle channel a screen pinned to one. One predicate for the two
+ *  places the bed's element and the room's transport ask it. */
+const film_up = () => exclusive_of(stage.show?.kind) || exclusive_of(stage.idle?.kind)
 
 /** **The identity of a bed, in the wire's one body spelling** (`wire_body`): a
  *  list and its item, or a lone record. Empty for a bed holding nothing. */
@@ -703,7 +748,7 @@ function sync_element() {
 	// nobody, and the element was made to play a body the row does not name.
 	const body = body_of(row?.bed)
 	const on_body = !!body && String(clock.id ?? "") === body
-	const on = !!want.playing && on_body && !exclusive_of(stage.show?.kind)
+	const on = !!want.playing && on_body && !film_up()
 	if (on && !clock.playing) sound_resume()
 	else if (!on && clock.playing) sound_pause()
 }
@@ -772,7 +817,11 @@ async function draw_bed(bed, gen) {
 	if (key !== bed_drawn || !mine) want = { playing: !!bed.playing }
 	if (key !== bed_drawn) {
 		bed_drawn = key
-		idle_drawn = ""
+		// **a cast does not blank the floor's identity** (§7.5): a record pin is
+		// the idle channel and stays drawn under everything; a **list** pin's
+		// items and a **sound** pin's element are drawn on the show/bed channels,
+		// and this drawing takes their place (`heard`'s empty edge draws them again)
+		if (!on_floor()) idle_drawn = ""
 		const ok = await start_bed(bed, gen)
 		// **a cancelled drawing does not claim the channel, and is re-driven when
 		// the newer row still wants it** (see [`draw_show`])
@@ -905,8 +954,13 @@ async function start_bed_inner(bed, gen) {
  *  because nothing else is on it, and it belongs to the body that was there — the
  *  next body leaves it, exactly as the row leaves it (`bed` is `end_show`'s
  *  reason). A **cast** is never the bed's, so it stays; what takes a cast down is
- *  an act that names the show (§7.2: `dismiss`, `stop`/`release`, `pin`). */
-async function bed_start(truth, record, said_kind) {
+ *  an act that names the show (§7.2: `dismiss`, `stop`/`release`, `pin`).
+ *
+ *  **`pin`** is the screen's own idle drawing this body (§7.5): a pin of a sound
+ *  is the bed's own drawing (the room has one element, §3), and it must not give
+ *  its own identity back (`idle_drawn`) the way a cast's body does.
+ */
+async function bed_start(truth, record, said_kind, { pin = false } = {}) {
 	const state = shown_of({ record, kind: said_kind }, truth)
 	if (state.mode !== "sound") {
 		// **a body with no element is not a new screen** (§4): the hint disagreed
@@ -920,7 +974,9 @@ async function bed_start(truth, record, said_kind) {
 	}
 	// **the bed's own drawing leaves with the body it belonged to**
 	if (stage.show?.bed) end_show("bed")
-	idle_drawn = ""
+	// **a cast does not blank the floor's identity** (§7.5) — and a pin's own body
+	// must not blank its own: `draw_idle` claimed it before the fetch
+	if (!pin && !on_floor()) idle_drawn = ""
 	const before = String(get(sound).id ?? "")
 	await sound_play({
 		src: `/kurji/kurji/${state.item.id}`,
@@ -951,7 +1007,7 @@ async function draw_truth(truth, record, said_kind, { reel = false, pin = false 
 		// outside `draw_bed` (a pin of a note or a picture leaves the music playing
 		// under it, and is not asked).
 		left_bed("stop")
-		return bed_start(truth, record, said_kind)
+		return bed_start(truth, record, said_kind, { pin })
 	}
 	await present_truth(truth, record, said_kind, { reel, pin })
 	return true
@@ -971,7 +1027,10 @@ async function draw_show(show, gen) {
 	const key = show_key(show)
 	if (key !== show_drawn) {
 		show_drawn = key
-		idle_drawn = ""
+		// **a cast does not blank the floor's identity** (§7.5): a record pin is
+		// the idle channel and a cast is a widget over it; a **list** pin's own
+		// drawing is on this channel, so a cast here does take its place
+		if (!on_floor()) idle_drawn = ""
 		const ok = await start_show(show, gen)
 		if (gen !== generation) {
 			// **the row that cancelled this drawing is the truth now** (§7.1): a
@@ -1028,15 +1087,20 @@ async function start_show(show, gen) {
 }
 
 /**
- * **Draw a show** (§7.3) — and end the one it replaces. A **film** pauses the
- * bed and takes the cover away (no cover behind it); a note, an image or a
+ * **Draw a drawing** (§7.3, §7.5) — and end the one it replaces. A **film** pauses
+ * the bed and takes the cover away (no cover behind it); a note, an image or a
  * sentence leaves the music playing and the cover behind it.
+ *
+ * **The channel is the pin's own** (§7.5): a pin of one **record** is the floor
+ * and goes to the **idle** channel, where it stays under every cast; a pin of a
+ * **list** is not — the wire names the list, never its items (§7.9), so this
+ * page resolves one and draws it on the show channel as a cast does.
  */
 async function present_truth(truth, record, said_kind, { reel = false, pin = false, bed = false, at = 0, until = 0, list = null, index = null } = {}) {
 	const state = shown_of({ record, kind: said_kind }, truth)
 	const kind = String(truth.kind ?? "unknown")
 	const hold = Number(until) > 0 ? { at: Number(at) || Date.now(), until: Number(until) } : hold_of(kind, Number(at) || Date.now(), { reel, pin })
-	return set_show({
+	const next = {
 		mode: state.mode,
 		item: state.item,
 		record,
@@ -1050,15 +1114,37 @@ async function present_truth(truth, record, said_kind, { reel = false, pin = fal
 		// item that is not a sound borrows this channel, and the body that drew it
 		// is the one that takes it away. A drawing, never a wire value.
 		bed: !!bed,
-	})
+	}
+	return pin && !reel ? set_idle(next) : set_show(next)
 }
 
 /** Set the show channel and its element, ending the one it replaces. */
 async function set_show(next) {
-	const was = stage.show
-	clearTimeout(reel_timer)
-	reel_timer = 0
-	stage = { ...stage, show: next }
+	return set_channel("show", next)
+}
+
+/** Set the idle channel — the floor (§7.5). A film pinned here has the same one
+ *  element a cast film uses (`adopt_picture` moves it, never mints a second), so
+ *  the drawing of a channel is one function for both. */
+async function set_idle(next) {
+	return set_channel("idle", next)
+}
+
+async function set_channel(which, next) {
+	const was = stage[which]
+	// **the reel's clock is the show channel's alone** (§7.3): the one drawing
+	// with an `until` is a list's item, and a list pin's items are drawn there
+	// (§7.9)
+	if (which === "show") {
+		clearTimeout(reel_timer)
+		reel_timer = 0
+	}
+	// **the floor's identity is `home_key_of`'s** (§7.5): a pin that does not move
+	// is not a redraw, so the idle layer's key is the idle's own identity
+	// (`home_key_of` — `record:<id>`), never the drawing's item key
+	if (which === "idle" && next)
+		next = { ...next, key: next.item ? home_key_of({ record: next.record, kind: next.kind }) : "gear" }
+	stage = { ...stage, [which]: next }
 	publish_stage()
 	// a film's own clock, and the element's
 	if (exclusive_of(next?.kind)) {
@@ -1090,12 +1176,12 @@ async function set_show(next) {
 		if (exclusive_of(was?.kind)) empty_picture()
 		present$.set({ playing: false, position: 0, duration: 0 })
 	}
-	// **a note on the wall is kept live** (§7.12); any other show has no note to
-	// watch
-	if (next?.mode === "note") watch_note(next.record)
-	else stop_note()
+	// **a note on the wall is kept live** (§7.12), on whichever channel it is: a
+	// cast's note wins the one subscription, and a floor's note is taken back
+	// when the cast comes down
+	watch_notes()
 	// **the reel's own clock** (§7.3): a slideshow advances every `REEL_MS`
-	if (next?.until) {
+	if (which === "show" && next?.until) {
 		reel_timer = setTimeout(
 			() => {
 				reel_timer = 0
@@ -1105,11 +1191,12 @@ async function set_show(next) {
 		)
 	}
 	sync_element()
-	// **the show's own sample speaks too** (`echo(false, true)`): it is the
+	// **the drawing's own sample speaks too** (`echo(false, true)`): it is the
 	// drawing's result, not an echo inside the start — a note, a picture or a
 	// film that landed while a bed was starting still says where it left the
-	// page and that the screen is up.
-	echo(false, true)
+	// page and that the screen is up. **The gear states nothing** (§7.5): an
+	// empty floor has no clock, and the beat is what says the screen is up.
+	if (next?.item) echo(false, true)
 	return true
 }
 
@@ -1138,7 +1225,7 @@ function end_show(why = "", gen = generation) {
 	publish_stage()
 	clearTimeout(reel_timer)
 	reel_timer = 0
-	stop_note()
+	watch_notes()
 	show_list = null
 	if (exclusive_of(was.kind)) empty_picture()
 	// **the bed comes back where the film paused it** — the intent never moved,
@@ -1147,13 +1234,14 @@ function end_show(why = "", gen = generation) {
 	echo()
 	if (was.pinned && why !== "held") return true
 	if (why === "held" && was.reel) return advance_reel()
-	// **a cast's own end lands on the home, not on a blank gear** (§7.5): a
-	// fridge goes back to its list, and a frame back to its picture — even while
-	// a bed plays under it (`heard`'s idle branch only fires on a row with
-	// nothing at all, and a pinned screen over music is never that). A home of
-	// the gear needs nothing drawn: the cover that was under the note is still
-	// the room.
-	if (why !== "bed" && why !== "home" && home_of(idle) !== "gear") return draw_idle(gen)
+	// **a cast's own end lands on the home** (§7.5): a **list** pin is drawn on
+	// this channel — its items are this page's, not the wire's (§7.9) — and comes
+	// back; a **record** pin is the floor and never left, so there is nothing to
+	// draw, and a **film** floor is redrawn because the cast film held its one
+	// element while it was up. A home of the gear needs nothing drawn: the cover
+	// that was under the note is still the room.
+	if (why !== "bed" && why !== "home" && (on_idle() || exclusive_of(stage.idle?.kind)))
+		return draw_idle(gen)
 	return true
 }
 
@@ -1245,6 +1333,17 @@ function watch_note(record) {
 	})
 }
 
+/** **A note on the wall is kept live** (`docs/vidni.md` §7.12), on whichever
+ *  channel it is: the cast's note wins the one subscription (`note_live`), and a
+ *  floor's note is taken back when the cast comes down. A cast and a pin can
+ *  each be a note (`stage.js`'s kind table has one word for both), and a pin's
+ *  note that stopped being watched would freeze on the wall. */
+function watch_notes() {
+	const note = stage.show?.mode === "note" ? stage.show : stage.idle?.mode === "note" ? stage.idle : null
+	if (note) watch_note(note.record)
+	else stop_note()
+}
+
 /** Stop watching the shown note — a new show, or none. */
 function stop_note() {
 	clearTimeout(note_live.timer)
@@ -1293,7 +1392,7 @@ function picture_element() {
 		// the film paused it. A still or a note has no clock, so this path never
 		// sees one: it stays up until a hand replaces or dismisses it.
 		show_drawn = ""
-		if (!exclusive_of(stage.show?.kind)) return
+		if (!film_up()) return
 		advance_reel()
 	})
 	el.addEventListener("timeupdate", () => {
@@ -1306,7 +1405,7 @@ function picture_element() {
 	// row's `media`, and the room fades to its idle after the beat. Only while a
 	// film is what is up: an emptied element's `load()` must not read as a refusal
 	el.addEventListener("error", () => {
-		if (!exclusive_of(stage.show?.kind)) return
+		if (!film_up()) return
 		if (stage_error === "media") return
 		failed_element(el.error)
 	})
@@ -1399,6 +1498,11 @@ function set_bed(bed) {
 function publish_stage() {
 	showing$.set({
 		...stage,
+		// **whether the floor is empty**, in the row's own shape (§7.5): the one
+		// fact the stage needs to choose a bed's **fullscreen player** from its
+		// **strip** — a pin is wallpaper, and the player belongs to the screen
+		// with nothing pinned (`stage.js::drawn`)
+		home: home_of(idle),
 		// the list **as the screen stands on it**, never a copy: its fields may
 		// live on a prototype, and a spread would drop them. `track` is the one
 		// item `bed_now.index` names, so a room can say what is playing.
@@ -1416,18 +1520,29 @@ function list_now() {
 }
 
 /**
- * **The screen's idle is drawn** (`docs/vidni.md` §7.5) — what a screen does when
- * nobody is casting, and what a released or stopped screen lands on. It is a pin
- * drawn by **the same kind table as a cast** ([`draw_truth`]): a note over the
- * bed, a picture full-bleed, a film in its own element, or a list played item by
- * item. The gear is the absence of an idle, which is the same drawing with
- * nothing in it.
+ * **The screen's idle is drawn** (`docs/vidni.md` §7.5) — **the floor**: the
+ * drawing a screen always has under whatever is cast on it. It is a pin drawn by
+ * **the same kind table as a cast** ([`draw_truth`]): a note over the bed, a
+ * picture full-bleed, a film in its own element, or a list played item by item.
+ * The **gear** is the idle channel's *empty* value, which is the same drawing
+ * with nothing in it — and an empty floor really is empty, so that branch clears
+ * the channels a pin drew and stops the element.
+ *
+ * **`own`** is §7.6's stale boot: the row's cast is older than two minutes and is
+ * not drawn, so a pin that needs the show/bed channel takes it (the room is its
+ * idle). Every other caller draws only where the channel is free — a cast is a
+ * cast, and a pin that cannot be drawn is given back so the room's emptying
+ * draws it.
  */
-async function draw_idle(gen = generation) {
+async function draw_idle(gen = generation, { own = false } = {}) {
 	const key = home_key_of(idle)
 	const pin = home_of(idle)
 	if (pin === "gear") {
 		idle_drawn = key
+		// **"nothing pinned" is an empty floor** (§7.5): the gear is the idle
+		// channel's own value, so drawing it is drawing the floor — and a floor with
+		// nothing in it clears what a pin left on the show and bed channels
+		set_idle({ mode: "gear" })
 		// **the room going quiet leaves the listen too** (`docs/rilti.md` §1):
 		// the same fact `draw_bed`'s empty branch owes, from the road that stops
 		// the element directly — and `plays` makes a second settle of one listen
@@ -1447,13 +1562,31 @@ async function draw_idle(gen = generation) {
 	// drawn — and it **is** drawn again here while the row still wants it
 	// (`draw_show`'s abort branch says why)
 	idle_drawn = key
-	const again = () => {
+	const give_back = () => {
 		if (idle_drawn === key) idle_drawn = ""
-		if (home_key_of(idle) !== key) return false
-		return draw_idle(generation)
 	}
+	const again = () => {
+		give_back()
+		if (home_key_of(idle) !== key) return false
+		return draw_idle(generation, { own })
+	}
+	// **a pin that moved leaves the drawing it had** (§7.5): a list pin's item is
+	// on the show channel and a sound pin's element on the bed's — nothing a pin
+	// drew outlives the pin. A record pin of a note or a picture is the idle
+	// channel and is replaced where it stands.
+	if (stage.show?.pinned) end_show("home", gen)
+	clear_pin_bed()
 	if (pin.source) {
 		// a pinned **reel** (§7.5): a list like any other, from its first picture
+		// — and **not the floor** (§7.9): the wire names the list, never its
+		// items, so there is nothing for the stage's idle layer to paint until
+		// this page resolves one. A cast on the show channel is the cast's; this
+		// pin is drawn again when the room empties (`heard`).
+		if (!own && row?.show) {
+			give_back()
+			return true
+		}
+		set_idle(null)
 		const list = await items_of(pin)
 		if (gen !== generation) return again()
 		if (!list) return true
@@ -1475,9 +1608,36 @@ async function draw_idle(gen = generation) {
 	const truth = await truth_of(pin.record, pin.kind)
 	if (gen !== generation) return again()
 	bed_now = null
+	if (channel_of(truth.kind) === "bed") {
+		// **a pin of a sound is the bed's own drawing** (§3, §7.5): the room has
+		// one element, so the pin's music *is* the bed, and the floor is empty —
+		// the fullscreen player is that pin's content. A cast bed is the cast's,
+		// and the pin is drawn again when the room empties.
+		if (!own && (row?.bed?.record || listed(row?.bed))) {
+			give_back()
+			return true
+		}
+		set_idle(null)
+	}
 	const ok = await draw_truth(truth, pin.record, pin.kind, { pin: true })
 	if (gen !== generation) return again()
 	return ok
+}
+
+/** **The pin's own bed leaves with it** (§7.5): a pin of a **sound** is drawn on
+ *  the bed channel (the room has one element, §3), so a pin that moves to a
+ *  picture, a note or the gear takes the element with it. `row`'s bed names no
+ *  body here, so what the bed holds is this page's own idle — a cast bed is the
+ *  cast's and is left standing. */
+function clear_pin_bed() {
+	if (row?.bed?.record || listed(row?.bed)) return
+	if (!stage.bed) return
+	left_bed("stop")
+	set_bed(null)
+	want = { playing: false }
+	bed_now = null
+	bed_drawn = ""
+	if (get(sound).src) sound_stop()
 }
 
 /** **The room's own left arrow, on the bed** (§7.3): this song's beginning — or,
@@ -1548,8 +1708,8 @@ export function screen_press(verb, opts = {}) {
  * cast's does not.
  */
 export function press_state() {
-	const face = drawn({ bed: stage.bed, show: stage.show })
-	const film = !!stage.show && exclusive_of(stage.show.kind)
+	const face = drawn({ bed: stage.bed, show: stage.show, idle: stage.idle, home: home_of(idle) })
+	const film = film_up()
 	const bed = row?.bed
 	const list = listed(bed)
 	const clock = film ? get(present$) : get(sound)

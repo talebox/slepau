@@ -1050,10 +1050,16 @@ test("a finished list leaves the bed empty, and an empty screen goes to its gear
 	// home still ends (the owner's invariant)
 	assert.match(STORE, /const at = after_of\(now, \{ pin: !!stage\.show\?\.pinned \}\)/);
 	assert.doesNotMatch(ended, /press_here\("dismiss"\)/, "the one path is the reel's, never a second spelling");
-	// **the gear is the room's own home logic, no special case**: a row with nothing
-	// on either channel draws the idle, which for an unpinned screen is the gear
-	assert.match(STORE, /if \(empty\(next\)\) \{\s*\n\s*if \(idle_drawn !== home_key_of\(next\.idle\)\) draw_idle\(gen\)/);
-	assert.match(STORE, /if \(pin === "gear"\) \{/);
+	// **the idle is a channel, and it is drawn on its own edges** (§7.5): the row
+	// this page is born into, and a pin that moved — never "the room is quiet".
+	// The gear is the idle channel's empty value, which `draw_idle`'s own branch
+	// draws (an empty floor clears what a pin left)
+	assert.match(
+		STORE,
+		/if \(\(!prev \|\| owes\.idle\) && idle_drawn !== home_key_of\(next\.idle\)\) draw_idle\(gen\)/,
+		"the pin is drawn on its own edges, not as an empty room's fallback",
+	)
+	assert.match(STORE, /if \(pin === "gear"\) \{/)
 });
 
 test("one claim store, and every surface asks it about its own screen", () => {

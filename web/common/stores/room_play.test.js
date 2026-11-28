@@ -258,13 +258,17 @@ test("the rest of the stage's states are what they were: a still over a cleared 
 	assert.equal(get(sound).playing, false, "a film holds the bed's element down")
 
 	// **a stop empties both channels** — the whole room goes, and the screen draws
-	// neither: what `showing$` holds is the gear (`vidni.js::next_layers`: no layer
-	// live is the gear coming back underneath)
+	// neither: what `showing$` holds is the **floor** and nothing over it — the
+	// gear is the idle channel's empty value (`vidni.js::next_layers`, §7.5)
 	await r.hand_press(() => r.hand.cast(SCREEN, "stop"))
 	await r.flush()
 	assert.equal(r.box.row(SCREEN).show, null, "the show is taken down by name")
 	assert.equal(bed_of(r).record, "")
-	assert.deepEqual(get(r.screen.showing$), { bed: null, show: null, session: null, track: null })
+	const stage = get(r.screen.showing$)
+	assert.equal(stage.bed, null, "no bed")
+	assert.equal(stage.show, null, "nothing up")
+	assert.deepEqual(stage.idle, { mode: "gear" }, "the floor is the gear: nothing is pinned")
+	assert.equal(stage.home, "gear", "…and the stage reads the same fact")
 })
 
 test("a press that starts a clock anchors it at the press, and the echo does not move it", async (t) => {

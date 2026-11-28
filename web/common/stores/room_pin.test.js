@@ -33,9 +33,11 @@ test("a pinned video is the idle: the screen states no `show` clock for it", asy
 	assert.equal(r.box.row(SCREEN).idle.record, "babab_dafilm")
 	assert.equal(r.box.row(SCREEN).show, null, "a pin is the idle, and the show group stays null")
 
-	// …and the screen draws it on the presentation channel: a film, with the one
-	// film element, playing
-	assert.equal(get(r.screen.showing$).show.mode, "video", "the idle is drawn on the show channel")
+	// …and the screen draws it on **the idle channel** (§7.5): the pin is the floor,
+	// a film, with the one film element, playing — not a show, which is the row
+	// group the box refuses to hold for it
+	assert.equal(get(r.screen.showing$).idle.mode, "video", "the idle is drawn on the floor")
+	assert.equal(get(r.screen.showing$).show, null, "…and never on the show channel")
 	assert.equal(get(r.screen.present$).playing, true, "…and it is playing")
 
 	// **the screen's own word lands**: its liveness is a newer stamp on the row,

@@ -1622,10 +1622,14 @@ list and a lone record at once:
 **Those fifteen are the closed list** — `web/apps/talebox/cue_acts.js::act_of`'s
 switch and nothing else (`cue_acts.js:133` through `:323`); a verb is the surface's
 word and the act beside it is what the box hears. **`attach` and `detach` are not
-verbs**: the attachment is the hand's own page state, taken by `load` and by a
-`play` that names a record (`hand.js:634-635`), given back by `stop` (`:636`), and
-it writes no row — `screen_door.js::take` re-reads the roster, claims and attaches,
-and sends nothing (`screen_door.js:48-54`). **`pin` is not a word on the wire
+verbs**: the attachment is the hand's own page state, taken by `load`, by a
+`play` that names a record and by `present` (`hand.js:640` — a cast that names a
+body makes that screen the hand's, the owner's fork 1: *"a cast to a screen makes
+it the screen you're on"*), given back by `stop` (`:646`), and
+it writes no row — `screen_door.js::take` re-reads the roster, claims, hands the
+palm's body over when one is playing (`hand.js::hand_over`, the two acts beside
+this one) and attaches, and **the attachment itself writes nothing**
+(`screen_door.js:71-79`). **`pin` is not a word on the wire
 either**, and neither is any other verb: a row has no pin field, only an `idle`
 (§7.5, `slepau/chunk/src/db/device.rs:67`). **Two of the fifteen have no hand
 press**: `clear` is the screen's own act at its own element's end, and `pose` is
@@ -2080,14 +2084,23 @@ it names.
 binds the **machine and the home**, and neither grows a control — §7.12's
 "one question, not two" is untouched):
 
-- **Pin** — on a screen's row in the picker's list. It
-  pins that screen to **what the hand is holding**: the record a surface
-  nominated, else the reel the queue holds (a photo frame's slideshow), else the
-  record the shell's element holds — and **the gear** when nothing is held,
-  which is the one-press way back to "no pin". Its tooltip says what it will
-  pin, and the row already says `home: …`, so the press needs no dialog. A pin
-  **takes** the screen (it is an act, §7.4) and casts nothing: a pin is what a
-  screen does when nobody is casting.
+- **Pin** — on a screen's row in the picker's list, and it was rewritten on
+  2026-12-05 (the owner: *"the pin specifically doesn't seem like it works at
+  all. All I see is always pin to gear (even if music is playing or an image is
+  being shown)"*). It used to pin what **the hand** was holding — a nomination,
+  the queue's reel, the shell's element — and an attached hand holds nothing by
+  definition (§7.2: its body moved or `attach` paused it), so every row in the
+  room read `Pin to the gear`. The press is the **screen's** truth now:
+  `ScreensPanel::pin_of` is *what it is showing right now*, as the `idle` group's
+  own shapes — a show's record, a show's list (a reel), else the bed's list key or
+  its lone record — and the row says where the screen rests today (`rests on: the
+  gear` / `a picture`, `cue_read.js::home_of` through `rest_of`). **The gear is a
+  second, explicit press**, drawn only where the screen does not already rest
+  there: never the silent fallback for an empty hand, and never the answer a
+  screen holding nothing gets. A `home` stays a record **or** a list (§7.5's
+  three shapes; a list keeps its key and its kind). A pin **takes** the screen (it
+  is an act, §7.4) and casts nothing, and it **is not a move**: nothing is claimed
+  and nothing attached — the class of the `present` claim deleted in `ea89ee0d`.
 - **Release to its home** — on the screen's own strip, beside *Detach* and *Take
   it with me*. One `release` cue: whatever is cast comes off and the screen lands
   on its home.
@@ -2807,16 +2820,25 @@ and it exists only while the page does — a drawer, a list row, a picture embed
 in someone's words has no button of its own, and none needs one: the reader taps
 the record, the page opens, the page presses.
 
-**What a press does.** With a screen this hand was last on (`device`, the bar's
-own), the press **sends**: the record goes to that screen in `cast_of`'s verb, no
-question and no picker, and the nomination is never written (`cast.js::ask_cast`).
-**A `present` sends without attaching** — the owner, 2026-12-03: *"I play some
-music locally but then I want to cast an image to the screen … the image casts
-fine but local play stops. The user just asked to cast the image, not move the
-music"* — so presenting is a gift at a screen and never a claim on it
-(`hand.js:634-635` attaches on `load` and on a record-naming `play`, and on
-nothing else; `ScreensPanel.svelte:582-585` says the same at the press). With **no screen
-yet**, the press writes the nomination and opens the card **on the record**, so
+**What a press does.** With a destination, the press **sends**: the record goes
+to that screen in `cast_of`'s verb, no question and no picker, and the nomination
+is never written (`cast.js::ask_cast`). **The destination is the room's, in one
+order** (`ScreensPanel::destined`, 2026-12-05 — the owner: *"next cast asks again
+… ≥2 available screens remember"*): the hand's own attachment (`$attached$` —
+attached, that is where it goes); else **one** fresh screen, because there is
+nobody to ask; else the screen this page last sent a cast to while that device is
+still fresh (`cast.js::last_screen$`, a page-session store beside `ask$`, no
+`localStorage` and no wire); else the question. **The panel's own pick is not a
+route**: it is a *view* — the row drawn first, the name prompt's subject — and a
+second `ScreensPanel` mounts on `apps/auth/Account.svelte`, so routing from it
+sent a page's Cast to whatever that instance last looked at.
+**A `present` attaches too, and the palm's body is handed over rather than
+silenced** — the owner's fork 1 above, with the 2026-12-03 report (*"the user just
+asked to cast the image, not move the music"*) answered by `hand.js::hand_over`
+instead of by an exemption: a press that arrives with the palm *playing* sends
+`play` and then `seek` at that screen and empties the palm (`stop`, §7.2's act
+table), so the music a person pressed to move is not stopped at both ends. With **no destination
+at all**, the press writes the nomination and opens the card **on the record**, so
 the one question left is *which* screen. There is no third case, and no act that
 answers "nothing": a hand holding nothing presses the sound slot, which opens
 the same card for the questions a page cannot answer (*this* queue, *which*
@@ -2982,15 +3004,16 @@ and none of them needs a remote:
   drawn from its top and cut where the room ends (`data-note-plain="cut"`),
   because a crawl is an animation and the cut is this house's one answer to one.
 
-**And a `present` does not attach the hand** — it did when this slice was
-designed, and the owner reversed it on 2026-12-03 (§7.12: *"the user just asked
-to cast the image, not move the music"*). Presenting is a gift at a screen:
-`hand.js::cast` attaches on `load` and on a record-naming `play` and on nothing
-else (`hand.js:634-635`), so the palm's element keeps playing, the bar keeps
-drawing this hand's own sound, and what the card says about the presentation is
-read off the echo's `show` rather than off an attachment. A person who wants the
-bar to *be* the screen's presses it — the same attach every other road takes, on
-the row the screen already has (§7.13).
+**And a `present` does attach the hand** (the owner's fork 1, kept in the
+2026-12-05 pass): it did full circle — the card claimed, then the claim was
+deleted on 2026-12-03 because claiming *paused* the palm's music with no row
+saying so, and now the claim is back with the reason it was safe all along,
+`hand.js::hand_over`: a press that arrives with a body playing carries it to that
+screen and leaves the palm **empty** rather than paused, and a palm that moved
+nothing is only paused (`attach`'s own word, and the row it still draws —
+`Screens.svelte`). `hand.js::cast` attaches on `load`, on a record-naming `play`
+and on `present` (`hand.js:640`), so what the card says about the presentation is
+read off the echo's `show` and the hand's bar *is* that screen's.
 
 #### At most once, and never replayed
 

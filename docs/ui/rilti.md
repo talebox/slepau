@@ -2767,12 +2767,14 @@ and it is not in §12.12's rows.
 
 ### 12.8 One fold, three surfaces: the room's bar, the pill, and the corner card
 
-All three draw `strip_of_bar`, so all three draw the pair. What changes is only
-**which line each one has room for** — never what a fact means.
+The bar and the card both draw `strip_of_bar` (`Bar.svelte`:129,
+`ScreensPanel.svelte`:201), and the room's rows draw `words_of` — the same pair
+by the other door. What changes is only **which line each one has room for** —
+never what a fact means.
 
 **The room's bar is not a pill.** `apps/talebox/Screens.svelte` draws one
 `<ScreenRow>` per screen (`:354-355`, the `read` shape) and hands it the two
-words `cue.js::words_of` folds (`:126-135`) — the loud name over the other
+words `cue.js::words_of` folds (`:126-135`, `:166-169`) — the loud name over the other
 channel's phrase — so the bar's pair is the same fold and a different drawing.
 **`@comps/SoundPill` is the viewer's strip only** (`@comps/Player.svelte`:668;
 the shell and home spell no second slot — `sound_pill.test.js`:49-50), and its
@@ -2780,7 +2782,7 @@ the shell and home spell no second slot — `sound_pill.test.js`:49-50), and its
 pill has no door, and the card is the one press away that acts on a screen.
 
 - **The room's head carries the loud name and the faint phrase** — `strong` and
-  `span` are `words_of`'s (`Screens.svelte`:166-171): the loud channel's facts
+  `span` are `words_of`'s (`Screens.svelte`:126-135, `:166-169`): the loud channel's facts
   first, the other channel last, the record's own provenance when nothing else is
   up. The file name leaves by the fold, never by a patch to a component.
 - **Neither surface grows an act for the presentation.** The pill's row already

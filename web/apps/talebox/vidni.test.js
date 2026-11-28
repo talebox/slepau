@@ -1,6 +1,6 @@
 /**
- * **The screen's stage, without a browser** (`docs/vidni.md` §3, §7.3): what the
- * two channels decided decides the layers, a change on either channel makes a
+ * **The screen's stage, without a browser** (`docs/vidni.md` §3, §7.3, §7.5): what
+ * the three channels decided decides the layers, a change on any channel makes a
  * new layer, and the stage never holds more than one live layer per channel
  * (plus the two that are fading). `Vidni.svelte` owns the pixels; these are its
  * rules, so a broken stage fails without a chromium in the room.
@@ -10,28 +10,69 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
 import { room_source } from "../../common/stores/room_source.js"
-import { CHANNELS, FADE, LAYERED, gear_of, next_layers, top_of } from "./vidni.js"
+import { CHANNELS, FADE, LAYERED, next_layers, top_of } from "./vidni.js"
 import { drawn } from "./stage.js"
 
 const bed = (id, extra = {}) => ({
 	item: { key: id, id, title: id, cover: `/kurji/kurji/${id}?type=image/webp&max=500_2`, ...extra },
 })
 const present = (mode, id, extra = {}) => ({ mode, kind: mode, item: { key: `${mode}:${id}`, id, ...extra } })
-const state = (b = null, p = null) => ({ bed: b, show: p })
+const state = (b = null, p = null, idle = null, home = "gear") => ({ bed: b, show: p, idle, home })
+/** **A drawn floor** — the idle channel's drawing as `screen.js::set_idle`
+ *  publishes it: a record's drawing, keyed by `home_key_of`'s identity (§7.5). */
+const floor = (mode, id, extra = {}) => ({
+	mode,
+	kind: mode,
+	key: `record:${id}`,
+	item: { key: `${mode}:${id}`, id, title: id, cover: `/kurji/kurji/${id}?type=image/webp&max=500_2`, ...extra },
+})
+/** The room's own state when it is pinned to that record. */
+const at_floor = (f, b = null, p = null) => state(b, p, f, { record: f.item.id, kind: f.kind })
 
 const SCREENS = room_source()
 
 const keys = (layers) => layers.map((l) => `${l.key}:${l.leaving ? "leaving" : "top"}`)
 
-test("idle holds no layer; a bed, and each presentation mode, hold one", () => {
+test("the idle is a channel: the floor is always first, and the gear is its empty value", () => {
+	// a caller that names no idle channel (the pure cells below) holds no layer…
 	assert.deepEqual(next_layers([], state()), { layers: [], added: [] })
-	assert.deepEqual(CHANNELS, ["bed", "present"])
-	assert.deepEqual(LAYERED, ["sound", "note", "image", "video", "unknown"])
-	for (const mode of LAYERED) {
-		const one =
-			mode === "sound"
-				? next_layers([], state(bed("a")))
-				: next_layers([], state(null, present(mode, "x")))
+	assert.deepEqual(CHANNELS, ["idle", "bed", "present"])
+	assert.deepEqual(LAYERED, ["gear", "sound", "note", "image", "video", "unknown"])
+	// …and the room's own state always has one: the pin's drawing, or the gear,
+	// which is a layer of its own — never an overlay that appears when the room
+	// is quiet (the owner, 2026-12-06)
+	const gear = next_layers([], state(null, null, { mode: "gear" }))
+	assert.deepEqual(keys(gear.layers), ["idle:gear:top"])
+	assert.deepEqual(gear.added, ["idle:gear"])
+	// a pin of a picture is the floor, painted under everything
+	const pinned = next_layers([], at_floor(floor("image", "p")))
+	assert.deepEqual(keys(pinned.layers), ["idle:record:p:top"])
+	assert.equal(top_of(pinned.layers), "idle:record:p")
+	// **a bed over a drawn floor draws no layer** (§7.5, the owner 2026-12-06: a
+	// pin is wallpaper, and a cast is a widget on it): the cover would hide the
+	// pin. The bed's element plays on and its strip is `stage.js::drawn`'s
+	// answer — the floor stays the only layer
+	const over = next_layers(pinned.layers, at_floor(floor("image", "p"), bed("a")))
+	assert.deepEqual(over.added, [])
+	assert.deepEqual(keys(over.layers), ["idle:record:p:top"])
+	assert.equal(drawn(at_floor(floor("image", "p"), bed("a"))).transport, "hairline")
+	// …and on an **empty floor** the bed is the fullscreen player, as it always was
+	assert.equal(drawn(state(bed("a"))).transport, "full")
+	// a pin that moves is a new floor, and the old one walks out on the 2 s
+	const moved = next_layers(pinned.layers, at_floor(floor("image", "q")))
+	assert.deepEqual(moved.added, ["idle:record:q"])
+	assert.deepEqual(keys(moved.layers), ["idle:record:p:leaving", "idle:record:q:top"])
+	// each kind of record a floor may draw is one layer, mode for mode
+	for (const mode of ["note", "image", "video", "unknown"]) {
+		const one = next_layers([], at_floor(floor(mode, "x")))
+		assert.equal(one.layers.length, 1, mode)
+		assert.equal(one.added.length, 1, mode)
+		assert.deepEqual(one.layers.map((l) => l.channel), ["idle"], mode)
+	}
+	// a bed, and each presentation mode, hold one layer of their own — with no
+	// idle channel named, which is how a caller says "there is no floor here"
+	for (const mode of LAYERED.filter((one) => one !== "gear")) {
+		const one = mode === "sound" ? next_layers([], state(bed("a"))) : next_layers([], state(null, present(mode, "x")))
 		assert.equal(one.layers.length, 1, mode)
 		assert.equal(one.added.length, 1, mode)
 		assert.deepEqual(one.layers.map((l) => l.channel), [mode === "sound" ? "bed" : "present"], mode)
@@ -67,8 +108,8 @@ test("a cast's own end lands on the home, not on a blank gear", () => {
 	const end_show = SCREENS.slice(from, SCREENS.indexOf("\n}\n", from))
 	assert.match(
 		end_show,
-		/if \(why !== "bed" && why !== "home" && home_of\(idle\) !== "gear"\) return draw_idle\(gen\)/,
-		"a show that came down from the row lands on the screen's idle",
+		/if \(why !== "bed" && why !== "home" && \(on_idle\(\) \|\| exclusive_of\(stage\.idle\?\.kind\)\)\)/,
+		"a show that came down from the row draws the home it covered: a list pin's item, or a film's element",
 	)
 })
 
@@ -156,7 +197,7 @@ test("one mark for a row's drawings, and no key a cancelled drawing keeps", () =
 	const idle = SCREENS.slice(idle_at, SCREENS.indexOf("\n}\n", idle_at))
 	assert.ok(idle.indexOf("idle_drawn = key") < idle.indexOf("await items_of(pin)"))
 	assert.match(idle, /if \(idle_drawn === key\) idle_drawn = ""/)
-	assert.match(idle, /if \(home_key_of\(idle\) !== key\) return false\n\t\treturn draw_idle\(generation\)/)
+	assert.match(idle, /if \(home_key_of\(idle\) !== key\) return false\n\t\treturn draw_idle\(generation, \{ own \}\)/)
 	assert.equal((idle.match(/if \(gen !== generation\) return again\(\)/g) ?? []).length, 5, "every cancelled await retries")
 })
 
@@ -241,66 +282,68 @@ test("the fade is two seconds", () => {
 })
 
 /**
- * **Nothing turns for a room that is showing something** (`docs/vidni.md` §7.3).
- * The gear is the room's "nothing" and it is a *drawing*, not furniture: while a
- * bed or a show holds the stage its subtree is out of the document — a gear left
- * mounted at `opacity: 0` is a rAF clock turning and a path in the tree for
- * nobody (the owner, 2026-11-27: *shouldn't the screen hide the gear so its not
- * eating DOM and rendering when it doesn't have to?*). The one exception is its
- * own exit, which is what keeps the cross-fade into the ring two-ended.
+ * **The gear is the idle channel's empty value, painted first** (`docs/vidni.md`
+ * §7.5) — a floor with nothing pinned, not an overlay that appears when the room
+ * is quiet. It is a layer like any other (so a cast over it is a cross-fade in
+ * place), and what is **conditional** is its own clock: a floor behind a cover is
+ * not looked at (the owner, 2026-11-27: *shouldn't the screen hide the gear so
+ * its not eating DOM and rendering when it doesn't have to?*).
  */
-test("the gear is in the room only while it is the room's nothing", () => {
-	// boot, and a screen sitting at its gear: it is the face, and it is mounted
-	assert.deepEqual(gear_of([]), { up: true, here: true })
-	assert.deepEqual(gear_of(undefined), { up: true, here: true })
-	// something is up: **not there at all** — and while the room is still laying
-	// it down, there for the 2 s its own exit takes and no longer
-	const playing = next_layers([], state(bed("a")))
-	assert.deepEqual(gear_of(playing.layers), { up: false, here: false })
-	assert.deepEqual(gear_of(playing.layers, { tail: true }), { up: false, here: true })
+test("the gear is the floor's empty value, and it is painted first", () => {
+	// a screen with nothing pinned: the gear is the floor, and it is the face
+	const gear = next_layers([], state(null, null, { mode: "gear" }))
+	assert.deepEqual(keys(gear.layers), ["idle:gear:top"])
+	assert.equal(top_of(gear.layers), "idle:gear")
+	// something is up: the gear **stays the floor** — a pin has the standing of a
+	// cast — and the thing over it is the top of the stage
+	const playing = next_layers(gear.layers, state(bed("a"), null, { mode: "gear" }))
+	assert.deepEqual(keys(playing.layers), ["idle:gear:top", "bed:a:top"])
+	assert.equal(top_of(playing.layers), "bed:a")
 	// a note over the bed, a film instead of it, a picture or a sentence with no
-	// bed at all — the gear is the room's nothing in none of them
+	// bed at all — the gear is the face in none of them, and the floor in all
 	for (const shown of [
-		next_layers(playing.layers, state(bed("a"), present("note", "n"))),
-		next_layers(playing.layers, state(bed("a"), present("video", "v"))),
-		next_layers([], state(null, present("image", "i"))),
-		next_layers([], state(null, present("unknown", "u"))),
+		next_layers(playing.layers, state(bed("a"), present("note", "n"), { mode: "gear" })),
+		next_layers(playing.layers, state(bed("a"), present("video", "v"), { mode: "gear" })),
+		next_layers([], state(null, present("image", "i"), { mode: "gear" })),
+		next_layers([], state(null, present("unknown", "u"), { mode: "gear" })),
 	])
-		assert.equal(
-			gear_of(shown.layers).here,
-			false,
-			`the gear is mounted under ${shown.layers.map((l) => l.key).join()}`,
+		assert.notEqual(
+			top_of(shown.layers),
+			"idle:gear",
+			`the gear is the face under ${shown.layers.map((l) => l.key).join()}`,
 		)
 	// …and a `stop` gives it back on the first frame of the fade: a *leaving*
 	// layer does not hold the room, so emptying it is a cross-fade and not a wait
-	const emptying = next_layers(playing.layers, state())
-	assert.deepEqual(gear_of(emptying.layers), { up: true, here: true })
-	// the tail is the exit's alone: an empty room is up, tail or no tail
-	assert.deepEqual(gear_of([], { tail: true }), { up: true, here: true })
+	const emptying = next_layers(playing.layers, state(null, null, { mode: "gear" }))
+	assert.deepEqual(keys(emptying.layers), ["idle:gear:top", "bed:a:leaving"])
+	assert.equal(top_of(emptying.layers), "idle:gear")
 })
 
 /**
- * **The room draws the gear behind its life, never behind an opacity** (§7.3):
- * `Vidni.svelte` asks `vidni.js::gear_of` and mounts the drawing only where the
- * answer says it belongs, so a screen showing a bed has no gear subtree and no
- * gear clock — invisible is not the same as absent.
+ * **The stage draws the floor, and the gear with it** (§7.5, §7.3):
+ * `Vidni.svelte` no longer mounts a gear of its own — the idle channel's layer
+ * draws it (`VidniStage.svelte`), so the floor is always painted and idle →
+ * playing stays a cross-fade in place. The only thing that stays conditional is
+ * the gear's own clock.
  */
-test("the room mounts the gear behind its life, not behind an opacity", () => {
+test("the stage draws the gear on the floor, and only its clock is conditional", () => {
 	const room = readFileSync(new URL("./Vidni.svelte", import.meta.url), "utf8")
+	const stage = readFileSync(new URL("./VidniStage.svelte", import.meta.url), "utf8")
 	const drawing = readFileSync(new URL("./VidniGear.svelte", import.meta.url), "utf8")
-	assert.match(room, /\{#if gear\.here\}\s+<VidniGear\b/, "the mount is what `gear_of` answers")
-	assert.match(room, /gear_of\(layers/, "the rule is vidni.js's, not a second copy in the room")
-	assert.doesNotMatch(room, /gear_up/, "…and the always-mounted prop it replaced is gone")
-	// its own exit: the one time it is mounted and is *not* the room's face
-	assert.match(room, /gear = gear_of\(layers, \{ tail: true \}\)/)
-	// and the return is a frame at 0 first, so the arrival is the house's fade
-	// and not a gear landing at full ink under the layer that is still going out
-	assert.match(room, /gear_in = false[\s\S]{0,200}gear_in = true/)
-	// the component no longer claims to hang about at `opacity: 0` for the room
-	assert.doesNotMatch(drawing, /stays mounted at opacity 0/)
-	// **the room's other two drawings were already conditional**, so the gear was
-	// the only thing left mounted at an empty room (the same question, asked of
-	// each): the transport is gated on a shape or a bed, the words on a bed
+	assert.doesNotMatch(room, /<VidniGear\b/, "the room draws no gear of its own")
+	assert.doesNotMatch(room, /gear_of/, "…and the old nothing-rule left `vidni.js`")
+	assert.match(stage, /import VidniGear from "\.\/VidniGear\.svelte"/, "the floor layer draws it")
+	assert.match(
+		stage,
+		/\{#if layer\.mode === "gear"\}[\s\S]{0,200}?<VidniGear up=\{layer\.key === top_key\}/,
+		"`up` is `top_of`'s answer: the gear is seen while nothing is live over it",
+	)
+	// **a floor behind a cover is not looked at**: the clock stands still, and the
+	// ink fades on the house's one duration
+	assert.match(drawing, /if \(!still && up\)/, "the gear's own rAF obeys `up`")
+	assert.match(drawing, /\.gear\.up \{/, "and its ink does")
+	// **the room's other two drawings were already conditional**: the transport is
+	// gated on a shape or a bed, the words on a bed
 	assert.match(room, /\{#if transport !== "none" \|\| bed_here\}/)
 	assert.match(room, /\{#if bed_here && transport !== "video"\}/)
 })

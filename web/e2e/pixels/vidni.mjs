@@ -1853,12 +1853,21 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	// already stands there, so the full walk pays almost nothing and a
 	// single checkpoint pays one page (and one reload at most).
 
-	/** The screen page, at its gear, its layers gone. */
+	/** The screen page, at its gear: the floor is the gear's own layer and nothing
+	 *  is over it.
+	 *
+	 *  **The floor is a layer now** (§7.5): the gear is the idle channel's empty
+	 *  value, painted first, so a room at its gear has exactly one layer — the
+	 *  gear's — with nothing over it (`vidni.js::next_layers`, `top_of`). "Its
+	 *  layers gone" was the old model's read, and it would reload the page at
+	 *  every checkpoint that wants the gear. */
 	async function ensure_gear() {
 		const at_gear = await page.eval(
-			`document.body.hasAttribute("data-vidni") &&
-				document.querySelector(".vidni svg.gear")?.dataset.vidniGear === "up" &&
-				!document.querySelector(".vidni .layer")`,
+			`(() => { const ls = [...document.querySelectorAll(".vidni .layer")];
+				return document.body.hasAttribute("data-vidni") &&
+					document.querySelector(".vidni svg.gear")?.dataset.vidniGear === "up" &&
+					ls.length === 1 && ls[0].dataset.vidniMode === "gear" &&
+					ls[0].dataset.vidniLayer === "top" })()`,
 		)
 		if (at_gear) return
 		await be(page, { device: SCREEN, screen: true })

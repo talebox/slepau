@@ -67,10 +67,12 @@ test("the stage has no second table for a rule the store owns", () => {
 			`stage.js exports \`${name}\` again — the store is the survivor of that rule`,
 		)
 	// …and the survivor really is where the hold ends: the row's own `until`,
-	// armed once in the store and fired by the reel's own clock
+	// armed once in the store and fired by the reel's own clock. The idle channel
+	// has no `until` (a pin of one record never ends, §7.5), so the show channel
+	// is the one that arms the timer
 	assert.match(
 		SCREENS,
-		/if \(next\?\.until\) \{[\s\S]{0,240}?advance_reel\("held"\)/,
+		/if \(which === "show" && next\?\.until\) \{[\s\S]{0,240}?advance_reel\("held"\)/,
 		"the store's `until` test is the one that ends a held item",
 	)
 })
@@ -165,6 +167,37 @@ test("the transport under a note is the bed's hairline, and a video's is its own
 	assert.equal(drawn({ show: image }).transport, "none")
 	assert.equal(drawn({ show: image }).cover, false)
 	assert.equal(drawn({}).transport, "none")
+})
+
+/**
+ * **The fullscreen player belongs to the empty floor** (`docs/vidni.md` §7.5; the
+ * owner, 2026-12-06: *playing music from a hand will always bring the fullscreen
+ * audio player if a screen only has an idle value set*). A pin is wallpaper: a
+ * bed on a screen with an idle value set is the **strip** (the hairline) and the
+ * corner's now-playing line, and only the screen with nothing pinned — the gear
+ * — wears the ring over its cover.
+ */
+test("a pin keeps the bed small, and only an empty floor wears the fullscreen player", () => {
+	const bed = { item: { key: "a", id: "a" } }
+	const pin = { mode: "image", kind: "raster", key: "record:p", item: { key: "image:p", id: "p" } }
+	const home = { record: "p", kind: "raster" }
+	// a bed on the **empty floor** is the room's whole player, as it always was
+	assert.deepEqual(drawn({ bed }), drawn({ bed, home: "gear" }))
+	assert.equal(drawn({ bed, home: "gear" }).transport, "full")
+	// …and over a **drawn floor** it is the hairline: the pin is the wallpaper
+	assert.equal(drawn({ bed, idle: pin, home }).transport, "hairline")
+	// the cover's own two jobs (the ring's ground and the note's scrim) are the
+	// empty floor's: over a pin there is no cover to draw
+	assert.equal(drawn({ bed, idle: pin, home }).cover, false)
+	assert.equal(drawn({ bed, show: { mode: "note", item: { key: "note:n", id: "n" } }, idle: pin, home }).note, false)
+	// a **list** pin's items are drawn on the show channel (§7.9), so its floor is
+	// not a layer — and it still keeps the player small
+	assert.equal(drawn({ bed, home: { kind: "reel", source: "kitchen" } }).transport, "hairline")
+	// a pin of a **film** is the video's own transport, wherever it is drawn
+	const film = { mode: "video", kind: "video", key: "record:v", item: { key: "v", id: "v" } }
+	assert.equal(drawn({ idle: film, home: { record: "v", kind: "video" } }).transport, "video")
+	// a picture alone, over a pin or not, has no clock to press
+	assert.equal(drawn({ idle: pin, home }).transport, "none")
 })
 
 test("a video's transport is away until a gesture, and a paused one keeps it", () => {

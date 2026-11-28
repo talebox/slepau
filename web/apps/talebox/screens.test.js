@@ -1079,3 +1079,41 @@ test("one claim store, and every surface asks it about its own screen", () => {
 		"taking a session is the attached screen's, never another claim's",
 	);
 });
+
+test("a row's sleeve wears the page's pinned bytes, and asks on load", () => {
+	// **A sleeve served as a stand-in keeps the stand-in for ever**, unless
+	// something hands the element a *different* URL: a rung still building is the
+	// original's bytes with `no-store` + `x-upgrade-eta`
+	// (`slepau/kurji/src/ends.rs:493-511`), and the browser reuses a same-document
+	// image by URL whatever the headers say. So the row reads the page's pin —
+	// `@stores/upgrade`, the very list `Media.svelte`'s viewer paints from — and
+	// asks the door on `load`. A `src` swap onto an already-fetched `blob:` is the
+	// swap-not-a-flash the house relies on: the element is never re-created (a
+	// repaint of the canonical URL would paint the pinned stand-in from cache,
+	// without touching the network), and the row is keyed by device, so it
+	// survives the room's repaints.
+	assert.match(
+		ROW,
+		/import \{ upgrade_of, upgrade_when_ready, upgraded\$ \} from "@stores\/upgrade";/,
+		"the sleeve's pin is the shared store's, not a second list of its own"
+	);
+	assert.match(
+		ROW,
+		/\$: sleeve = upgrade_of\(\$upgraded\$, row\.sleeve\) \?\? row\.sleeve;/,
+		"the bytes shown are the pinned ones where the page has them"
+	);
+	assert.match(
+		ROW,
+		/<img\s+src=\{sleeve\}\s+alt=""\s+loading="lazy"\s+on:load=\{\(\) => upgrade_when_ready\(row\.sleeve\)\}\s+\/>/,
+		"…and the element asks on load, so a stand-in is upgraded in place"
+	);
+	// **only where there is a sleeve**: a row with no picture (`row.sleeve` is
+	// "", `cue.js::poster_of`'s answer for a note or the gear) asks nothing at all
+	const sleeve_at = ROW.indexOf("{#if row.sleeve}");
+	assert.ok(sleeve_at > 0, "the sleeve is the block's own");
+	const sleeve_block = ROW.slice(sleeve_at, ROW.indexOf("{/if}", sleeve_at));
+	assert.match(sleeve_block, /on:load=\{\(\) => upgrade_when_ready\(row\.sleeve\)\}/, "…and no empty ask");
+	// **the sleeve is `row.sleeve`'s** (`cue.js::poster_of`) and the door is asked
+	// about that ask, never about the pinned URL a browser cannot answer for
+	assert.doesNotMatch(ROW, /<img[^>]*\bsrc=\{row\.sleeve\}/, "no picture wears the canonical URL directly");
+});

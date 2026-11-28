@@ -70,3 +70,46 @@ export function record_upgrade(url, blob) {
 		return map;
 	});
 }
+
+/** **Three looks, then the rung is what it is** — the same cap the viewer keeps
+ *  (`Media.svelte`'s `upgrades`): a build that keeps failing must not become a
+ *  polling loop, and a stand-in is a smaller rung, not a broken record. */
+const LOOKS = 3;
+
+/**
+ * **"The picture I asked for may be a stand-in — come back and pin the real
+ * bytes."** The driver for a surface that owns no stage of its own: the room's
+ * sleeve (`web/apps/talebox/ScreenRow.svelte`) is the first, and a plain
+ * `<img src>` is exactly the element the pin traps (see the header above — a
+ * *different* URL is the only antidote, so this records one rather than asking
+ * the same URL again).
+ *
+ * The `HEAD` is the whole question (`@utils/network::upgrade_eta`, which clamps
+ * the door's eta to 1..60 s): no `x-upgrade-eta` means the answer was final —
+ * these *are* the real bytes, already, so there is nothing to pin and nothing
+ * to wait for. Otherwise the eta is waited out and the bytes are fetched
+ * through the HTTP cache (`cache: "reload"`, which also fixes that cache for
+ * the next page load). Still a stand-in? Look again, up to `LOOKS` gets.
+ */
+export async function upgrade_when_ready(url, tries = 0) {
+	// Bytes we already hold (`blob:`), or nothing to ask about at all
+	if (!url || url.startsWith("blob:")) return;
+	const wait = await upgrade_eta(url);
+	if (!wait) return;
+	// The clamp above is what keeps this honest: the shortest wait is a second,
+	// so a stand-in is never a spin and a refused `HEAD` never gets here.
+	await new Promise((yes) => setTimeout(yes, wait * 1000));
+	try {
+		const r = await fetch(url, { cache: "reload" });
+		if (!r.ok) return;
+		// Still a stand-in? Look again — pinning it now would paint the same
+		// rung for nothing.
+		if (r.headers.has("x-upgrade-eta")) {
+			if (tries + 1 < LOOKS) await upgrade_when_ready(url, tries + 1);
+			return;
+		}
+		record_upgrade(url, await r.blob());
+	} catch {
+		return;
+	}
+}

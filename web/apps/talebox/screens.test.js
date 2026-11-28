@@ -1060,6 +1060,14 @@ test("a finished list leaves the bed empty, and an empty screen goes to its gear
 		"the pin is drawn on its own edges, not as an empty room's fallback",
 	)
 	assert.match(STORE, /if \(pin === "gear"\) \{/)
+	// **a pin's note stays live on its own channel** (§7.12): the note's one
+	// subscription writes the re-read body back to *whichever* channel drew it —
+	// a write aimed at the show's slot would leave a pinned note frozen on the
+	// wall the moment it was edited
+	const live = STORE.slice(STORE.indexOf("function watch_note("), STORE.indexOf("function stop_note("));
+	assert.match(live, /const show = stage\[which\]/, "the write lands on the channel that holds the note");
+	assert.match(live, /\[which\]: \{ \.\.\.show, item \}/, "…and it is that channel's write");
+	assert.doesNotMatch(live, /stage = \{ \.\.\.stage, show:/, "never the show's slot by name");
 });
 
 test("one claim store, and every surface asks it about its own screen", () => {

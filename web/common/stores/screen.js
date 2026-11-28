@@ -1320,14 +1320,22 @@ function watch_note(record) {
 		clearTimeout(note_live.timer)
 		note_live.timer = setTimeout(() => {
 			note_live.timer = 0
-			const show = stage.show
-			if (!show || show.mode !== "note" || show.record !== note_live.record) return
+			// **the note is on whichever channel drew it** (§7.5): a cast's on the
+			// show, a pin's on the idle floor — the same record, one subscription
+			const which =
+				stage.show?.mode === "note" && stage.show.record === note_live.record
+					? "show"
+					: stage.idle?.mode === "note" && stage.idle.record === note_live.record
+						? "idle"
+						: null
+			if (!which) return
+			const show = stage[which]
 			const item = {
 				...show.item,
 				title: String(view.props?.title ?? ""),
 				body: String(view.body ?? ""),
 			}
-			stage = { ...stage, show: { ...show, item } }
+			stage = { ...stage, [which]: { ...show, item } }
 			publish_stage()
 		}, 120)
 	})

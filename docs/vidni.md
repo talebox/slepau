@@ -2164,7 +2164,7 @@ reel's last item is followed by its first; a cast's is followed by nothing).
 does not loop**: the flag is not a mode, it is "what is on the screen is the
 home".
 
-**A pin is not a cast, and a cast is not a pin.** Three consequences worth the
+**A pin is not a cast, and a cast is not a pin.** Four consequences worth the
 words:
 
 - **A hand's `dismiss` cannot take a pin down** — a dismiss takes down what a
@@ -2179,6 +2179,11 @@ words:
   while it was up. That is also why a pin's own reel restarts from its first
   picture after a cast: a list pin's item is a show-channel drawing, and a home
   is where a screen goes.
+- **A pin's note is live, as a cast's is** — `watch_notes` subscribes to whichever
+  channel holds a note and the write after an edit names that channel
+  (`screen.js:1313` `watch_note`), so someone typing in a fridge's shopping list
+  updates it on the wall exactly where a cast's note would. A note drawn and not
+  watched would freeze at the moment it was edited.
 
 ### 7.6 Expiry and failure
 

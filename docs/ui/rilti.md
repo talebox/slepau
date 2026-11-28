@@ -1655,6 +1655,15 @@ all three strings. **Silence: keep the three words.**
 > > the peaks /seeking allows for songs everywhere else but implemented with more
 > > space and controls here."*
 >
+> **Retired, 2026-12-03: the panel.** The surface §11.1–§11.5 designs — the bar
+> grown upward, and the `{#if open && own && queue_item}` body the list below
+> reads — was built on 2026-12-02 and taken off the page the next day
+> (`apps/rilti/Bar.svelte`:2-12; §3.9 says the same at the bar's own door). What
+> survives on the glass is the **face** (the strip, on the bar's own band:
+> `ScreenRow.svelte`'s `.foot`, `pose="strip"`) and §11.0's two rules; the
+> list, the numbers and the desk's layout are the record of a surface this page
+> no longer has.
+>
 > It reads against the two runs' own numbers
 > (`.tmp/pixels/round1/rilti-albums/measurements.json` and
 > `.tmp/pixels/panel-246/measurements.json`), the panel's own code
@@ -2730,28 +2739,16 @@ the price of a band of nothing under two lines that already say everything.
 
 *The third line is refused. The bar is the bar.*
 
-### 12.7 The panel is the bar grown upward — and the panel is the bed's
+### 12.7 The panel is gone — and the body was the bed's
 
-The panel's head **is** the strip (§3.9: one row, never drawn twice), so:
+**Retired with the second surface** (the owner, 2026-12-03: `apps/rilti/Bar.svelte`:2-12).
+The three bullets this section carried — the head drawing the two lines while a
+body drew one channel, the body being `own` only, a slideshow's rows *being* the
+queue — are the design of a panel the page no longer has (§3.9 and §11's status
+note say the same from their ends).
 
-- **The head draws the two lines, and the panel's body draws one channel.** The
-  body is `What's on` and `After this` — the bed's queue and the bed's tail — and
-  the presentation has no rows there and needs none: it is a picture, not a list,
-  and its one act is the head's `✕` or the card's `Dismiss`.
-- **The panel is `own` only** (`Bar.svelte`'s gate), so the `✕` and the phrases
-  never appear inside it; the body's height is §11.3's, unchanged, and its nine
-  rows stay whole.
-- **A slideshow's panel** is `own` while the reel is this hand's queue — so the
-  queue's rows *are* the reel (`Hall`, `Stairs`, the track), each 44 px, with the
-  on-row wearing the meter where its number was. Nothing is added: the items are
-  records, and a row is a row.
-
-**As built, the panel does not open on a screen's bar, and that is this
-section's own answer.** The second bullet's *"`own` only"* is the gate that
-stands: the head is a `span` there, the body needs `own && queue_item`, and the ✕
-and the phrases never appear inside it. The title's *"the panel is the bed's"*
-describes which rows the body draws when it opens — the hand's own bed — not a
-second gate. Nor could a screen's panel be built without a second player: `bar$`
+**What is still true, and is why no panel comes back under a screen's bar**: it
+could not be built without a second player. `bar$`
 carries the screen's session, its index and its length, but **not the bed's
 items** (a list's catalogue lives at its owner; the fold caches the one *item*
 the screen stands on, `bar.js::bed_at`, per `(kind, source)` — never the list) —
@@ -2769,40 +2766,33 @@ and it is not in §12.12's rows.
 All three draw `strip_of_bar`, so all three draw the pair. What changes is only
 **which line each one has room for** — never what a fact means.
 
-**The room's bar / the shell's pill** — `@comps/SoundPill` in its `bar` pose,
-0.86 em words with `strong` = the loud line and `span` = the faint one:
+**The room's bar is not a pill.** `apps/talebox/Screens.svelte` draws one
+`<ScreenRow>` per screen (`:354-355`, the `read` shape) and hands it the two
+words `cue.js::words_of` folds (`:126-135`) — the loud name over the other
+channel's phrase — so the bar's pair is the same fold and a different drawing.
+**`@comps/SoundPill` is the viewer's strip only** (`@comps/Player.svelte`:668;
+the shell and home spell no second slot — `sound_pill.test.js`:49-50), and its
+`cast` press is drawn but handed to no caller (`SoundPill.svelte`:257-270): the
+pill has no door, and the card is the one press away that acts on a screen.
 
-```
- 580 ──────────────────────────────────────────────────────
-│ ┌────┐ 15 18 (Acoustic)                          0:13 / 2:42     │
-│ │ ▨  │ Lady Gaga · 2 of 9 · a picture over the music    ❚❚       │
-│ └────┘ ~~~~~~~~ the sound's own wave, the row's floor ~~~~~~~~~~ │
-│ ▭ Kitchen                                               let go   │
-└──────────────────────────────────────────────────────────
-```
-
-- **`strong` is the bed's name and `sub` is `artist · place · the phrase`**, in
-  that order (the loud channel's facts first, the other channel last) — one
-  `bar_sub` in `Screens.svelte`, and `SoundPill` needs **no change at all**: its
-  `sub` already joins what the caller hands it, and its bare branch already
-  refuses the record's name. The file name leaves the pill by the fold, not by a
-  patch. **The bare branch is handed the loud line** (`bar_said` = `$bar.loud.name`
-  when there is no transport): the component draws one word there, and a
-  picture over a stopped bed or a reel's `Hall` must not lose it to
-  `nothing playing` or to a file name. That is a *value* the caller passes, never
-  a change to the component.
-- **The pill grows no act.** Its row already carries a sleeve, three glyphs, a
-  wave and a clock; a fourth kind of press there is the owner's *"ugly"*. The
-  presentation's act on this surface is the card's `Dismiss`, one press away
-  because the card is the row's own door (§7.13).
+- **The room's head carries the loud name and the faint phrase** — `strong` and
+  `span` are `words_of`'s (`Screens.svelte`:166-171): the loud channel's facts
+  first, the other channel last, the record's own provenance when nothing else is
+  up. The file name leaves by the fold, never by a patch to a component.
+- **Neither surface grows an act for the presentation.** The pill's row already
+  carries a sleeve, three glyphs, a wave and a clock; a fourth kind of press there
+  is the owner's *"ugly"*. The presentation's act on these surfaces is the card's
+  `Dismiss`, one press away because the card is the row's own door (§7.13).
 - **The screen's own corner line** (`apps/talebox/Vidni.svelte`'s hairline
   cluster, §7.3) is untouched: on the screen the two channels are **never on one
   line** — the picture *is* the surface, and the corner line is the bed's
   (`15 18 (Acoustic).flac · 0:13 / 2:42`, which is why the owner's screenshot's
   right-hand side already reads true).
 
-**The corner cast card** (`apps/talebox/Cast.svelte`) is the same fold as two
-rows instead of a wrapped paragraph:
+**The corner cast card** (`apps/talebox/ScreensPanel.svelte` in its popup mode —
+the file that was `Cast.svelte`, `ScreensPanel.svelte`:4-11; its rows are
+`ScreenRow.svelte`'s `panel` shape, `:276-336`) is the same fold as two rows
+instead of a wrapped paragraph:
 
 ```
  390 ────────────────────────────── the machine's corner, 22rem = 
@@ -2824,8 +2814,11 @@ rows instead of a wrapped paragraph:
   `-over-said`, `-home-said`, `-title`, `-pending`): the **words** do not move,
   only the line they stand on.
 - **`Dismiss` keeps its place in row 2** (§7.13) and is the same act as the bar's
-  `✕` — one verb, one word per surface, one fold (`dismissable_of`) deciding
-  whether either is drawn.
+  `✕` — one verb, one word per surface, and **two entries of one rule**: the card
+  asks `dismissable_of` of a whole stage row (`ScreensPanel.svelte`:825,
+  `cue_read.js`:1061), the bar asks `dismissable_facts` of the three facts its echo
+  carries (`present`, `home`, the bed — `cue_read.js`:1137-1141), so neither can
+  wear a press the other would refuse.
 - **Row 1's transport follows the same question as the bar's** (`transport` =
   the clock's, §12.1): a *still* as the bed (a reel) has no play/pause, so the
   card's row 1 is not drawn for it. That is one cell to re-read in the `vidni`

@@ -384,7 +384,7 @@ export async function drive_screens(flow, page, size, shoot, ctx = {}) {
 	// first would leave no card to shoot with an attachment; naming three in a
 	// row leaves the card up, the last pick attached, and every row named.
 	async function named(device, name, { shot = "" } = {}) {
-		await page.click(`[data-cast-screen="${device}"] .screen`)
+		await page.click(`[data-cast-screen="${device}"] .pick`)
 		await wait_for(page, `!!document.querySelector("[data-cast-name-input]")`, `the ${name}'s name prompt`, 25000)
 		if (shot) await snap(shot)
 		await type_into(page, "[data-cast-name-input]", name)
@@ -493,7 +493,7 @@ export async function drive_screens(flow, page, size, shoot, ctx = {}) {
 	// **the panel is a control, not a listing** (§7.10): its row is the door, and
 	// the press is the same one the card's picker takes (claim + attach). The
 	// panel stays, and the screen this hand is on draws the bar's strip in place.
-	await page.click(`[data-cast-screen="${KITCHEN}"] .screen`)
+	await page.click(`[data-cast-screen="${KITCHEN}"] .pick`)
 	await wait_for(
 		page,
 		`!!document.querySelector('[data-screens-panel][data-screens-mode="panel"] [data-cast-strip]')`,

@@ -224,7 +224,7 @@ export async function drive_echo(flow, page, size, shoot, ctx = {}) {
 
 		await page.eval(PLAY({ ...track, src: `/kurji/kurji/${track.id}` }))
 		await open_cast(page)
-		const row = `[data-cast-screen=${JSON.stringify(SCREEN)}] .screen`
+		const row = `[data-cast-screen=${JSON.stringify(SCREEN)}] .pick`
 		await wait_for(page, `!!document.querySelector(${JSON.stringify(row)})`, `the picker's row for ${SCREEN}`)
 		await page.eval(`document.querySelector(${JSON.stringify(row)}).click()`)
 		// **The screen is the page in front while it starts** (a background tab's

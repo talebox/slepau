@@ -359,7 +359,7 @@ async function pick_screen(hand, device) {
 	// **By the device the row addresses, not by the words it draws** (§7.4): a
 	// screen a hand has named says its *name*, and the id is the wire's address —
 	// which since D is what the picker keeps across the screen's own reload
-	const row = `[data-cast-screen=${JSON.stringify(device)}] .screen`
+	const row = `[data-cast-screen=${JSON.stringify(device)}] .pick`
 	await wait_for(hand, `!!document.querySelector(${JSON.stringify(row)})`, `the picker's row for ${device}`)
 	await hand.eval(`document.querySelector(${JSON.stringify(row)}).click()`)
 	// **the pick is the choice, and it closes the card** (§7.13, the surface audit):
@@ -7116,7 +7116,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	await open_more(pill_hand)
 	await pill_hand.eval(`document.querySelector(".cast .another")?.click() ?? true`)
 	await sleep(400)
-	const row_sel = `[data-cast-screen=${JSON.stringify(AGED)}] .screen`
+	const row_sel = `[data-cast-screen=${JSON.stringify(AGED)}] .pick`
 	try {
 		await wait_for(pill_hand, `!!document.querySelector(${JSON.stringify(row_sel)})`, `the picker's row for ${AGED}`, 30000)
 	} catch (e) {

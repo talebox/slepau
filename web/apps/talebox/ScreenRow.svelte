@@ -321,7 +321,7 @@
 		     glass** (§7.13): the row draws the name a hand gave it and nothing when
 		     there is none; the id stays the panel's key and this press's label. -->
 		<button
-			class="screen pick"
+			class="pick"
 			type="button"
 			on:click={() => dispatch("take")}
 			aria-label={row.attach}
@@ -674,11 +674,11 @@
 	/* ── the panel's picker row ──────────────────────────────────────────── */
 
 	/* **the picker's card is a `<button>`** — the whole line is the door (§7.10) —
-	   and it is NOT the room's `.screen` box: a grey row that wraps its words rather
-	   than a stacked card. It takes the card's box back, property by property, because
-	   it wears the same `.screen` class (the pixel harness clicks
-	   `[data-cast-screen] .screen`, so the class is a contract). */
-	.screen.pick {
+	   and it is **not** the room's card: a grey row that wraps its words rather than a
+	   stacked box, so it wears `.pick` and not `.screen`. A skin that has to un-set its
+	   parent's border, radius, background and flow is not a skin, it is a second card
+	   wearing the first one's class. */
+	.pick {
 		display: flex;
 		flex-direction: row;
 		flex-wrap: wrap;
@@ -698,7 +698,7 @@
 		overflow-wrap: anywhere;
 	}
 	/* the inline density is the account page's, a shade quieter (§7.13) */
-	:global(.inline) .screen.pick {
+	:global(.inline) .pick {
 		padding: 0.45rem 0.55rem;
 		background: rgba(127, 127, 127, 0.07);
 		border-radius: 0.45rem;
@@ -707,37 +707,37 @@
 	   *"i can't really tell what attaches what doesn't"*) — the press that attaches
 	   is the only `.screen` button a row draws, so the caption may be stated once,
 	   quietly, at the end of the line it belongs to */
-	.screen.pick::after {
+	.pick::after {
 		content: "Attach";
 		margin-left: auto;
 		font-size: 0.72rem;
 		opacity: 0.5;
 		white-space: nowrap;
 	}
-	.screen.pick:hover,
-	.screen.pick:focus-visible {
+	.pick:hover,
+	.pick:focus-visible {
 		background: rgba(127, 127, 127, 0.22);
 	}
-	.screen.pick .name {
+	.pick .name {
 		font-size: 0.95rem;
 		font-weight: 600;
 	}
 	/* **one line, punctuated** — state, home and holder are one quiet sentence about
 	   the name, so they carry the middot between them rather than floating as three
 	   separate words in a flex gap */
-	.screen.pick .what::before,
-	.screen.pick .home::before,
-	.screen.pick .held::before {
+	.pick .what::before,
+	.pick .home::before,
+	.pick .held::before {
 		content: "·";
 		margin-right: 0.4em;
 		opacity: 0.6;
 	}
-	.screen.pick .what,
-	.screen.pick .home {
+	.pick .what,
+	.pick .home {
 		font-size: 0.8rem;
 		opacity: 0.65;
 	}
-	.screen.pick .held {
+	.pick .held {
 		font-size: 0.75rem;
 		opacity: 0.6;
 	}

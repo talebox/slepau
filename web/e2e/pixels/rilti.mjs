@@ -2598,7 +2598,7 @@ async function drive_cast(page, size, shoot, ctx = {}) {
 			!!nominated && nominated.includes(track.name),
 			`the card's nomination reads “${nominated}”; the record's stored name is “${track.name}”`
 		)
-		const row = `[data-cast-screen=${JSON.stringify(SCREEN)}] .screen`
+		const row = `[data-cast-screen=${JSON.stringify(SCREEN)}] .pick`
 		await wait_for(page, `!!document.querySelector(${JSON.stringify(row)})`, `the picker's row for ${SCREEN}`)
 		await page.eval(`document.querySelector(${JSON.stringify(row)}).click()`)
 		await sleep(300)
@@ -4285,7 +4285,7 @@ async function drive_picture(page, size, shoot, ctx = {}) {
 			!!nominated && nominated.includes(picture.name),
 			`the card's nomination reads “${nominated}”; the record's stored name is “${picture.name}”`
 		)
-		const row = `[data-cast-screen=${JSON.stringify(SCREEN)}] .screen`
+		const row = `[data-cast-screen=${JSON.stringify(SCREEN)}] .pick`
 		await wait_for(page, `!!document.querySelector(${JSON.stringify(row)})`, `the picker's row for ${SCREEN}`)
 		await page.eval(`document.querySelector(${JSON.stringify(row)}).click()`)
 		// **The pick attaches and sends the picture; a screen with no name yet

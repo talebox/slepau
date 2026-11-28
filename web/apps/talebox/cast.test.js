@@ -635,6 +635,23 @@ test("the card's top channel is its transport's, and one act has one word", () =
 	assert.match(CAST, /min-height: 0;/)
 })
 
+test("Stop is Release: one press empties the screen, and letting go is its own", () => {
+	// **the two presses wrote byte-identical groups** (`cue_acts.js:249-251`): a
+	// `stop` and a `release` are the same act, and the only difference is the
+	// hand's — `cast`'s `if (verb === "stop") detach()` (`hand.js`). `Detach`
+	// stands right beside it, so `Stop` was a duplicate with a silence attached:
+	// it is deleted and the press that stays says what it does — `Empty it` —
+	// with detaching left to `Let go`, where it is explicit.
+	assert.doesNotMatch(CAST, /data-cast-stop|function stop\(row\)/)
+	assert.match(CAST, /data-cast-release[\s\S]{0,160}?Empty it/, "the release press is named for what it does")
+	assert.match(CAST, /function release_home\(row\) \{\s*\n\s*return write\(row\.device, "release"\)/)
+	// the wire's two words are still one act (`cue_acts.js`), and the design note
+	// in `queue.js` asked for exactly this press
+	assert.match(CUE, /case "stop":\s*\n\s*case "release":/)
+	assert.match(CAST, /data-cast-detach on:click=\{let_go\}/, "letting go is its own press")
+	assert.match(read("../../common/stores/queue.js"), /the panel's duplicate press is gone/)
+})
+
 test("the machine and the home grow no cast chrome", () => {
 	// §7.10.1's freeze: nothing joins the cast surface — no new verb, no second
 	// picker, nothing on the gear or the room

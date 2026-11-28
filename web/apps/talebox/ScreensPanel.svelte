@@ -645,8 +645,12 @@
 		if (home) await write(row.device, "pin", { home });
 	}
 
-	/** **Release to its home** (§7.5, §7.6) — whatever is cast comes off and the
-	 *  screen lands on its home: the pin, or the gear. */
+	/** **Empty it** (§7.5, §7.6) — whatever is cast comes off and the screen lands
+	 *  on its home: the pin, or the gear. **The word is the act's**, not the wire's
+	 *  (`release`): the same groups a `stop` writes, and no hand let go with it —
+	 *  the old `Stop` beside it was that duplicate, so detaching is `Let go` and
+	 *  this press is the one that empties the screen (the design note in
+	 *  `queue.js:337`: *"D: replace this stop with release/home"*). */
 	function release_home(row) {
 		return write(row.device, "release");
 	}
@@ -673,12 +677,6 @@
 	 *  record's press, so it stands beside it rather than in its place. */
 	function dismiss(row) {
 		return write(row.device, "dismiss", { present: row.show?.record || "" });
-	}
-
-	/** **Stop the bed** (§2's `stop`): the cue that empties the bed — the screen
-	 *  goes back to its gear and keeps the hand attached. */
-	function stop(row) {
-		return write(row.device, "stop");
 	}
 
 	/** **A film's transport is the film's** (§7.3): while one owns the screen the
@@ -864,9 +862,6 @@
 									on:click={() => press_row(row.row, "skip")}
 									disabled={busy}>Skip</button
 								>
-								<button data-cast-stop title="Stop" on:click={() => stop(row.row)} disabled={busy}
-									>Stop</button
-								>
 							{/if}
 						{/if}
 					</div>
@@ -944,7 +939,7 @@
 								{/if}
 								{#if holds_of(row.row) && !claim?.quiet}
 									<button data-cast-release on:click={() => release_home(row.row)} disabled={busy}>
-										Release to its home
+										Empty it
 									</button>
 								{/if}
 							</div>
@@ -962,7 +957,7 @@
 						{/if}
 						{#if holds_of(row.row) && !(row.here && claim?.quiet)}
 							<button data-cast-release on:click={() => release_home(row.row)} disabled={busy}>
-								Release to its home
+								Empty it
 							</button>
 						{/if}
 					</div>

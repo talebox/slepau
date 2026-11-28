@@ -353,7 +353,11 @@ async function start_and_wait(queue) {
 export async function take(queue, position = 0) {
 	if (!queue || !track_of(queue)) return false;
 	const screen = get(attached$);
-	// D: replace this stop with release/home
+	// **the panel's duplicate press is gone** (2026-11-28): `Empty it` writes
+	// `release`, the same groups without the let-go, and this road is the one that
+	// still says `stop` — a `stop` also detaches the hand (`hand.js::cast`), which
+	// is exactly what taking the music with me means. (The design note this
+	// replaced was *"D: replace this stop with release/home"*.)
 	if (screen) ride_to_screen?.(screen, "stop");
 	// **the local let-go, and it depends on nothing** (§7.2): one truth for which
 	// screen, written here exactly as a detach writes it, so *take it with me* has

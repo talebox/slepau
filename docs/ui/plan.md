@@ -60,12 +60,13 @@ The shell mounts two top-level poses, and the pose decides what is mounted at
 all. `Shell.svelte`'s `{#if screen}` draws the **television** — `Vidni` when
 there is a session, `Pair` when there is none — and mounts **no machine**: no
 chrome, no gears, no island. Every other path is the machine (chrome + one
-island). The pose is the device's own word, kept where a browser can keep it
-(`localStorage`, `docs/vidni.md` §3), and an island never knows which pose it is
-drawn in — in the screen pose no island is mounted at all. What a screen needs —
-the pairing code, the remote's keys, the stage's two channels — is
-`docs/vidni.md`'s record, not this plan's; this plan stops at the shell that has
-both poses.
+island). The pose is the device's own word, and each half keeps it where it can
+— the app's `device.json` beside `device.key`, a browser's `localStorage`
+(`web/common/stores/pose.js:9`, `:18`, `docs/vidni.md` §1) — and an island never
+knows which pose it is drawn in — in the screen pose no island is mounted at
+all. What a screen needs — the pairing code, the remote's keys, the stage's two
+channels — is `docs/vidni.md`'s record, not this plan's; this plan stops at the
+shell that has both poses.
 
 ### Routing
 

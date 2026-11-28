@@ -680,10 +680,11 @@ export function cast(device, verb, opts = {}) {
  *   — a bed making a sound, or a film of its own): a move is not a takeover, so
  *   the screen keeps what it has and the palm is only paused.
  * - otherwise — a paused screen and an empty one are both fair game, §7.5:
- *   **two acts** at that device, `play` and then a `seek`, because
- *   `cue_acts.js:193-205` hardcodes the record's first second and discards a
- *   `position` even though `cast` carries one (`hand.js:604-616`) — a play at a
- *   second is a play and then a seek, which is §7.2's own act table.
+ *   **one act** at that device, a `play` that names the record **and its second**
+ *   (`cue_acts.js`'s `play`). Two acts — a `play` and then a `seek` — lost the
+ *   second: a screen only seeks when a *patch* names one (`screen.js:801`,
+ *   `:885`), and a seek that lands while the element is still loading is applied
+ *   to nothing, so the song started at 0 (the owner, 2026-12-03).
  *   `sound.position` is the element's own second (`sound.js:219`, `:231`), never
  *   an extrapolation: `row_at`/`bar_at` read a *sample*, and a hand has no
  *   element to sample.
@@ -711,8 +712,13 @@ export function hand_over(device) {
 	if (cast_of(held.kind || "audio").act !== "play") return Promise.resolve()
 	const row = (get(screens$) ?? []).find((one) => String(one?.device) === key) ?? null
 	if (active_of(row)) return Promise.resolve()
-	return cast(key, "play", { record: held.id, kind: held.kind, title: held.title })
-		.then(() => cast(key, "seek", { position: held.position }))
+	return cast(key, "play", {
+		record: held.id,
+		kind: held.kind,
+		title: held.title,
+		// the second rides the play — see this function's why, and `cue_acts.js`'s
+		position: held.position,
+	})
 		.then(() => sound_stop())
 		// **a refused write is not a move**: the palm keeps its body (`cast` rejects)
 		.catch(() => {})

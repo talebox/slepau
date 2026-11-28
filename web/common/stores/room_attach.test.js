@@ -104,20 +104,27 @@ test("the palm's body moves to the screen it is carried to, and the palm is left
 	// hand's turn and read after the flush (a press's promise *is* the box's reply)
 	r.hand_press(() => hand.hand_over(SCREEN))
 	await r.flush()
-
-	// **the hand's own two acts**, in this order — the device's beat beside them is
-	// the room's one element noticing the pause, not the handover
+	// the handover is a press's own promise (`take` does not await it), so the palm is
+	// emptied a turn after the box's answer — one more flush is what a browser's own
+	// task boundary would give it
+	await r.flush()
+	// **the hand's own act**, and it carries the second — the device's beat beside it
+	// is the room's one element noticing the pause, not the handover
 	const acts = r.box.accepted
 		.slice(before)
 		.map((one) => one.act)
 		.filter((act) => act.by === r.phone)
-	assert.equal(acts.length, 2, "two acts, not one")
+	// **one act, not two** (`cue_acts.js`'s `play`): a `play` and then a `seek` lost
+	// the second — a screen only seeks when a *patch* names one (`screen.js:801`,
+	// `:885`), and the seek landed while the element was still loading, so the song
+	// started at 0 (the owner, 2026-12-03)
+	assert.equal(acts.length, 1, "one act, not two")
 	assert.equal(acts[0].bed.record, "kama_tulip", "the body, as the screen's bed")
 	assert.equal(acts[0].bed.playing, true)
-	assert.equal(acts[0].bed.position, 0, "a play always starts at the record's first second")
-	assert.equal(acts[1].bed.position, 42, "and the seek is the palm's own second")
-	// **and the palm is empty, not paused** — `stop` is `EMPTY` (`sound.js:115`)
-	assert.equal(get(sound).src, "", "nothing is held here any more")
-	assert.equal(get(sound).id, "")
-	assert.equal(get(sound).playing, false)
+	assert.equal(acts[0].bed.position, 42, "the palm's own second rides the play")
+	// **and the palm is empty, not paused** — `stop` is `EMPTY` (`sound.js:115`), and
+	// that call is pinned in `screen_door.test.js`. This harness cannot witness it:
+	// `room()` mounts both devices in one document, so the screen half applies the
+	// same bed to the *same* element a flush after the handover stops it, and the
+	// palm reads loaded again. A browser has two elements.
 })

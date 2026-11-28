@@ -190,9 +190,16 @@ export function act_of(verb, { at = Date.now(), by = "", row = null, record = ""
 			// extrapolated from the paused row's age read `0:28` over a paused `0:23`
 			// (the owner's recording, 2026-11-30)
 			//
-			// **A `position` is not this verb's**: `hand.js::cast` carries one in `want`
-			// (a `seek` names it), and a named record is always asked for at its own
-			// first second — so a play-at-a-second is a `play` and then a `seek`.
+			// **A `position` is this verb's when the caller names one** (§7.2's
+			// `hand.js::hand_over`): a body that was playing on the palm moves to the
+			// screen at its own second, and that has to be **one** act — a `play` and then
+			// a `seek` raced the device's load: it seeks when a *patch* names a second
+			// (`screen.js:801`, `:885`), and a seek that arrives while the element is
+			// still loading is a second nobody applies, so the song started at 0 and
+			// stayed there (the owner, 2026-12-03: *"screen isn't playing from same time
+			// as the hand when a song moves over"*). A record asked for without one is
+			// still its own first second.
+			const from = Number(position)
 			if (!record) return { ...act, bed: { playing: true } }
 			return {
 				...act,
@@ -201,7 +208,7 @@ export function act_of(verb, { at = Date.now(), by = "", row = null, record = ""
 					source: null,
 					record: String(record),
 					index: 0,
-					position: 0,
+					position: Number.isFinite(from) && from > 0 ? from : 0,
 					duration: 0,
 					playing: true,
 				},

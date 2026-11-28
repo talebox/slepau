@@ -83,12 +83,12 @@ test("a press that arrives with a body playing hands it over, and never steals a
 	// nameable moves nothing; a screen already active is never stolen from
 	assert.match(HAND, /if \(!held\.playing \|\| !held\.id\) return Promise\.resolve\(\)/)
 	assert.match(HAND, /if \(active_of\(row\)\) return Promise\.resolve\(\)/, "a move is not a takeover")
-	// **two acts, in this order**: a `play` at the record's first second, then the
-	// `seek` that puts it where the palm was (`cue_acts.js:193-205` names no position)
-	assert.match(
-		HAND,
-		/cast\(key, "play", \{ record: held\.id, kind: held\.kind, title: held\.title \}\)\s*\n\s*\.then\(\(\) => cast\(key, "seek", \{ position: held\.position \}\)\)/,
-	)
+	// **one act, and it carries the second** (`cue_acts.js`'s `play`): a following
+	// `seek` lost it — a screen seeks only when a *patch* names a second
+	// (`screen.js:801`, `:885`), and the seek landed while the element was loading,
+	// so the song started at 0 (the owner, 2026-12-03)
+	assert.match(HAND, /cast\(key, "play", \{[\s\S]{0,320}?position: held\.position,/)
+	assert.doesNotMatch(HAND, /cast\(key, "seek"/, "one act, not two")
 	// **and the palm is empty, not paused** (`sound.js::stop`): a refused write
 	// rejects, so a move that did not happen leaves the body playing here
 	assert.match(HAND, /\.then\(\(\) => sound_stop\(\)\)\s*\n\s*\/\/ .*\n\s*\.catch\(\(\) => \{\}\)/)

@@ -1604,7 +1604,7 @@ list and a lone record at once:
 | verb | the act |
 |---|---|
 | `load` | `{bed: {kind, source, record: null, index: 0, position: 0, duration: 0, playing: true}}` — and **no `show`**: a new bed is not a new screen, so a note or a picture that is up stays up over it (§7.3). A **reel** is not a bed: it loads as `{show: {list: {kind: "reel", source}, index, record: null, kind: null, until: null}, bed: NO_BED}` |
-| `play` | naming a record, `{bed: {kind: null, source: null, record, index: 0, position: 0, duration: 0, playing: true}}`; with no record, `{bed: {playing: true}}`. **A play always starts at the record's first second** — the verb names no position of its own (`cue_acts.js:193-205`), so a play-at-a-second is a `play` and then a `seek` |
+| `play` | naming a record, `{bed: {kind: null, source: null, record, index: 0, position: p, duration: 0, playing: true}}`; with no record, `{bed: {playing: true}}`. **A play names its second when the caller has one** (`hand.js::hand_over`, the move of a body that was playing here) and otherwise starts at the record's first second — the second has to ride *this* act because a screen seeks only when a patch names one (`screen.js:801`, `:885`), and a `seek` sent after the `play` landed while the element was still loading and was applied to nothing (2026-12-03) |
 | `pause` | `{bed: {playing: false}}` |
 | `seek` | `{bed: {position: s}}` |
 | `skip` | `{bed: {index: i+1, position: 0, duration: 0, playing: true}}` — and **nothing at the last item**: a list is not a ring, so a skip at the end asks for nothing (the act is `null`, and the caller does not press) |
@@ -1627,7 +1627,7 @@ verbs**: the attachment is the hand's own page state, taken by `load`, by a
 body makes that screen the hand's, the owner's fork 1: *"a cast to a screen makes
 it the screen you're on"*), given back by `stop` (`:646`), and
 it writes no row — `screen_door.js::take` re-reads the roster, claims, hands the
-palm's body over when one is playing (`hand.js::hand_over`, the two acts beside
+palm's body over when one is playing (`hand.js::hand_over`, the one act beside
 this one) and attaches, and **the attachment itself writes nothing**
 (`screen_door.js:71-79`). **`pin` is not a word on the wire
 either**, and neither is any other verb: a row has no pin field, only an `idle`
@@ -2837,8 +2837,8 @@ sent a page's Cast to whatever that instance last looked at.
 **A `present` attaches too, and the palm's body is handed over rather than
 silenced** — the owner's fork 1 above, with the 2026-12-03 report (*"the user just
 asked to cast the image, not move the music"*) answered by `hand.js::hand_over`
-instead of by an exemption: a press that arrives with the palm *playing* sends
-`play` and then `seek` at that screen and empties the palm (`stop`, §7.2's act
+instead of by an exemption: a press that arrives with the palm *playing* sends one
+`play` that names the record **and the second it was at** at that screen and empties the palm (`stop`, §7.2's act
 table), so the music a person pressed to move is not stopped at both ends. With **no destination
 at all**, the press writes the nomination and opens the card **on the record**, so
 the one question left is *which* screen. There is no third case, and no act that

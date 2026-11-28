@@ -623,10 +623,15 @@ test("the hand's own sound is the same card as a screen's, with the cast on its 
 	assert.match(ROOM, /import \{ seek as sound_seek, sound, toggle as sound_toggle \} from "@stores\/sound"/);
 	assert.match(own_call, /on:toggle=\{\(\) => palm_press\("toggle"\)\}/);
 	assert.match(own_call, /on:prev=\{\(\) => palm_press\("prev"\)\}/);
-	// …and **a next item is not the palm's** (`press_act` answers `null` for a hand's
-	// skip): the glyph is drawn and dimmed by the caller's flag, never wired
-	assert.doesNotMatch(own, /skip:/);
-	assert.doesNotMatch(own_call, /on:skip=/);
+	// …and **a next item is the queue's, not the attachment's** (the owner,
+	// 2026-12-03: *"next button is disabled when attached but enabled when
+	// detached… attached state shouldn't really affect this behaviour"*): the glyph
+	// is live while this hand's queue has somewhere to go, and the press is the
+	// store's own step, which rides to the screen while one is attached
+	assert.match(ROOM, /import \{ attached\$, next as queue_next, queue\$, step as queue_step \} from "@stores\/queue"/);
+	assert.match(own, /skip: palm_skip/);
+	assert.match(ROOM, /\$: palm_skip = !!\(\$queue\$ && queue_next\(\$queue\$\)\)/);
+	assert.match(own_call, /on:skip=\{\(\) => queue_step\(1\)\}/);
 	assert.match(own_call, /on:door=\{toggle_card\}/);
 	assert.doesNotMatch(own, /\bsrc=/, "no download chip: the row takes no `src`");
 	// **a door exists only if it can act** (`cue.js::cast_door_of`): the word and

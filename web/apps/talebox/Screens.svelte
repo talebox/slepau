@@ -26,7 +26,7 @@
 	import { peaks_of } from "@stores/peaks";
 	import { bar$ as bar } from "@stores/bar";
 	import { bar_prev, bar_seek, bar_skip, bar_toggle, cast, claimed$, let_go_here, me, screens$ } from "@stores/screens";
-	import { attached$ } from "@stores/queue";
+	import { attached$, next as queue_next, queue$, step as queue_step } from "@stores/queue";
 	import { screen_door } from "@stores/screen_door";
 	import { press_act } from "@stores/press";
 	// **this hand's own body** (§7.2): the row the palm draws is the element's, so its
@@ -236,10 +236,18 @@
 	/** **this hand's own row** — the element's facts, not a screen's (§3, 4b): the
 	 *  cast door is its one way in, so its wave is a seeker. **It stays drawn while
 	 *  attached** and keeps its own clock, so a person never sees a silence that is
-	 *  not there; `on:toggle`/`on:prev` act on this element (`palm_press`), and a
-	 *  next item is not the palm's at all (`press_act` answers `null` for a hand's
-	 *  skip — a queue's step rides to the screen, §7.2), so the glyph is drawn
-	 *  disabled the way every row's unpressable glyph is. */
+	 *  not there; `on:toggle`/`on:prev` act on this element (`palm_press`), and its
+	 *  next item is the **queue's** own step, not the attachment's business: the
+	 *  glyph is live whenever this hand's queue has somewhere to go
+	 *  (`@stores/queue::next`), because a row that greys a control out because a
+	 *  hand happened to be on a screen says the person has nowhere to go when they
+	 *  do (the owner, 2026-12-03). */
+	/** **A next item is this hand's queue's, never the attachment's** — the glyph
+	 *  is live while there is somewhere to go, and the press is `@stores/queue::step`,
+	 *  which rides to the screen while one is attached (§7.2's rule for a hand's
+	 *  music) and steps this element when none is. Attachment decides *where* the
+	 *  music goes; it does not decide whether a person has a next track. */
+	$: palm_skip = !!($queue$ && queue_next($queue$));
 	$: own_row = {
 		device: "",
 		door: $door$,
@@ -254,6 +262,7 @@
 		},
 		prev: !!press_act(palm_state, "prev"),
 		toggle: !!press_act(palm_state, "toggle"),
+		skip: palm_skip,
 	};
 	$: for (const row of rows) ask(row);
 	// **Whoever draws the bar holds the claim** (`docs/vidni.md` §7.2): `attached$`
@@ -476,6 +485,7 @@
 			row={own_row}
 			on:toggle={() => palm_press("toggle")}
 			on:prev={() => palm_press("prev")}
+			on:skip={() => queue_step(1)}
 			on:seek={(e) => palm_press("seek", e.detail)}
 			on:door={toggle_card}
 		/>

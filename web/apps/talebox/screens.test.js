@@ -39,11 +39,13 @@ import {
 	press_of,
 	press_of_row,
 	QUIET_SAID,
+	rest_cover_of,
 	rest_of,
 	room_pose,
 	screen_at,
 	title_of,
 	transport_of,
+	words_of,
 } from "./cue.js";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
@@ -483,6 +485,59 @@ test("a row says what is up over the sound, and what kind of thing it is", () =>
 	assert.match(ROOM, /wave: here\s*\n\t*\? bar_wave\s*\n\t*: transport_of\(row\)/, "the detached row's floor is gated by the fold");
 	assert.match(ROW, /\{#if row\.clock\}<span class="clock">/);
 	assert.match(ROW, /\{#if row\.wave\}\s*\n\t*<span class="wave"/);
+});
+
+test("a screen playing a list wears the record the list resolved", () => {
+	// **the owner's defect**: a screen playing an album wore no sleeve. A bed that
+	// names a *list* carries `{kind, source, index}` and no `record`
+	// (`slepau/chunk/src/db/cue.rs:339-341`), so `words_of`'s record fell through to
+	// nothing and `poster_of` was never asked — while the resolved item's id was
+	// already in hand (`screens_list.js:58`) and the device page was already drawing
+	// that same item (`screen.js:1455-1475`). The room hands the door the id now, so
+	// the row and the screen it describes cannot disagree.
+	const words = ROOM.slice(ROOM.indexOf("const words_of_row"), ROOM.indexOf("const peaks_of_row"));
+	assert.match(words, /id: word\(row, "record"\)/, "the resolved item's id reaches the words door");
+	const bed = { kind: "album", source: "Mira Vane/Night Ferry", index: 1, position: 12, duration: 200, playing: true };
+	// …and the door turns it into the record's own rung (`@utils/media::poster_at`,
+	// the one URL a record's picture lives at — a pure function of the id)
+	assert.equal(
+		words_of({ row: row({ bed }), words: { title: "Second", record: "n2" }, id: "n2" }).cover,
+		"/kurji/kurji/n2?type=image/webp&max=500_2&ss=1",
+		"the item's own picture",
+	);
+	assert.equal(
+		words_of({ row: row({ bed }), words: { title: "Second" } }).cover,
+		"",
+		"without the id there is nothing to join a key to — the old answer, and why the row was bare",
+	);
+	// **a note is still chunk's** (`cue_read.js::poster_of`'s gate): the new id path
+	// must not start asking kurji for a record it can only refuse
+	assert.equal(
+		words_of({ row: row({ bed }), words: { title: "Second", record: "n2", kind: "note" }, id: "n2" }).cover,
+		"",
+	);
+});
+
+test("a screen resting on a list wears the list's sleeve", () => {
+	// **the other half of the same defect**: `rest_cover_of` answers a list's idle
+	// with `""` by construction (`cue_read.js:698-702` — the wire carries the
+	// reference, never its items), so an album, a playlist or a reel at rest drew no
+	// picture at all. `@stores/lists::list_cover_of` resolves it (cached per
+	// `kind:source`, one ask per list for the page's life), and the room hands the
+	// fold its own copy of that cache — so a late answer is one repaint, and a
+	// repaint is a cache read rather than the first ask.
+	const fold = ROOM.slice(ROOM.indexOf("const rest_sleeve_of"), ROOM.indexOf("const peaks_of_row"));
+	assert.match(fold, /rest_cover_of\(row\.idle\) \|\| list_cover_of\(home_of\(row\.idle\), covers\)/);
+	assert.match(ROOM, /rest_cover: rest_sleeve_of\(row, \$list_covers\$\)/, "the row gets the resolved sleeve");
+	assert.match(
+		ROOM,
+		/import \{ list_cover_of, list_covers\$ \} from "@stores\/lists"/,
+		"the sleeve's owner is the list's store, not a second catalogue",
+	);
+	// a record's own idle never reaches the store (the `||` is the door's answer
+	// first), and the gear is no list and no sleeve at all
+	assert.notEqual(rest_cover_of({ record: "kama_tulip", kind: "audio" }), "");
+	assert.equal(rest_cover_of("gear"), "");
 });
 
 test("the room's bar draws the two channels, and the file name leaves by the fold", () => {

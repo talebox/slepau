@@ -25,6 +25,7 @@
 	import ScreenRow from "./ScreenRow.svelte";
 	import { peaks_of } from "@stores/peaks";
 	import { bar$ as bar } from "@stores/bar";
+	import { list_cover_of, list_covers$ } from "@stores/lists";
 	import { bar_prev, bar_seek, bar_skip, bar_toggle, cast, claimed$, let_go_here, me, screens$ } from "@stores/screens";
 	import { attached$, next as queue_next, queue$, step as queue_step } from "@stores/queue";
 	import { screen_door } from "@stores/screen_door";
@@ -43,6 +44,7 @@
 		error_said_of,
 		held_said_of,
 		holds_of,
+		home_of,
 		LANDING_SAID,
 		pending_said,
 		poster_of,
@@ -378,6 +380,12 @@
 	const words_of_row = (row) =>
 		words_of({
 			row,
+			// **the record the row resolved** (`screens_list.js:58`, from the list's
+			// owner): a bed that names a *list* carries `{kind, source, index}` and no
+			// `record` (`slepau/chunk/src/db/cue.rs:339-341`), so a screen playing an
+			// album handed the door no record at all and `poster_of` never fired — the
+			// row wore no sleeve while the screen itself drew one
+			id: word(row, "record"),
 			words: {
 				title: word(row, "title"),
 				by: word(row, "by"),
@@ -387,6 +395,18 @@
 			screen: shown_name_of(row),
 			held: held_said_of(row, row.device, me(), now),
 		});
+	/** **The sleeve a screen rests on** — a record's own rung ([`rest_cover_of`]),
+	 *  or the list it rests on (`@stores/lists::list_cover_of`, one ask per list for
+	 *  the page's life). `rest_cover_of` answers a list's idle with `""` by
+	 *  construction — the wire carries the reference, never its items — so an album
+	 *  or a reel at rest drew no picture at all (the owner, 2026-12-03).
+	 *
+	 *  `covers` is handed in because the fold has to *name* it: a `{@const}` re-runs
+	 *  on the names it mentions, and a late answer in the store is what repaints the
+	 *  row — a fold that read the cache without naming it would wait for the room's
+	 *  one-second clock, and a repaint would be the first thing to ask. */
+	const rest_sleeve_of = (row, covers) =>
+		rest_cover_of(row.idle) || list_cover_of(home_of(row.idle), covers);
 	const peaks_of_row = (row) => face[word(row, "record")]?.peaks ?? null;
 	const secs_of_row = (row) =>
 		face[word(row, "record")]?.secs || Number(said[row.device]?.duration) || 0;
@@ -455,7 +475,7 @@
 			// **a screen at rest wears the picture it rests on** (the owner, 2026-12-03):
 			// `words.cover` is what is *showing*, and a screen holding nothing has only
 			// its `idle` — the builder takes the fallback, the fold stays here
-			rest_cover: rest_cover_of(row.idle),
+			rest_cover: rest_sleeve_of(row, $list_covers$),
 			clock: here ? head_clock : transport_of(row) ? clock(screen_at(row, now)) : "",
 			wave: here
 				? bar_wave

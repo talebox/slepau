@@ -132,7 +132,7 @@ test("the bar's two lines, one sleeve, and one ✕ (§12.2, §12.4.2, B2/B3)", (
 	assert.match(ROW, /<span>\s*\{#if row\.stopped\}/);
 	assert.match(BAR, /stopped: \$sound\.error \? STOPPED_SAID : ""/);
 	assert.match(ROW, /\{:else if row\.said\}/);
-	assert.match(ROW, /\{:else\}\s*\{row\.line\}/);
+	assert.match(ROW, /\{:else\}\s*\{faint\}/);
 	assert.match(BAR, /line: album_line,/);
 	assert.match(BAR, /\$: album_line = words\.faint/);
 	// **the two words are the door's** (`cue.js::words_of`): the bar hands it the

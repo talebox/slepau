@@ -187,7 +187,7 @@ test("a screen holding nothing leads with its name and tails with where it rests
 	// row has to name and the faint one is the rest (4b: `.where`/`.rest` were the
 	// sentence rows' own shapes, and one layout has one spelling)
 	assert.match(ROW, /<strong title=\{row\.title \?\? ""\}>\{row\.title \?\? ""\}<\/strong>/);
-	assert.match(ROW, /<span title=\{row\.line \?\? ""\}>\{row\.line \?\? ""\}<\/span>/);
+	assert.match(ROW, /<span title=\{faint\}>\{faint\}<\/span>/);
 	assert.doesNotMatch(ROW, /class="(where|rest|what)" title=\{\w+\}/, "no row carries a second label's own class");
 	// **a screen holding nothing tails with where it rests** — the only branch the fold
 	// has, and it is the roster's own question (`holds_of`), asked once per row
@@ -295,7 +295,7 @@ test("the head, the poses and this hand's own sound are the one component", () =
 	// a second file to drift from the first
 	assert.match(ROOM, /<ScreenRow\s*\n\t*shape="sound"/, "this hand's own sound is the same row");
 	assert.match(ROW, /export let shape = "screen"/);
-	assert.match(ROW, /class:on=\{shape === "read"\}/, "the mark is the door's, in the accent");
+	assert.match(ROW, /class:on=\{ident\.ink === "accent"\}/, "the mark is the door's, in the accent");
 	assert.match(row_css, /\.go\.on \{[^}]*color: var\(--serration\)/);
 });
 

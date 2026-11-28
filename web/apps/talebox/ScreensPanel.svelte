@@ -353,6 +353,10 @@
 		const bed_holds = !!bed.record || listed(bed);
 		// **what a pin at this row would write** (§7.5): what the screen is showing now
 		const pin = pin_of(row);
+		// **is this row the device this page is?** The box keeps a stage row for every
+		// device, this one included, and it wears no name a hand gave it — so its name
+		// slot says the one word that is true (`name`, below)
+		const mine = String(row.device) === me();
 		// **never the screen's own handle for a title** (§7.13): `@stores/bar`'s loud
 		// name falls back to the screen's device when nothing is playing, so a title
 		// equal to the row's name or device is the id trying to get on the glass.
@@ -373,7 +377,8 @@
 			press,
 			film: !!press?.film,
 			holds,
-			name: String(row.name || ""),
+			name: mine ? String(row.name || "This device") : String(row.name || ""),
+			mine,
 			// **the record's own name** — the resolved title, never the tier's
 			// placeholder word (`stage.js::word_of` calls an unread kind *something*,
 			// and *something* is not a thing a screen is showing), and never the
@@ -780,7 +785,7 @@
 						...row,
 						strip,
 						pending: claim?.pending ?? null,
-						attach: `Cast to ${row.name || row.device}`,
+						attach: row.mine ? "" : `Cast to ${row.name || row.device}`,
 						age: popup ? "" : row.age,
 					}}
 					on:take={() => pick(row)}

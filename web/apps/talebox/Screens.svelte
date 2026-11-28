@@ -431,10 +431,12 @@
 			shape={here ? "read" : "screen"}
 			row={{
 				device: row.device,
-				attach: here ? "" : `Cast to ${name_of(row)}`,
+				attach: here || String(row.device) === me() ? "" : `Cast to ${name_of(row)}`,
 				door: here ? head_door : "",
 				sleeve: words.cover,
-				title: here || holding ? words.strong : shown_name_of(row),
+				title: here || holding
+					? words.strong
+					: shown_name_of(row) || (String(row.device) === me() ? "This device" : ""),
 				line: here || holding ? words.faint : rest_of(row.idle),
 				clock: here ? head_clock : transport_of(row) ? clock(screen_at(row, now)) : "",
 				wave: here

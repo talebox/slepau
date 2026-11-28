@@ -685,6 +685,23 @@ export const poster_of = (id, kind) =>
 	id && !chunk_owned(kind) && String(kind) !== "unknown" ? poster_at(id) : ""
 
 /**
+ * **A screen's sleeve while it rests** — the poster of the record its `idle` names,
+ * or `""`. A row draws what a screen is *showing* first (`words_of`'s `cover`, from
+ * the `show` and the bed); a screen holding nothing has no such record, and its
+ * `idle` is the only thing it can wear. **A list's idle has no sleeve**: the wire
+ * carries the reference, never its items (§7.9), so an album or a reel at rest is
+ * words until something asks the list.
+ *
+ * The owner, 2026-12-03: *"on a screen with an idle picture the screen row draws no
+ * artist cover OR idle picture"* — it drew neither, because nothing read the idle.
+ */
+export function rest_cover_of(idle) {
+	const value = home_of(idle)
+	if (!value || value === "gear" || !value.record) return ""
+	return poster_of(value.record, value.kind)
+}
+
+/**
  * **The attach row's one line** — the door home draws under *you* while an
  * **One door, and every screen is one** (the owner, 2026-12-03: *make the
  * casting button always be there if there's any screen (active or inactive) as

@@ -49,6 +49,7 @@
 		press_of_row,
 		QUIET_SAID,
 		rest_of,
+		rest_cover_of,
 		room_pose,
 		screen_at,
 		transport_of,
@@ -451,6 +452,10 @@
 			holding,
 			name: shown_name_of(row),
 			idle: rest_of(row.idle),
+			// **a screen at rest wears the picture it rests on** (the owner, 2026-12-03):
+			// `words.cover` is what is *showing*, and a screen holding nothing has only
+			// its `idle` — the builder takes the fallback, the fold stays here
+			rest_cover: rest_cover_of(row.idle),
 			clock: here ? head_clock : transport_of(row) ? clock(screen_at(row, now)) : "",
 			wave: here
 				? bar_wave

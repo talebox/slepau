@@ -83,6 +83,7 @@ import {
 	held_said_of,
 	poster_of,
 	rest_of,
+	rest_cover_of,
 } from "./cue.js"
 import { session_key } from "./session.js"
 
@@ -1912,3 +1913,16 @@ test("a finished list clears the bed: no pause at the end, no replay, no error",
 	assert.equal(holds_of(with_still), true, "the picture is the screen's now")
 	assert.equal(holds_of(row_of(state({ bed: { ...NO_BED, at: act.at }, show: null, when: act.at }))), false)
 })
+
+test("a screen at rest wears the picture it rests on, and a list wears words", () => {
+	// **the row draws what is showing first** (`words_of`'s `cover`); a screen holding
+	// nothing has only its `idle` to wear, and nothing read it — so an idle picture
+	// drew no sleeve at all (the owner, 2026-12-03: *"on a screen with an idle picture
+	// the screen row draws no artist cover OR idle picture"*)
+	const picture = rest_cover_of({ record: "kama_tulip", kind: "audio" })
+	assert.ok(picture.includes("kama_tulip"), "the record's own poster rung")
+	assert.equal(rest_cover_of({ kind: "album", source: "ruben/p1" }), "", "the wire carries the reference, never its items");
+	assert.equal(rest_cover_of("gear"), "", "the gear is no sleeve");
+	assert.equal(rest_cover_of(null), "");
+	assert.equal(rest_cover_of({ kind: "note", record: "n1" }), "", "a note is chunk's record: kurji's rung can only refuse it");
+});

@@ -105,6 +105,7 @@ export function row_of_screen({
 	holding = false,
 	name = "",
 	idle = "",
+	rest_cover = "",
 	clock = "",
 	wave = null,
 	prev = false,
@@ -115,7 +116,11 @@ export function row_of_screen({
 		...EMPTY,
 		device,
 		attach,
-		sleeve: words.cover ?? "",
+		// **a screen holding nothing wears what it rests on** (§7.5): the row draws
+		// what is *showing* first (`words.cover`), and a resting screen has only the
+		// picture its `idle` names — without this an idle picture drew no sleeve at all
+		// (the owner, 2026-12-03)
+		sleeve: words.cover || rest_cover || "",
 		title: holding ? (words.strong ?? "") : name,
 		line: holding ? (words.faint ?? "") : idle,
 		clock,

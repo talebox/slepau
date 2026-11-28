@@ -79,6 +79,7 @@ export {
 	listed,
 	home_of,
 	rest_of,
+	rest_cover_of,
 	home_key_of,
 	row_of,
 	clock_at,

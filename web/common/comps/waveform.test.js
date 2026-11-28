@@ -160,10 +160,33 @@ test("both poses keep the scrub surface, the slider roles, and say how much is p
 	assert.doesNotMatch(WAVE_BODY, /aria-valuenow=\{Math\.round\(played/);
 });
 
+test("a face the row cannot press is the peaks and the clock, and no scrub", () => {
+	// the owner: *"you can remove the inert scrubber on detached rows but keep the
+	// peaks and position of current track on that detached row"* — a screen this hand
+	// is not on takes no `seek` (`Screens.svelte` hands every detached row
+	// `seekable: false`), so the drawing keeps its ink and loses its press. Three
+	// things make a press — the pointer, the keyboard, and the affordance — and all
+	// three go together, or the row says "a control" and answers nothing.
+	has(WAVE_BODY, "export let seekable = true");
+	has(WAVE_BODY, "function down(e) {\n\t\tif (!seekable) return;");
+	has(WAVE_BODY, "function key(e) {\n\t\tif (!seekable) return;", "a keyboard is a hand too");
+	// the affordance is a class on the face, because the cursor and the refused touch
+	// live on the box and the grip, not on this component's root
+	has(WAVE_BODY, 'class:inert={!seekable}');
+	has(WAVE_BODY, ".face.inert .bar,\n\t.face.inert .dial .hit {\n\t\tcursor: default;\n\t\ttouch-action: auto;");
+	// **and a slider that cannot move says so** rather than changing what it is: the
+	// role and the focus stop are the range input's bargain in every pose, and
+	// `aria-disabled` is the word for "drawn, not pressable"
+	assert.equal((WAVE_BODY.match(/aria-disabled=\{!seekable\}/g) ?? []).length, 2, "both poses say it");
+	// the room says it, and the bar's and the panel's scrubbers stay seekable
+	has(SCREENS, "seekable: false,", "a detached row's wave");
+	has(ROW, "seekable={row.wave.seekable !== false}", "the caller's word, and the default is a press");
+})
+
 test("a face arrives as ink, and the box a caller gave it leaves as ink", () => {
 	// the in is the drawing's own (a component can play an intro)…
 	has(WAVE_BODY, 'import { dip } from "@utils/dip"', "one spelling of the gesture");
-	has(WAVE_BODY, '<div class="face" style={ink ? `color: ${ink}` : null} in:dip>');
+	has(WAVE_BODY, '<div class="face" class:inert={!seekable} style={ink ? `color: ${ink}` : null} in:dip>');
 	// …and the out is the host's, on the element that holds the face: Svelte 4
 	// refuses a transition on a component and destroys it without one, so a
 	// wrapper's outro is the only honest place for it

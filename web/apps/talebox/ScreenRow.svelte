@@ -48,8 +48,10 @@
 	 *    panel's picker row is a door too, and says the same word.
 	 *  - `door` — the word the row's door glyph carries; "" draws none
 	 *  - `sleeve`, `title`, `line`, `clock` — the drawing's ink, already folded
-	 *  - `wave` — `{peaks, secs, position, playing}` or null: the floor, and the
-	 *    Play/Pause glyph's own question
+	 *  - `wave` — `{peaks, secs, position, playing, seekable?}` or null: the floor,
+	 *    and the Play/Pause glyph's own question. `seekable: false` is a face this
+	 *    hand cannot press (a screen it is not on): the peaks, the head and the
+	 *    clock stay, the scrub goes — an act a hand cannot write is not a control.
 	 *  - `prev`, `toggle`, `skip` — what the screen can be asked to do. A false
 	 *    flag draws the glyph **disabled**, never absent (the owner, 2026-11-29:
 	 *    *"make them so the next/prev buttons don't hide but look disabled"*): a
@@ -433,7 +435,11 @@
 		<!-- **the wave is the row's floor**: a seeker only where there is something to seek.
 		     **The face arrives as ink and is let go as a cut** — this row is a keyed
 		     `{#each}` item, and an `out:` here would hold its DOM in the flow for every
-		     pending outro (`#268`'s measured 122 px; `screens.test.js` holds it). -->
+		     pending outro (`#268`'s measured 122 px; `screens.test.js` holds it).
+		     **`seekable: false` keeps the peaks and the clock and drops the scrub** (the
+		     owner: *"you can remove the inert scrubber on detached rows but keep the
+		     peaks and position of current track on that detached row"*): a screen this
+		     hand cannot write a `seek` at owes a picture of the second, not a control. -->
 		{#if row.wave}
 			<span class="wave" aria-hidden="true">
 				<Waveform
@@ -442,6 +448,7 @@
 					secs={row.wave.secs}
 					position={row.wave.position}
 					playing={row.wave.playing}
+					seekable={row.wave.seekable !== false}
 					on:seek={(e) => dispatch("seek", e.detail)}
 				/>
 			</span>

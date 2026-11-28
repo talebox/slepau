@@ -321,7 +321,14 @@ test("one list, one call: the attached screen is a row in the room's own each", 
 	assert.match(ROWS, /device: row\.device,/, "…about the screen its item is");
 	assert.match(ROWS, /\{@const here = String\(row\.device\) === attached\}/, "the head is the item whose device is the attachment");
 	assert.match(ROWS, /shape=\{here \? "read" : "screen"\}/, "…and which row it is is a prop, so attaching changes no row's identity");
-	assert.match(ROWS, /on:seek=\{\(e\) => here && bar_seek\(e\.detail\)\}/, "and the wave's seek is the reading's");
+	assert.match(ROWS, /on:seek=\{\(e\) => bar_seek\(e\.detail\)\}/, "and the wave's seek is the reading's");
+	// **and only the screen this hand is on may ask for a second**: a `seek` names a
+	// body's second, and a hand not on that screen cannot write one — so a detached
+	// row's wave is `seekable: false` (the peaks, the head and the clock stay; the
+	// owner: *"you can remove the inert scrubber on detached rows but keep the peaks
+	// and position of current track on that detached row"*)
+	assert.match(ROWS, /seekable: false,/);
+	assert.doesNotMatch(ROWS, /on:seek=\{\(e\) => here && bar_seek/);
 	// **one `new ScreenRow` for a screen**: the list's item is the only place a screen
 	// can be mounted, so no branch is left that could mount it twice (the old head was
 	// a second one — the remount the owner saw)

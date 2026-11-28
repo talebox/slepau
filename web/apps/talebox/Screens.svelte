@@ -411,12 +411,15 @@
 		{@const here = String(row.device) === attached}
 		{@const words = here ? head_words : words_of_row(row)}
 		{@const holding = holds_of(row)}
-		<!-- **A row that is not this hand's draws a seeker that asks for nothing.**
-		     `ScreenRow` always offers the wave as a floor and always dispatches `seek`
-		     (`ScreenRow.svelte:433-445`), and this page answers only for the screen it is
-		     on — a *seek* is the one act a hand cannot write blind, so a detached row's
-		     wave is a picture of the second, not a control (toggle/prev/skip above do
-		     act: they are acts at a screen, §7.2). -->
+		<!-- **A row that is not this hand's draws the peaks and no scrubber.** A
+		     `seek` is the one act a hand cannot write blind (it names a second of a body
+		     it is not holding), so `bar_seek` — which is `press.js::bar_state`'s, and
+		     reads `at: "screen"` on any attached row — would write at a screen this
+		     hand is not on. The row says `seekable: false` instead (`ScreenRow` ▶
+		     `Waveform`), which keeps the peaks, the head and the clock (the owner:
+		     *"remove the inert scrubber on detached rows but keep the peaks and
+		     position of current track on that detached row"*); toggle/prev/skip above
+		     do act — they are acts at a screen (§7.2). -->
 		<ScreenRow
 			shape={here ? "read" : "screen"}
 			row={{
@@ -435,6 +438,8 @@
 								secs: secs_of_row(row),
 								position: screen_at(row, now) ?? 0,
 								playing: live_of(row),
+								// **the peaks without the press**: a screen this hand is not on
+								seekable: false,
 							}
 						: null,
 				prev: here ? $bar.transport : !!press_of_row(row, "prev", { of: of_of(row) }),
@@ -445,7 +450,7 @@
 			on:toggle={() => (here ? bar_toggle() : press(row, "toggle"))}
 			on:prev={() => (here ? bar_prev() : press(row, "prev"))}
 			on:skip={() => (here ? bar_skip() : press(row, "skip"))}
-			on:seek={(e) => here && bar_seek(e.detail)}
+			on:seek={(e) => bar_seek(e.detail)}
 			on:door={() => (pose === "quiet" ? let_go_here() : hold.leave())}
 		/>
 		{#if here && told && pose !== "quiet"}

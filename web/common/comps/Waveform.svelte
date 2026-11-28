@@ -102,6 +102,14 @@
 	export let pose = "strip";
 	/** An optional ink; `null` is `currentColor`, which follows the theme. */
 	export let ink = null;
+	/** **Can this face be pressed?** — `false` draws the peaks, the head and the
+	 *  playing clock and takes no press at all: a row this hand cannot act on owes a
+	 *  person a picture of the second, never a control that would ask for nothing
+	 *  (the owner: *"you can remove the inert scrubber on detached rows but keep the
+	 *  peaks and position of current track on that detached row"*). The affordances
+	 *  go with the handler — no pointer cursor, no refused touch, and no focus stop
+	 *  for a slider a keyboard cannot move. */
+	export let seekable = true;
 
 	/** **The strip draws in the caller's pixels.** The box is measured — width
 	 *  and height — and the strip's `viewBox` *is* that box, so one unit is one
@@ -324,6 +332,7 @@
 	};
 
 	function down(e) {
+		if (!seekable) return;
 		if (e.pointerType === "mouse" && e.button !== 0) return;
 		if (!(secs > 0)) return;
 		e.preventDefault();
@@ -354,6 +363,7 @@
 	 *  and this is the same bargain — arrows step, Home/End are the ends — with
 	 *  the event stopped so the stage's ←/→ walk does not also turn the page. */
 	function key(e) {
+		if (!seekable) return;
 		if (!(secs > 0)) return;
 		const step = e.shiftKey ? 30 : 5;
 		let at;
@@ -368,7 +378,7 @@
 	}
 </script>
 
-<div class="face" style={ink ? `color: ${ink}` : null} in:dip>
+<div class="face" class:inert={!seekable} style={ink ? `color: ${ink}` : null} in:dip>
 	{#if pose === "ring"}
 		<svg
 			bind:this={box_el}
@@ -376,6 +386,7 @@
 			viewBox="{-R - PAD} {-R - PAD} {2 * (R + PAD)} {2 * (R + PAD)}"
 			role="slider"
 			tabindex="0"
+			aria-disabled={!seekable}
 			aria-label="seek"
 			aria-valuemin="0"
 			aria-valuemax={Math.round(secs) || 0}
@@ -469,6 +480,7 @@
 			preserveAspectRatio="none"
 			role="slider"
 			tabindex="0"
+			aria-disabled={!seekable}
 			aria-label="seek"
 			aria-valuemin="0"
 			aria-valuemax={Math.round(secs) || 0}
@@ -682,6 +694,13 @@
 	.dial .hit {
 		cursor: pointer;
 		touch-action: none;
+	}
+	/* A face nobody can press is a picture: no pointer cursor and no refused
+	   touch, so a detached row's peaks reads as the second it is. */
+	.face.inert .bar,
+	.face.inert .dial .hit {
+		cursor: default;
+		touch-action: auto;
 	}
 	/* The dial takes no pointer of its own — the stage's black is the frame —
 	   but its group does, in a margin around the band rather than the whole

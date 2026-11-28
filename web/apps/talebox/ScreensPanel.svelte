@@ -93,7 +93,6 @@
 		watch_holders,
 	} from "@stores/screens";
 	import { screen_door, marks_of } from "@stores/screen_door";
-	import { hand_over } from "@stores/hand";
 	import { cast_of } from "./stage.js";
 	import {
 		active_of,
@@ -289,9 +288,10 @@
 	});
 
 	// **The hand's own transport state, for the one Cast press** (§7.13's row 2,
-	// §7.2): the queue's session when the element is carrying the queue's own
-	// item, else the record the element holds, in the verb `cast_of` says its
-	// kind is.
+	// §7.2): the queue's session when the element is carrying the queue's own item
+	// (`Bar.svelte`'s `on_queue`), else the record the element holds, in the verb
+	// `cast_of` says its kind is — a song plays, a picture presents. **`load` is the
+	// queue's verb**; it is named here so the press and its write cannot disagree.
 	$: nom = $nomination$;
 	$: deed = nom
 		? nom.session
@@ -301,11 +301,15 @@
 	$: session = $queue$ ? session_of($queue$) : null;
 	$: queue_item = session ? session.items[session.index] : null;
 	$: in_queue = held && !!queue_item && String($sound.id) === String(queue_item.id);
-	$: cast_act = in_queue || (!held && session) ? "play" : held ? cast_of($sound.kind || "audio").act : null;
-	$: cast_line =
-		held && !in_queue
-			? `Cast: it ${cast_of($sound.kind || "audio").said}.`
-			: "Cast: it plays the hand's queue on the screen.";
+	// **the queue the hand is really carrying**: the element on the queue's own
+	// item, or — the one case a hand has a queue and no body — nothing playing at
+	// all, so the queue is the whole of what it holds
+	$: on_queue = in_queue || (!held && !!session);
+	$: cast_kind = $sound.kind || "audio";
+	$: cast_act = on_queue ? "load" : held ? cast_of(cast_kind).act : null;
+	$: cast_line = on_queue
+		? "Cast: it plays the hand's queue on the screen."
+		: `Cast: it ${cast_of(cast_kind).said}.`;
 	/** **One line of state about the screen this hand is on** (§7.13) — a
 	 *  takeover, a holder, a screen that went quiet (`cue.js::claim_said`, the
 	 *  room's own strip reads it too, §7.14) — and the one case the strip cannot
@@ -647,45 +651,28 @@
 		return write(row.device, "release");
 	}
 
-	/** **C's two acts** (§7.3): show the held record *over* the screen's music — a
-	 *  note, a picture or a video — or take down what is up.
-	 *
-	 *  **A gift, not a move** (the owner, 2026-12-03: *"I play some music locally but
-	 *  then I want to cast an image to the screen … the image casts fine but local
-	 *  play stops. The user just asked to cast the image, not move the music"*): the
-	 *  press claims nothing *here* and writes at that screen. **`present` is a cast
-	 *  though, and a cast attaches** (`hand.js:640` — the owner's fork 1: a cast to
-	 *  a screen makes it the screen you're on), so what became of the palm's body is
-	 *  `hand.js::hand_over`'s or `attach`'s pause — and either way it is a paused
-	 *  body with its own row (`Screens.svelte`), never music silenced invisibly.
-	 *  **The handover is this press's own** (`hand_over` before the write, §7.2):
-	 *  `attach` pauses, and a pause with no second act is the bug this closes. */
-	function present_here(row) {
+	/** **Send what the hand is holding** (§7.13's row 2) — **one act, one word**:
+	 *  the queue's session when the hand's element is carrying the queue's own
+	 *  item, else the one record with `cast_of(kind).act`'s verb (a song plays, a
+	 *  picture presents). **The press brings its own body**, so the door carries
+	 *  nothing (`screen_door::take`, 0c) — except a `present`, which rides over the
+	 *  bed and so keeps the palm's handover (0a: `hand.js::hand_over`). The same
+	 *  act the pages press for their own records (§7.12), which is the one word
+	 *  this row exists for. */
+	function send_current(row) {
+		const want = cast_act;
+		if (!want) return Promise.resolve();
 		device = row.device;
-		// 0a — **the palm's body goes where the hand goes** (`hand.js::hand_over`):
-		// `present` attaches (`hand.js:640`), and `attach` alone only pauses the
-		// palm — a picture sent while the palm was playing left silence behind and
-		// no row saying where the music went (the owner's original bug). The
-		// destination already playing is never stolen from, and a body that is not
-		// a bed's is never handed over (§7.2).
-		return hand_over(row.device).then(() =>
-			write(row.device, "present", { present: $sound.id || "", kind: $sound.kind || "" }),
-		);
-	}
-	function dismiss(row) {
-		return write(row.device, "dismiss", { present: row.show?.record || "" });
+		hold.take(row.device, { carry: want === "present" });
+		if (want === "load") return write(row.device, "load", { session });
+		if (want === "play") return write(row.device, "play", { record: $sound.id || "", kind: cast_kind });
+		return write(row.device, "present", { present: $sound.id || "", kind: cast_kind });
 	}
 
-	/** **Send what the hand is holding**: the queue as a session when there is one
-	 *  (§7.2), else the single record the bed's own act sent. **The press brings
-	 *  its own body**, so the door carries nothing (`screen_door::take`): the
-	 *  handover's `play` would be overwritten by this press's own write. */
-	function send_current(row) {
-		const session = $queue$ ? session_of($queue$) : null;
-		device = row.device;
-		hold.take(row.device, { carry: false });
-		if (session) return write(row.device, "load", { session });
-		return write(row.device, "play", { record: $sound.id || "", kind: $sound.kind || "audio" });
+	/** **Take down what is up** (§7.3) — `dismiss`, a different act from the
+	 *  record's press, so it stands beside it rather than in its place. */
+	function dismiss(row) {
+		return write(row.device, "dismiss", { present: row.show?.record || "" });
 	}
 
 	/** **Stop the bed** (§2's `stop`): the cue that empties the bed — the screen
@@ -885,20 +872,18 @@
 					</div>
 				{/if}
 				<!-- **Row 2 — the one record the hand is holding**, and the one thing
-				     that takes down what is up (§7.13). **One act, one word**: the
-				     pages say `Cast`, and so does this; `cast_of` still decides the
-				     verb the press becomes, and its sentence is the button's title.
-				     `Dismiss` joins it only when the echo says there is something to
-				     take down. A page's own record is not this row: the page pressed
-				     for it. The popup draws this for the screen it is on; the panel,
-				     which has the room, draws it for every screen. -->
+				     that takes down what is up (§7.13). **One act, one word, one press**:
+				     the pages say `Cast`, and so does this; `cast_of` still decides the
+				     verb the press becomes, and its sentence is the button's title. It
+				     sends what the hand holds — the queue as a session, else the record
+				     with its kind's own verb — so `Present` and `Play this` standing side
+				     by side is gone for good (§7.12). `Dismiss` joins it only when the echo
+				     says there is something to take down. A page's own record is not this
+				     row: the page pressed for it. The popup draws this for the screen it
+				     is on; the panel, which has the room, draws it for every screen. -->
 				{#if (popup ? row.here : true) && !(row.here && claim?.quiet) && (cast_act || dismissable_of(row.row))}
 					<div class="acts">
-						{#if cast_act === "present"}
-							<button data-cast-present title={cast_line} on:click={() => present_here(row.row)} disabled={busy}
-								>Cast</button
-							>
-						{:else if cast_act === "play"}
+						{#if cast_act}
 							<button data-cast-play title={cast_line} on:click={() => send_current(row.row)} disabled={busy}
 								>Cast</button
 							>

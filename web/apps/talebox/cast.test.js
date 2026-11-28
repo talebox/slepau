@@ -336,23 +336,28 @@ test("a pick attaches; only a nomination or the card's own Cast sends", () => {
 	// the palm moving, not the pick casting — the nomination is still the only record
 	// the panel sends for.
 	assert.doesNotMatch(pick, /send_current|send_named\(want\)|write\(\s*row\.device,\s*"(play|load|present)"/, "a bare pick writes no bed or show act")
-	// the two doors that still send are the panel's own: the record it holds
+	// **the one door that still sends is the panel's own Cast** (§7.13's row 2): it
+	// sends what the hand holds — the queue as a session, else the record with
+	// `cast_of(kind).act`'s verb — and `data-cast-present` is gone, because the
+	// same offer written twice was the whole of §7.12
 	assert.match(CAST, /function send_current\(row\)/)
 	assert.match(CAST, /on:click=\{\(\) => send_current\(row\.row\)\}/)
-	assert.match(CAST, /on:click=\{\(\) => present_here\(row\.row\)\}/)
-	// **what became of the palm's music is `hand.js::hand_over`'s (moved) or
-	// `attach`'s pause** (kept, paused, and drawn by `Screens.svelte`), never
-	// silence nobody can see — and the press brings its own body, so it must not
-	// hand the palm's over first (0c: the two writes would race).
-	const present = CAST.slice(CAST.indexOf("function present_here("), CAST.indexOf("function dismiss("))
-	assert.match(present, /write\(row\.device, "present"/)
-	assert.doesNotMatch(present, /hold\.take\(/, "the press itself claims nothing: the verb does")
-	// **the palm's body is handed over before the write** (0a): `present` attaches,
-	// and `attach` alone is a pause — so a picture sent while the palm was playing
-	// has to move the music first (`hand.js::hand_over`, a no-op at a screen that
-	// is already playing and for any body that is not a bed's)
-	assert.match(present, /return hand_over\(row\.device\)\.then\(/, "the present press hands the palm's body over")
-	assert.match(HAND, /if \(cast_of\(held\.kind \|\| "audio"\)\.act !== "play"\) return Promise\.resolve\(\),?/, "a film is not handed to a bed")
+	assert.doesNotMatch(CAST, /present_here|data-cast-present/)
+	const cast = CAST.slice(CAST.indexOf("function send_current("), CAST.indexOf("function dismiss("))
+	assert.match(cast, /if \(want === "load"\) return write\(row\.device, "load", \{ session \}\)/)
+	assert.match(cast, /if \(want === "play"\) return write\(row\.device, "play"/)
+	assert.match(cast, /write\(row\.device, "present"/)
+	// **the press brings its own body**: nothing is handed over for a play/load,
+	// and a present — a show *over* the bed — keeps the palm's handover (0a/0c)
+	assert.match(cast, /hold\.take\(row\.device, \{ carry: want === "present" \}\)/)
+	// **the fold says which body it is, once**: the queue when the element really
+	// is on the queue's own item (`Bar.svelte`'s `on_queue`), else the record's kind
+	assert.match(CAST, /\$: on_queue = in_queue \|\| \(!held && !!session\)/)
+	assert.match(CAST, /\$: cast_act = on_queue \? "load" : held \? cast_of\(cast_kind\)\.act : null/)
+	assert.match(CAST, /\$: cast_kind = \$sound\.kind \|\| "audio"/)
+	// **the palm's body is handed over only where a body can move** (0b) — and it
+	// is the guard's own cell, not a second spelling in the press
+	assert.match(HAND, /if \(cast_of\(held\.kind \|\| "audio"\)\.act !== "play"\) return Promise\.resolve\(\)/, "a film is not handed to a bed")
 	assert.match(HAND, /if \(active_of\(row\)\) return Promise\.resolve\(\)/, "nor to a screen that is already playing")
 	// and a pick's hold claims (and `@stores/screens::claim` is what publishes
 	// `remote$`, where `strip` and the row's transport read their truth) — one

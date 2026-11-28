@@ -110,6 +110,7 @@
 		present_said_of,
 		press_of,
 		press_of_row,
+		rest_of,
 		screen_at,
 		shown_said,
 		strip_of_bar,
@@ -304,26 +305,6 @@
 		held && !in_queue
 			? `Cast: it ${cast_of($sound.kind || "audio").said}.`
 			: "Cast: it plays the hand's queue on the screen.";
-	/** **what a pin would pin this screen to** (§7.5): the record a page nominated,
-	 *  else the reel the hand's queue is holding (a photo frame's slideshow), else
-	 *  the record the shell's one element holds — and *the gear* when nothing is
-	 *  held, which is the one-press way back to "no pin". */
-	$: pin_home = (() => {
-		if (nom)
-			return nom.session
-				? { session: nom.session }
-				: { record: nom.record, kind: nom.kind, title: nom.title || nom.record };
-		const reel = $queue$?.kind === "reel" ? session_of($queue$) : null;
-		if (reel) return { session: reel };
-		if ($sound.id) return { record: $sound.id, kind: $sound.kind || "", title: $sound.title || $sound.id };
-		return "gear";
-	})();
-	$: pin_words =
-		typeof pin_home === "string"
-			? "the gear"
-			: pin_home.session
-				? pin_home.session.title || "the reel"
-				: pin_home.title || pin_home.record;
 	/** **One line of state about the screen this hand is on** (§7.13) — a
 	 *  takeover, a holder, a screen that went quiet (`cue.js::claim_said`, the
 	 *  room's own strip reads it too, §7.14) — and the one case the strip cannot
@@ -364,6 +345,8 @@
 		// `holds_of` is the *other* question (is anything on the screen at all).
 		const bed = bed_of(row.bed);
 		const bed_holds = !!bed.record || listed(bed);
+		// **what a pin at this row would write** (§7.5): what the screen is showing now
+		const pin = pin_of(row);
 		// **never the screen's own handle for a title** (§7.13): `@stores/bar`'s loud
 		// name falls back to the screen's device when nothing is playing, so a title
 		// equal to the row's name or device is the id trying to get on the glass.
@@ -403,9 +386,45 @@
 			over,
 			error: String(live?.error_said || error_said_of(row.error)),
 			home: String(live?.home_said || home_said_of(row.idle)),
+			// **what it rests on, and what a press would make its rest** (§7.5): both
+			// are the *screen's* facts — its `idle` said (`rest_of`), and what is cast
+			// on it right now as the `idle` a `pin` would write (`pin_of`)
+			rest: rest_of(row.idle),
+			pin,
+			pin_words: pin ? rest_of(pin) : "",
 			held: holder && holder !== me() ? `held by ${holder}` : "",
 			age: age_said_of(row, now),
 		};
+	}
+
+	/**
+	 * **What a press would make this screen's rest** (§7.5) — **what it is showing
+	 * right now**, as the `idle` group's own three shapes: a show's record (a
+	 * picture, a note, a film), a show's list (a reel), else the bed's list or its
+	 * lone record. `null` when the screen holds nothing: a screen at its rest has
+	 * nothing to pin, and *the gear* is a press of its own rather than the answer an
+	 * empty hand falls back to.
+	 *
+	 * **The screen's truth, never the hand's hold** — the owner: *"the pin
+	 * specifically doesn't seem like it works at all. All I see is always pin to
+	 * gear (even if music is playing or an image is being shown)"*. The pin used to
+	 * read `$nomination$`/`$queue$`/`$sound`, and a hand attached to a screen holds
+	 * nothing by definition (`hand.js::hand_over` moves its body or `attach` pauses
+	 * it), so the press said `Pin to the gear` at every screen in the room.
+	 *
+	 * **A `home` is never narrowed** (§7.5): a record pins as `{record, kind}`, a
+	 * list as its **key** (`{kind, source}` — `reel`, `album`, `playlist`), which is
+	 * the same two shapes `home_of` reads back (`cue_read.js:49-55`).
+	 */
+	function pin_of(row) {
+		const show = row.show;
+		if (show?.list?.source)
+			return { kind: String(show.list.kind || "reel"), source: String(show.list.source) };
+		const shown = String(show?.record ?? "");
+		if (shown) return { record: shown, kind: String(show.kind ?? "") };
+		const bed = bed_of(row.bed);
+		if (bed.source) return { kind: String(bed.kind ?? ""), source: String(bed.source) };
+		return bed.record ? { record: bed.record, kind: String(bed.kind ?? "") } : null;
 	}
 
 	/** Ask one row's owner for its words, once per state it names (`items_of` and
@@ -597,17 +616,19 @@
 		return Promise.resolve();
 	}
 
-	/** **Pin this screen to what the hand is holding** (§7.5) — a pin is a hand's
-	 *  act for the reason a name is: a screen has no input. The press picks the
-	 *  screen (so the strip and its `home:` line are where the person lands),
-	 *  writes the `pin` cue, and casts nothing: a pin is what a screen does when
-	 *  nobody is casting, not a cast. Pinning *the gear* is the way back to no pin. */
-	async function pin_screen(row) {
-		const home = pin_home;
+	/** **Make what this screen is showing its rest** (§7.5) — a pin is a hand's act
+	 *  for the reason a name is: a screen has no input. **The press is the row's own
+	 *  word** ([`pin_of`] for what is cast on it, `"gear"` for the gear, which is
+	 *  the other, explicit way back to "no pin"), and it works whether or not this
+	 *  hand holds anything.
+	 *
+	 *  **Not a move**: nothing is claimed and nothing attached — pinning is a
+	 *  configuration act *at* a screen, the same class as the `present` claim deleted
+	 *  in `ea89ee0d`. The panel's own `device` still moves, because a person should
+	 *  see the screen they just wrote to. */
+	async function pin_screen(row, home) {
 		device = row.device;
-		hold.take(row.device);
-		await write(row.device, "pin", { home });
-		drop_nomination();
+		if (home) await write(row.device, "pin", { home });
 	}
 
 	/** **Release to its home** (§7.5, §7.6) — whatever is cast comes off and the
@@ -871,21 +892,35 @@
 					</div>
 				{/if}
 				<!-- **the pin** (§7.5): every row, both densities — the press the old
-				     picker's rows wore. A screen that went quiet hears nothing (§7.1), so
-				     its row loses it. **No way out here**: a hand cannot change *another*
-				     device's pose (§1, §7.10) — the screen's own hold is its way out. -->
+				     picker's rows wore. **Two honest presses**: one makes what the screen
+				     is *showing right now* its rest (drawn only when there is something
+				     to pin), the other makes it the gear — a choice of its own, never the
+				     silent fallback for an empty hand (drawn only when the screen does
+				     not already rest there), and the row says where it rests today.
+				     A screen that went quiet hears nothing (§7.1), so its row loses
+				     them. **No way out here**: a hand cannot change *another* device's
+				     pose (§1, §7.10) — the screen's own hold is its way out. -->
 				{#if !(row.here && claim?.quiet)}
 					<div class="acts">
-						<!-- **Two honest words** (§7.5): with nothing held the press un-pins
-						     the screen to its gear, and it says so — the old `Pin` could mean
-						     either. -->
-						<button
-							class="pin"
-							data-cast-pin
-							title={`Pin this screen to ${pin_words}`}
-							on:click={() => pin_screen(row)}
-							disabled={busy}>Pin to {pin_words}</button
-						>
+						<span class="rest" data-cast-rest={row.rest}>rests on: {row.rest}</span>
+						{#if row.pin}
+							<button
+								class="pin"
+								data-cast-pin
+								title={`Make ${row.pin_words} this screen's home`}
+								on:click={() => pin_screen(row.row, row.pin)}
+								disabled={busy}>Pin to {row.pin_words}</button
+							>
+						{/if}
+						{#if row.rest !== "the gear"}
+							<button
+								class="pin"
+								data-cast-pin-gear
+								title="Make the gear this screen's home"
+								on:click={() => pin_screen(row.row, "gear")}
+								disabled={busy}>Pin to the gear</button
+							>
+						{/if}
 					</div>
 				{/if}
 				{#if popup}
@@ -1096,6 +1131,17 @@
 		flex-wrap: wrap;
 		align-items: center;
 		gap: 0.35rem;
+	}
+
+	/* **Where the screen rests, said beside the press that would change it**
+	   (§7.5): the pin read only what the *hand* held, so a person attached to a
+	   screen saw `Pin to the gear` at every one of them and no word about what the
+	   screen actually rests on. Information, not a press — the house's rule for a
+	   line of facts. */
+	.rest {
+		font-size: 0.72rem;
+		opacity: 0.6;
+		white-space: nowrap;
 	}
 
 	/* **The row's transport, first in the row's own vocabulary** — the same shape

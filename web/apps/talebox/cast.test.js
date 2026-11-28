@@ -324,6 +324,12 @@ test("a pick attaches; only a nomination or the card's own Cast sends", () => {
 	assert.match(CAST, /if \(want\) send_named\(want, row\.device\)\.then\(\(ok\) => ok && drop_nomination\(\)\);/)
 	const pick = CAST.slice(CAST.indexOf("function pick("), CAST.indexOf("function let_go("))
 	assert.match(pick, /hold\.take\(row\.device\);/)
+	// **a bare pick writes no bed or show act of the panel's** — the rule stands.
+	// What changed under it is `hand.js::hand_over`: a press that arrives with the
+	// palm *playing* brings that body along (a `play` and a `seek`), because the door
+	// is the arrival and `attach` alone left the song stopped at both ends. That is
+	// the palm moving, not the pick casting — the nomination is still the only record
+	// the panel sends for.
 	assert.doesNotMatch(pick, /send_current|send_named\(want\)|write\(\s*row\.device,\s*"(play|load|present)"/, "a bare pick writes no bed or show act")
 	// the two doors that still send are the panel's own: the record it holds
 	assert.match(CAST, /function send_current\(row\)/)
@@ -585,10 +591,28 @@ test("the card's top channel is its transport's, and one act has one word", () =
 	assert.doesNotMatch(CAST, /disabled=\{busy \|\| !claim\?\.session\}/)
 	assert.match(CAST, /\{#if claim\?\.session && !claim\?\.quiet\}[\s\S]{0,300}?<button data-cast-take/)
 	assert.match(CAST, /\{#if holds_of\(row\.row\) && !claim\?\.quiet\}[\s\S]{0,300}?data-cast-release/, "a quiet screen hears no release")
-	// **two honest words for a pin** (§7.5): `Pin` could mean pin or un-pin,
-	// and the family page's `Pins` is a different idea entirely — it says what it
-	// is, an extra copy
-	assert.match(CAST, /Pin to \{pin_words\}/)
+	// **the pin says what it is, and it is the screen's own truth** (§7.5) — the
+	// owner: *"the pin specifically doesn't seem like it works at all. All I see is
+	// always pin to gear (even if music is playing or an image is being shown)"*.
+	// The press read only what the *hand* held, and an attached hand holds nothing
+	// by definition (its body moved or was paused), so it said `Pin to the gear` at
+	// every screen. Now: the row says **what the screen rests on today**, one press
+	// makes **what it is showing now** its rest (`pin_of`), and the gear is the
+	// other press — never the fallback for an empty hand.
+	assert.match(CAST, /rest: rest_of\(row\.idle\)/)
+	assert.match(CAST, /pin_words: pin \? rest_of\(pin\) : ""/)
+	assert.match(CAST, /function pin_of\(row\) \{/)
+	assert.match(CAST, /data-cast-rest=\{row\.rest\}>rests on: \{row\.rest\}/)
+	assert.match(CAST, /\{#if row\.pin\}[\s\S]{0,400}?Pin to \{row\.pin_words\}/, "the press says what it would change it to")
+	assert.match(CAST, /\{#if row\.rest !== "the gear"\}[\s\S]{0,400}?Pin to the gear/, "the gear is a second, explicit choice")
+	// **and pinning is not a move**: it claims nothing and attaches nothing — a
+	// configuration act at a screen, the class of the `present` claim deleted in
+	// `ea89ee0d`
+	const pin = CAST.slice(CAST.indexOf("async function pin_screen("), CAST.indexOf("function release_home("))
+	assert.match(pin, /await write\(row\.device, "pin", \{ home \}\)/)
+	assert.doesNotMatch(pin, /hold\.take\(|drop_nomination\(/, "a pin spends no nomination and takes no hold")
+	// and the family page's `Pins` is a different idea entirely — it is a copy list
+	assert.match(FED, /<summary><b>Extra copies<\/b><\/summary>/)
 	assert.match(FED, /<summary><b>Extra copies<\/b><\/summary>/)
 	assert.doesNotMatch(FED, /<summary><b>Pins<\/b>/)
 	// **the card has a real height budget** (the audit's 390×844): the stack ends

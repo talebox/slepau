@@ -6,6 +6,11 @@
 > `docs/rilti.md` §3/§5, and `docs/ui/chrome.md` §The ladder. Nothing here is a
 > fix; every finding names the file and the line it stands on.
 >
+> **Dated: this is a reader's report on `0bb5886e`, not a rule.** Its `file:line`s
+> are that tree's. Where a finding is about a screen, a cue, cast, attach or the
+> idle, the contract's one home is `docs/vidni.md` §7, and §7 plus the code decide
+> it — not this page.
+>
 > **The gates, run:** `cd web && npm test` — 2838 tests, 2837 pass, 1 skipped,
 > 0 fail. `cargo test -p rilti` — 49 pass (41 lib + 5 door + 3 fold).
 > `svelte/compiler` `parse` + `compile` (`dom` and `ssr`) over all ten

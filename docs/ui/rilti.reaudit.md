@@ -10,7 +10,9 @@
 > answered below), `docs/rilti.md` §5, and `docs/ui/chrome.md` §The ladder.
 >
 > **Nothing here is a fix.** Every finding names the file and the line it stands
-> on; the one-line remedy is a sentence, not an edit.
+> on; the one-line remedy is a sentence, not an edit. **It is also dated**: the
+> `file:line`s are the slices' own, and where a finding is about a screen, a cue,
+> cast, attach or the idle, `docs/vidni.md` §7 owns the contract and decides it.
 >
 > **The gates, run.** `cd web && npm test` — **2917 tests, 2917 pass, 0 fail**
 > (22.7 s). `cargo test -p rilti` — **50 pass** (42 lib + 5 door + 3 fold).

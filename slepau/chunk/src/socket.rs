@@ -166,7 +166,8 @@ common::resources! {
 		Stage = "stage/{device}" (ReadWrite),
 		/// **A device's own word about its own hardware** — `{word, at, by}`
 		/// (`docs/vidni.md` §1, §7.10) and **the one home of the pose**: the device is
-		/// its only author (a hand cannot write it, and the box refuses a foreign
+		/// its only author (a hand cannot write *another* device's row — its own is
+		/// changed from its own settings row — and the box refuses a foreign
 		/// one), it reads this row, and it has no field on `stage/{device}` to answer
 		/// with. Later wins by `(at, by)` on the device's own clock; this row is never
 		/// the room's state.
@@ -727,7 +728,8 @@ fn dispatch(
 
 		// **A device's own pose word** (`docs/vidni.md` §1, §7.10): the one row about
 		// this device's hardware, `pose/{device}` = `{word, at, by}`, and **only the
-		// device writes it** — a hand cannot change any device's pose. Later wins by
+		// device writes it** — no hand changes *another* device's pose (its own is
+		// changed from its own settings row). Later wins by
 		// `(at, by)`. There is no `pose` field on the stage row, so the row can never
 		// be the roster's: it pings itself and nothing else.
 		Chunk::Pose => {

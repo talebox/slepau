@@ -134,8 +134,9 @@ function settle(word, pose, touch, device_id = "") {
  * row is a word the next load replays (the owner: *"making a browser tab a
  * screen doesn't stick? a reload briefly makes it a screen and then it comes
  * back as a hand"*). **The device is the row's only author**: a hand cannot
- * change any device's pose, so a browser speaks for its own row and nothing
- * else. Fire-and-forget: a page with no box behind the wire still keeps the
+ * change *another* device's pose, so a browser speaks for its own row and nothing
+ * else (its own settings row is where its own word is chosen, `@stores/pose::turn`).
+ * Fire-and-forget: a page with no box behind the wire still keeps the
  * word locally (`keep` above), and a word the box refuses only means the row
  * that stands is the answer.
  */

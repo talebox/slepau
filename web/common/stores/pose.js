@@ -41,7 +41,8 @@ export const WORDS = POSE_WORDS;
 
 /**
  * **This device's name**, in a browser's own store — the id a cue is
- * addressed to (`docs/vidni.md` §7.1: `stage/{device}`, `cue/{device}`). In the app it is the
+ * addressed to (`docs/vidni.md` §7.1: the row is `stage/{device}`, and there is
+ * no `cue` row). In the app it is the
  * shell's `ShellState::device` (`babab-dabab`, the name every entry the device
  * queues is signed under); a browser has none, so it mints one and keeps it,
  * exactly as it keeps the pose *word* and for the same reason — the pixel lane

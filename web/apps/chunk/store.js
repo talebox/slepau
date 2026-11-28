@@ -144,9 +144,11 @@ class ChunkDB extends SocketDB {
 		//
 		// **A ping is a frame with no `value` at all, never one whose value is
 		// falsy** (`@stores/socket::is_ping`). This test used to read `!m.value`,
-		// and the shell asks for this device's own `cue/{device}` row on every
+		// and the shell asks for this device's own `stage/{device}` row on every
 		// page (`@stores/screens::watch`) — a row the box answers with `null`
-		// until a hand casts to this device. So the answer was read as news, and
+		// until this device acts at it (the field was `cue/{device}` when this was
+		// measured, 2026-11-25, and `docs/vidni.md` §7.1 has no `cue` row now). So
+		// the answer was read as news, and
 		// news is a re-ask: 5 087 asks and 5 087 answers in two idle minutes on
 		// the shell's home, 4 362 in two on a note's editor — a websocket
 		// "going crazy" with nothing at all happening (measured 2026-11-25). An

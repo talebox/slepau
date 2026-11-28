@@ -168,8 +168,9 @@ type Subscriptions = Record<string, Subscription>
  * **A ping is a frame with no `value` at all** — `{resource}` and nothing else
  * (`common/src/socket.rs`): the box saying a resource moved, not answering
  * with it. A value of `null` is the *other* thing: an answer, the box holding
- * nothing there — a `cue/{device}` no hand has written yet (`slepau/chunk`'s
- * `Chunk::Cue`: "the row, or `null` for a screen nobody has spoken to"), a
+ * nothing there — a `stage/{device}` no screen has written yet (`slepau/chunk`'s
+ * `Chunk::Stage`: the row, or `null` for a device nobody has acted on,
+ * `socket.rs:693-698`), a
  * `views/mark` before the first read.
  *
  * The two are one character apart on the wire and worlds apart in meaning, and
@@ -178,7 +179,8 @@ type Subscriptions = Record<string, Subscription>
  * page asked, heard `null`, asked again, and the box answered as fast as the
  * wire allowed — 5 087 asks and 5 087 answers in two idle minutes on the
  * shell's home, and again on a note's editor (measured 2026-11-25, the box's
- * `cue/{device}` row). Every store that reacts to a ping decides with this,
+ * `stage/{device}` row — `cue/{device}` was that day's name and no longer
+ * exists, `docs/vidni.md` §7.1). Every store that reacts to a ping decides with this,
  * and no store may decide with `!m.value`.
  */
 export const is_ping = (m: SocketMessage) =>

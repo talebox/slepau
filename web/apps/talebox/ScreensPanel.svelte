@@ -824,7 +824,7 @@
 				{/if}
 				<!-- **the pin** (§7.5): every row, both densities — the press the old
 				     picker's rows wore. A screen that went quiet hears nothing (§7.1), so
-				     its row loses it. **No way out here**: a hand cannot change any
+				     its row loses it. **No way out here**: a hand cannot change *another*
 				     device's pose (§1, §7.10) — the screen's own hold is its way out. -->
 				{#if !(row.here && claim?.quiet)}
 					<div class="acts">

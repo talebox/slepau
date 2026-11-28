@@ -46,7 +46,7 @@ class ChunkDB extends SocketDB {
 		 * plays, and a heartbeat that rang the machine's gear would be a room ticked
 		 * at for standing still. A `cue` is a hand's act on a room, not news for a
 		 * pocket — the hand that wrote it did it, and the hand that lost the
-		 * screen reads it where it asked (`Cast.svelte`), not on its gear.
+		 * screen reads it where it asked (`ScreensPanel.svelte`), not on its gear.
 		 */
 		this.quiet_resources = ["views/mark", "stage", "cue"]
 	}

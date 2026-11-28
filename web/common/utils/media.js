@@ -108,7 +108,7 @@ export const VIDEO_STAGE_Q = "type=image/webp&max=1000_2&ss=1"
  * guards are 34–270 px wide. A picture on a television is the whole room —
  * 1600×1000 at the desk size and larger on a wall — so the 500 rung is upscaled
  * ~3× and reads soft (the owner, 2026-11-25: *presenting an image on a screen
- * loads only its low resolution version?* yes — `screens.js::truth_of` handed a
+ * loads only its low resolution version?* yes — `screen.js::truth_of` handed a
  * presented record the facts door's own poster key, whatever the screen).
  *
  * `max=N_2` is an **area** bound, so this is the box, not a width: 2000² covers

@@ -119,7 +119,14 @@
 	 *  row that says this hand + cast button and instead put the cast button on the
 	 *  left side of the controls like we did in rilti's player*. The caller names it
 	 *  (`""` draws none — a door that cannot act is not a control) and hears the
-	 *  press as `cast`. */
+	 *  press as `cast`.
+	 *
+	 *  **And no caller names it, at `ea89ee0d`.** This component's one mount is
+	 *  `Player.svelte:668` (a chat's strip or a tile), which passes no `cast` and
+	 *  listens for no `on:cast`; the room's rows are `ScreenRow`'s and their door is
+	 *  its own (`docs/vidni.md` §7.13). So the button drawn below is reachable by
+	 *  nothing today — kept, not rewritten, because a spec's sentence is not a
+	 *  reason to delete a component's shape. */
 	export let cast = "";
 	/** **Is the door the accent's?** — true while this hand *is* on a screen, so the
 	 *  one glyph says which way it will act (the owner, 2026-11-25: *that screen

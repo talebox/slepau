@@ -677,12 +677,15 @@ test("every picture Media mounts hides itself until its own bytes are up", () =>
 	// the rung the browser picked is still queued. The ask is normalized to the
 	// door's own path first — an element's `currentSrc` carries the loopback
 	// origin once the body rides it (`@utils/origin::media_url`), and the door
-	// is what can answer "building, come back".
+	// is what can answer "building, come back". The normalize is the *page's one
+	// pin* now (`@stores/upgrade::key_of`), so the room's sleeve and this stage
+	// file under one key; the call site here stays the viewer's own.
 	assert.match(
 		media,
 		/const asked = key_of\(event\?\.target\?\.currentSrc \|\| event\?\.target\?\.src \|\| src\);/
 	)
-	assert.match(media, /const raw = media_path\(url\);/, "and the origin comes off that ask")
+	const UPGRADE = src_of("../../common/stores/upgrade.js")
+	assert.match(UPGRADE, /const raw = media_path\(url\);/, "and the origin comes off that ask")
 	// …and a broken warm landing stays cold (a broken image is `complete`)
 	assert.match(media, /landed\(im\.complete, im\.naturalWidth\) \? yes\(\) : no\(\)/)
 })

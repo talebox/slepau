@@ -321,26 +321,19 @@
 		<!-- **a screen holding nothing is its name and where it rests**, dimmer
 		     (§7.5), and the whole line is the door. **A device id is a handle, never
 		     glass** (§7.13): the row draws the name a hand gave it and nothing when
-		     there is none; the id stays the panel's key and this press's label.
-
-		     **A row with no word for its door is no press** — the device this page *is*
-		     (`ScreensPanel`'s `mine`), and a screen that cannot be cast to. It is drawn
-		     as the same card with the same words, as a `div`: a button with no name is
-		     a control a reader cannot say (`the bar's HEAD shape, `Bar.svelte`). -->
-		<svelte:element
-			this={row.attach ? "button" : "div"}
+		     there is none; the id stays the panel's key and this press's label. -->
+		<button
 			class="pick"
-			type={row.attach ? "button" : undefined}
-			on:click={row.attach ? () => dispatch("take") : undefined}
-			role={row.attach ? undefined : "group"}
-			aria-label={row.attach || undefined}
-			title={row.attach || undefined}
+			type="button"
+			on:click={() => dispatch("take")}
+			aria-label={row.attach}
+			title={row.attach}
 		>
 			{#if row.name}<span class="name" data-cast-name>{row.name}</span>{/if}
 			<span class="what" data-cast-what>{row.state}</span>
 			<span class="home" data-cast-row-home>{row.home}</span>
 			{#if row.held}<span class="held" data-cast-held>{row.held}</span>{/if}
-		</svelte:element>
+		</button>
 	{/if}
 {:else}
 	<div
@@ -721,10 +714,7 @@
 	   *"i can't really tell what attaches what doesn't"*) — the press that attaches
 	   is the only `.screen` button a row draws, so the caption may be stated once,
 	   quietly, at the end of the line it belongs to */
-	/* **the caption belongs to a press** — a row with no door says nothing beyond
-	   its own words, and the word `Attach` over a card that cannot be pressed was
-	   the third thing a pick said (`cue_read.js::cast_door_of`'s rule) */
-	button.pick::after {
+	.pick::after {
 		content: "Attach";
 		margin-left: auto;
 		font-size: 0.72rem;

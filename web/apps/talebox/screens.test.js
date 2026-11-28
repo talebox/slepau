@@ -179,7 +179,7 @@ test("a screen holding nothing leads with its name and tails with where it rests
 	// 2026-11-29: *"only show the screen name if its not an id"*)
 	assert.match(
 		ROOM,
-		/title: here \|\| holding\s*\n\s*\? words\.strong\s*\n\s*: shown_name_of\(row\) \|\| \(String\(row\.device\) === me\(\)/,
+		/title: here \|\| holding \? words\.strong : shown_name_of\(row\)/,
 		"the reading's own word on the head, the given name on a row",
 	);
 	assert.doesNotMatch(glass_of(ROOM), /\bname_of\(row\)/, "an id is a handle, never glass");
@@ -460,7 +460,7 @@ test("a row says what is up over the sound, and what kind of thing it is", () =>
 	// **the strong word** is the title, or the kind where a title would say nothing —
 	// and it reaches the card as the fold's own line (4b: `title_of_row` was a third
 	// call of the same words door per row per tick; the fold asks it once)
-	assert.match(ROOM, /title: here \|\| holding\s*\n\s*\? words\.strong\s*\n\s*: shown_name_of\(row\) \|\| \(String\(row\.device\) === me\(\)/);
+	assert.match(ROOM, /title: here \|\| holding \? words\.strong : shown_name_of\(row\)/);
 	assert.equal(title_of(row({ show: { record: "pic", kind: "raster" } }), "tavla_f953e2a2.png"), "a picture");
 	// **a sleeve only where a door can answer** (`cue.js::poster_of`), and the room
 	// never asks a note's id at kurji's facts door (`chunk_owned`). **The sleeve is
@@ -549,7 +549,7 @@ test("the room's head is one of four poses, and every one of them is drawn", () 
 	// the pose (4b, §3: two markup branches and a separate `.strip` block became one row)
 	const head = ROWS;
 	assert.match(ROOM, /\$: head_said =\s*\n\t*pose === "bar"\s*\n\t*\? \$bar\.blank/);
-	assert.match(head, /title: here \|\| holding\s*\n\s*\? words\.strong\s*\n\s*: shown_name_of\(row\) \|\| \(String\(row\.device\) === me\(\)/, "a pose is one sentence in the same row");
+	assert.match(head, /title: here \|\| holding \? words\.strong : shown_name_of\(row\)/, "a pose is one sentence in the same row");
 	assert.match(ROOM, /: pose === "quiet"\s*\n\t*\? QUIET_SAID\s*\n\t*: LANDING_SAID/);
 	assert.equal(LANDING_SAID, "waiting for the screen…");
 	assert.equal(QUIET_SAID, "The screen went quiet.");

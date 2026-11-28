@@ -581,13 +581,7 @@ test("the card's top channel is its transport's, and one act has one word", () =
 	// resolved title (`screens_list.js::row_words`), the bar's strip, the state and
 	// home sentences — and the name is the one a hand gave it (`row.name`); the
 	// device id is only the row's key and the door's accessible name
-	// **a device this page is says so, and is no press** (the owner, 2026-12-03:
-	// *"the sound pill's row has unknown where device name is supposed to be"*): the
-	// box keeps a stage row for every device, this one included and unnamed, so the
-	// name slot carries the one true word and the row's door word is "" — a button a
-	// reader cannot say is not a control (`ScreenRow` draws it as a `div`)
-	assert.match(CAST, /name: mine \? String\(row\.name \|\| "This device"\) : String\(row\.name \|\| ""\)/)
-	assert.match(CAST, /const mine = String\(row\.device\) === me\(\)/)
+	assert.match(CAST, /name: String\(row\.name \|\| ""\)/)
 	assert.match(CAST, /const live_title = String\(live\?\.title \|\| ""\)/)
 	assert.match(CAST, /live_title !== String\(row\.device\) && live_title !== String\(row\.name \|\| ""\)/)
 	assert.match(CAST, /present_said_of\(row\.show, \{ transport: true, holds: bed_holds \}\)/)
@@ -599,7 +593,7 @@ test("the card's top channel is its transport's, and one act has one word", () =
 	assert.doesNotMatch(CAST, /words_of\(/, "a row does not draw the tier's placeholder word")
 	// **the picker's door says what it attaches to** (the row's only press, now
 	// `ScreenRow`'s `panel` shape): the panel hands the word, the row draws it.
-	assert.match(CAST, /attach: row\.mine \? "" : `Cast to \$\{row\.name \|\| row\.device\}`/)
+	assert.match(CAST, /attach: `Cast to \$\{row\.name \|\| row\.device\}`/)
 	assert.match(CARD, /aria-label=\{row\.attach\}/)
 	// **one act, one word** (`Cast` everywhere the pages already say it), and the
 	// sentence after it is `cast_of().said`, with no kind in brackets

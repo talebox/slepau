@@ -115,10 +115,10 @@ row at `:684`, `:690`, `:712`, `:718` and `apps/talebox/Vidni.svelte:306`, both
 through `@stores/pose::turn`) — so the box refuses a write that names any other
 author (`slepau/chunk/src/db/cue.rs`'s `Cues::pose_apply` and `socket.rs`'s
 `Pose` arm), and the picker offers no such press (§7.10). A browser has no
-`device.json`, so its row is the only box-side
-home its word has: `@stores/pose::turn` writes it (`{word, at, by}`, authored by
-the device), and a load replays it. A row from **before** that load is the word
-the load already read — state, never news — which is what makes a kept `screen`
+`device.json`, so its row is the only box-side home its word has:
+`@stores/pose::turn` writes it (`{word, at, by}`, authored by the device), and a
+load replays it. A row from **before** that load is the word the load already
+read — state, never news — which is what makes a kept `screen`
 stick; a row written after it is the same device from another surface, and is
 applied at the next load, like every pose.
 
@@ -2648,7 +2648,7 @@ way back short of clearing the app's data.
 owner: a hand writes the *other* device's row, so a `hand` ask outlived the
 person's word and every load obeyed the ghost (the owner: *"making a browser tab
 a screen doesn't stick? a reload briefly makes it a screen and then it comes back
-as a hand"*). **A hand cannot change any device's pose** (§1): the picker's
+as a hand"*). **A hand cannot change another device's pose** (§1): the picker's
 *Switch to hand* is deleted, the box refuses a foreign author, and a television
 you cannot reach is changed by its own remote — the hold's Enter/Space — or by
 its own account page if it can draw one. `pose/{device}` is the device's own

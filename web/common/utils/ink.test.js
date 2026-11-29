@@ -19,7 +19,7 @@ import { INK_SEEK_S, INK_TAU_MS, ink_at } from "./ink.js";
 const sample = (over = {}) => ({ position: 10, secs: 100, playing: true, sampled_at: 1000, ...over });
 
 const near = (a, b, eps = 1e-9) => Math.abs(a - b) <= eps;
-const drawn = (frac, at, position = 10) => ({ frac, at, position, sampled_at: 1000, playing: true });
+const drawn = (frac, at, position = 10) => ({ frac, at, position, sampled_at: 1000, playing: true, secs: 100 });
 
 test("linear advance: a frame is where the sample plus the time since it is", () => {
 	// the first frame has nothing to carry: the sample's own line *is* the answer
@@ -196,6 +196,40 @@ test("a scrub is a cut, not a jitter: a press shows where it put the head", () =
 	// clock's line instead of stepping back to the sample's
 	const nudge = ink_at(sample({ position: 10.6, sampled_at: 2000 }), 2000, was);
 	assert.ok(near(nudge.frac, was.frac), `absorbed, not stepped back to 0.106 (${nudge.frac})`);
+});
+
+test("a track change is a new line, never a carried one", () => {
+	// **the owner's second report** (2026-11-29, rilti's own player, on a phone):
+	// *it had moved to a second, different song after pressing next and the scrubber
+	// kept current position (at least the animation did)*. `@stores/sound::play`
+	// writes a new record as **one state**: its item out of `EMPTY`, so `position: 0`
+	// *and* `playing: false` (`stores/sound.js:777`, `:121`), with the length
+	// `measured` already knows for it (`stores/sound.js:782`). The element's `play`
+	// lands a beat later, so the sample at the change is a **paused 0:00 of another
+	// span** — and "a pause is a hold, never a rewind" then held the previous
+	// record's head across it, and went on holding it forever: the seek test asks
+	// two samples of *one* run, and the next run's own samples agreed with each
+	// other. The number reset (`Bar.svelte:229` reads `$sound.position`, the bar's
+	// `data-position` read 0); the ink did not — exactly what he saw.
+	const a = { position: 100, secs: 240, playing: true, sampled_at: 1000 };
+	let was = ink_at(a, 1000);
+	was = ink_at(a, 2000, was);
+	assert.ok(near(was.frac, 101 / 240), `a second of the first record drawn (${was.frac})`);
+	// the press: the second record's 0:00, one frame before its element says *play*
+	const flip = ink_at({ position: 0, secs: 200, playing: false, sampled_at: 2000 }, 2000, was);
+	assert.equal(flip.frac, 0, `the new record's head is its own 0:00, not 84 s in (${flip.frac})`);
+	// …the body starts, and the ink is on the new record rather than the old head
+	const going = ink_at({ position: 0.06, secs: 200, playing: true, sampled_at: 2040 }, 2040, flip);
+	assert.ok(going.frac < 0.01, `the ink is on the new record (${going.frac})`);
+	// …and it runs on from there, at the phone's own pace
+	const later = ink_at({ position: 1.06, secs: 200, playing: true, sampled_at: 3000 }, 3000, going);
+	assert.ok(Math.abs(later.frac * 200 - 1.06) < 0.05, `a second of the new record, not 85 of them (${later.frac * 200} s)`);
+	// **a length refined for the *same* record is not a track change** — a peaks
+	// payload landing mid-playback re-numbers `secs` (`apps/rilti/Bar.svelte:564`),
+	// and the still-late sample that comes with it must not step the ink back to it
+	const running = ink_at({ position: 10, secs: 200, playing: true, sampled_at: 1000 }, 3000);
+	const refined = ink_at({ position: 11.6, secs: 199.5, playing: true, sampled_at: 3000 }, 3000, running);
+	assert.ok(near(refined.frac, running.frac), `a refined length is not a seek (${refined.frac})`);
 });
 
 test("a sample nobody anchored does not tick, and a face with no length is empty", () => {

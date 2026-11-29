@@ -686,6 +686,11 @@ test("the hand's own sound is the same card as a screen's, with the cast on its 
 	const own = ROOM.slice(ROOM.indexOf("$: own_row"), ROOM.indexOf("$: for (const row"));
 	const own_call = ROOM.slice(own_at, ROOM.indexOf("{/if}", own_at));
 	assert.match(own_call, /shape="sound"/, "no screen: this hand's own sound");
+	// **the palm is an identity only beside another row** (the owner, 2026-12-03):
+	// the count is what the surface really draws — `drawn` is the filtered, reordered
+	// list the `{#each}` above renders, not the roster — and one row has nothing to
+	// be told apart from
+	assert.match(own_call, /many=\{drawn\.length > 0\}/, "the hand's mark is drawn only when a screen's row is");
 	assert.doesNotMatch(own, /class="strip"/, "one object, not a card over a strip");
 	assert.doesNotMatch(own, /class="where own"/, "…and no row says `this hand`");
 	assert.match(own, /door: \$door\$/, "the cast is the row's door");

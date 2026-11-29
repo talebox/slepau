@@ -133,6 +133,14 @@
 	};
 	/** `"read"`, `"sound"`, `"screen"`, `"panel"` or `"bar"` — see the header. */
 	export let shape = "screen";
+	/** **whether the surface that draws this row draws another** — the count is the
+	 *  caller's fact, never a row's: the row is handed one card and cannot see the
+	 *  list. Only the *identity* mark needs it, because the palm is what tells this
+	 *  body's row apart from a screen's (`identity` below) — and the default is
+	 *  `true`, so a caller that names no count keeps today's mark. `Screens.svelte:543`
+	 *  is the one surface that draws a `sound` row; the panel's and the bar's shapes
+	 *  wear no mark at all. */
+	export let many = true;
 
 	/** **What a shape says about itself** — and the only place that says it: the
 	 *  mark it wears, that mark's ink, and the lead of its faint line. The four
@@ -162,9 +170,17 @@
 		panel: { mark: null, ink: "", lead: "" },
 		bar: { mark: null, ink: "", lead: "" },
 	};
-	/** the shape's answer — an unknown shape is a screen's (`shape`'s own default) */
-	const identity = (shape) => IDENTITY[shape] ?? IDENTITY.screen;
-	$: ident = identity(shape);
+	/** the shape's answer — an unknown shape is a screen's (`shape`'s own default).
+	 *  **A lone row wears no palm**: the hand's mark is what tells this body's row
+	 *  apart from a screen's, so with a single row it has nothing to tell apart (the
+	 *  owner, 2026-12-03: *"that icon for the hand should only appear when there's
+	 *  more than 1 row"*); the lead stays, because the words still name the body.
+	 *  Every other mark is a door's, and a door needs no neighbour. */
+	const identity = (shape, many) => {
+		const id = IDENTITY[shape] ?? IDENTITY.screen;
+		return id.mark === HAND && !many ? { ...id, mark: null } : id;
+	};
+	$: ident = identity(shape, many);
 	/** **the faint line, with the lead its shape owns** — prefixed here, where the
 	 *  caller's facts stay the caller's: `Screens.svelte`'s `palm_line` is the
 	 *  artist over the album, and *This device* is the row's own word about the
@@ -412,7 +428,8 @@
 		     named `Local` over his own sound as two identical lines and nothing said
 		     which was his hand (2026-12-03). The row this hand is *on* wears its mark
 		     at the row's end instead (`.go.on`), and the picker and the strip are not
-		     the hand at all (`identity`). -->
+		     the hand at all (`identity`). **A lone row wears no palm**: the mark tells
+		     two rows apart, so with one there is nothing to say (`identity`'s `many`). -->
 		{#if ident.mark && (row.attach || ident.ink === "muted")}
 			<svg
 				class="hint"
@@ -460,9 +477,11 @@
 				<span title={faint}>{faint}</span>
 			</span>
 			<!-- **the row's one door**: the release at a screen this hand is on, the cast at
-			     its own sound — the screen mark, in the accent where the row *is* the screen
-			     the hand is on (§3). Its word is the caller's, so no glyph stands for a door
-			     that cannot act (`cue.js::cast_door_of`). -->
+			     its own sound — **the screen mark**, in the accent where the row *is* the
+			     screen the hand is on (§3). It is not the shape's identity mark (the bar's
+			     door draws the same frame): a lone sound row wears no palm (`identity`),
+			     and the door it casts through is still a screen's. Its word is the caller's,
+			     so no glyph stands for a door that cannot act (`cue.js::cast_door_of`). -->
 			{#if row.door}
 				<button
 					class="go"
@@ -473,7 +492,7 @@
 					title={row.door}
 				>
 					<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-						><path d={ident.mark} /></svg
+						><path d={SCREEN} /></svg
 					>
 				</button>
 			{/if}

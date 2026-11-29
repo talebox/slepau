@@ -55,6 +55,16 @@ function fold_of(src) {
 	return new Function("IDENTITY", "HAND", "SCREEN", `${body}\nreturn identity;`)(IDENTITY, HAND, SCREEN);
 }
 
+/** **the door's glyph, evaluated** — the component's own arrow (`door_mark`), with
+ *  the two marks bound to `marks.js`'s paths, so a cell asks what a row answers
+ *  instead of matching a condition as text. */
+function glyph_of(src) {
+	const at = src.indexOf("const door_mark = ");
+	assert.ok(at > -1, "the component has one door-glyph fold");
+	const body = src.slice(at, src.indexOf("$: door_glyph = ", at));
+	return new Function("HAND", "SCREEN", `${body}\nreturn door_mark;`)(HAND, SCREEN);
+}
+
 /** **the fields the row reads** — the component's own, never a list here */
 const FIELDS = fields_of(ROW);
 /** **one builder per shape**, named for the shape it draws, never for a caller */
@@ -119,11 +129,37 @@ test("a lone row wears no palm: the hand's mark needs a row to tell apart", () =
 		for (const many of [true, false]) assert.deepEqual(identity(shape, many), IDENTITY[shape]);
 	assert.deepEqual(identity("unknown", false), IDENTITY.screen);
 	// a caller that names no count keeps today's mark; `Screens.svelte` hands this
-	// hand's row the count it really draws, and the door stays the screen's
-	// whatever the identity says (a lone palmless row still has a cast door)
+	// hand's row the count it really draws
 	assert.match(ROW, /export let many = true/);
+});
+
+test("a row wears one of the two marks, never both: the palm keeps the ink", () => {
+	// **the owner, 2026-12-05** — *"on my phone just now I saw both cast + hand
+	// superimposed"*: the hand's own row drew the palm at the card's top centre
+	// (`identity`, the slot a detached screen's door wears its frame in) and the
+	// door's screen at its end (`row.door`), two glyphs on one card, a glyph's
+	// width apart. The palm is the identity the owner asked for — the only thing
+	// telling this body's row from a screen's — so it keeps the ink; the door keeps
+	// its box and its word and gives up the drawing.
+	const identity = fold_of(ROW);
+	const glyph = glyph_of(ROW);
+	assert.equal(glyph(identity("sound", true).mark), null, "the row wearing the palm draws no door glyph");
+	// …but a lone row wears no palm, and there the door still draws the screen's
+	// (`1e1528ae`: the mark a palmless row is owed is the one it casts through)
+	assert.equal(glyph(identity("sound", false).mark), SCREEN, "a lone palmless row keeps the screen's");
+	assert.equal(glyph(identity("screen", true).mark), SCREEN, "a screen's row is a door and draws it");
+	assert.equal(glyph(identity("read", true).mark), SCREEN, "…and so is the release at the screen this hand is on");
+	for (const shape of ["panel", "bar"]) assert.equal(glyph(identity(shape, true).mark), SCREEN, shape);
+	assert.equal(glyph(HAND), null, "the palm itself is the answer, wherever it came from");
+	// **the press and its word stay** — the glyph is the only thing the rule takes,
+	// and `row.door` (`cue.js::cast_door_of`'s answer) is still what draws the door
 	const door = ROW.slice(ROW.lastIndexOf("{#if row.door}"), ROW.indexOf("</button>", ROW.lastIndexOf("{#if row.door}")));
-	assert.match(door, /<path d=\{SCREEN\} \/>/, "the room's door draws the screen's frame");
+	assert.match(door, /\{#if door_glyph\}<svg[\s\S]*?<path d=\{door_glyph\} \/>/, "the glyph is the fold's, and it can be none");
+	assert.match(door, /aria-label=\{row\.door\}/, "the press keeps its word");
+	assert.match(door, /title=\{row\.door\}/);
+	assert.match(door, /dispatch\("door"\)/, "and its press");
+	// the palm is still drawn, and still only where `identity` allows it
+	assert.match(ROW, /\{#if ident\.mark && \(row\.attach \|\| ident\.ink === "muted"\)\}/, "the palm is the identity mark");
 });
 
 test("the hand's mark is drawn on the screen's own grid, never typed", () => {

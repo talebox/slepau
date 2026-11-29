@@ -149,6 +149,15 @@ def house_font []: nothing -> string {
 	let woff = $"($OPTICS)/fonts/OpenSans.woff2"
 	let ttf = ".tmp/optics/OpenSans.ttf"
 	if ($ttf | path exists) { return $ttf }
+	# **The scratch dir is this function's to make, not its caller's**: `tv_banner`
+	# asks for the face *before* it makes `.tmp/optics`, so a box that has never
+	# rendered (a fresh worktree, a cleaned `.tmp`) failed at the `cp` below and
+	# took the whole render — and with it the APK's banner — down with it.
+	mkdir .tmp/optics
+	if not ($woff | path exists) {
+		print $"($woff) is missing; the banner's name wears the system sans."
+		return "DejaVu-Sans"
+	}
 	if (which woff2_decompress | is-empty) {
 		print "woff2_decompress isn't installed; the banner's name wears the system sans."
 		return "DejaVu-Sans"

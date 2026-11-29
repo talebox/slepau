@@ -40,13 +40,31 @@ export def ensure_web_deps [] {
 	}
 }
 
-# `web/common/optics/gen` (every page's icons and manifests) and
-# `app/src-tauri/icons` (the shell's `generate_context!` reads icons/icon.png
-# before cargo can compile at all): both are `optics render`'s output.
+# `web/common/optics/gen` (every page's icons and manifests), `app/src-tauri/icons`
+# (the shell's `generate_context!` reads icons/icon.png before cargo can compile
+# at all) and **the Android TV banner the manifest points at**: all three are
+# `optics render`'s output and none of them is committed. The banner was the
+# one nobody asked about, so a regenerated `src-tauri/gen/android` (an `android
+# init`, a cleaned tree) lost it while the other two still existed — and the
+# APK then died at the far end of a build, in AAPT: `resource drawable/banner
+# not found`. A missing output is the answer to "is there anything to render",
+# so ask about all of them, and only about the banner where there is an Android
+# project to build.
+const OPTICS_OUT = ["web/common/optics/gen" "app/src-tauri/icons/icon.png"]
+const OPTICS_BANNER = "app/src-tauri/gen/android/app/src/main/res/drawable-xhdpi/banner.png"
+
+# What `optics render` owes this checkout: nothing on a rendered tree, and the
+# list of missing paths otherwise.
+export def optics_owed []: nothing -> list<string> {
+	let android = (("app/src-tauri/gen/android" | path exists))
+	$OPTICS_OUT
+		| append (if $android { [$OPTICS_BANNER] } else { [] })
+		| where {|p| not ($p | path exists) }
+}
+
 export def ensure_optics [] {
-	if ("web/common/optics/gen" | path exists) and ("app/src-tauri/icons/icon.png" | path exists) {
-		return
-	}
+	let owed = (optics_owed)
+	if ($owed | is-empty) { return }
 	# The tools `optics render` drives; a missing one is a starved machine, not
 	# a missing input to fetch.
 	for tool in [rsvg-convert magick] {
@@ -54,10 +72,11 @@ export def ensure_optics [] {
 			error make --unspanned {msg: $"optics render needs ($tool) on PATH"}
 		}
 	}
-	print "web/common/optics/gen and app/src-tauri/icons are missing — optics render…"
+	print $"($owed | str join ', ') missing — optics render…"
 	optics render
-	if not (("web/common/optics/gen" | path exists) and ("app/src-tauri/icons/icon.png" | path exists)) {
-		error make --unspanned {msg: "optics render left its output missing — see its words above"}
+	let still = (optics_owed)
+	if not ($still | is-empty) {
+		error make --unspanned {msg: $"optics render left ($still | str join ', ') missing — see its words above"}
 	}
 }
 

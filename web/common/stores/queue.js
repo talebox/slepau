@@ -54,7 +54,7 @@
  */
 import { get, writable } from "svelte/store";
 import { fetchJson } from "../utils/network.ts";
-import { pause, play as sound_play, seek, sound } from "./sound.js";
+import { pause, play as sound_play, route_own, seek, sound } from "./sound.js";
 import { plays } from "../../apps/rilti/report.js";
 import { place_of as session_place_of } from "../../apps/talebox/session.js";
 
@@ -311,6 +311,17 @@ function start(queue) {
 	if (!track) return halt();
 	listening.started(track);
 	sound_play(item_of(queue, track));
+	// **A start is a new play, even when the record is the one the element
+	// already holds.** `@stores/sound::play` keeps the body *and the clock* for a
+	// record asked again — a note's strip and its viewer are one sound — but a
+	// queue's place is the item: a step onto a record the line carries twice (a
+	// playlist, *Play next* of the record already on) moved the queue and left
+	// the element, and the wave, at the old second (the owner: *in rilti's own
+	// player, prev/next work, but the seeker stays at the old position instead
+	// of starting from the beginning*). A different record has already been
+	// re-pointed by `play`; this says the same for the one that was not, and it
+	// is the element's own `0:00` too.
+	seek(0);
 }
 
 /** The same start, awaited — [`take`] wants to seek the element only once the
@@ -508,4 +519,19 @@ export function drop_after(at) {
 sound.subscribe((s) => {
 	if (get(attached$)) return;
 	if (departure(get(queue$), s)) step(1);
+});
+
+/** **The card's arrows on this hand's own sound are this queue's** (`docs/vidni.md`
+ *  §7.3) — `@stores/sound` may not import this store (this file imports it), so
+ *  the palm's own pair is installed here: while no screen stands and a queue
+ *  does, the OS's ⏮/⏭ are `step`'s own item either way — the same two verbs
+ *  rilti's bar presses for that state (`Bar.svelte::go`), never a restart and
+ *  never a dead next. `null` is a palm with no queue: a lone sound's ⏮ is its
+ *  start and it has no next (`sound.js::arrow`). `prev`/`next` are the arrows a
+ *  card may *draw* (`card.js::card_acts`): the ends of a list are not a ring, so
+ *  a bar's own glyph is dimmed there and the card's is not drawn. */
+route_own(() => {
+	const queue = get(queue$);
+	if (!queue || get(attached$)) return null;
+	return { prev: !!previous(queue), next: !!next(queue), step };
 });

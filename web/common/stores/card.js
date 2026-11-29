@@ -128,11 +128,13 @@ export function faint_of(bar) {
  * (#270): `prev_meant`/`next_meant` over `bar_state(bar)` is the same fold the
  * bar's glyphs and the room's own arrows ask, so the card can neither draw a
  * press the bar does not have nor name one the room refuses. The hand's own
- * element is the one branch left, because its arrows are the element's facts
- * (a record restarts, a palm has no next).
+ * element is the one branch left, because its arrows are the element's facts (a
+ * record restarts) **and its queue's** (a palm playing a list's track has an
+ * item either way — `own`, handed in by the publisher that can ask it,
+ * `@stores/queue`'s answer while no screen stands).
  */
-export function card_acts(bar, sound) {
-	if (card_own(bar)) return { prev: !!(sound?.src && !sound.ended && !sound.error), next: false }
+export function card_acts(bar, sound, own = null) {
+	if (card_own(bar)) return { prev: !!(sound?.src && !sound.ended && !sound.error), next: !!own?.next }
 	const state = bar_state(bar)
 	return { prev: prev_meant(state), next: next_meant(state) }
 }
@@ -156,8 +158,9 @@ function clock_of(bar) {
  *  the element is the truth: its item's words, its clock, its `ended`/`error`.
  *  Nothing held is nothing to draw; a body that played out or would not load is
  *  not a sound any more (`sound.js`'s own rule, kept here so the card comes
- *  down with it). */
-function own_card(sound, name_of) {
+ *  down with it). `own` is the palm's queue (`@stores/queue`'s answer, handed in
+ *  by the publisher): a lone sound has no next item, a queue's track has. */
+function own_card(sound, name_of, own = null) {
 	if (!sound?.src) return null
 	if (sound.ended || sound.error) return null
 	return {
@@ -171,7 +174,7 @@ function own_card(sound, name_of) {
 		playing: !!sound.playing,
 		position: Math.max(0, Number(sound.position) || 0),
 		duration: Math.max(0, Number(sound.duration) || 0),
-		...acts_of(card_acts({ remote: false }, sound)),
+		...acts_of(card_acts({ remote: false }, sound, own)),
 	}
 }
 
@@ -214,8 +217,8 @@ function room_card(bar, name_of) {
  * draw. A *held* body of the hand's own is drawn even under such a screen — the
  * palm is then the only sound there is.
  */
-export function card_of(bar, sound, name_of = () => "") {
-	if (card_own(bar)) return own_card(sound, name_of)
+export function card_of(bar, sound, name_of = () => "", own = null) {
+	if (card_own(bar)) return own_card(sound, name_of, own)
 	return room_card(bar, name_of)
 }
 

@@ -191,15 +191,14 @@
 <!-- svelte-ignore a11y-no-static-element-interactions -->
 <section class="pair" data-pair>
 	{#if held}
-		<p class="say">To use this screen, approve it from your phone.</p>
+		<p class="say">To use this screen, approve it first.</p>
 		<div class="code" data-pair-code aria-label={`Pairing code ${held.code}`}>
 			{held.code}
 		</div>
 		<div class="square" data-pair-qr>{@html qr}</div>
 		<p class="hint" data-pair-hint>
-			Talebox on your phone → the <b>Auth</b> gear → <b>Federation</b> →
-			<b>Pair a screen</b>, then type these six characters (or scan the square).
-			That gear is the keeper's — ask them if it isn't you.
+			<b>Auth</b> gear → <b>Federation</b> →
+			<b>Pair a screen</b>.
 		</p>
 	{:else}
 		<p class="say">Asking the box for a code…</p>

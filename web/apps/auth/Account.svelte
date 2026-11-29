@@ -361,7 +361,7 @@
 				title={claims.photo ? "Change photo" : "Add a photo"}
 				aria-label={claims.photo ? "Change your photo" : "Add your photo"}
 			>
-				<UserImg size={64} />
+				<UserImg size={128} />
 				<span class="add" aria-hidden="true">+</span>
 			</button>
 			<div class="who-said">

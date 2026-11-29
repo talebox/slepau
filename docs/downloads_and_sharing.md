@@ -85,7 +85,7 @@ So: **`pins.json` inside the media cache directory**,
 - inside the cache dir means per family for free
   (`core/family.rs:567` swaps the `BlobCache` on a family switch) and inside app
   data, so an uninstall or an Android "clear storage" takes bytes and labels
-  together (`lib.rs:305-311`). A cleared cache is a device that never
+  together (`lib.rs:308-314`). A cleared cache is a device that never
   downloaded anything, and that is the whole recovery story.
 
 **The join is split by fact, and that is the cheap answer.**

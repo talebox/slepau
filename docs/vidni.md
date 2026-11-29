@@ -1617,7 +1617,7 @@ list and a lone record at once:
 | `present_step` | `{show: {position: the film's own second ± s, playing}}` — a **target**, not a sample: a hand has no element, so its ±10 s is measured from where the film would be now (`expected_at`) |
 | `name` | `{name: "Kitchen"}` (`null` or `""` un-names it) |
 | `pin` | `{idle: {record, kind}}`, `{idle: {kind, source}}`, or `{idle: "gear"}` — **and the screen is taken with it**: `{bed: NO_BED, show: null}` (`cue_acts.js:311-312`). The box parses the `idle` as the gear, a list `{kind, source}` or a record `{record, kind?}`, and refuses a value naming both (`db/cue.rs:193-230`) |
-| `pose` | `{word}`, one of `auto`, `screen`, `hand` (`cue_acts.js:322`). **No hand presses it either**: the device says its own word (`@stores/pose::turn` → `say`, `pose.js:142-152`) and the box refuses an author that is not the device the row addresses |
+| `pose` | `{word}`, one of `auto`, `screen`, `hand` (`cue_acts.js:322`). **No hand presses it either**: the device says its own word (`@stores/pose::turn` → `say`, `pose.js:166-176`) and the box refuses an author that is not the device the row addresses |
 | a device's sample (the beat, the re-anchor after a seek it obeyed, the one a start writes) | `{bed: {body, position, duration, sampled_at, playing?}}` — `body` is the guard §7.1 describes: the body the seconds were read from, left aside with them when it is not the body that stands; a film's is `{show: {body, position, duration, sampled_at, playing?}}` |
 
 **Those fifteen are the closed list** — `web/apps/talebox/cue_acts.js::act_of`'s
@@ -3510,6 +3510,13 @@ shape and `device` included, because a surface draws it whole.
   ui_mode=… touch=…` when Kotlin answered, `The device wouldn't say what it is`
   when the plugin call failed and Rust drew a desktop's hand — one line, not an
   inspector.
+- **Whether a screen's display actually stays lit.** The page asks when the pose
+  settles (`@stores/pose` → `commands::screen_awake`, `pose_awake.test.js`),
+  Rust passes it through, and Kotlin sets or clears `FLAG_KEEP_SCREEN_ON` on the
+  activity's window (`Vidni.kt::awake`, re-applied on the way in from
+  `MainActivity.onResume`) — but no desk runs an Android window, so the flag's
+  effect is the owner's to see: **a screen left alone stops dimming, and a phone
+  that turned hand sleeps as it did before.**
 - **Whether a television's wifi actually carries the discovery probe** (§7.9.1).
   The desk proves the responder on loopback and the page over a faked
   `nearby()`; what neither can prove is that the owner's access point passes a

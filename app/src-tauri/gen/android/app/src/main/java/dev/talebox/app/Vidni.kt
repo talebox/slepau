@@ -13,6 +13,9 @@
 // answer: the member's word is a file beside `device.key`, and
 // `core::vidni::resolve` turns the two into the pose. This file decides
 // nothing — it only reads what Android already knows.
+//
+// The pose's **other** half lives here too, and it is one flag: a screen's
+// window stays lit (`commands::screen_awake`) — see `awake` below.
 package dev.talebox.app
 
 import android.app.Activity
@@ -20,11 +23,19 @@ import android.app.UiModeManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.view.WindowManager
 import app.tauri.annotation.Command
+import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+
+/** The window's one word: is this device a screen? (`commands::screen_awake`) */
+@InvokeArg
+class AwakeArgs {
+  var awake: Boolean = false
+}
 
 @TauriPlugin
 class Vidni(private val activity: Activity) : Plugin(activity) {
@@ -47,5 +58,60 @@ class Vidni(private val activity: Activity) : Plugin(activity) {
       false
     }
     invoke.resolve(JSObject().put("ui_mode", mode).put("touch", touch))
+  }
+
+  /**
+   * **A screen's window stays lit, and a hand's sleeps.**
+   *
+   * `FLAG_KEEP_SCREEN_ON` is the mechanism: per-window, no permission, and it
+   * leaves with the window — unlike a display wake lock, which a crash can
+   * strand. The page decides the pose (`web/common/stores/pose.js`), so this
+   * is a dumb setter: one flag, and a word that changes nothing is a no-op.
+   *
+   * The two reasons are the pose's own, not this flag's: a screen is a wall
+   * display nobody touches, so the system's sleep timer must not dim it
+   * mid-album; a hand is a phone in a pocket, and one that stayed lit would
+   * drain the battery it was put away with. **So the hand's call clears the
+   * flag** — it must not outlive the pose.
+   *
+   * The `activity` here is the one this plugin was born with, and a rotation
+   * can build another; a window's flags are its own, so the last word is kept
+   * in the companion and re-applied on the way in
+   * (`MainActivity.onResume` → `reapply`). A process death forgets it, and the
+   * page's boot says the pose again.
+   */
+  @Command
+  fun awake(invoke: Invoke) {
+    val word = try {
+      invoke.parseArgs(AwakeArgs::class.java).awake
+    } catch (err: Throwable) {
+      invoke.reject("The window's word made no sense: $err")
+      return
+    }
+    said = word
+    activity.runOnUiThread { lit(activity, word) }
+    invoke.resolve()
+  }
+
+  companion object {
+    /** The last word the page said — per process, because a window is rebuilt. */
+    @Volatile private var said = false
+
+    /** A rebuilt window starts with no flags: say the word again on the way in. */
+    @JvmStatic fun reapply(activity: Activity) {
+      lit(activity, said)
+    }
+
+    private fun lit(activity: Activity, awake: Boolean) {
+      val window = activity.window
+      val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+      val on = (window.attributes.flags and flag) != 0
+      if (on == awake) return
+      if (awake) {
+        window.addFlags(flag)
+      } else {
+        window.clearFlags(flag)
+      }
+    }
   }
 }

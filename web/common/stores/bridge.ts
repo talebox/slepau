@@ -160,6 +160,10 @@ export interface TaleboxBridge {
 	>
 	/** Writes the member's pose word back (`commands::device_word`). */
 	device_word?(word: PoseWord): Promise<PoseState>
+	/** **This window is a screen, or it is not** (`commands::screen_awake`): a
+	 *  screen keeps its display lit, a hand lets it sleep. Optional: a browser
+	 *  has no window of ours to hold awake. */
+	screen_awake?(awake: boolean): Promise<void>
 	/** The family the shell is in, or a fresh install's empty answer. */
 	family?(): Promise<FamilyInfo>
 	/** Every family this install holds, display order, running one marked. */
@@ -197,6 +201,15 @@ const bridge: TaleboxBridge | undefined = globalThis?.["__talebox__"]
 
 /** Is a shell hosting us? Nothing below claims offline capability without it. */
 export const in_app = !!bridge
+
+/**
+ * The shell, read *when called* rather than once at import — for seams whose
+ * caller also boots in a browser and whose absence is silence, not a
+ * condition: the sound's card and the pose's window (`screen_awake`) ask this
+ * way. Every other seam above is a constant because the init script that
+ * injects `window.__talebox__` runs before any bundle does.
+ */
+const shell = (): TaleboxBridge | undefined => globalThis?.["__talebox__"]
 
 /**
  * Trust the shape, not the sender: a partial bridge must not turn
@@ -373,6 +386,24 @@ export const device_word = (
 		: Promise.resolve(undefined)
 
 /**
+ * **The pose, said to the side that owns the window** (`commands::screen_awake`):
+ * a screen keeps its display lit, a hand clears the flag and sleeps. Read when
+ * called like the sound's seams below, because `@stores/pose` boots on both
+ * sides of the door — a browser has no window of ours, and the call is silence.
+ * Fire-and-forget: the pose is drawn either way, and a window that won't stay
+ * lit is a line in the log, never a page that fails.
+ */
+export const screen_awake = (awake: boolean): void => {
+	try {
+		shell()
+			?.screen_awake?.(awake)
+			?.catch?.((e) => console.warn("talebox: the window wouldn't stay awake:", e))
+	} catch (e) {
+		console.warn("talebox: the window wouldn't stay awake:", e)
+	}
+}
+
+/**
  * The family the shell is in, or `undefined` where no shell is hosting us.
  * One read per caller at boot is enough: a switch is a full page load (the
  * account page's list lands on `/app`), so nothing here has to stay live.
@@ -464,17 +495,11 @@ export const read_path: ((path: string) => Promise<File>) | undefined = bridge?.
 	: undefined
 
 // ── the sound, on the phone's own surface ───────────────────────────────
-/**
- * **The shell, as a sound wants it** — read *when called*, not once at import.
- *
- * Every other seam above is a constant because the init script that injects
- * `window.__talebox__` runs before any bundle does. These read the shell
- * lazily because their caller (`stores/sound.js`) is the one module that must
- * behave identically on both sides of the door: a browser has no shell and
- * every call below is silence, and the notification is an ornament on the
- * sound — never a condition of it.
- */
-const shell = (): TaleboxBridge | undefined => globalThis?.["__talebox__"]
+// Everything here reads the shell when called (`shell` above), because its
+// caller (`stores/sound.js`) is the one module that must behave identically on
+// both sides of the door: a browser has no shell and every call below is
+// silence, and the notification is an ornament on the sound — never a condition
+// of it.
 
 /**
  * **The card's picture**, as the phone can fetch it: an absolute URL, or "".

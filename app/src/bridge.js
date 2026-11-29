@@ -796,6 +796,10 @@
 		// The account page's row writes the member's word back, and the answer
 		// comes with it so the pose changes without a second read.
 		device_word: (word) => invoke("device_word", { word }),
+		// **The pose said to this window** (`commands::screen_awake`): a screen
+		// keeps its display lit, a hand clears the flag and sleeps. A dumb setter —
+		// the page and `resolve` already decided the pose.
+		screen_awake: (awake) => invoke("screen_awake", { awake }),
 		on_pending(cb) {
 			pending_listeners.add(cb)
 			// Whatever we already know, so a late subscriber isn't blank

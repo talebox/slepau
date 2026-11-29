@@ -56,6 +56,23 @@
  * on is not a scrub**: it is the sample the word arrived on, and the drawing keeps
  * its line. From the next paused sample on, a backwards number is a hand again —
  * which is what keeps a paused drag following the finger.
+ *
+ * **And a different record is a new line, never a carried one.** Every rule above
+ * is a rule about **one run**: the ink it holds, the line it continues, the beat it
+ * refuses to step down to. `secs` is what a face is drawn *against*, so it is also
+ * the run's identity, and a fraction of another record's length is not a number
+ * this drawing can carry. A queue's next track is the case that found it (the
+ * owner, 2026-11-29: *it had moved to a second, different song … and the scrubber
+ * kept current position (at least the animation did)*): `@stores/sound::play`
+ * writes a new record as one state — `position: 0` **and** `playing: false`, out of
+ * `EMPTY` (`stores/sound.js:777`, `:121`) — with whatever length the device already
+ * measured for it, so the sample that arrives at the change is a *paused 0:00 of
+ * another span*, and **"a pause is a hold" held the old head across it forever**
+ * (the seek test asks two samples of one run, so the new run's samples never
+ * disagreed with it). A span change whose head is at its **own top** is that
+ * sample and is drawn as it is: nothing else can tell a new record's 0:00 from the
+ * stale number a pause holds — not how far back it lands (the 2026-11-25 flip was
+ * 5.35 s behind), and not `playing` (it is false on both).
  */
 
 /** **How long the clock takes to close a small disagreement**, ms — the gap
@@ -84,20 +101,22 @@ const at_of = (n) => (finite(n) ? Number(n) : 0);
  * payload's own length), whether it is going, the page instant this page saw
  * that value (`sampled_at`), and the playback rate when it is not 1. `was` is
  * the previous answer, or `null` for the first frame. The returned record is
- * the next `was` — carry it, and nothing else, between frames.
+ * the next `was` — carry it, and nothing else, between frames. (`secs` rides in
+ * it because the carry is only valid inside **one** span: a different length is a
+ * different run — see the note above.)
  *
  * Pure: no clock of its own, no DOM, no store. `now` is passed in, so every
  * cell below runs on a fixed clock.
  *
  * @param {{position: number, secs: number, playing: boolean, sampled_at: number, rate?: number}} sample
  * @param {number} now the page clock, ms — the same clock `sampled_at` is on
- * @param {{frac: number, at: number, position: number, sampled_at: number, playing: boolean}|null} was
- * @returns {{frac: number, at: number, position: number, sampled_at: number, playing: boolean}}
+ * @param {{frac: number, at: number, position: number, sampled_at: number, playing: boolean, secs: number}|null} was
+ * @returns {{frac: number, at: number, position: number, sampled_at: number, playing: boolean, secs: number}}
  */
 export function ink_at(sample, now, was = null) {
 	const at = at_of(now);
 	const secs = finite(sample?.secs) && Number(sample.secs) > 0 ? Number(sample.secs) : 0;
-	if (!secs) return { frac: 0, at, position: 0, sampled_at: 0, playing: false };
+	if (!secs) return { frac: 0, at, position: 0, sampled_at: 0, playing: false, secs: 0 };
 	const rate = rate_of(sample);
 	const playing = !!sample?.playing;
 	const position = Math.max(0, Number(sample?.position) || 0);
@@ -108,7 +127,19 @@ export function ink_at(sample, now, was = null) {
 	/** where this sample alone puts the head at `now` */
 	const sample_at = line(position + span(sampled_at));
 	// nothing to carry: the sample's own line *is* the answer
-	if (!was) return { frac: sample_at, at, position, sampled_at, playing };
+	if (!was) return { frac: sample_at, at, position, sampled_at, playing, secs };
+	// **a different span whose head is at its own top is a new line** — see the note at
+	// the top of the file. `secs` is the record the face is drawn against, so `was.frac`
+	// of another one is not a number that can be carried; and a sample at the *top* of
+	// a span the ink was never drawn in is a track's 0:00, which `@stores/sound::play`
+	// publishes — paused — for the frame before the element says *play*. Asked before
+	// the pause rule below, because that is the rule it used to die in. Only a head at
+	// the top, because a length *refined* for the **same** record mid-playback
+	// (`apps/rilti/Bar.svelte:564`: the payload's `secs` replacing the element's
+	// `duration`) is a span change too, and its sample is a beat *behind* the drawn
+	// head — cutting there is the back-then-forward the pause rule exists to stop.
+	if (secs !== was.secs && position < INK_SEEK_S)
+		return { frac: sample_at, at, position, sampled_at, playing, secs };
 	// the clock's own line, continued from the last frame at the same rate —
 	// only from a *playing* answer: a pause is a hold, not a head start
 	const carried = clamp01(
@@ -128,10 +159,11 @@ export function ink_at(sample, now, was = null) {
 		// the drawing by however old it was (measured: 5.35 s), and drawing it is the
 		// back-then-forward the owner saw. The flip is the one sample where the word is
 		// fresh and the number is not; from the next one on, a hand is a hand again.
-		if (!was.playing && position < was_at) return { frac: sample_at, at, position, sampled_at, playing };
+		if (!was.playing && position < was_at)
+			return { frac: sample_at, at, position, sampled_at, playing, secs };
 		// …a number that stands still, or lands ahead, leaves the line where it was
 		// drawn: the drawing is never carried back to a beat that is older than it
-		return { frac: clamp01(Math.max(carried, sample_at)), at, position, sampled_at, playing };
+		return { frac: clamp01(Math.max(carried, sample_at)), at, position, sampled_at, playing, secs };
 	}
 	// **is this sample even the same run?** — asked sample to sample, on the
 	// samples' own instants, so a beat that lands a touch early or late, or an
@@ -141,9 +173,10 @@ export function ink_at(sample, now, was = null) {
 	// turn the resume into a scrub back to where the sound stopped
 	const gap = was.playing && was.sampled_at > 0 && sampled_at > was.sampled_at ? ((sampled_at - was.sampled_at) / 1000) * rate : 0;
 	const expected = (Number(was.position) || 0) + gap;
-	if (Math.abs(position - expected) >= INK_SEEK_S) return { frac: sample_at, at, position, sampled_at, playing };
+	if (Math.abs(position - expected) >= INK_SEEK_S)
+		return { frac: sample_at, at, position, sampled_at, playing, secs };
 	// …and otherwise it *pulls*: close the gap over `INK_TAU_MS`, forwards only
 	const k = 1 - Math.exp(-Math.max(0, at - at_of(was.at)) / INK_TAU_MS);
 	const frac = clamp01(Math.max(carried, carried + (sample_at - carried) * k));
-	return { frac, at, position, sampled_at, playing };
+	return { frac, at, position, sampled_at, playing, secs };
 }

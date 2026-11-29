@@ -45,8 +45,10 @@
 // (the song, the film, the picture over either), the hand's own element when
 // none does — and the arrows it offers are the bar's own presses: a session's
 // previous/next item, a film's ±10 s, a lone sound's start and no next. That is
-// why the button row is built from `can_prev`/`can_next` and not from a constant
-// three: a media notification must never draw a dead button.
+// why the button row **and the session's own action mask** are built from
+// `can_prev`/`can_next` and not from a constant three (`Playing.actions_for`): a
+// media notification must never draw a dead button, and the shade's and the lock
+// screen's controls are the session's mask, not our row.
 //
 // Only platform classes (`android.media.session`, `android.app.Notification`)
 // — no `androidx.media`: `MediaStyle` and `MediaSession` are both in the
@@ -206,20 +208,36 @@ class NowPlaying(private val host: Activity) : Plugin(host) {
 object Playing {
   private const val TAG = "Talebox"
 
-  /** The actions the system may offer for this session. There is no
-   *  `onSeekForward` on the platform's `Callback` (only `onFastForward` and
-   *  `onRewind`), so a headset's ±10 s keys are declared as those two and the
-   *  page is what makes each step ten seconds. The card's own arrows are
-   *  `SKIP_TO_PREVIOUS`/`SKIP_TO_NEXT` (`docs/vidni.md` §7.3: the bar's one
-   *  pair, whichever word the system called it by). */
-  private const val ACTIONS = PlaybackState.ACTION_PLAY or
+  /** What every card offers, whatever it plays. There is no `onSeekForward` on
+   *  the platform's `Callback` (only `onFastForward` and `onRewind`), so a
+   *  headset's ±10 s keys are declared as those two and the page is what makes
+   *  each step ten seconds. These three are not gated: the fact that gates them
+   *  on the page is the bar's `transport` (`stores/sound.js::rewind`/`jump`),
+   *  which the card does not carry — and a card with no transport has a duration
+   *  of `0` (`stores/card.js::clock_of`), so the shade draws no scrubber for
+   *  `SEEK_TO` to be dead in — and a headset key that presses nothing is quieter
+   *  than a button that draws nothing. */
+  private const val ALWAYS = PlaybackState.ACTION_PLAY or
     PlaybackState.ACTION_PAUSE or
     PlaybackState.ACTION_PLAY_PAUSE or
     PlaybackState.ACTION_FAST_FORWARD or
     PlaybackState.ACTION_REWIND or
-    PlaybackState.ACTION_SEEK_TO or
-    PlaybackState.ACTION_SKIP_TO_PREVIOUS or
-    PlaybackState.ACTION_SKIP_TO_NEXT
+    PlaybackState.ACTION_SEEK_TO
+
+  /** **What this card may offer, off the two facts it is drawn from** —
+   *  `docs/vidni.md` §7.3: the bar's one pair, whichever word the system called
+   *  it by, and only where the page's fold says the press can act. The session's
+   *  state (`paint`) and the notification's own row (`notification`) both ask
+   *  this and nothing else, so the shade's and the lock screen's arrows are the
+   *  row's arrows: a row built from the flags beside a mask built from a
+   *  constant is how the shade came to draw two buttons the card did not have. */
+  private fun actions_for(can_prev: Boolean, can_next: Boolean): Long =
+    ALWAYS or
+      (if (can_prev) PlaybackState.ACTION_SKIP_TO_PREVIOUS else 0L) or
+      (if (can_next) PlaybackState.ACTION_SKIP_TO_NEXT else 0L)
+
+  /** Does a mask carry this word? — the row's one question of the state. */
+  private fun offers(mask: Long, what: Long): Boolean = (mask and what) != 0L
 
   /** What a cover may weigh before it is not worth decoding (a poster, not a
    *  record: the shade draws it at 512 px). */
@@ -401,10 +419,12 @@ object Playing {
   }
 
   /** Where the sound is — and it is the only thing written on a tick. A paused
-   *  state that claimed speed 1 would keep the shade's clock running. */
+   *  state that claimed speed 1 would keep the shade's clock running. The mask
+   *  is the card's (`actions_for`): a state that carried every action is a lock
+   *  screen offering presses the page will not take. */
   private fun paint(session: MediaSession, args: PlayingArgs) {
     val state = PlaybackState.Builder()
-      .setActions(ACTIONS)
+      .setActions(actions_for(args.can_prev, args.can_next))
       .setState(
         if (args.playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
         millis(args.position),
@@ -451,11 +471,14 @@ object Playing {
       .setOnlyAlertOnce(true)
       .setOngoing(args.playing)
     // **The row is the bar's own** (`docs/vidni.md` §7.3): ⏮  ❚❚/▶  ⏭ — and a
-    // glyph is drawn only where its press can act (`can_prev`/`can_next`, the
-    // page's fold), so a still over a stopped room draws one button, not three
-    // that do nothing. The whole row is still one order for every medium.
+    // glyph is drawn only where its press can act, so a still over a stopped
+    // room draws one button, not three that do nothing. The whole row is still
+    // one order for every medium. It reads the session's own mask
+    // (`actions_for`) rather than the flags beside it: one rule, so the row and
+    // the shade cannot disagree about what this card can do.
+    val mask = actions_for(args.can_prev, args.can_next)
     val actions = mutableListOf<Notification.Action>()
-    if (args.can_prev) {
+    if (offers(mask, PlaybackState.ACTION_SKIP_TO_PREVIOUS)) {
       actions.add(
         action(
           context,
@@ -482,7 +505,7 @@ object Playing {
         )
       }
     )
-    if (args.can_next) {
+    if (offers(mask, PlaybackState.ACTION_SKIP_TO_NEXT)) {
       actions.add(
         action(
           context,

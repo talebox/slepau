@@ -701,8 +701,10 @@ export const route_sound = (send) => {
  *  caller hands a key (the facts door's, a ladder rung) or a whole URL (the
  *  twins' markup), and a caller that has only an id gets the ladder's own —
  *  never a bare key on the element, which resolves as a relative path and is
- *  no cover at all. An audio has no picture to wear one: its image is
- *  `artwork`, the OS's. */
+ *  no cover at all. An audio has no picture on the element: its image is
+ *  `artwork`, the OS's, and **the same rule composes it** — the album queue
+ *  hands an id and nothing else (`queue.js:68`), so a card that trusted the
+ *  caller's word drew no cover at all on the phone's shade. */
 export async function play(item = {}) {
 	if (!item.src) return;
 	const id = item.id || record_id(item.src) || "";
@@ -719,7 +721,11 @@ export async function play(item = {}) {
 		poster: kind === "video" ? poster_at(id, item.poster) : "",
 		artist: item.artist || "",
 		album: item.album || "",
-		artwork: item.artwork ?? null,
+		// **the card's face, composed where the id still is** (`utils/media.js:221`):
+		// the caller's own picture, a bare key joined to its record, or the ladder's
+		// own when the caller had only an id — and `null` only for a body that names
+		// no record at all
+		artwork: poster_at(id, item.artwork) || null,
 		preload: item.preload ?? "auto",
 	};
 	const e = element();

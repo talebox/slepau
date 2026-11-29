@@ -532,6 +532,54 @@ test("the OS's artwork is a body fetched on its own clock, so it rides the origi
 		delete globalThis.navigator;
 	}
 });
+
+test("a caller with only a record gets the record's own picture, and one with a picture keeps it", async () => {
+	// **The album queue hands `play()` a record and nothing else** (`queue.js:68`):
+	// no poster, no artwork. The card was drawing that absence — an Android shade
+	// with no cover (the owner: *"android notification is also missing cover
+	// image?"*) — so the ladder's own rung is composed where the id is, the rule
+	// the video's `poster` follows in the same object. The `ss=1` in an audio's key
+	// is the planner's to strip (`plan::gate`), which is what makes it the same
+	// pre-warmed `500_2` every tile asks.
+	globalThis.__talebox__ = { ...shell, media_origin: "http://127.0.0.1:41009/m/s3cret" };
+	try {
+		stop();
+		said.length = 0;
+		await play({
+			id: "song",
+			src: "/kurji/kurji/song",
+			kind: "audio",
+			title: "Breakwater",
+			artist: "Mira Vane",
+			album: "Night Ferry",
+		});
+		assert.equal(
+			said.at(-1).artwork,
+			"http://127.0.0.1:41009/m/s3cret/kurji/kurji/song?type=image/webp&max=500_2&ss=1",
+			"the record's own rung, over the shell's credential-free origin"
+		);
+
+		// A caller that has a picture of its own (`Media.svelte`'s poster) is not
+		// overruled: the card wears what the element was handed.
+		said.length = 0;
+		await play({
+			id: "shade",
+			src: "/kurji/kurji/shade",
+			kind: "audio",
+			title: "Shade",
+			artwork: "/kurji/kurji/shade?type=image/webp&max=1000_2",
+		});
+		assert.equal(
+			said.at(-1).artwork,
+			"http://127.0.0.1:41009/m/s3cret/kurji/kurji/shade?type=image/webp&max=1000_2",
+			"the caller's own picture is the one the card wears"
+		);
+	} finally {
+		stop();
+		globalThis.__talebox__ = shell;
+	}
+});
+
 // ── the phone's own surface ──────────────────────────────────────────
 // A browser's `navigator.mediaSession` *is* the media notification. The app's
 // Android WebView has no such surface at all, so the same words go to the

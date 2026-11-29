@@ -3,7 +3,9 @@
 # The Talebox app: a Tauri 2 shell in `app/`, its own cargo workspace.
 # Android needs ANDROID_HOME, NDK_HOME, JAVA_HOME and the android rust targets
 # — `app android-sdk` installs the minimal set into ~/Android and `app android`
-# finds it there on its own. Signing reads TALEBOX_KEYSTORE/_PASS and
+# finds it there on its own. **Two ABIs, one APK** (arm64 for a phone, armv7 for
+# the televisions, which are 32-bit far more often than not — a 64-bit-only
+# universal APK installs nowhere on one: `INSTALL_FAILED_NO_MATCHING_ABIS`). Signing reads TALEBOX_KEYSTORE/_PASS and
 # TALEBOX_KEY_ALIAS/_PASS, or keys/apk-release.{jks,pass,alias}. Install
 # details live in app/readme.md.
 #
@@ -323,7 +325,9 @@ export def "app android-sdk" [] {
 	^$mgr platform-tools $"platforms;android-($ANDROID_API)" $"build-tools;($ANDROID_API).0.0" $"ndk;($ANDROID_NDK)"
 
 	let installed = (^rustup target list --installed | lines)
-	if "aarch64-linux-android" not-in $installed { ^rustup target add aarch64-linux-android }
+	for target in ["aarch64-linux-android" "armv7-linux-androideabi"] {
+		if $target not-in $installed { ^rustup target add $target }
+	}
 
 	print $"Done — ($root). `app android` finds it on its own; for anything else:"
 	print $"  export ANDROID_HOME=($sdk)"
@@ -451,7 +455,7 @@ export def "app keystore" [--alias: string = "talebox", --years: int = 30] {
 # Builds the Android APK and prints its path. Finds the toolchain from an
 # `app android-sdk` install (or your own env, which wins); `--signed`
 # refuses to build without the family's keystore.
-export def "app android" [--debug, --targets: string = "aarch64", --signed] {
+export def "app android" [--debug, --targets: string = "aarch64,armv7", --signed] {
 	load_env_dev
 	android_env
 	app_dist
@@ -506,7 +510,7 @@ export def "app android" [--debug, --targets: string = "aarch64", --signed] {
 	if $is_signed { apk_gradle_signing }
 
 	let args = if $debug { ["--apk", "--debug"] } else { ["--apk"] }
-	do { cd app/src-tauri; cargo tauri android build ...$args --target $targets }
+	do { cd app/src-tauri; cargo tauri android build ...$args --target ...($targets | split row "," | each {|t| $t | str trim } | where {|t| $t != "" }) }
 	print $"APK \((if $is_signed { "signed" } else { "unsigned" })\) under app/src-tauri/gen/android/app/build/outputs/."
 	apk_path
 }

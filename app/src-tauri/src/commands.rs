@@ -788,7 +788,10 @@ impl PoseState {
 /// (`app/src-tauri/gen/android/…/Vidni.kt`, the way `Scanner.kt` reads its
 /// camera). Everywhere else there is no `UiModeManager`, and a desktop's window
 /// is driven by a keyboard and a mouse — [`core::vidni::Hardware::desktop`].
-/// A refusal is a hand-driven box and is logged: the pose must still be drawn.
+/// A refusal is a hand-driven box and is logged, as is the answer itself:
+/// `adb logcat -s Talebox` is how a television with no inspector says which
+/// half it gave (`docs/vidni.md` §8), and the pose must still be drawn either
+/// way.
 async fn hardware<R: Runtime>(app: &AppHandle<R>) -> core::vidni::Hardware {
 	#[cfg(target_os = "android")]
 	{
@@ -807,9 +810,19 @@ async fn hardware<R: Runtime>(app: &AppHandle<R>) -> core::vidni::Hardware {
 			.run_mobile_plugin_async::<Answer>("hardware", ())
 			.await
 		{
-			Ok(answer) => core::vidni::Hardware {
-				ui_mode: core::vidni::UiMode::from_android(answer.ui_mode),
-				touch: answer.touch,
+			Ok(answer) => {
+				// **The one witness a television can be asked for** (`adb logcat -s
+				// Talebox`): the two numbers Kotlin answered, so "the answer never
+				// arrived" (the warn below) and "the answer was wrong" read
+				// differently on a device with no inspector (`docs/vidni.md` §8).
+				info!(
+					"This device says ui_mode={} touch={}.",
+					answer.ui_mode, answer.touch
+				);
+				core::vidni::Hardware {
+					ui_mode: core::vidni::UiMode::from_android(answer.ui_mode),
+					touch: answer.touch,
+				}
 			},
 			Err(err) => {
 				warn!("The device wouldn't say what it is ({err}); drawing a hand.");

@@ -2636,7 +2636,18 @@ sentence and the paste field is still there, unchanged — the paste is the
 *fallback*, not the road. **`Pair.svelte` is deliberately not the place**: a
 screen reaches the pairing pose only when it is *in* a family and has lost its
 session (`Forget this screen`), so it always has an address; a fresh install
-never gets that far.  
+has none until its first-run page has found one.
+
+**Which page the pick lands on is the pose's, not the form's** (2026-11-29, the
+owner's television: discovery worked, the box was picked, and the app asked a
+remote to type a password — no code, no darkroom). The first-run page already
+asks `shell_state`, which answers `pose` (`app/src-tauri/src/commands.rs:841`);
+it was answering and nobody read it. A family set and no session is two roads:
+a **hand** keeps the Svelte login app (`/login`, the only page with
+Register/Reset), and a **screen** is handed to `/app`, where the very next frame
+is the pairing pose (`web/apps/talebox/Shell.svelte:475`). A television has no
+keyboard, so the login form is one device's page and not the other's
+(`app/src/shell.js`'s login step).
 
 **A browser tab cannot discover** and the docs say so where a person will read
 it: JavaScript cannot send UDP, so a tab has no `nearby()` seam, draws no list,
@@ -2657,7 +2668,10 @@ by where it is. `app/src/nearby.test.js`'s five — the first-run page, over a
 fake document and a faked `nearby()`: a box drawn as one row (native button,
 name and host), a pick that is a `family_set` with the blob, **nothing found** as
 a sentence with the paste field still working, a host with no seam drawing no
-list, and the static page carrying the block hidden. **What no lane can do**:
+list, and the static page carrying the block hidden. The hand-over the pick
+lands on is `app/src/shell.test.js`'s cell: a family set and no session leaves
+for `/app` when the pose is `screen` and for `/login` when it is a hand.
+**What no lane can do**:
 headless Chromium cannot send UDP, and a native cell is the honest ceiling
 here — **the real television is the owner's check**, and it is owed.
 
@@ -3491,7 +3505,11 @@ shape and `device` included, because a surface draws it whole.
 
 - **What a real television and a real tabletop report** (`UiModeManager`'s answers,
   and whether `FEATURE_TOUCHSCREEN` is false on either): the desk can read only
-  the code path, so the owner's TV is slice 1's measurement.
+  the code path, so the owner's TV is slice 1's measurement. The answer is
+  logged (`commands::hardware`, `adb logcat -s Talebox`): `This device says
+  ui_mode=… touch=…` when Kotlin answered, `The device wouldn't say what it is`
+  when the plugin call failed and Rust drew a desktop's hand — one line, not an
+  inspector.
 - **Whether a television's wifi actually carries the discovery probe** (§7.9.1).
   The desk proves the responder on loopback and the page over a faked
   `nearby()`; what neither can prove is that the owner's access point passes a

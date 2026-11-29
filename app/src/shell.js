@@ -207,12 +207,28 @@
 		const step =
 			!root || !at ? "family" : !signed_in || arrived_at_login ? "login" : "ready"
 
-		// Not signed in (or landed on /login): hand over to the Svelte login
-		// app, which has Register/Reset/admin-checkbox — the shell doesn't
+		// Not signed in (or landed on /login): a **hand** is handed to the Svelte
+		// login app, which has Register/Reset/admin-checkbox — the shell doesn't
 		// duplicate it. The bridge captures the `Set-Cookie: auth=` from
 		// `/auth/login`, so the core is logged in by the time the SPA
 		// redirects back to the notes.
+		//
+		// **A screen is not handed a form** (`docs/vidni.md` §7.9): a television
+		// has no keyboard, and the page a signed-out screen draws is the pairing
+		// pose — six characters and a QR — which is the web shell's, at `HOME`
+		// and nowhere else (`web/apps/talebox/Shell.svelte:475` draws `<Pair />`
+		// when `/auth/user` says nobody; `app/src-tauri/src/protocol.rs:289`
+		// is the one route there). The pose is already in hand: `shell_state`
+		// answers it (`app/src-tauri/src/commands.rs:841`) and `@stores/pose`
+		// obeys it. **This branch was dropping it** — every fresh install went to
+		// `/login`, which is how a television met a login form instead of a code
+		// (the owner, 2026-11-29).
 		if (step === "login") {
+			if (state?.pose === "screen") {
+				// No placeholder to read: a screen's next frame is the code.
+				location.href = HOME
+				return
+			}
 			// Show the placeholder (with its "use a different family" link) in
 			// case the key was wrong, then redirect to the Svelte login app.
 			// `setTimeout` lets the section paint first.

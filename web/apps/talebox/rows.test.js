@@ -43,6 +43,18 @@ function identity_of(src) {
 	return new Function("HAND", "SCREEN", `return (${block});`)(HAND, SCREEN);
 }
 
+/** **the identity fold, evaluated** — the component's own arrow over that table,
+ *  with the two marks it names bound to their paths. The count a surface passes
+ *  (`many`) is an input of the fold, so a cell can ask what a lone row answers
+ *  instead of trusting the condition was spelled right. */
+function fold_of(src) {
+	const IDENTITY = identity_of(src);
+	const at = src.indexOf("const identity = ");
+	assert.ok(at > -1, "the component has one identity fold");
+	const body = src.slice(at, src.indexOf("$: ident = ", at));
+	return new Function("IDENTITY", "HAND", "SCREEN", `${body}\nreturn identity;`)(IDENTITY, HAND, SCREEN);
+}
+
 /** **the fields the row reads** — the component's own, never a list here */
 const FIELDS = fields_of(ROW);
 /** **one builder per shape**, named for the shape it draws, never for a caller */
@@ -77,7 +89,7 @@ test("a shape owns its mark, its ink and its lead — and only the hand says Thi
 	// **and the table is the only thing that decides them**: the markup draws the
 	// mark and its ink from `ident`, the faint line takes the lead, and the hand's
 	// mark is in the low slot a detached screen's door wears its frame in
-	assert.match(ROW, /\$: ident = identity\(shape\)/);
+	assert.match(ROW, /\$: ident = identity\(shape, many\)/);
 	assert.match(ROW, /<path d=\{ident\.mark\} \/>/);
 	assert.match(ROW, /class:on=\{ident\.ink === "accent"\}/);
 	assert.match(ROW, /class:muted=\{ident\.ink === "muted"\}/);
@@ -88,6 +100,30 @@ test("a shape owns its mark, its ink and its lead — and only the hand says Thi
 	);
 	assert.match(ROW, /\$: faint = \[ident\.lead, row\.line\]\.filter\(Boolean\)\.join\(WORDS_SEP\)/);
 	assert.match(ROW, /<span title=\{faint\}>\{faint\}<\/span>/);
+});
+
+test("a lone row wears no palm: the hand's mark needs a row to tell apart", () => {
+	// **an identity, not a badge** (the owner, 2026-12-03: *"that icon for the hand
+	// should only appear when there's more than 1 row"*): with one row nothing can
+	// be mistaken for this body, so the count is the *caller's* fact (`many`) and
+	// the fold is evaluated here, not matched as text — the table is data and so is
+	// the arrow that reads it.
+	const IDENTITY = identity_of(ROW);
+	const identity = fold_of(ROW);
+	assert.equal(identity("sound", true).mark, HAND, "beside a screen's row, the palm says which body this is");
+	assert.equal(identity("sound", false).mark, null, "alone, the palm has nothing to tell apart");
+	assert.equal(identity("sound", false).lead, "This device", "the words stay: the owner asked about the icon");
+	// every other mark is a door's (or none), so the count never touches it — and
+	// an unknown shape is the screen's it always was
+	for (const shape of ["read", "screen", "panel", "bar"])
+		for (const many of [true, false]) assert.deepEqual(identity(shape, many), IDENTITY[shape]);
+	assert.deepEqual(identity("unknown", false), IDENTITY.screen);
+	// a caller that names no count keeps today's mark; `Screens.svelte` hands this
+	// hand's row the count it really draws, and the door stays the screen's
+	// whatever the identity says (a lone palmless row still has a cast door)
+	assert.match(ROW, /export let many = true/);
+	const door = ROW.slice(ROW.lastIndexOf("{#if row.door}"), ROW.indexOf("</button>", ROW.lastIndexOf("{#if row.door}")));
+	assert.match(door, /<path d=\{SCREEN\} \/>/, "the room's door draws the screen's frame");
 });
 
 test("the hand's mark is drawn on the screen's own grid, never typed", () => {

@@ -530,10 +530,17 @@
 	     because the card has no body door (the owner, 2026-11-30: *"the hand row
 	     should have full control over seek"*). **Drawn while attached too**: one
 	     sound is one row and the screen's row is the screen's — this one is the body
-	     playing *here*, and hiding it made the room say nothing was playing locally. -->
+	     playing *here*, and hiding it made the room say nothing was playing locally.
+
+	     **`many` is the fact this row cannot know**: the palm is what tells the body
+	     apart from a screen's row, so it is drawn only when `drawn` has a row to be
+	     told apart from (`ScreenRow.svelte:179`, `identity`) — a hand alone in the room wears
+	     no mark (the owner, 2026-12-03: *"that icon for the hand should only appear
+	     when there's more than 1 row"*). -->
 	{#if held}
 		<ScreenRow
 			shape="sound"
+			many={drawn.length > 0}
 			row={own_row}
 			on:toggle={() => palm_press("toggle")}
 			on:prev={() => palm_press("prev")}

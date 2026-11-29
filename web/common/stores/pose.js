@@ -30,7 +30,7 @@ import { POSE_WORDS } from "../../apps/talebox/cue.js";
 // second spelling of `Pose` here. From the leaf rather than the barrel because
 // `expiry.test.js` reads the import above as the words' one home.
 import { act_of } from "../../apps/talebox/cue_acts.js";
-import { app_info, device_word, in_app } from "./bridge.ts";
+import { app_info, device_word, in_app, screen_awake } from "./bridge.ts";
 import { CHUNK } from "./resources/chunk.ts";
 import { send } from "./wire.js";
 import { mint_id } from "../../apps/tavla/lib/ids.js";
@@ -120,12 +120,34 @@ export const pose$ = writable(browser_pose(held()));
 export const touch$ = writable(false);
 export const device$ = writable("");
 
+/**
+ * **This window is a screen, or it is not** (`commands::screen_awake`): the
+ * pose's fact, said to the one side that owns the window. A screen is a wall
+ * display nobody touches, so the display must not dim mid-album; a hand is a
+ * phone in a pocket, so it sleeps. **A hand clears the flag** — it must not
+ * outlive the pose it was set for.
+ *
+ * Asked only when the answer moves, and only in a shell (`in_app`): a browser
+ * tab's window is the browser's to dim, and there is nothing to call there.
+ * Kotlin re-applies the last word when an activity is rebuilt, so a rotation
+ * does not need a second ask from here.
+ */
+let lit = null;
+function keep_awake(pose) {
+	const awake = pose === "screen";
+	if (!in_app || awake === lit) return;
+	lit = awake;
+	screen_awake(awake);
+}
+
 /** Apply an app answer (or a browser's word) to the stores. */
 function settle(word, pose, touch, device_id = "") {
+	const drawn = pose === "screen" ? "screen" : "hand";
 	word$.set(WORDS.includes(word) ? word : "auto");
-	pose$.set(pose === "screen" ? "screen" : "hand");
+	pose$.set(drawn);
 	touch$.set(!!touch);
 	device$.set(String(device_id || ""));
+	keep_awake(drawn);
 }
 
 /**

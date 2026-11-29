@@ -288,6 +288,9 @@ The webview renders; the core owns the network.\n\n"
 			commands::read_path,
 			commands::shell_state,
 			commands::device_word,
+			// The pose's other half, said to the window: a screen stays lit, a hand
+			// sleeps (`Vidni.kt`, `commands::screen_awake`).
+			commands::screen_awake,
 			commands::scan,
 			// The phone's media notification: one sound said to the shade, and
 			// its own transport keys travelling back the way a tapped bubble

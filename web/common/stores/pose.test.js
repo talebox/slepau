@@ -201,3 +201,30 @@ test("a page with no box behind the wire still keeps the word", async () => {
 		restore()
 	}
 })
+
+test("a browser asks no window to stay awake: the seam is the shell's", async () => {
+	// A tab has no shell, and `in_app` is read once at the bundle's import — so a
+	// bridge-shaped object that appears later is still not this page's window, and
+	// the pose store must stay silent. (The app's half of this cell is
+	// `pose_awake.test.js`, which installs its fake *before* the import, as
+	// `sound.test.js` does.)
+	const asked = []
+	globalThis.__talebox__ = {
+		version: 1,
+		screen_awake: (awake) => {
+			asked.push(awake)
+			return Promise.resolve()
+		},
+	}
+	try {
+		const { restore } = await page({ word: "screen" })
+		try {
+			await turn("hand")
+			assert.deepEqual(asked, [], "a browser's window is the browser's to dim")
+		} finally {
+			restore()
+		}
+	} finally {
+		delete globalThis.__talebox__
+	}
+})

@@ -80,6 +80,11 @@ class MainActivity : TauriActivity() {
   override fun onResume() {
     super.onResume()
     visible = true
+    // A window's flags are its own: a rotation or a config change builds a new
+    // one with none, and a screen must not dim because of it. `Vidni` kept the
+    // last word the page said (`commands::screen_awake`), so the way in says it
+    // again — a no-op for a hand, and for a screen already lit.
+    Vidni.reapply(this)
   }
 
   override fun onPause() {

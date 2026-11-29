@@ -868,6 +868,62 @@ pub async fn device_word<R: Runtime>(
 	Ok(PoseState::of(word, hardware(&app).await))
 }
 
+/// **This window is a screen, or it is not** — the pose's fact, said to the
+/// side that owns the window (`docs/vidni.md` §3).
+///
+/// One flag, set or cleared on the activity's window (`Vidni.kt`:
+/// `FLAG_KEEP_SCREEN_ON`): no permission and no wake lock, and nothing about
+/// the display that outlives the pose. **The reason is the pose's own**: a
+/// screen is a wall display nobody touches, so the system's sleep timer must
+/// not dim it mid-album; a hand is a phone in a pocket, and one that stayed
+/// lit would drain the battery it was put away with — so a screen that became
+/// a hand clears the flag on the same call.
+///
+/// **Nothing decides the pose here.** Rust and the page already know it
+/// (`resolve`, `@stores/pose`); this is a dumb setter like `device_word`. A
+/// window's flags are per-window, so Kotlin keeps the last word and re-applies
+/// it when the activity is (re)created (`Vidni.kt`'s companion,
+/// `MainActivity.onResume`); a process death loses it, and the page's boot
+/// says the pose again.
+///
+/// Everywhere but Android there is no window of ours to hold awake — a
+/// desktop's and a browser tab's timer are their own — so this answers `Ok`
+/// and never refuses a page for asking.
+#[tauri::command]
+pub async fn screen_awake<R: Runtime>(
+	app: AppHandle<R>,
+	awake: bool,
+) -> Result<(), String> {
+	platform_screen_awake(&app, awake).await
+}
+
+#[cfg(target_os = "android")]
+async fn platform_screen_awake<R: Runtime>(
+	app: &AppHandle<R>,
+	awake: bool,
+) -> Result<(), String> {
+	use tauri::Manager;
+
+	#[derive(serde::Serialize)]
+	struct Lit {
+		awake: bool,
+	}
+	let plugin = app.state::<Vidni>();
+	plugin
+		.0
+		.run_mobile_plugin_async::<()>("awake", Lit { awake })
+		.await
+		.map_err(|err| err.to_string())
+}
+
+#[cfg(not(target_os = "android"))]
+async fn platform_screen_awake<R: Runtime>(
+	_app: &AppHandle<R>,
+	_awake: bool,
+) -> Result<(), String> {
+	Ok(())
+}
+
 /// Does this device have a code scanner the app may open?
 ///
 /// Android does: the app's own camera and ML Kit's bundled, on-device

@@ -318,6 +318,20 @@ export const route_card = (read) => {
  *  `shell.js`): a new item, a pause, a seek, a screen that went quiet. */
 export const card_refresh = () => publish_card()
 
+/** **The hand's own queue, as the card needs it** — `@stores/queue` installs
+ *  `{prev, next, step}` (this file may not import that store: it is the one
+ *  that imports this), or `null` where no queue stands. **A palm playing a
+ *  queue's track has both arrows**, and they are the queue's own two verbs
+ *  (`queue.js::step`, the same pair rilti's bar presses for the same state); a
+ *  lone sound's ⏮ is still the record's start, and it has no next. The bug the
+ *  seam answers (the owner: *in the Android notification's media controls,
+ *  neither prev nor next does anything*) — the OS word landed on this file's
+ *  hand branch, which knew only the element, while the bar's own arrows for
+ *  that state were the queue's. */
+let own_queue = null
+export const route_own = (read) => (own_queue = read)
+const own_facts = () => own_queue?.() ?? null
+
 /** the room's fold and presses — `null` on a page that never loaded them */
 const card_facts = () => card_read?.() ?? null
 
@@ -381,7 +395,7 @@ function ask_name(id) {
 function publish_card(force = false, patch = null) {
 	const now = Date.now()
 	const bar = card_facts()?.bar ?? null
-	let card = card_of(bar, own_state(), name_of)
+	let card = card_of(bar, own_state(), name_of, own_facts())
 	if (card && patch) card = { ...card, ...patch }
 	// **a card wearing a record's id** — the bar carried no word and the door has
 	// not spoken yet: ask, and this file says the card again when it lands
@@ -546,13 +560,20 @@ function want(play) {
 }
 
 /** **The card's ⏮/⏭** — the bar's own arrows while the room holds the card (a
- *  session steps an item, a film its own ±10 s, a still has neither), and the
- *  record's start on a hand's own sound (a palm has no next). */
+ *  session steps an item, a film its own ±10 s, a still has neither), and on a
+ *  hand's own sound the hand's own: **the queue's two verbs when a queue stands**
+ *  (`route_own` — a palm playing a list's track has an item either way), and the
+ *  record's start on a lone sound (a palm's own record has no next). */
 function arrow(by) {
 	const read = card_facts()
 	const bar = read?.bar ?? null
 	if (card_own(bar)) {
 		if (!get(sound).src) return
+		// **a palm playing a queue's track has both arrows** — the queue's own
+		// step, which is what rilti's bar presses for the same state
+		// (`Bar.svelte::go`); a lone sound has no next, and its ⏮ is its start
+		const own = own_facts()
+		if (own && (by < 0 ? own.prev : own.next)) return own.step(by)
 		if (by < 0) seek(0)
 		return
 	}

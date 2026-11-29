@@ -546,6 +546,37 @@ test("a hand's skip is a skip, and a stop leaves the album", async () => {
 	assert.equal(state().playing, false, "the element is paused with the queue gone");
 });
 
+test("a step onto a record the queue already holds starts it from the top", () => {
+	// **The seeker's own bug** (the owner: *in rilti's own player, prev/next
+	// work, but the seeker stays at the old position instead of starting from
+	// the beginning*). A queue's place is the item, and a line may
+	// carry one record twice (a playlist, *Play next* of the record the album
+	// already has). `@stores/sound::play` keeps the body **and the clock** for a
+	// record it is already holding — the strip-and-viewer rule — so a step onto
+	// the second copy moved the queue and left the element, and the wave, at the
+	// old second. A start is a new play: both go to `0:00`.
+	stop();
+	const twice = {
+		kind: "playlist",
+		key: "playlist:ana/twice",
+		title: "Twice",
+		artist: "Ana",
+		tracks: [album.tracks[0], { ...album.tracks[0] }],
+	};
+	begin(twice);
+	assert.equal(at().index, 0);
+	fake.duration = 190;
+	fake.emit("loadedmetadata");
+	fake.currentTime = 100;
+	fake.emit("timeupdate");
+	assert.equal(state().position, 100);
+	step(1);
+	assert.equal(at().index, 1, "the queue moved on to the second copy");
+	assert.equal(fake.currentTime, 0, "the element starts the new item at its own zero");
+	assert.equal(state().position, 0, "…and so does the second the wave draws");
+	stop();
+});
+
 test("a row tap opens the album at that track, and the element follows", async () => {
 	posted.length = 0;
 	begin_at(album, 2);

@@ -1039,3 +1039,51 @@ test("a card wearing a record's id is said again once the facts door names it", 
 		globalThis.__talebox__ = shell;
 	}
 });
+
+// ── the card's arrows on this hand's own sound ─────────────────────────
+// The owner's phone: *in the Android notification's media controls, neither prev
+// nor next does anything* — and in rilti's own player the same two arrows
+// worked. The card was the palm's own (no screen attached), so the OS
+// word landed on `arrow`'s hand branch, which knew only the element: `nexttrack`
+// returned without pressing anything ("a palm has no next") and `previoustrack`
+// was the record's `0:00`. The bar for that same state presses `@stores/queue`'s
+// own two verbs (`Bar.svelte::go` → `step`), so the notification was a second
+// answer to one state. `@stores/queue` installs the palm's pair here
+// (`sound.js::route_own`, the seam that keeps this file out of a cycle).
+
+test("a palm playing a queue's track: the card's arrows are the queue's own", async () => {
+	stop();
+	said.length = 0;
+	globalThis.__talebox__ = { ...shell };
+	// `@stores/queue` is imported here, not at the top: the cells above are a
+	// palm with no queue, and the queue's subscription would move their sound.
+	const { begin, stop: queue_stop } = await import("./queue.js");
+	try {
+		begin({
+			kind: "album",
+			key: "ana/card",
+			title: "Card",
+			artist: "Ana",
+			tracks: [
+				{ id: "card_one", title: "One", artist: "Ana" },
+				{ id: "card_two", title: "Two", artist: "Ana" },
+			],
+		});
+		assert.equal(state().id, "card_one", "the palm's element holds the queue's first track");
+		const card = said.at(-1);
+		assert.equal(card.key, "card_one", "and the card is the palm's own");
+
+		pressed({ action: "nexttrack" });
+		assert.equal(state().id, "card_two", "the card's ⏭ is the queue's next item, never a dead press");
+
+		pressed({ action: "previoustrack" });
+		assert.equal(state().id, "card_one", "…and its ⏮ is the item before");
+		assert.equal(state().position, 0, "the new item starts at its own zero");
+		assert.equal(card.can_next, true, "a queue's track has a next item, so the card draws ⏭");
+		assert.equal(card.can_prev, true);
+	} finally {
+		queue_stop();
+		stop();
+		globalThis.__talebox__ = shell;
+	}
+});

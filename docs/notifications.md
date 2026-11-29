@@ -45,6 +45,13 @@ sound, and its transport keys go back to the page's own handler table
 (`MediaSession.Callback` → `talebox://media` → `stores/sound.js::handlers`),
 never pressed in Kotlin. None of its words are the node's — they are the page's
 state, whole — so it is not a row of the contract below and keeps no seen-state.
+**Its picture is composed from the record**, where the id still is: a caller
+that hands `stores/sound.js::play` only an id (the album queue's `queue.js:68`)
+gets the record's own ladder rung (`@utils/media::poster_at` — the waveform of a
+sound, the `ss=1` still of a film), and `stores/bridge.ts::artwork_url` puts the
+shell's credential-free loopback origin in front of it, so `NowPlaying.kt`
+fetches it with no cookie. An empty `artwork` is never fetched: a card without a
+face is a card, a broken one is not.
 The device pass it still owes (no flicker across pause→play, the paused
 `mediaPlayback` claim on Android 14+) is in `app/TO_FIX.md`, "The sound's own
 card".

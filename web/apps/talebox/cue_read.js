@@ -226,9 +226,16 @@ export function holder_of(row, device = "", now = Date.now()) {
  * `door$`).
  */
 export function cast_door_of(rows, { me = "", now = Date.now() } = {}) {
-	const other = fresh_rows(rows, now).some(
-		(row) => row?.device && String(row.device) !== String(me ?? ""),
-	)
+	// **a hand that does not know its own number has no door** — the same guard,
+	// for the same reason, as `@stores/screen_door::marks_of`: `me` is
+	// `@stores/pose::device$`, filled by the boot and `""` until it answers, and a
+	// filter against `""` drops nothing. This page's own row would then read as
+	// *another* screen and the press would claim the body that pressed it (attach,
+	// pause the palm, land 45 s later). A door that cannot say which row is its
+	// own is not a door; the empty word is the one that waits.
+	const who = String(me ?? "")
+	if (!who) return ""
+	const other = fresh_rows(rows, now).some((row) => row?.device && String(row.device) !== who)
 	return other ? "Cast to a screen" : ""
 }
 

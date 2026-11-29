@@ -251,6 +251,14 @@ export const screens$ = readable([], (set) => {
 	let rows = []
 	const push = () => {
 		const mine = get(device$)
+		// **a hand with no name yet has no room to offer** (the same guard
+		// `@stores/screen_door::marks_of` keeps, and `cue.js::cast_door_of`'s too):
+		// every filter below is *not me*, and an empty name filters nothing — the
+		// picker would stand this page's own device up as a screen whose press
+		// claims itself, attaches, pauses the palm and sits in `landing` for 45 s.
+		// An empty list is the one that waits: `device$`'s own subscription calls
+		// this again the moment the boot settles the name.
+		if (!mine) return set([])
 		// **a lost act is said, never drawn** (§7.2) — the roster's rows obey the
 		// same deadline the claim does (`pending_of`'s one beat): a picker's row
 		// would otherwise wear a press nobody took, and its glyph and the card's

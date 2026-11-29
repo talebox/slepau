@@ -15,6 +15,15 @@
  * to the screen this hand was last on). The fold reads the roster alone now, and
  * this cell is that seen from the store the pages actually read: the word is
  * re-derived on every roster push (`hand.js::tell_door`) and no press pokes it.
+ *
+ * Its second half is the owner's other ruling (*"skip drawing the cast glyph on
+ * the hand if there's no screens available"*): the same two stores are what the
+ * hand's own row and the panel's picker draw from, and **a hand that does not
+ * know its own number yet** (`@stores/pose::device$` is `""` until the boot
+ * answers) has no door to draw — an empty *not me* drops nothing, so this page's
+ * own row would stand as a screen. `@stores/screen_door::marks_of` already keeps
+ * that guard; `cue.js::cast_door_of` and `screens$` keep it now too, and this cell
+ * is both seen from the stores the surfaces read.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
@@ -22,6 +31,7 @@ import { get } from "svelte/store"
 
 import { act_of } from "../../apps/talebox/cue.js"
 import { door$ } from "../../apps/talebox/cast.js"
+import { device$ } from "./pose.js"
 import { SCREEN, room } from "./room.js"
 
 /** A second screen in the room — another device's row, named so it is drawn. */
@@ -59,4 +69,33 @@ test("a hand on a screen keeps its door: the next record replaces what is up", a
 	r.box.remove(TV)
 	await r.flush()
 	assert.equal(get(door$), "", "no other screen up is no press")
+
+	// **a hand the boot has not named yet has no door either** — the guard
+	// `@stores/screen_door::marks_of` keeps, seen from the two stores the cast
+	// surfaces draw (`Screens.svelte`'s palm row reads `door$`, the panel's picker
+	// reads `screens$`): `device$` is filled by the boot and `""` until it answers,
+	// and every filter in `screens$` is *not me*. An empty name drops nothing, so
+	// this page's own row would stand as a screen whose press claims the body that
+	// pressed it — attach, pause the palm, land 45 s later. An empty answer is the
+	// one that waits. (`cue.js::cast_door_of` keeps the same guard for the record
+	// pages, which read the word and never the roster.)
+	const was = get(device$)
+	try {
+		device$.set("")
+		await r.flush()
+		assert.deepEqual(get(r.hand.screens$), [], "a nameless hand is offered no row at all")
+		assert.equal(get(door$), "", "…and cannot be told it has a door")
+	} finally {
+		device$.set(was)
+	}
+	await r.flush()
+	assert.equal(get(door$), "", "the name settles it — and the only row left is its own")
+	assert.deepEqual(get(r.hand.screens$), [], "this page's own row is never a screen")
+
+	// **a real other screen is still a door**: the guard costs a page nothing it
+	// had — the same room, one row from someone else
+	r.box.write(TV, act_of("name", { at: Date.now(), by: TV, name: "TV" }))
+	await r.flush()
+	assert.equal(get(door$), "Cast to a screen")
+	assert.deepEqual(get(r.hand.screens$).map((row) => row.device), [TV])
 })

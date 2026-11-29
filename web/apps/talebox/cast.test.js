@@ -25,7 +25,7 @@ import assert from "node:assert/strict"
 import { existsSync, readFileSync } from "node:fs"
 import { room_source } from "../../common/stores/room_source.js"
 
-import { act_of, row_of } from "./cue.js"
+import { act_of, cast_door_of, row_of } from "./cue.js"
 
 /** A list a press may load, and the row a press is made against. */
 const SESSION = { kind: "album", key: "k", items: [{ id: "r1" }], index: 0 }
@@ -140,6 +140,39 @@ test("each record's own page carries one pressed button, and it binds its own re
 	assert.match(DOOR, /export function ask_cast\(\{ record = "", kind = "", title = "", session = null \} = \{\}\)/)
 	assert.match(DOOR, /if \(!record && !session\) return null/)
 	assert.doesNotMatch(DOOR, /\bcast\(|db\.|subscribeTo/, "the ask is local until the shell sends it")
+})
+
+test("a hand that has not been named yet has no door, and its own row is never a screen", () => {
+	// **the predicate, evaluated** — the owner's rule (*"skip drawing the cast glyph
+	// on the hand if there's no screens available"*) is `cast_door_of`'s, and this
+	// cell asks it the two questions the UI's filters cannot answer while the boot
+	// has not settled `@stores/pose::device$` (`""` until it does):
+	//
+	// - **a hand with no name**: `me` is the row to drop, and an empty `me` drops
+	//   nothing — this page's own row would read as *another* screen, and a press at
+	//   it claims the body that pressed it. `@stores/screen_door::marks_of` keeps
+	//   the same guard for the same reason.
+	// - **the hand's own number, the only one in the house**: one row, and it is
+	//   this device's — no door, because a hand is not a screen to itself.
+	const now = Date.now()
+	const mine = { device: "porog", at: now }
+	const other = { device: "kitchen", at: now }
+	assert.equal(cast_door_of([mine], { me: "", now }), "", "a nameless hand is offered nothing")
+	assert.equal(cast_door_of([mine, other], { me: "", now }), "", "…not even where a real door stands")
+	// once the name is known, the same list answers the one rule
+	assert.equal(cast_door_of([mine], { me: "porog", now }), "", "the hand is never its own destination")
+	assert.equal(cast_door_of([mine, other], { me: "porog", now }), "Cast to a screen")
+	// **a stale screen is not a screen** (`fresh_rows`, `cue_age.js::up`: a row is
+	// as old as the box's own `age_ms` plus the time this page has held it)
+	assert.equal(
+		cast_door_of([{ device: "kitchen", at: now, age_ms: 10 * 60_000 }], { me: "porog", now }),
+		"",
+		"a screen that went quiet is no place to cast to",
+	)
+	// **the guard is before the fold, in the one predicate**: a second count of the
+	// screens is a second thing that can drift (`hand.js::tell_door` is the only
+	// writer of `door$`, and `Screens.svelte`'s palm row reads it)
+	assert.match(CUE, /const who = String\(me \?\? ""\)\s*\n\s*if \(!who\) return ""/)
 })
 
 test("the shell sends the page's record — to the screen this hand is on, else the picker on it", () => {

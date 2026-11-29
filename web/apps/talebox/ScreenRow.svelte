@@ -66,7 +66,9 @@
 	 *    (the screen this hand is on, this hand's own sound: §7.2 — a hand that
 	 *    already answered *where to?*, and a hand scrubbing its own sound). The
 	 *    panel's picker row is a door too, and says the same word.
-	 *  - `door` — the word the row's door glyph carries; "" draws none
+	 *  - `door` — the word the row's one door carries; "" draws none. The door is a
+	 *    press wherever it is drawn, and its *glyph* is `door_mark`'s: a row already
+	 *    wearing the palm draws none (one card, one of the two marks)
 	 *  - `sleeve`, `title`, `line`, `clock` — the drawing's ink, already folded
 	 *  - `wave` — `{peaks, secs, position, playing, seekable?}` or null: the floor,
 	 *    and the Play/Pause glyph's own question. `seekable: false` is a face this
@@ -181,6 +183,20 @@
 		return id.mark === HAND && !many ? { ...id, mark: null } : id;
 	};
 	$: ident = identity(shape, many);
+	/** **One row wears one of the two marks** (the owner, 2026-12-05: *"on my phone
+	 *  just now I saw both cast + hand superimposed"*): the palm says *which body
+	 *  this is* (the low slot at the card's top centre, `identity`'s `many`) and the
+	 *  door's screen says *this card sends* (`.go`, at the row's end) — on the
+	 *  hand's own row the two drew one card a glyph's width apart. **The palm keeps
+	 *  the ink**: it is the identity the owner asked for, and the only thing saying
+	 *  this body's row apart from a screen's. **The door keeps its box and its
+	 *  word** — the press, its `aria-label` and its `title` are unchanged, and what
+	 *  draws it is still `row.door` (`cue.js::cast_door_of`'s answer, never a
+	 *  glyph) — and gives up the drawing. A lone row wears no palm (`many` false),
+	 *  so there the door draws the screen's: the two are exclusive by `many`, and
+	 *  this fold is that fact, so no caller can hand the card both. */
+	const door_mark = (mark) => (mark === HAND ? null : SCREEN);
+	$: door_glyph = door_mark(ident.mark);
 	/** **the faint line, with the lead its shape owns** — prefixed here, where the
 	 *  caller's facts stay the caller's: `Screens.svelte`'s `palm_line` is the
 	 *  artist over the album, and *This device* is the row's own word about the
@@ -481,7 +497,9 @@
 			     screen the hand is on (§3). It is not the shape's identity mark (the bar's
 			     door draws the same frame): a lone sound row wears no palm (`identity`),
 			     and the door it casts through is still a screen's. Its word is the caller's,
-			     so no glyph stands for a door that cannot act (`cue.js::cast_door_of`). -->
+			     so no glyph stands for a door that cannot act (`cue.js::cast_door_of`) —
+			     and a row already wearing the palm draws no glyph here at all
+			     (`door_mark`), which leaves the press, its box and its word. -->
 			{#if row.door}
 				<button
 					class="go"
@@ -491,9 +509,9 @@
 					aria-label={row.door}
 					title={row.door}
 				>
-					<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-						><path d={SCREEN} /></svg
-					>
+					{#if door_glyph}<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+							><path d={door_glyph} /></svg
+						>{/if}
 				</button>
 			{/if}
 			<!-- **three glyphs in the pill's own order** (§7.3), and the middle one is that

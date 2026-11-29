@@ -1209,3 +1209,36 @@ test("a row's sleeve wears the page's pinned bytes, and asks on load", () => {
 	// about that ask, never about the pinned URL a browser cannot answer for
 	assert.doesNotMatch(ROW, /<img[^>]*\bsrc=\{row\.sleeve\}/, "no picture wears the canonical URL directly");
 });
+
+test("the picker's rows are the store's, and the one it adds is no cast", () => {
+	// **No DOM is mounted in this lane** (`screens.test.js:321`: source and folds,
+	// no jsdom), so this is a *source* cell, and it says so plainly. The rule it
+	// pins is the owner's (*"skip drawing the cast glyph on the hand if there's no
+	// screens available"*), one surface over from `Screens.svelte`'s palm row:
+	// `ScreensPanel.svelte`'s picker row is a `Cast to <screen>` press
+	// (`[data-cast-screen] .pick`, the harness's selector), so it may be drawn only
+	// off a row that is a screen — never off the hand's own body.
+	const CAST = read("./ScreensPanel.svelte");
+	// **the list is the store's** (`@stores/screens::screens$`, already filtered of
+	// this page's own device and of every screen outside the freshness window):
+	// a second fold here would be a second answer to *which screens are up*
+	assert.match(CAST, /\$: roster = \(\$screens\$ \?\? \[\]\)\.filter\(\(row\) => row\?\.device\)/);
+	assert.doesNotMatch(strip_comments(CAST), /cast_door_of|fresh_rows|STAGE_FRESH_MS/, "no second count of the screens");
+	// **the one row the panel adds is this hand's own attachment** — kept after its
+	// echo aged out so the row is the only way off a screen (§7.1) — and it is
+	// `here`, which is what makes it the echo rather than the `.pick`
+	assert.match(
+		CAST,
+		/if \(on && !rows\.some\(\(row\) => String\(row\.device\) === on\)\)\s*\n\s*rows\.push\(\{ device: on, \.\.\.\(claim\?\.stage \?\? \{\}\) \}\)/,
+		"the panel's own row is the attachment, never a screen it does not have",
+	);
+	const panel = ROW.slice(ROW.indexOf('{:else if shape === "panel"}'), ROW.indexOf("{:else}\n\t<div", ROW.indexOf('{:else if shape === "panel"}')));
+	assert.ok(panel.length > 0, "the panel's shape is its own block");
+	const here_at = panel.indexOf("{#if row.here}");
+	const pick_at = panel.indexOf('class="pick"');
+	assert.ok(here_at > -1 && pick_at > here_at, "a row this hand is on is the echo; only the others are the press");
+	const echo = panel.slice(here_at, panel.indexOf("{:else}", here_at));
+	assert.doesNotMatch(echo, /class="pick"|row\.attach/, "the row this hand is on is no cast to itself");
+	// …and its attach word is the row's, for the row the panel has
+	assert.match(CAST, /attach: `Cast to \$\{row\.name \|\| row\.device\}`/);
+});

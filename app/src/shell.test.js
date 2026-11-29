@@ -85,6 +85,10 @@ const shell_state = {
 	family: { root: null, name: null, at: null, signed_in: false },
 	pending: null,
 	scan: false,
+	// The pose `commands::shell_state` flattens in (`docs/vidni.md` §1); a
+	// desktop's answer, and what a device whose Kotlin side did not answer is
+	// drawn as (`commands.rs::hardware`).
+	pose: "hand",
 }
 let scan_reply = () => Promise.resolve(null)
 globalThis.__talebox__ = {
@@ -103,6 +107,8 @@ globalThis.__talebox__ = {
 new Function(readFileSync(new URL("./shell.js", import.meta.url), "utf8"))()
 
 const tick = () => new Promise((resolve) => setImmediate(resolve))
+/** The hand-over paints its section first and moves after 100 ms. */
+const delay = () => new Promise((resolve) => setTimeout(resolve, 150))
 const node = by_id.get("node")
 const error_box = by_id.get("error")
 const status_box = by_id.get("status")
@@ -238,6 +244,40 @@ test("a phone with no scanner is refused in a sentence, not a dead button", asyn
 	await tick()
 	assert.equal(error_box.textContent, reason, "the refusal is shown verbatim")
 	assert.equal(error_box.hidden, false)
+})
+
+test("a screen with no session is handed to the pairing pose, not a login form", async () => {
+	// The owner's television (2026-11-29): discovery worked, the box was picked,
+	// and this page sent it to `/login` — a keyboard's form, which a remote
+	// cannot fill. A screen with no session must reach the web shell, whose first
+	// frame is `<Pair />` (`web/apps/talebox/Shell.svelte:475`); `shell_state`
+	// already answered the pose, so nothing here has to ask.
+	shell_state.family = {
+		root: "500f30ba1836c298af0dc2924aa5afee32b682160297d43a11f48131b7cdb68f",
+		name: "losab_badub",
+		at: ["http://192.168.1.10:4000"],
+		signed_in: false,
+	}
+	shell_state.pose = "screen"
+	globalThis.location.href = "http://localhost/"
+	submit()
+	await delay()
+	assert.equal(
+		globalThis.location.href,
+		"/app",
+		"the pairing pose's page (`protocol.rs:289`), where no session is `<Pair />`",
+	)
+
+	// …and a hand keeps the login app, which is the only page with
+	// Register/Reset; a desktop must walk the same road it always has.
+	shell_state.pose = "hand"
+	globalThis.location.href = "http://localhost/"
+	submit()
+	await delay()
+	assert.match(globalThis.location.href, /^\/login\?path=/, "a hand still signs in")
+
+	shell_state.family = { root: null, name: null, at: null, signed_in: false }
+	shell_state.pose = "hand"
 })
 
 test("a remembered room opens tavla's list, never the chat again", () => {

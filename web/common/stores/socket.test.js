@@ -57,6 +57,7 @@ const makeDb = (t) => {
 		clearTimeout(db.timeout)
 		for (const id in db.callbacks) clearTimeout(db.callbacks[id][2])
 		for (const k in db.subs) clearTimeout(db.subs[k].retry_timer)
+		db.forget_asks()
 		debounce_clear("status")
 	})
 	return [db, socket]
@@ -356,7 +357,12 @@ test("a value arriving makes the retry timer a no-op", async (t) => {
 test("maybe_request_update re-requests only listening resources", (t) => {
 	const [db, socket] = makeDb(t)
 	socket.open()
-	db.subscribeTo("chunks").subscribe(() => {})
+	const stop = db.subscribeTo("chunks").subscribe(() => {})
+	t.after(stop)
+	// the mount's own read is answered first: a request still out is a reply a
+	// notice would only wait for (the burst cells below say the whole rule)
+	db.coalesce_ms = 0
+	socket.message(JSON.stringify({ resource: "chunks", value: "[]" }))
 	socket.sent.length = 0
 
 	db.maybe_request_update("chunks")
@@ -364,6 +370,84 @@ test("maybe_request_update re-requests only listening resources", (t) => {
 	assert.deepEqual(
 		socket.sent.map((s) => JSON.parse(s)),
 		[{ resource: "chunks" }]
+	)
+})
+
+// ── one burst, one ask (the owner's trace, 2026-11-30) ──
+//
+// One pause in devtools showed four reads for state the notices had already
+// carried. The notices carry their values now (`c92b38d9`); this is the page's
+// own half: a resource has one value, so a burst of notices about it is one
+// ask, and never a second while the first request is still out
+// (`maybe_request_update`).
+
+test("a burst of notices for one resource is one ask", (t) => {
+	const [db, socket] = makeDb(t)
+	socket.open()
+	const stop = db.subscribeTo("stage").subscribe(() => {})
+	t.after(stop)
+	const asks = () => socket.sent.filter((s) => JSON.parse(s).resource === "stage").length
+	// **the burst is left to the request, not to time**: the mount's own read is
+	// answered first, then three notices come as fast as the wire can say them
+	db.coalesce_ms = 0
+	socket.message(JSON.stringify({ resource: "stage", value: "[]" }))
+	socket.sent.length = 0
+
+	// the first asks, the rest are behind a request already on its way to the
+	// same answer
+	db.maybe_request_update("stage")
+	db.maybe_request_update("stage")
+	db.maybe_request_update("stage")
+	assert.equal(asks(), 1, "one ask for the burst")
+})
+
+test("the reply clears the in-flight mark, and pays the notices it folded once", async (t) => {
+	const [db, socket] = makeDb(t)
+	socket.open()
+	const stop = db.subscribeTo("stage").subscribe(() => {})
+	t.after(stop)
+	const asks = () => socket.sent.filter((s) => JSON.parse(s).resource === "stage").length
+	db.coalesce_ms = 20
+	// the mount's read is answered and its window is allowed to pass: the two
+	// notices below are this ask's, not the mount's
+	socket.message(JSON.stringify({ resource: "stage", value: "[]" }))
+	await sleep(30)
+	socket.sent.length = 0
+
+	db.maybe_request_update("stage")
+	db.maybe_request_update("stage") // arrived behind the request: owed a trailing ask
+	assert.equal(asks(), 1, "one on the wire, one folded")
+
+	// the reply is the first notice's answer; the notice folded behind it may be
+	// newer, so it is paid once, on the window's edge
+	socket.message(JSON.stringify({ resource: "stage", value: "[]" }))
+	assert.equal(asks(), 1, "the reply answers what the folded notice would have asked")
+	await sleep(40)
+	assert.equal(asks(), 2, "one trailing ask, never a stream")
+	await sleep(40)
+	assert.equal(asks(), 2, "and then quiet")
+})
+
+test("a subscribeTo mount asks at once, never behind a notice's window", (t) => {
+	const [db, socket] = makeDb(t)
+	socket.open()
+	const first = db.subscribeTo("chunks").subscribe(() => {})
+	// **the mount's read is answered**, so what keeps the notice below from
+	// asking is the window alone — a first paint must not wait it out
+	db.coalesce_ms = 10_000
+	socket.message(JSON.stringify({ resource: "chunks", value: "[]" }))
+	socket.sent.length = 0
+
+	db.maybe_request_update("chunks") // a notice, folded into the window
+	assert.equal(socket.sent.length, 0, "no ask yet: the window is open")
+	first() // the view leaves...
+	const back = db.subscribeTo("chunks").subscribe(() => {})
+	t.after(back)
+
+	assert.deepEqual(
+		socket.sent.map((s) => JSON.parse(s).resource),
+		["chunks"],
+		"the remount's own read asks now — a user's edge is not a burst"
 	)
 })
 
@@ -431,6 +515,7 @@ const makeCarried = (t) => {
 		clearTimeout(db.timeout)
 		for (const id in db.callbacks) clearTimeout(db.callbacks[id][2])
 		for (const k in db.subs) clearTimeout(db.subs[k].retry_timer)
+		db.forget_asks()
 		debounce_clear("status")
 	})
 	return [db, socket]

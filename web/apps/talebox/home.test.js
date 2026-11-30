@@ -217,9 +217,9 @@ test("the row is the door, and the let-go is the bar's own last control", () => 
 		/const press = \(act, device = ""\) => \{\s*if \(act === "detach"\) return leave\(\);\s*if \(act === "attach"\) return take\(device\);/,
 	)
 	assert.match(HOLD, /const leave = \(\) => \{\s*let_go\(\);\s*detach\(\);/)
-	assert.match(HOLD, /refresh_screens\(\);\s*\n\s*release = claim\(device\);\s*\n\s*if \(carry\) hand_over\(device\);\s*\n\s*attach\(device\);/)
+	assert.match(HOLD, /if \(!cast\) refresh_screens\(\);\s*\n\s*release = claim\(device\);\s*\n\s*if \(carry\) hand_over\(device\);\s*\n\s*attach\(device\);/)
 	// **…and it carries only where the press does not bring its own body** (0c)
-	assert.match(HOLD, /const take = \(device, \{ carry = true \} = \{\}\)/)
+	assert.match(HOLD, /const take = \(device, \{ carry = true, cast = false \} = \{\}\)/)
 	// **and the take is the *arrival*** ([`hand_over`]): a press at the screen this
 	// hand is already on is no press at all — a surface that mounts with an
 	// attachment standing would otherwise pause a palm that never left

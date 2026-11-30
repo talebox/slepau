@@ -509,7 +509,7 @@
 		if (!want) return;
 		const target = destined();
 		if (target) {
-			hold.take(target, { carry: rides(want.kind, want.session) });
+			hold.take(target, { carry: rides(want.kind, want.session), cast: true });
 			const ok = await send_named(want, target);
 			if (ok) drop_nomination();
 			return;
@@ -585,7 +585,7 @@
 		name_in = row.name || row.device;
 		naming = !row.name || row.name === row.device;
 		const want = $nomination$;
-		hold.take(row.device, { carry: !want || rides(want.kind, want.session) });
+		hold.take(row.device, { carry: !want || rides(want.kind, want.session), cast: !!want });
 		claimed_for = row.device;
 		if (popup) {
 			close_card();
@@ -672,7 +672,7 @@
 		const want = cast_act;
 		if (!want) return Promise.resolve();
 		device = row.device;
-		hold.take(row.device, { carry: want === "present" });
+		hold.take(row.device, { carry: want === "present", cast: true });
 		if (want === "load") return write(row.device, "load", { session });
 		if (want === "play") return write(row.device, "play", { record: $sound.id || "", kind: cast_kind });
 		return write(row.device, "present", { present: $sound.id || "", kind: cast_kind });

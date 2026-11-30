@@ -1,7 +1,7 @@
 /**
  * **Attaching, and letting go** (`docs/vidni.md` §7.1, §7.2, §7.4) — the hand's
  * half over a box it reads one screen from, and the two states a bar must not
- * confuse: *waiting for the screen…* (a claim whose read has not been answered
+ * confuse: *waiting for the screen…* (a claim whose row the roster has not named
  * yet) and the bar itself (the row the box holds, with no press in between).
  *
  * The bug this pins: a claim drew `landing` for a screen it was attached to and
@@ -10,6 +10,11 @@
  * answer names no device of its own). It was invisible in the common flow — a
  * hand usually presses something right after attaching, and a press's answer is
  * spliced with its device — so only the attach-then-read path showed it.
+ *
+ * **And a claim starts from the row the roster carried** (§7.1): the roster's
+ * notice is the read's answer (`hand.js::held_row`), so attaching to a screen
+ * the picker just drew costs no row read and draws the bar at the speed of the
+ * press; only a device the roster has not named asks (`request_on: "undefined"`).
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
@@ -27,7 +32,7 @@ import { session_of } from "../../apps/talebox/session.js"
 const ITEM = { id: "kama_tulip", title: "Kama", artist: "Ana", duration: 190 }
 const SOPA = { id: "sopa_lirun", title: "Sopa", artist: "Ana", duration: 200 }
 
-test("a claim reads the screen it is on, and a quiet screen is not a screen a hand is on", async (t) => {
+test("a claim holds the row the roster carried, and a quiet screen is not a screen a hand is on", async (t) => {
 	const r = room({
 		facts: { kama_tulip: { kind: "audio", name: "Kama" } },
 		playlists: [{ id: "ruben/p1", name: "Kitchen list", tracks: [ITEM.id] }],
@@ -48,24 +53,39 @@ test("a claim reads the screen it is on, and a quiet screen is not a screen a ha
 	assert.equal(r.bar().pose, "own")
 	assert.equal(get(r.hand.remote$), null)
 
-	await r.as_hand(() => r.hand.attach(SCREEN))
+	// **the claim starts from the row the roster carried** — inside the hand's own
+	// turn: the pose switch back to `screen` re-opens this page's device row in a
+	// room that is two devices in one process, and that re-read is the harness's,
+	// not the press's.
+	await r.as_hand(() => {
+		const reads = r.box.reads_of(`stage/${SCREEN}`)
+		r.hand.attach(SCREEN)
+		assert.equal(
+			r.box.reads_of(`stage/${SCREEN}`),
+			reads,
+			"the roster already carried the row: attaching asked for nothing",
+		)
+	})
 	assert.equal(r.attached(), SCREEN, "the hand is on the screen at once")
-	assert.equal(r.bar().pose, "landing", "and has nothing to draw a bar from yet")
-	assert.equal(get(r.hand.remote$), null)
-
-	// **the box answers the claim's read** — and that is the whole of it: no
-	// press, no act, nothing spliced in by a write.
-	await r.flush()
-	assert.equal(r.bar().pose, "bar", "the reading landed, so the bar is the screen's")
+	assert.equal(
+		r.bar().pose,
+		"bar",
+		"the claim starts from the row the roster carried: the bar is the screen's",
+	)
 	assert.equal(get(r.hand.remote$).device, SCREEN)
 	assert.equal(get(r.hand.remote$).id, "kama_tulip")
+
+	// **the box answers nothing new**, and that is the whole of it: no press,
+	// no act, nothing spliced in by a write.
+	await r.flush()
+	assert.equal(r.bar().pose, "bar", "still the row the roster carried")
 	assert.ok(get(r.hand.remote$).position >= 187, "the row's own second, extrapolated on this page")
 	assert.equal(r.claimed().quiet, false)
 	assert.equal(r.claimed().stage.bed.playing, true)
 	assert.equal(
 		r.box.accepted.length,
 		before,
-		"the row the claim drew is the one it read — nothing was written to make it legible",
+		"the row the claim drew is the one it held — nothing was written to make it legible",
 	)
 
 	// **a screen that goes quiet is not a screen a hand is on** (§7.1, §7.4): the

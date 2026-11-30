@@ -234,7 +234,7 @@ test("the shell sends the page's record — to the screen this hand is on, else 
 	assert.match(CAST, /if \(\(get\(screens\$\) \?\? \[\]\)\.some\(\(row\) => String\(row\?\.device \?\? ""\) === was\)\) return;/)
 	assert.match(CAST, /last_screen\$\.set\(String\(target \?\? ""\)\);/, "a cast remembers where it went")
 	assert.match(CAST, /last_screen\$\.set\(String\(row\.device\)\);/, "…and a pick is a destination too")
-	assert.match(CAST, /hold\.take\(target, \{ carry: rides\(want\.kind, want\.session\) \}\);\s*const ok = await send_named\(want, target\)/)
+	assert.match(CAST, /hold\.take\(target, \{ carry: rides\(want\.kind, want\.session\), cast: true \}\);\s*const ok = await send_named\(want, target\)/)
 	assert.match(CAST, /open_card\(\);\s*nominate\(want\);\s*refresh_screens\(\)/)
 	// the verb is `cast_of`'s / a `load` for a session — never a second decision
 	assert.match(CAST, /function send_named\(want, target\)/)
@@ -403,7 +403,7 @@ test("a pick attaches; only a nomination or the card's own Cast sends", () => {
 	assert.match(cast, /write\(row\.device, "present"/)
 	// **the press brings its own body**: nothing is handed over for a play/load,
 	// and a present — a show *over* the bed — keeps the palm's handover
-	assert.match(cast, /hold\.take\(row\.device, \{ carry: want === "present" \}\)/)
+	assert.match(cast, /hold\.take\(row\.device, \{ carry: want === "present", cast: true \}\)/)
 	// **the fold says which body it is, once**: the queue when the element really
 	// is on the queue's own item (`Bar.svelte`'s `on_queue`), else the record's kind
 	assert.match(CAST, /\$: on_queue = in_queue \|\| \(!held && !!session\)/)
@@ -419,7 +419,7 @@ test("a pick attaches; only a nomination or the card's own Cast sends", () => {
 	assert.match(CAST, /const hold = screen_door\(\)/)
 	assert.match(
 		HOLD,
-		/const take = \(device, \{ carry = true \} = \{\}\) => \{[\s\S]{0,160}?release = claim\(device\);[\s\S]{0,80}?if \(carry\) hand_over\(device\);[\s\S]{0,20}?attach\(device\);/,
+		/const take = \(device, \{ carry = true, cast = false \} = \{\}\) => \{[\s\S]{0,160}?if \(!cast\) refresh_screens\(\);[\s\S]{0,80}?release = claim\(device\);[\s\S]{0,80}?if \(carry\) hand_over\(device\);[\s\S]{0,20}?attach\(device\);/,
 	)
 	// **the row's own transport is `press_of`'s**, not a second reading of the bed:
 	// a film's toggle is the film's, a bed's is its pause/play

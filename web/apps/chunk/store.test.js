@@ -140,14 +140,21 @@ const waiting = (id = ID) => [
 	{ id: 1, text: JSON.stringify({ resource: CHUNK.patch(id), value: queued, id: 1 }) },
 ]
 /** Nothing may outlive a test: a grace or reply timer would hold the file open */
-const quiet = (t) =>
+const quiet = (t) => {
+	// **this file is about what a ping asks for, not about a burst's window**
+	// (`socket.test.js` owns that rule): every notice here is its own question, so
+	// a page-level cell reads the ask it just made without waiting a window out
+	db.coalesce_ms = 0
 	t.after(() => {
 		clearTimeout(db.timeout)
 		clearTimeout(db.grace_timer)
 		debounce_clear("status")
 		for (const k in db.subs) clearTimeout(db.subs[k].retry_timer)
 		for (const id in db.callbacks) clearTimeout(db.callbacks[id][2])
+		// a burst's folded ask and its window die with the test, not into the next
+		db.forget_asks()
 	})
+}
 
 test("access is compared by the editor's one rule, never a second copy", () => {
 	// Two byte-identical comparators (`store.js`'s `view_with_patch` and

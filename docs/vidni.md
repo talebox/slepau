@@ -335,8 +335,22 @@ applied where it lands, and no read is asked for it. A `pose/{device}` write
 notices that row and never the roster.
 Both are `ChunkDB::quiet_resources` — a room's rows never turn the machine's
 gear — and a reader applies the row a notice names, or re-reads the row a bare
-ping names. A change is written at
-once, so the beat is only the row's **liveness**. **A redelivered act changes
+ping names. **A read starts from what the page already holds**: the roster's
+notice carries every row, so a claim's row (`hand.js::open_claim`) and a
+picker's hold (`hand.js::watch_holders`) subscribe with that row and ask only
+for a device the roster has not named (`request_on: "undefined"`); a press on
+a screen the list drew costs no row read and draws its bar at the speed of the
+press. **A press that casts asks nothing at all** — its reply carries the row
+and its write's re-list the roster, and that notice reaches its author — while
+a **pick with no cast** sends nothing and is the one press that asks the list
+(`screen_door.js::take`'s `cast`). **A burst of notices is one ask**
+(`common/stores/socket.ts::maybe_request_update`): a re-ask is due once per
+`REQUEST_COALESCE_MS` window and never while a request for that resource is in
+flight — the reply is the answer the notice would ask for, and a notice that
+lands behind it is one trailing ask on the window's edge. The retry path (a
+reply that never comes) is `request_sub`'s, and a mount, a reconnect or a
+remount asks at once: a first paint never waits out a burst. A change is written
+at once, so the beat is only the row's **liveness**. **A redelivered act changes
 nothing** (§7.2): the same `at` and the same words are the same row, so a resubscribed
 read, a reconnecting socket and the app's focused-window edge (`wake() →
 refresh()`) are updates to *state*, never a second act — which is why the

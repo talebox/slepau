@@ -94,14 +94,12 @@ test("a list plays, a track's end moves it on, and a hand presses the screen", a
 		"a `skip` naming the index, written as an act",
 	)
 
-	// **attaching reads the screen** (§7.2): the bar is the screen's from the
-	// first answer the box gives the claim — not from a press that would splice a
-	// `device` into the one row the reading exists for (`hand.js::open_claim`).
+	// **attaching draws the row the roster carried** (§7.2): the bar is the
+	// screen's from the moment the press lands, and the roster's notice is the
+	// read the claim used to ask for (`hand.js::held_row`).
 	await r.as_hand(() => r.hand.attach(SCREEN))
 	assert.equal(r.attached(), SCREEN, "the hand is on the screen at once")
-	assert.equal(r.bar().pose, "landing", "and has nothing to draw a bar from yet")
-	await r.flush()
-	assert.equal(r.bar().pose, "bar", "the claim's own row is the bar's, with no press in between")
+	assert.equal(r.bar().pose, "bar", "the roster's row is the bar's, from the press")
 	assert.equal(get(r.hand.remote$).device, SCREEN)
 	assert.equal(r.bar().id, "sopa_lirun", "the bar names the body the room moved to")
 	assert.equal(r.bar().index, 1)

@@ -85,9 +85,20 @@ import { maybe_request_update, send, subscribeTo } from "./wire.js"
  *  gets its box from whoever backs the wire, and the app does that in the store
  *  the socket lives in — so importing this file before that store would leave a
  *  roster subscribed to nobody. `boot()` (the façade's) is what first reads it,
- *  and the reading then outlives every picker that comes and goes. */
-let rows$ = null
-const roster = () => (rows$ ??= subscribeTo(CHUNK.stages, { init_with: [] }))
+ *  and the reading lives exactly as long as the picker's list does (a page's
+ *  one; a test's room its own). */
+
+/**
+ * **The roster row this page already holds, by device** — the roster's notice
+ * carries every row (`docs/vidni.md` §7.1, `slepau/chunk/src/socket.rs`), so the
+ * two readings a press opens start from it instead of asking for a row the page
+ * has in hand: a claim's row (`open_claim`) and a picker's hold
+ * (`watch_holders`). `request_on: "undefined"` is what makes that an ask only
+ * when the roster has not named the device — a screen the picker keeps after
+ * its row left the list, or a page that has not heard the roster yet.
+ */
+const roster_rows = new Map()
+const held_row = (device) => roster_rows.get(String(device ?? ""))
 
 /** **How often the picker re-judges its list on this page's clock**, ms. The box
  *  sends `stage`, carrying the list, when the row a picker **draws** moved
@@ -267,6 +278,9 @@ function hold(device, slot, raw, row, now) {
  *  in milliseconds. */
 export const screens$ = readable([], (set) => {
 	let rows = []
+	// a fresh start is a fresh page's roster: a room that is gone must not seed
+	// the next one's readings (`held_row`)
+	roster_rows.clear()
 	const push = () => {
 		const mine = get(device$)
 		// **a hand with no name yet has no room to offer** (the same guard
@@ -311,7 +325,7 @@ export const screens$ = readable([], (set) => {
 			})
 		set(fresh_rows(list, Date.now()))
 	}
-	const stop = roster().subscribe((next) => {
+	const stop = subscribeTo(CHUNK.stages, { init_with: [] }).subscribe((next) => {
 		// **when this page heard each row**: the box serves its own `age_ms`
 		// (`db/cue.rs::Stage::json_at`), and the page carries that age forward on its
 		// own tick (`cue.js::age_of`) — the reader's clock is never subtracted from a
@@ -320,6 +334,8 @@ export const screens$ = readable([], (set) => {
 		rows = (Array.isArray(next) ? next : []).map((row) =>
 			row && typeof row === "object" ? { ...row, heard_at: heard } : row,
 		)
+		roster_rows.clear()
+		for (const row of rows) if (row?.device) roster_rows.set(String(row.device), row)
 		push()
 	})
 	// **the press paints its own row now**: the box answers the write, and the
@@ -492,8 +508,15 @@ export const flight_of = (device) => acts[String(device ?? "")] ?? null
 /**
  * **Watch the rows of the screens a picker is showing** — the list's own
  * subscription, kept in step with the rows on screen: a device that drops out is
- * released (and its entry dropped), a new one is asked, and the same device twice
- * costs nothing. An empty list — a closed picker — releases everything.
+ * released (and its entry dropped), a new one is subscribed, and the same device
+ * twice costs nothing. An empty list — a closed picker — releases everything.
+ *
+ * **A hold starts from the row the roster already carried** (`held_row`): the
+ * picker is drawn from those rows, so reading each `stage/{device}` again would
+ * ask for an answer the page is holding (the owner's trace, 2026-11-30). The
+ * subscription stays for the row's own notices — a beat, another hand's press —
+ * and asks (`request_on: "undefined"`) only for a device the roster has not
+ * named, like the screen the picker keeps after its row left the list.
  */
 export function watch_holders(devices = []) {
 	const want = new Set((devices ?? []).filter(Boolean).map(String))
@@ -510,9 +533,12 @@ export function watch_holders(devices = []) {
 		}
 	for (const device of want) {
 		if (holder_subs.has(device)) continue
-		const sub = subscribeTo(CHUNK.stage(device), { init_with: undefined })
+		const sub = subscribeTo(CHUNK.stage(device), {
+			init_with: held_row(device),
+			request_on: "undefined",
+		})
 		const stop = sub.subscribe((raw) => {
-			const row = row_of(raw)
+			const row = row_of(raw, raw?.heard_at)
 			if (!row) return
 			const held = holder_of(row, device)
 			if (held.from) holder_seen[device] = { from: held.from, at: held.at }
@@ -1066,7 +1092,11 @@ attached$.subscribe((on) => {
 })
 
 /** Open the reading itself — the row's subscription, its clock, its act's
- *  repaint — and hand back the one way to stop it. */
+ *  repaint — and hand back the one way to stop it. **It starts from the row the
+ *  roster already carries** (`held_row`: the notice's value is the read's
+ *  answer), so a press on a screen the picker just drew needs no row read; only
+ *  a device the roster has not named asks (`request_on: "undefined"`), which
+ *  is where the landing bar (`waiting for the screen…`) is honest. */
 function open_claim(device) {
 	let state = null
 	/** **Whose hand this reading is** — read once, when the reading opens, and
@@ -1250,9 +1280,12 @@ function open_claim(device) {
 			error: drawn.error,
 		})
 	}
-	const sub = subscribeTo(CHUNK.stage(device), { init_with: undefined })
+	const sub = subscribeTo(CHUNK.stage(device), {
+		init_with: held_row(device),
+		request_on: "undefined",
+	})
 	const stop = sub.subscribe((raw) => {
-		const row = row_of(raw)
+		const row = row_of(raw, raw?.heard_at)
 		// **A screen that went quiet is not a screen a hand is on** (§7.1): a
 		// deleted row (`null`) or one past the freshness window fails the claim —
 		// it used to return here and keep counting up a television that was off.

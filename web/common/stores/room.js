@@ -197,6 +197,10 @@ function store_of(value, start) {
 				}
 			}
 		},
+		/** The value this reading holds — the start hook's own question
+		 *  (`socket.ts::subscribeTo`'s `request_on: "undefined"` asks only when
+		 *  the page holds nothing). */
+		get: () => held,
 		set(next) {
 			held = next
 			for (const fn of [...listeners]) fn(held)
@@ -225,6 +229,16 @@ export function fake_box() {
 	const delivered = []
 	/** Every act the box accepted, in order — who wrote what, and when. */
 	const accepted = []
+	/**
+	 * **Every read the page asked for**, by resource, in order — the budget a
+	 * cell spends (`room_ask.test.js`'s owner burst): a subscription's first ask
+	 * and every `maybe_request_update` land here; a write's reply does not
+	 * (`replies` below). It is the fake box's stand-in for the wire's frames, so a
+	 * cell can say what a press cost without counting timers.
+	 */
+	const reads = []
+	/** Every write the box answered with a row — one per press that landed. */
+	let replies = 0
 	/** **The box's clock** — its own, never a writer's (§7.2), stepped once per
 	 *  accepted act so two acts are two stamps, in the order they landed. */
 	let clock = Date.now()
@@ -434,7 +448,10 @@ export function fake_box() {
 	}
 
 	/** A read: queue `{resource}`, so its answer lands in arrival order. */
-	const ask = (resource) => inbox.push({ resource })
+	const ask = (resource) => {
+		reads.push(String(resource))
+		inbox.push({ resource })
+	}
 
 	/** One queued frame, applied and answered (`Cues::apply` + `Chunk::Stage`). */
 	const one = (frame) => {
@@ -459,6 +476,7 @@ export function fake_box() {
 		// reply stands where the *other* half's socket would have heard the notice.
 		const reply = row_json(device)
 		land({ resource: frame.resource, value: reply })
+		if (frame.on_ok) replies++
 		frame.on_ok?.(reply)
 		if (outcome.applied) {
 			// **the notice carries the row it is about** (`socket.rs`), and the
@@ -490,14 +508,25 @@ export function fake_box() {
 	 *  *page*, and its reading starts at `undefined` (`"not yet", never "no row"`)
 	 *  even where another page is already reading the same row. Sharing the store
 	 *  would hand a claim a row it never asked for — and hide the very state a
-	 *  landing bar is in. */
-	const subscribeTo = (resource, { init_with } = {}) => {
+	 *  landing bar is in. A caller that already holds a row (a claim seeded from
+	 *  the roster, `hand.js::held_row`) passes it as `init_with`, and
+	 *  `request_on: "undefined"` (`socket.ts::subscribeTo`'s own rule) is what
+	 *  keeps that from asking for the answer it has. */
+	const subscribeTo = (resource, { init_with, request_on = "subscription" } = {}) => {
 		const sub = { listening: false, store: null }
 		sub.store = store_of(init_with, () => {
 			sub.listening = true
 			if (!subs.has(resource)) subs.set(resource, new Set())
 			subs.get(resource).add(sub)
-			ask(resource)
+			// **the socket's own start hook** (`socket.ts::subscribeTo`): a mount
+			// asks, unless the read is push-fed (`request_on: false`) or it already
+			// holds an answer — a claim seeded from the roster's row asks for nothing
+			// (`request_on: "undefined"`), and the row notices keep it current.
+			if (
+				request_on === "subscription" ||
+				(request_on === "undefined" && sub.store.get() === undefined)
+			)
+				ask(resource)
 			return () => {
 				sub.listening = false
 				subs.get(resource)?.delete(sub)
@@ -538,6 +567,12 @@ export function fake_box() {
 		},
 		/** Frames still in flight. */
 		pending: () => inbox.length,
+		/** **Every read the page asked for**, in order — resource names. */
+		reads,
+		/** **How many reads one resource cost** — a press's budget. */
+		reads_of: (resource) => reads.filter((one) => one === String(resource)).length,
+		/** **Every write the box answered** with a row (one per landed press). */
+		replies: () => replies,
 		/** The wire door's three words. */
 		subscribeTo,
 		send,

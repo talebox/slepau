@@ -15,8 +15,13 @@
  * **A press asks the box again** (the owner, 2026-11-27): the box pings the
  * `stage` list only when its answer *changes*, so a hand that has been idle can
  * hold a staler list than the room — and a press is the one moment that list is
- * about to matter. `take` re-reads it before claiming, which is the same ask
- * the picker makes when it opens (`@stores/screens::refresh_screens`).
+ * about to matter. `take` re-reads it before claiming **when the press sends
+ * nothing** (`cast: false`, the default): a pick with a cast is answered by the
+ * write's own notices — the reply carries the row, the roster's notice carries
+ * the list and reaches its author (`docs/vidni.md` §7.1) — so asking there is a
+ * read of the answer that is already on its way. A pick with no cast has no
+ * notice behind it and is the one case the ask is for (the picker opening is
+ * the same read: `@stores/screens::refresh_screens`).
  *
  * The whole API is four words: `take(device)` (the press), `let_go()` (the
  * claim given back; the screen keeps playing), `leave()` (both — the bar is the
@@ -61,8 +66,9 @@ export function screen_door() {
 		release = null;
 	};
 
-	/** **The press that attaches**: the box asked again, then claim, then the
-	 *  handover, then attach — never a claim left standing behind a new one. **A
+	/** **The press that attaches**: the box asked again (when the press sends
+	 *  nothing — `cast`), then claim, then the handover, then attach — never a
+	 *  claim left standing behind a new one. **A
 	 *  take of the screen this hand is already on is not a press**: a surface that
 	 *  mounts with an attachment standing asks again (`Screens.svelte`'s
 	 *  `hold_claim`), and running the press again there would pause a palm that
@@ -81,12 +87,18 @@ export function screen_door() {
 	 *  for a pure destination press (the palm's music moves), `false` for a press
 	 *  that brings its own record, which would otherwise be sent one beat after
 	 *  the palm's and lose its place (this file's own note above).
+	 *
+	 *  **`cast`** is the press's answer to *does a write follow?* — `false` for a
+	 *  pick that only puts the hand on a screen (nothing is sent, so the roster
+	 *  is asked; that is the one refresh it has), `true` when the caller writes
+	 *  the record it picked (`ScreensPanel`'s `pick`/`send_current`/`cast_asked`).
+	 *  A cast's two notices answer the ask, so there is none.
 	 */
-	const take = (device, { carry = true } = {}) => {
+	const take = (device, { carry = true, cast = false } = {}) => {
 		if (!device) return;
 		if (String(get(attached$) ?? "") === String(device)) return;
 		let_go();
-		refresh_screens();
+		if (!cast) refresh_screens();
 		release = claim(device);
 		if (carry) hand_over(device);
 		attach(device);

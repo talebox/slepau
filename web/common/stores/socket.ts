@@ -187,6 +187,27 @@ export const is_ping = (m: SocketMessage) =>
 	!!m.resource && !m.id && !m.type && typeof m.value === "undefined"
 
 /**
+ * **How long a burst of notices folds into one ask**, ms — the window
+ * `maybe_request_update` coalesces by.
+ *
+ * One write can say the same thing several times in a row: the write's own
+ * roster re-list, the screen's echo of the row, a beat behind that echo — and
+ * before this window every one of them was a read. One resource has one value,
+ * so the second read is a round trip whose answer the first (or the notice
+ * that carried the value) already spoke. The window is shorter than a screen's
+ * own clock tick (`apps/talebox/cue_age.js::CLOCK_TICK_MS`, 1 s) and far
+ * shorter than its beat (`STAGE_BEAT_MS`, 15 s), so folding a burst never
+ * holds a second back; 100 ms is longer than a repaint, so two notices one
+ * frame apart fold rather than ask.
+ *
+ * **In flight is the harder half** — see `maybe_request_update`: a
+ * subscription has one value, and until the reply lands a second ask has
+ * nothing new to hear. Only `request_sub` (a mount, a reconnect, a retry) may
+ * ask anyway; those are the page's own edges, not a notice's.
+ */
+const REQUEST_COALESCE_MS = 100
+
+/**
  * Create a RAM/Browser tiny state.
  *
  * Creates a socket context so views can subscribe to data.
@@ -302,6 +323,27 @@ export class SocketDB {
 		]
 	}
 	next_id = 1
+	/**
+	 * How long a burst of notices folds into one re-ask, ms. Injectable like
+	 * `reply_timeout_ms` so a test can read the edge without a wall clock; the
+	 * comment on the module's constant says why it is this long.
+	 */
+	coalesce_ms = REQUEST_COALESCE_MS
+	/**
+	 * Each listening resource's re-ask state (`maybe_request_update` in flight):
+	 * `at` is when a request last left, `in_flight` whether its reply has
+	 * landed, and `wanted` whether a notice arrived behind it. `arrived` is the
+	 * one that clears it, off the value frame the box answers with.
+	 */
+	asks: Record<
+		string,
+		{
+			at: number
+			in_flight: boolean
+			wanted: boolean
+			timer?: ReturnType<typeof setTimeout>
+		}
+	> = {}
 
 	/**
 	 * ── Lifecycle (docs/ui/plan.md, step 4) ──
@@ -453,6 +495,10 @@ export class SocketDB {
 	/** Socket fires this event when the connection closes */
 	on_close() {
 		if (!this.opened) this.refused++
+		// The wire is gone: no request is in flight, and the next open re-asks the
+		// reads that asked for it (`on_open`). A push-fed read has no such open, so
+		// its next ping is a fresh question and must be able to ask.
+		this.forget_asks()
 		// Home refused the session: a redial (a wake) that was refused again
 		// changes nothing, and there is no loop to run until a person acts.
 		if (this.signed_out) {
@@ -637,6 +683,7 @@ export class SocketDB {
 		// Re-request timers too: a request that can no longer be answered has
 		// nothing to retry — `on_open` re-requests everything on reconnect.
 		Object.values(this.subs).forEach((s) => clearTimeout(s.retry_timer))
+		this.forget_asks()
 		Object.values(this.callbacks).forEach((cbs) => {
 			clearTimeout(cbs?.[2])
 			cbs?.[1]?.("Connection released")
@@ -777,11 +824,17 @@ export class SocketDB {
 	 * write still queues (`send`), and so does the one read no open will ever
 	 * ask — a push-fed view (`request_on: false`, `request_on_reconnect` too)
 	 * — because the queue is the only road that one has.
+	 *
+	 * **The ask arms the coalescer's in-flight mark too** (`note_ask`): a notice
+	 * that arrives behind a mount's read folds into it (`maybe_request_update`)
+	 * instead of asking the same row again.
 	 */
 	request_sub(sub: Subscription, tries = 0) {
 		const reasked_at_open = !!(sub.request_on || sub.request_on_reconnect)
-		if (this.socket?.readyState === 1 /**Open*/ || !reasked_at_open)
+		if (this.socket?.readyState === 1 /**Open*/ || !reasked_at_open) {
 			this.send(this.request_for(sub))
+			this.note_ask(sub.resource)
+		}
 		clearTimeout(sub.retry_timer)
 		if (tries >= 2) return
 		sub.retry_timer = setTimeout(() => {
@@ -789,17 +842,119 @@ export class SocketDB {
 				this.request_sub(sub, tries + 1)
 		}, this.reply_timeout_ms)
 	}
+	/** A request just left: start its reply's patience, and fold what it answered. */
+	note_ask(resource: string) {
+		const held = (this.asks[resource] ??= {
+			at: 0,
+			in_flight: false,
+			wanted: false,
+		})
+		held.at = Date.now()
+		held.in_flight = true
+		held.wanted = false
+		clearTimeout(held.timer)
+		held.timer = undefined
+	}
+	/**
+	 * Is a request for this resource still waiting on its reply? A reply that
+	 * never comes stops being one after `reply_timeout_ms`: `request_sub`'s retry
+	 * is the path that heals a lost read, and a coalescer mark that outlived its
+	 * patience would swallow every later notice.
+	 */
+	out(held: { at: number; in_flight: boolean }, now: number) {
+		if (!held.in_flight) return false
+		if (now - held.at < this.reply_timeout_ms) return true
+		held.in_flight = false
+		return false
+	}
+	/** Ask a listening resource now, once — the coalescer's own send. */
+	ask_now(resource: string) {
+		const view = this.subs[resource]
+		if (!view?.listening) return this.drop_ask(resource)
+		this.send(this.request_for(view))
+		this.note_ask(resource)
+	}
+	/** A folded ask came due: ask unless a reply is still out (it will owe one). */
+	ask_due(resource: string) {
+		const held = this.asks[resource]
+		if (!held) return
+		held.timer = undefined
+		const now = Date.now()
+		if (this.out(held, now)) {
+			held.wanted = true
+			return
+		}
+		const wait = held.at + this.coalesce_ms - now
+		if (wait > 0) {
+			held.wanted = true
+			held.timer ??= setTimeout(() => this.ask_due(resource), wait)
+			return
+		}
+		this.ask_now(resource)
+	}
+	/** Drop a resource's re-ask state — nothing listening, or the wire is gone. */
+	drop_ask(resource: string) {
+		const held = this.asks[resource]
+		if (!held) return
+		clearTimeout(held.timer)
+		delete this.asks[resource]
+	}
+	forget_asks() {
+		for (const resource of Object.keys(this.asks)) this.drop_ask(resource)
+	}
+	/**
+	 * A value for this resource landed — the reply to whatever was in flight.
+	 * A notice that arrived behind that request may be newer than its answer, so
+	 * it is paid with one more ask on the window's edge, never more.
+	 */
+	arrived(resource: string) {
+		const held = this.asks[resource]
+		if (!held) return
+		held.in_flight = false
+		if (!held.wanted) return
+		const wait = Math.max(0, held.at + this.coalesce_ms - Date.now())
+		held.timer ??= setTimeout(() => this.ask_due(resource), wait)
+	}
 	/**
 	 * Request update for subscribers with at least 1 listener for a specific
 	 * resource — the ping path (`TavlaDB.on_message`): the very frame
-	 * `request_for` builds, value and all, so the refetch a ping causes asks for
+	 * `request_for` builds, value and all, so the re-ask a ping causes asks for
 	 * what the subscription asked for.
+	 *
+	 * **One ask per burst, one in flight** (the owner's devtools, 2026-11-30: one
+	 * pause, four reads for state the notices had already carried). A write's
+	 * re-list, a row's echo and a beat can each say "this moved" inside a few
+	 * milliseconds, and one resource has one value — so a notice inside the
+	 * window folds into one ask on the window's edge (`ask_due`), and a notice
+	 * behind a request that is still out is owed the same single ask once its
+	 * reply clears the mark (`arrived`). The reply *is* what that ask would have
+	 * heard.
+	 *
+	 * **`request_sub` is the other road** (a mount, a reconnect, a retry): the
+	 * page's own edge, not a notice's, and it asks at once — a first paint must
+	 * not wait behind a burst that has nothing to do with it.
 	 */
 	maybe_request_update(resource) {
-		let view = this.subs[resource]
-		if (view?.listening) {
-			this.send(this.request_for(view))
+		const view = this.subs[resource]
+		if (!view?.listening) return
+		const now = Date.now()
+		const held = (this.asks[resource] ??= {
+			at: 0,
+			in_flight: false,
+			wanted: false,
+		})
+		// the reply is the answer this notice would ask for
+		if (this.out(held, now)) {
+			held.wanted = true
+			return
 		}
+		const wait = held.at + this.coalesce_ms - now
+		if (wait > 0) {
+			held.wanted = true
+			held.timer ??= setTimeout(() => this.ask_due(resource), wait)
+			return
+		}
+		this.ask_now(resource)
 	}
 	text_decoder = new TextDecoder();
 	async _on_message(event) {
@@ -831,6 +986,9 @@ export class SocketDB {
 		// `resource + value`
 		if (m.resource && m.type != "Err" && typeof m.value !== 'undefined') {
 			this.subs[m.resource]?.set(m.value)
+			// the answer to whatever ask was in flight; a notice behind it is owed
+			// one more (`maybe_request_update`)
+			this.arrived(m.resource)
 		}
 
 		// A resource ping: a bare `{resource}`, no id and no type, which is the

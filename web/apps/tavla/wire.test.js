@@ -59,11 +59,16 @@ class FakeWebSocket {
 const makeDb = (t) => {
 	FakeWebSocket.instances = []
 	const db = new SocketDB("ws://test/stream", (url) => new FakeWebSocket(url))
+	// **this file is about what a re-ask carries, not when a burst folds**
+	// (`socket.test.js` owns the window): every `maybe_request_update` below is
+	// due at once
+	db.coalesce_ms = 0
 	db.connect()
 	const socket = FakeWebSocket.instances[0]
 	t.after(() => {
 		clearTimeout(db.timeout)
 		for (const k in db.subs) clearTimeout(db.subs[k].retry_timer)
+		db.forget_asks()
 	})
 	return [db, socket]
 }
@@ -81,7 +86,9 @@ test("a subscription with no value is the frame this store has always sent", (t)
 	db.subscribeTo("chunks").subscribe(() => {})
 	assert.deepEqual(asks(socket, "chunks"), [{ resource: "chunks" }], "no value key at all")
 	// …and it stays that way on the two re-asks: nothing changes for every other
-	// app in the house.
+	// app in the house. The mount's own read is answered first — a notice behind
+	// a request that is still out is folded into it (`maybe_request_update`).
+	socket.message({ resource: "chunks", value: "null" })
 	db.maybe_request_update("chunks")
 	socket.open() // a reconnection
 	assert.deepEqual(

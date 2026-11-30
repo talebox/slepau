@@ -106,6 +106,7 @@ import { card_face, card_memory, card_of, card_own, card_said } from "./card.js"
 // same door, and it answers from one cache per id, so the card's ask is usually
 // already warm (`@stores/facts`).
 import { facts_of } from "./facts.js";
+import { watch as watch_frames } from "./cue_trace.js";
 
 /** Nothing playing. `id` — the *record*, when the src names one — is the
  *  identity of the item: one record has several URL spellings (a bare route, a
@@ -259,6 +260,9 @@ function element() {
 		if (!get(sound).src || !el.error) return;
 		refuse_element(el);
 	});
+	// **the first frame** (`docs/vidni.md` §8): the one element every sound in this
+	// tree plays through, wired to the cue trace's clock (a no-op unless asked).
+	watch_frames(el);
 
 	// **The card follows the state** — every `set` above is a card's news
 	// (`publish_card`), and the element's clock is the detached card's own.

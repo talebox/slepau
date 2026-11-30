@@ -84,6 +84,7 @@ import { press_act } from "./press.js"
 import { finished } from "./queue.js"
 import { facts_of } from "./facts.js"
 import { items_of, note_of } from "./lists.js"
+import { begin, mark, watch as watch_frames, ON as TRACE } from "./cue_trace.js"
 import { send, subscribeTo } from "./wire.js"
 
 /** This device's name, or `""` before the boot settled it. */
@@ -421,6 +422,23 @@ function heard(raw) {
 	const prev = row
 	row = next
 	const owes = owed(prev, next)
+	// **a cue arriving** (`docs/vidni.md` §8): a row whose author is not this
+	// device is a hand's act landing here — the one event the screen's own clock
+	// can put a number on. The box's own stamps ride the line (`age` is
+	// `age_of`'s: how old the box says the row was when it served it), so this
+	// line and the hand's `act acked` can be lined up by `bed.at`/`show.at`.
+	// Only a row that moved is a cue: a re-read of a row already drawn is one more
+	// round trip, not one more act, and the screen's own beat is authored by this
+	// device.
+	if (TRACE && next.by !== me() && (!prev || owes.bed || owes.show || owes.idle || owes.name))
+		begin(
+			"heard screen",
+			`by=${next.by}`,
+			`age=${age_of(next)}ms`,
+			`row.at=${next.at}`,
+			next.bed?.at ? `bed.at=${next.bed.at}` : "",
+			next.show?.at ? `show.at=${next.show.at}` : "",
+		)
 	// **one mark for the row's drawings** (§7.1): `draw_show` and `draw_bed` both
 	// really await (a list's items, a record's facts), so a mark each would have
 	// the second abort the first in the same tick — a picture cast over a playing
@@ -979,6 +997,7 @@ async function bed_start(truth, record, said_kind, { pin = false } = {}) {
 	// must not blank its own: `draw_idle` claimed it before the fetch
 	if (!pin && !on_floor()) idle_drawn = ""
 	const before = String(get(sound).id ?? "")
+	if (TRACE) mark("media ask", `/kurji/kurji/${state.item.id}`)
 	await sound_play({
 		src: `/kurji/kurji/${state.item.id}`,
 		id: state.item.id,
@@ -1151,7 +1170,11 @@ async function set_channel(which, next) {
 	if (exclusive_of(next?.kind)) {
 		const el = picture_element()
 		el.poster = next.item.cover || ""
-		el.src = media_url(`/kurji/kurji/${next.item.id}`)
+		const src = media_url(`/kurji/kurji/${next.item.id}`)
+		// **the film's bytes** (`docs/vidni.md` §8): an element pointed at the same
+		// body loads nothing, so only a new `src` is an ask
+		if (TRACE && el.src !== src) mark("media ask", `/kurji/kurji/${next.item.id}`)
+		el.src = src
 		// **the row's second is where a film starts** (§7.1): a screen that reloaded
 		// mid-film carries on there, and a hand's `present` names 0
 		const at = Number(next.position) || 0
@@ -1310,12 +1333,20 @@ async function film_clock(show) {
 /** **A shown note is live** (§7.12): while a note is on the wall, its
  *  `chunks/{id}` row is watched, and a write re-reads the body and re-renders
  *  it — debounced, because a save and its props block land as one view and a
- *  long note would otherwise decode its markdown twice. */
+ *  long note would otherwise decode its markdown twice.
+ *
+ *  **The drawing just read it** (`truth_of` → `note_of`, the same resource, one
+ *  moment before this watch opens): `request_on: "undefined"` is the one ask
+ *  this store has for "only if the page holds nothing" — so a cast of a note
+ *  costs the view's one read and not two, and a watch that opens with nothing
+ *  held (a note drawn before any read answered) still asks. A reconnect still
+ *  re-asks it (`on_open` re-requests every `request_on`), and an edit pings it
+ *  as it always did — the body is never more stale than the read that drew it. */
 function watch_note(record) {
 	stop_note()
 	if (!record) return
 	note_live.record = String(record)
-	const sub = subscribeTo(CHUNK.note(record), { init_with: undefined })
+	const sub = subscribeTo(CHUNK.note(record), { init_with: undefined, request_on: "undefined" })
 	note_live.stop = sub.subscribe((view) => {
 		if (view === undefined) return
 		clearTimeout(note_live.timer)
@@ -1377,6 +1408,7 @@ function picture_element() {
 	el.setAttribute("data-vidni-video", "")
 	el.preload = "auto"
 	el.className = "present"
+	watch_frames(el)
 	const tick = () =>
 		present$.set({
 			...get(present$),
@@ -1834,7 +1866,9 @@ async function truth_of(record, kind) {
 			said: "The act names no record, so nothing is drawn.",
 		}
 	if (kind === NOTE) {
+		if (TRACE) mark("facts ask", `note/${record}`)
 		const view = await note_of(record)
+		if (TRACE) mark("facts got", view ? NOTE : "unknown")
 		if (!view)
 			return { kind: "unknown", error: "unknown", said: "That note isn't here — nothing is drawn." }
 		return { kind: NOTE, title: view.props?.title ?? "", body: view.body ?? "" }
@@ -1853,7 +1887,12 @@ async function truth_of(record, kind) {
 		// (`./facts.js:74`, `:76` — the session's answers and the asks in flight):
 		// the record a bed or a pin draws again costs no second ask, and a `404` is
 		// remembered as this page's word instead of being asked once per drawing
+		if (TRACE) mark("facts ask", record)
 		const facts = await facts_of(record)
+		// **the facts are a round trip of their own, and serial before the bytes**
+		// (`docs/vidni.md` §8): this line and the next are what say how much of a
+		// cast's latency is the record's description rather than its body
+		if (TRACE) mark("facts got", facts?.kind ?? "unknown")
 		// **`null` is a refusal and a door we never reached alike**, and the store
 		// folds both into it (`./facts.js::facts_of` — it never throws, so this is
 		// the branch, and the `catch` below is only a belt)

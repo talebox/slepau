@@ -68,6 +68,7 @@ import {
 	toggle as sound_toggle,
 } from "./sound.js"
 import { forget_list, items_of } from "./lists.js"
+import { begin, mark, ON as TRACE } from "./cue_trace.js"
 import { me, present_step_here, present_toggle_here } from "./screen.js"
 import { maybe_request_update, send, subscribeTo } from "./wire.js"
 
@@ -563,11 +564,27 @@ function press(device, verb, opts = {}) {
 	// addressed to (`slepau/chunk/src/socket.rs`), so `pose/{device}` has no other
 	// author and this store has no pose verb to write.
 	const resource = CHUNK.stage(device)
+	// **the act leaves** (`docs/vidni.md` §8): the frame's own clock starts here,
+	// and the answer's line (`act acked`) is its round trip. Nothing is printed
+	// unless the trace was asked for (`./cue_trace.js`).
+	if (TRACE) mark("act sent", resource)
 	return new Promise((resolve, reject) =>
 		send(
 			{ resource, value: JSON.stringify(act) },
 			(v) => {
 				const next = row_of(v)
+				// **what the box made of it** — the box's own stamps on the row it
+				// answers with, so this line and the screen's `heard screen` line can
+				// be lined up by `bed.at`/`show.at` (the two pages share no clock).
+				if (TRACE)
+					mark(
+						"act acked",
+						resource,
+						`row.at=${next?.at ?? 0}`,
+						next?.bed?.at ? `bed.at=${next.bed.at}` : "",
+						next?.show?.at ? `show.at=${next.show.at}` : "",
+						`age=${Number(next?.age_ms) || 0}ms`,
+					)
 				// **the box's answer outranks the roster** (`cue.js::outranks`): the
 				// reply carries no `device`, so this is where one is spliced in, and a
 				// stale answer (the row on the box is older than one this page has
@@ -597,6 +614,9 @@ function press(device, verb, opts = {}) {
  *  with the hand's own in-flight act, so two presses in one round trip step
  *  twice (`cue.js::drawn_row`). */
 const rows_of = {}
+/** The stamp of the row each claim last put on the cue trace, so a re-read of a
+ *  row already printed is not a second line (`./cue_trace.js`). */
+const traced_at = {}
 /** **The row the box last said**, unprojected — the only one a write may be
  *  refused by (`cue.js::claim_up`): a row this page projected is fresh by its
  *  own act, and a dead screen would look alive to its own press. */
@@ -634,6 +654,10 @@ export function cast(device, verb, opts = {}) {
 	// **the state the press was made in**: `skip` steps the index the hand read,
 	// and the row it read is the claim's own (the store keeps the last one it
 	// published, never a session of its own)
+	// **a press starts a chain** (`docs/vidni.md` §8): every act this hand writes
+	// comes through here — a page's cast, rilti's bar, the palm's body moving to a
+	// screen — so this is the one line the rest of the hand's numbers are read from.
+	if (TRACE) begin("press", "cast", verb, want.record || want.present || want.session?.key || "", `→ ${device}`)
 	const pressed = press(device, verb, want)
 	// **a cast to a list asks it again** (`docs/vidni.md` §7.2): the owner's copy
 	// may have been edited since this page resolved it, and a press naming the
@@ -1190,6 +1214,20 @@ function open_claim(device) {
 			return
 		}
 		quiet = false
+		// **the row this hand re-read after its own act** (`docs/vidni.md` §8): the
+		// reply already carried it, so this line is the *second* reading — a whole
+		// round trip the page spends on a row it holds. While a chain is live a
+		// line every ~15 s is the screen's beat, not a press.
+		if (TRACE && traced_at[device] !== row.at) {
+			traced_at[device] = row.at
+			mark(
+				"heard hand",
+				`by=${row.by}`,
+				`age=${Number(row.age_ms) || 0}ms`,
+				`row.at=${row.at}`,
+				row.bed?.at ? `bed.at=${row.bed.at}` : "",
+			)
+		}
 		// **a single-device read names no screen, and `drawn_row` folds a row**
 		// (`cue.js::drawn_rows` drops a row with no `device`): the claim's own row is
 		// spliced in exactly where a press's answer is (`press`), or the one row

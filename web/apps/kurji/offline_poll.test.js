@@ -130,10 +130,16 @@ test("the poll is the island's own, and dies with it", () => {
 
 test("chunk's mark is a write, and it keeps no clock of its own", () => {
 	const read_js = read("../chunk/read.js")
-	// One debounce, not a poll: the next write is a person opening a note or
-	// leaving one, and a failed mark keeps its place (`held`) for either.
-	assert.match(read_js, /export const MARK_DELAY = 1000/)
+	// **No clock of its own**: the debounce lives in the shared machine and this
+	// file only re-exports the beat, so chunk and tavla cannot keep two.
+	assert.match(read_js, /export \{ in_front, MARK_DELAY \} from "[./]*\/?common\/stores\/read\.js"/)
+	assert.doesNotMatch(read_js, /MARK_DELAY\s*=\s*\d/)
 	assert.doesNotMatch(read_js, /setInterval/)
-	// Its failure is silent — the read waits, nothing is said about a box.
-	assert.match(read_js, /\.catch\(\(\) => \{[\s\S]*?held\.set\(chunk, modified\)/)
+	// Its failure is silent — the read waits, nothing is said about a box — and
+	// the retry lives in the shared machine, not here: a failed mark keeps its
+	// place unless something newer is held, and a stopped page keeps nothing.
+	assert.doesNotMatch(read_js, /\.catch\(/)
+	const machine = read("../../common/stores/read.js")
+	assert.match(machine, /\.catch\(\(\) => \{[\s\S]*?held\.set\(key, value\)/)
+	assert.match(machine, /if \(!stopped && !held\.has\(key\)\) held\.set\(key, value\)/)
 })

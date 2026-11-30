@@ -80,7 +80,15 @@ const walk = (dir) => {
 /** Every class that overrides the socket's `on_message`, with its body. */
 const overrides = () => {
 	const found = []
-	for (const file of walk(`${web}apps`)) {
+	// **Both roots**: a store that overrides the socket lives in `apps/`, and one
+	// that several apps share lives in `common/stores/` (`one_read.js` is app-shaped
+	// by nature — it decides with `is_ping` like any app store, even though two apps
+	// now use the same one). Scanning only `apps/` made a collapse of two overrides
+	// into one look like a missing store (2026-12-06).
+	for (const file of [...walk(`${web}apps`), ...walk(`${web}common/stores`)]) {
+		// The base that *defines* the predicate is not a store re-spelling it, and
+		// its `on_message` is the one body this scan's brace rule cannot read.
+		if (file.endsWith("common/stores/socket.ts")) continue
 		const source = readFileSync(file, "utf8")
 		const at = source.indexOf("on_message(text)")
 		if (at < 0) continue
@@ -115,7 +123,12 @@ test("no store spells a ping its own way; every one decides with is_ping", () =>
 	const stores = overrides()
 	assert.ok(stores.length >= 5, `the scan found the stores (${stores.length})`)
 	const names = stores.map((s) => s.file)
-	for (const must of ["apps/chunk/store.js", "apps/samn/store.js", "apps/kurji/store.js"])
+	for (const must of [
+		"apps/chunk/store.js",
+		"apps/samn/store.js",
+		"apps/kurji/store.js",
+		"common/stores/one_read.js",
+	])
 		assert.ok(names.includes(must), `${must} still overrides on_message`)
 
 	for (const { file, body } of stores) {

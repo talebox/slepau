@@ -1,4 +1,9 @@
 import { fetchE } from "./network"
+// **The units table and the label formatter are `@utils/seconds`'s one body**
+// (`seconds.js`); `passed_since_pretty` and `parse_seconds` below read the same
+// table back. The re-export keeps every existing `@utils/utils` import working.
+import { SECONDS } from "./seconds.js"
+export { SECONDS, second_to_pretty } from "./seconds.js"
 
 // applyDiff lives in its own dependency-free module so it's testable in Node
 export { applyDiff, fnv1a } from "./diff.js"
@@ -18,19 +23,9 @@ export const stringToColour = (str) => {
   return colour
 }
 
-export const SECONDS = {
-	s: 1,
-	m: 60,
-	h: 60 * 60,
-	d: 60 * 60 * 24,
-	w: 60 * 60 * 24 * 7,
-	M: 60 * 60 * 24 * 30.4,
-	Y: (new Date(2070, 0) - new Date(1970, 0)) / 1000 / 100 /** As of AD 2000 */,
-}
 export const fraction_digits_chunk = (unit, value) => ["M", "Y"].includes(unit) && value < 10 ? 1 : 0;
 export const fraction_digits_samn = (unit, value) => ["M", "Y", "d", "h", "m"].includes(unit) ? 1 : 0;
 
-// 31556925.445
 /**
  * Turns seconds since epoch to pretty time elapsed since then
  * Something like `1s`, `1m`, etc...
@@ -55,16 +50,6 @@ export function passed_since_pretty(v, fraction_digits = fraction_digits_chunk) 
 				secs_until = SECONDS.d
 			}
 			return [v.toFixed(f_digits) + " " + unit, secs_until * 1000]
-		}
-	}
-}
-export function second_to_pretty(seconds, precision = 0) {
-	for (const [unit, value] of Object.entries(SECONDS).reverse()) {
-		if (Math.abs(seconds) >= value) {
-			const v = seconds / value
-			const exponent =
-				precision || (["M", "Y"].includes(unit) && v < 10 ? 1 : 0)
-			return v.toFixed(exponent) + " " + unit
 		}
 	}
 }

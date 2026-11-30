@@ -6,7 +6,10 @@
  * - **the ask** — `{record, kind, title, session, at}`, the one record a page's
  *   own button binds and hands to the shell. The page knows *what* it is; the
  *   shell knows *where* it goes (the screen this hand used last, or the picker
- *   when there is none), so the press publishes and the screens panel decides. This is
+ *   when there is none), so the press publishes and the screens panel decides. The
+ *   body is `ask_of`'s below — the nomination a picker was opened for
+ *   (`@stores/hand.js::nominate`) reads the same one, so the card and the picker
+ *   cannot speak two asks. This is
  *   why the ask is a store of its own: `ask_cast` has exactly two callers —
  *   kurji's `Inspector.svelte:622` and chunk's `pages/Edit.svelte:1109` — and
  *   `@stores/screens` would drag chunk's socket into every island that names it.
@@ -64,21 +67,35 @@ export const last_screen$ = writable("")
  */
 export const door$ = writable("")
 
-/**
- * **A page's own press.** A record with no id and no session asks for nothing:
- * a page that *is* a record always has one, and an empty ask would open the
- * card on a question nobody asked.
+/** **The ask a press speaks** — `{record, kind, title, session, at}`, built in
+ * one place because **the card and the picker must speak the same body**:
+ * `ask_cast` (a page's own press) writes it to `ask$` here, and `nominate`
+ * (`@stores/hand.js:413`, beside `nomination$`, the record a picker was opened
+ * for) writes it there. A field added on one side alone would make the two asks
+ * different bodies, and the box matches a body. `at` is this page's clock: the
+ * stamp the shell shows the wait against, never a wire field (§7.2).
+ *
+ * A record with no id and no session asks for nothing: a page that *is* a
+ * record always has one, and an empty ask would open the card on a question
+ * nobody asked.
  */
-export function ask_cast({ record = "", kind = "", title = "", session = null } = {}) {
+export function ask_of({ record = "", kind = "", title = "", session = null } = {}) {
 	if (!record && !session) return null
-	const ask = {
+	return {
 		record: String(record),
 		kind: String(kind ?? ""),
 		title: String(title ?? ""),
 		session: session ?? null,
 		at: Date.now(),
 	}
-	ask$.set(ask)
+}
+
+/** **A page's own press.** The ask is `ask_of`'s one body, written to `ask$` for
+ * the shell; the verdict is `null` when there is nothing to ask (see `ask_of`).
+ */
+export function ask_cast({ record = "", kind = "", title = "", session = null } = {}) {
+	const ask = ask_of({ record, kind, title, session })
+	if (ask) ask$.set(ask)
 	return ask
 }
 

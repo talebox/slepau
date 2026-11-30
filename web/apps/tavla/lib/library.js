@@ -12,37 +12,22 @@
  * door — a socket of tavla's own against the same stream, one subscription to
  * `views`, one derivation of the home id. The listing's *rules* are
  * `@comps/picker.js`, shared and pure; this file opens the wire.
+ *
+ * **The client is `@stores/one_read`'s** (`one_read.js`): the same machine
+ * kurji's `chats.js` uses against tavla's stream, the other way round. This
+ * file names tavla's resources (`/kurji/stream`, `views`), and keeps the
+ * picker's own exports.
  */
 import { derived } from "svelte/store"
 
-import { in_app, make_socket, on_resume } from "@stores/bridge"
-import { is_ping, SocketDB } from "@stores/socket"
+import { one_read } from "@stores/one_read"
 
 import { home_of } from "../../kurji/views.js"
 
-class ListingDB extends SocketDB {
-	/** A bare ping is the box saying a view or a listing moved — ask the read
-	 *  that names it again (`SocketDB::maybe_request_update`), exactly as
-	 *  tavla's own store does for its conversations. */
-	on_message(text) {
-		const m = super.on_message(text)
-		if (is_ping(m)) {
-			this.maybe_request_update(m.resource)
-		}
-		return m
-	}
-}
-
-/** The picker's own socket: kurji's stream, the bridge's wire inside the
- *  shell (`carried` — the core never closes one it carries, so a resume has
- *  no `on_open` to re-ask the open reads; `on_resume` below does). */
-export const db = new ListingDB("/kurji/stream", make_socket, { carried: in_app })
-
-on_resume(() => db.wake())
-
-/** The person's views, kurji's own list door — what `home_id$` reads, and
- *  what the picker's view chips show. */
-export const views$ = db.subscribeTo("views", { request_on: "subscription" })
+/** The picker's own socket: kurji's stream, the one read `views` (`db` is the
+ *  socket the picker's paging door sends on; `views$` is the person's views —
+ *  what `home_id$` reads, and what the picker's view chips show). */
+export const { db, rows$: views$ } = one_read({ stream: "/kurji/stream", resource: "views" })
 
 /** The home view's id — the listing with no view of its own asks this one
  *  (`@comps/picker.js`'s head says the rest). */

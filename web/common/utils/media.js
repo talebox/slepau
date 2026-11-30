@@ -303,53 +303,12 @@ export function aspect_of(media) {
 	return Math.min(AR_MAX, Math.max(AR_MIN, w / h))
 }
 
-/** `1:05`, `1:02:03` — the shape a player uses, not "3723 s". A **standalone**
- *  length, with no playhead beside it (a gallery tile, a card, a row's own
- *  length): it **rounds**, because "how long is this" is a measurement. A
- *  length nobody knows — nothing, a `0`, a live body's `Infinity` — is
- *  `undefined`, never a clock: `0:00` reads as "nothing to play" and `NaN:NaN`
- *  as a broken face. A number a *player* reads is never this one: it is
- *  `played_pretty`, below. */
-export function duration_pretty(seconds) {
-	const known = Number(seconds)
-	if (!(known > 0) || !Number.isFinite(known)) return undefined
-	const total = Math.round(known)
-	const s = total % 60
-	const m = Math.floor(total / 60) % 60
-	const h = Math.floor(total / 3600)
-	const pad = (v) => String(v).padStart(2, "0")
-	return h ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`
-}
-
-/** **The played second is the one that has passed** — `m:ss`, **floored**.
- *
- *  The door for any number a player reads *as a player*: the playhead **and**
- *  the total beside it, both floored, so the two can never say a different
- *  second for one sound (`Player.svelte`'s strip, `@comps/SoundPill`, rilti's
- *  bar, `cue.js::clock` on the room's rows — `docs/vidni.md` §7.7's echo).
- *  `duration_pretty` rounds, which is right only where no head stands beside
- *  the number; beside one it lies by up to a second — and with the pill
- *  flooring the total, one sound drew two seconds on two faces of one page.
- *
- *  A second that has not elapsed is a lie, and so is a total rounded past the
- *  head's own reading. Not a number, less than nothing, or a length nobody
- *  knows is `undefined`: the dash or the `0:00` a face says instead is that
- *  face's word, never this door's.
- */
-export const played_pretty = (seconds) => duration_pretty(Math.floor(Number(seconds) || 0))
-
-/**
- * **The player's own clock**: what has played, and how long the whole thing is
- * — `0:07 / 0:44` (`Player.svelte`), both halves through `played_pretty`, so
- * the pair floors together. A length nobody knows yet is the clock alone
- * (`0:07`), never a `0:00` that reads as "nothing": the same lie
- * `duration_pretty` refuses. Pure, so `media.test.js` holds it.
- */
-export function time_readout(at, duration) {
-	const now = played_pretty(at) ?? "0:00"
-	const all = played_pretty(duration)
-	return all ? `${now} / ${all}` : now
-}
+/** **The player's three time doors** — `duration_pretty` (a standalone length,
+ *  rounding), `played_pretty` (a played second, floored) and `time_readout`
+ *  (the pair) — are `@utils/seconds`'s one formatter now (`seconds.js`), with
+ *  the rounding rule as the parameter it always was. Their why lives there;
+ *  this module keeps the names every player imports. */
+export { duration_pretty, played_pretty, time_readout } from "./seconds.js"
 
 /**
  * **How this browser goes full screen with a video** — the one place the

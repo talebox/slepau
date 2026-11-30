@@ -10,6 +10,7 @@
  * picture that was *made*) — see `is_moment`, and why it is the exception.
  */
 import { parseDate, parse, casual } from "chrono-node"
+import { ago } from "../../common/utils/seconds.js"
 
 /** Which media ids the librarian's hits name — unique, in rank order. */
 export const hit_ids = (rows) => [
@@ -394,22 +395,12 @@ export const next_ask_ms = (stats, now) =>
 		? READ_ASK_MS
 		: IDLE_ASK_MS
 
-/** A duration in seconds the way a person says it: "just now", "3 minutes
- *  ago", "2 hours ago", "4 days ago". */
-export const ago = (secs) => {
-	const s = Math.max(0, Math.round(secs ?? 0))
-	if (s < 60) return "just now"
-	if (s < 3600) {
-		const m = Math.round(s / 60)
-		return m === 1 ? "1 minute ago" : `${m} minutes ago`
-	}
-	if (s < 86400) {
-		const h = Math.round(s / 3600)
-		return h === 1 ? "1 hour ago" : `${h} hours ago`
-	}
-	const d = Math.round(s / 86400)
-	return d === 1 ? "1 day ago" : `${d} days ago`
-}
+/** A span of seconds the way a person says it — "just now", "3 minutes ago",
+ *  "2 hours ago", "4 days ago" — is `@utils/seconds::ago`'s one body now
+ *  (`seconds.js`); the row's relative reading is that formatter's `"ago"` shape.
+ *  This module keeps the librarian's name for the words (`progress_line` reads
+ *  it). */
+export { ago }
 
 /**
  * The moment the run's drop was read, in seconds since the epoch, or

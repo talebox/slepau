@@ -26,6 +26,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { room_source } from "../../common/stores/room_source.js"
 
 import { act_of, cast_door_of, row_of } from "./cue.js"
+import { ask_of } from "./cast.js"
 
 /** A list a press may load, and the row a press is made against. */
 const SESSION = { kind: "album", key: "k", items: [{ id: "r1" }], index: 0 }
@@ -140,6 +141,28 @@ test("each record's own page carries one pressed button, and it binds its own re
 	assert.match(DOOR, /export function ask_cast\(\{ record = "", kind = "", title = "", session = null \} = \{\}\)/)
 	assert.match(DOOR, /if \(!record && !session\) return null/)
 	assert.doesNotMatch(DOOR, /\bcast\(|db\.|subscribeTo/, "the ask is local until the shell sends it")
+})
+
+test("the card and the picker speak one ask body, built once", () => {
+	// **§7.12's five fields are one body.** The page's own press (`ask_cast`,
+	// `cast.js`) and the record's own nomination (`nominate`, `@stores/hand.js`)
+	// hand the box the same ask: `ask_of` is that body, and both write it to
+	// their own store. A field added on one side alone would make the card and
+	// the picker speak different bodies, and the box matches a body.
+	assert.match(DOOR, /export function ask_of\(\{ record = "", kind = "", title = "", session = null \} = \{\}\)/)
+	const one = ask_of({ record: 7, session: "s2" })
+	assert.deepEqual(Object.keys(one), ["record", "kind", "title", "session", "at"])
+	assert.equal(one.record, "7", "a record id is the string the wire carries")
+	assert.equal(one.kind, "", "…and an unbound field is empty, not undefined")
+	assert.equal(one.title, "")
+	assert.equal(one.session, "s2")
+	assert.ok(one.at > 0, "the page's own clock stamps the ask")
+	assert.equal(ask_of({}), null, "nothing to bind asks nothing")
+	assert.equal(ask_of({ kind: "image", title: "t" }), null, "…even with a kind and a title")
+	// **the picker spends that builder** — `nominate` never grows a second body
+	assert.match(HAND, /import \{ ask_of, door\$ \} from "\.\.\/\.\.\/apps\/talebox\/cast\.js"/)
+	assert.match(HAND, /const nom = ask_of\(\{ record, kind, title, session \}\)/)
+	assert.doesNotMatch(HAND, /record: String\(record\)/, "the nomination's fields are `ask_of`'s, not its own")
 })
 
 test("a hand that has not been named yet has no door, and its own row is never a screen", () => {

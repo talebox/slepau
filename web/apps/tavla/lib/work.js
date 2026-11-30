@@ -219,14 +219,8 @@ export function detail_of(tool) {
 }
 
 /** **The seconds a turn took, as the strip says them** — `12s`, `1m 20s`,
- *  `1h 4m`. `0` for nothing: a turn with no length to tell says no number
- *  rather than a false one. */
-export function spent_text(seconds) {
-	const s = Math.max(0, Math.round(Number(seconds) || 0))
-	if (!s) return ""
-	if (s < 60) return `${s}s`
-	const m = Math.floor(s / 60)
-	if (m < 60) return s % 60 ? `${m}m ${s % 60}s` : `${m}m`
-	const h = Math.floor(m / 60)
-	return m % 60 ? `${h}h ${m % 60}m` : `${h}h`
-}
+ *  `1h 4m`; `""` for nothing — is `@utils/seconds::spent_text`'s one body now
+ *  (`seconds.js`), with the turn's shape as the parameter: it **rounds** (a turn
+ *  that took 59.9 s took a minute) and keeps the seconds under a minute. A turn
+ *  with no length to tell says no number rather than a false one. */
+export { spent_text } from "../../../common/utils/seconds.js"

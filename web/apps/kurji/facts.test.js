@@ -44,7 +44,7 @@ test("a document has pages and no pixel size; a raw has neither", () => {
 	])
 	const raw = { meta: { type: "image/x-canon-cr2", size: 3 * 2 ** 20 } }
 	assert.deepEqual(facts_of(raw, mb), [
-		["kind", "raster"],
+		["kind", "raw"],
 		["file", "3 MB"],
 		["mime", "image/x-canon-cr2"],
 	])

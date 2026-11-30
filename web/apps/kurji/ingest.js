@@ -33,6 +33,7 @@
  * `seen: null`, no receipt).
  */
 import { count_word } from "./views.js"
+import { duration_word } from "../../common/utils/seconds.js"
 
 /** How long a run's card stays after its last event — handed to the
  * notification stack as the notice's `timeout`, which re-arms it on every
@@ -243,16 +244,13 @@ export const title_of = (row) => "Ingestion"
  * moving bar is the whole ask; at it the card says the wait out loud. */
 export const QUIET_AFTER_SECS = 60
 
-/** A span of seconds in the room's words: `45s` under a minute, `4m` under
- * an hour, `1h 2m` above — never zero-padded, and the minutes dropped
- * when there are none (`2h`, never `2h 0m`). The only denominator it divides into comes off the box's own clock (`quiet_line`). */
-export const duration_word = (secs) => {
-	const s = Math.max(0, Math.floor(Number(secs) || 0))
-	if (s < 60) return `${s}s`
-	if (s < 3600) return `${Math.floor(s / 60)}m`
-	const m = Math.floor((s % 3600) / 60)
-	return m ? `${Math.floor(s / 3600)}h ${m}m` : `${Math.floor(s / 3600)}h`
-}
+/** A span of seconds in the room's words — `45s` under a minute, `4m` under
+ * an hour, `1h 2m` above — is `@utils/seconds::duration_word`'s one body now
+ * (`seconds.js`), with the card's shape as the parameter: it **floors** (an
+ * estimate must not promise more than the box has) and drops the seconds once
+ * a minute is said. The only denominator it divides into comes off the box's
+ * own clock (`quiet_line`). */
+export { duration_word }
 
 /** The sentence the card wears once the box has decided the run's end: the
  * verdict's own words, or `null` for a live run (the bar is the whole ask

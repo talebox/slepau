@@ -57,7 +57,7 @@ import { cast_of, exclusive_of } from "../../apps/talebox/stage.js"
 import { bar_state, press_act } from "./press.js"
 import { attach$, bar$, bed_at, beds$, remote$ } from "./bar.js"
 import { attached$, queue$, route_music, take } from "./queue.js"
-import { door$ } from "../../apps/talebox/cast.js"
+import { ask_of, door$ } from "../../apps/talebox/cast.js"
 import {
 	pause as sound_pause,
 	resume as sound_resume,
@@ -404,18 +404,15 @@ export const claimed$ = writable(null)
  */
 export const nomination$ = writable(null)
 
-/** Nominate one record (or one real) for the picker. A record with no id and no
- *  session nominates nothing: an album published as a reel is a session, and
- *  the corner act nominates it when there is no screen to send it to yet. */
+/** Nominate one record (or one real) for the picker. The ask is `ask_of`'s one
+ *  body (`@stores/talebox/cast.js`) — the same five fields `ask_cast` writes to
+ *  `ask$`, so the card and the picker cannot speak different asks — and a
+ *  record with no id and no session nominates nothing: an album published as a
+ *  reel is a session, and the corner act nominates it when there is no screen
+ *  to send it to yet. */
 export function nominate({ record = "", kind = "", title = "", session = null } = {}) {
-	if (!record && !session) return null
-	const nom = {
-		record: String(record),
-		kind: String(kind ?? ""),
-		title: String(title ?? ""),
-		session: session ?? null,
-		at: Date.now(),
-	}
+	const nom = ask_of({ record, kind, title, session })
+	if (!nom) return null
 	nomination$.set(nom)
 	return nom
 }

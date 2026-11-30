@@ -12,9 +12,10 @@
  * told where anybody is looking.
  *
  * Dependency-free on purpose, like `@stores/queue`, `suggest.js` and
- * `playlists.js`: `node --test` holds the fold without a DOM, and the
- * component owns the socket, the queue and the drill.
+ * `playlists.js`: `node --test` holds the fold without a DOM — and its one
+ * import, `@utils/seconds`'s shelf words, is the same pure module.
  */
+import { time_said } from "../../common/utils/seconds.js";
 
 /** Ordering by `a` then `b`, as a number — locale-independent on purpose, the
  *  same comparison `playlists.js` uses: the order is the strings', never the
@@ -148,22 +149,13 @@ export const length_of = (album) =>
 
 /**
  * **A length of time, said the way a sleeve says it** — `34 min`, `1 h 12`,
- *  `<1 min` — and `""` for nothing measured: the card prints no clock at all
- *  rather than `0 min`.
- *
- * Minutes, never seconds: a track's clock is `@utils/media::duration_pretty`'s
- * (`4:21`), and an album's length is a count of records, not a place in one.
- * **Under a minute is a number, not a zero** (audit row 10): the seeded lane's
- * own two-second tracks read `0 min` on the rail and the album header, which is
- * a wrong fact where the honest one is `<1 min`.
+ *  `<1 min`, `""` for nothing measured — is `@utils/seconds::time_said`'s one
+ *  body now (`seconds.js`): one formatter for every seconds-in-words door, with
+ *  each surface's shape as the parameter. The minutes-never-seconds rule and
+ *  the `<1 min` fix (audit row 10) live there; this module keeps the shelf's own
+ *  name for the words (`length_said` below reads it).
  */
-export const time_said = (secs) => {
-	if (!(secs > 0)) return "";
-	const mins = Math.round(secs / 60);
-	if (mins < 1) return "<1 min";
-	if (mins < 60) return `${mins} min`;
-	return `${Math.floor(mins / 60)} h ${String(mins % 60).padStart(2, "0")}`;
-};
+export { time_said };
 
 /**
  * **An album's own running time** — [`time_said`] over the lengths kurji

@@ -13,7 +13,15 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
 const src = readFileSync(new URL("./utils.js", import.meta.url), "utf8")
-	.replace(/^import .*$/gm, "")
+	// **the units table's home is `seconds.js`** (`@utils/seconds`, dependency-free) —
+	// keep that one import, as a file URL the data-URL module can resolve, so
+	// `parse_seconds` reads the one table instead of a copy this test would have to
+	// keep in step.
+	.replace(/^import .*$/gm, (line) =>
+		line.includes('"./seconds.js"')
+			? line.replace('"./seconds.js"', JSON.stringify(new URL("./seconds.js", import.meta.url).href))
+			: "",
+	)
 	.replace(/^export \* from .*$/gm, "")
 	.replace(/^export \{[^}]*\} from .*$/gm, "")
 

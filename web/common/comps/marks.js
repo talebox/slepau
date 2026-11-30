@@ -53,13 +53,19 @@ export const DISC_OUT =
 export const DISC_HOLE = "M8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z";
 /** A screen's own mark: a frame with a stand, the shape `docs/vidni.md` draws. */
 export const SCREEN = "M2.2 3.1h11.6v7.2H2.2zM3.4 4.3v4.8h9.2V4.3zm5.9 7.2h1.5l.8 1.4H4.4l.8-1.4h1.5z";
-/** **A hand's own mark** — a palm, four fingers and a thumb, on `SCREEN`'s grid:
- *  the row that is *this device* wears it where a screen's frame would be, so a
- *  body and a screen cannot be read as the same card (`Screens.svelte`'s `sound`
- *  shape). Five subpaths, all the same winding — a filled union, so the fingers
- *  and the thumb melt into the palm instead of cutting it out. */
+/** **A hand's own mark** — the body you are holding: a tall device, its own
+ *  window, a chin below it, on `SCREEN`'s grid and its opposite in shape (a
+ *  screen is wide and stands on a foot; a hand is narrow and held). It is
+ *  drawn as a ring, not a silhouette, so the window is the same ink as the
+ *  frame at a row's size — two subpaths, opposite winding (the outer clockwise,
+ *  the window counter-clockwise), because a fill's hole is the winding's.
+ *
+ *  **The palm it replaced read as a blob.** Five subpaths of fingers and a
+ *  thumb melt together at 16 px, and the mark is drawn at 0.32 — the owner,
+ *  2026-11-29: *"that hand icon is ugly"*. A device needs one shape at this
+ *  size, and the words beside it ("This device") already say whose it is. */
 export const HAND =
-	"M3.5 7.2h9v3.8a3.2 3.2 0 0 1-3.2 3.2H6.7a3.2 3.2 0 0 1-3.2-3.2V7.2zM3.9 3.4a.95.95 0 0 1 1.9 0v4.9H3.9V3.4zM6.1 2.2a.95.95 0 0 1 1.9 0v6.1H6.1V2.2zM8.3 2.7a.95.95 0 0 1 1.9 0v5.6H8.3V2.7zM10.5 3.8a.9.9 0 0 1 1.8 0v4.5h-1.8V3.8zM4.9 9.71 2.3 11.31a.95.95 0 0 1-.85-1.41l2.6-1.6z";
+	"M7 1.6h2a1.6 1.6 0 0 1 1.6 1.6v9.6a1.6 1.6 0 0 1-1.6 1.6H7a1.6 1.6 0 0 1-1.6-1.6V3.2A1.6 1.6 0 0 1 7 1.6zM6.5 3.7v6.6a.5.5 0 0 0 .5.5h2a.5.5 0 0 0 .5-.5V3.7a.5.5 0 0 0-.5-.5H7a.5.5 0 0 0-.5.5z";
 /** The mark on the sleeve that is on: three bars, the level meter. */
 export const HEARD = "M2.4 7.2h2.2v6.4H2.4V7.2zm5-5h2.2v11.4H7.4V2.2zm5 6.6h2.2v4.8h-2.2V8.8z";
 /** ⋯ — a row's own verbs (`Menu.svelte`): three dots on the 16×16 grid,

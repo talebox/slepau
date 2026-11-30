@@ -658,6 +658,7 @@
 		flex: 0 0 auto;
 		width: 2.4em;
 		height: 2.4em;
+		margin: 0.1em;
 		border-radius: 0.28em;
 		overflow: hidden;
 		background: color-mix(in srgb, var(--text-main) 10%, transparent);

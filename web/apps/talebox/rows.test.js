@@ -164,13 +164,14 @@ test("a row wears one of the two marks, never both: the palm keeps the ink", () 
 
 test("the hand's mark is drawn on the screen's own grid, never typed", () => {
 	// `marks.js`'s header: a glyph belongs to the reader's font, so every mark is
-	// path data in `currentColor`; the palm is five subpaths on `SCREEN`'s 16×16
-	// viewBox — a glyph would be the reader's, not ours
+	// path data in `currentColor`; the hand's mark is **two subpaths** on `SCREEN`'s
+	// 16×16 viewBox — the body and its window, wound opposite ways so the window is
+	// a fill's hole — a glyph would be the reader's, not ours
 	assert.equal(typeof HAND, "string", "a mark is path data");
 	assert.ok(HAND.length > 20, "a path, not a dot");
 	assert.doesNotMatch(HAND, /[^\x20-\x7e]/, "no glyph");
 	assert.match(HAND, /^M/, "starts at a point");
-	assert.equal((HAND.match(/M/g) ?? []).length, 6, "a palm, four fingers and a thumb");
+	assert.equal((HAND.match(/M/g) ?? []).length, 2, "a device: its body and its window");
 });
 
 test("rows.js has one builder per shape, and each is named for the shape", () => {

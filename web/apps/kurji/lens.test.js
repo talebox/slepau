@@ -49,6 +49,9 @@ import {
 	word_conf_css,
 	zoomable,
 } from "./lens.js"
+import * as lens from "./lens.js"
+import * as play from "../play/corpus.js"
+import * as rail from "./rail.js"
 import { POSTER_Q, VIDEO_POSTER_Q, poster_rung } from "../../common/utils/media.js"
 import { person_hues } from "./anchors.js"
 import { filter_key, make_filter } from "./views.js"
@@ -110,37 +113,23 @@ const snap_of = (over = {}) => ({
 const hues = person_hues(["rosa", "mum"]) // mum 0, rosa 180
 const ctx_of = (over = {}) => ({ clock: "taken", span: { lo: 100, hi: 300 }, hues, ...over })
 
-// ── the tables, pinned — rail.js keeps twins, the values may never drift ──
+// ── the tables have one home, and both readers import it ────────────────
 
-test("the kind table is the play room's, exactly", () => {
-	assert.deepEqual(KIND_HUE, {
-		image: 205,
-		video: 282,
-		audio: 152,
-		document: 34,
-		text: 58,
-		archive: 18,
-		code: 320,
-		other: 220,
-	})
-	assert.deepEqual(KIND_SAT, {
-		image: 72,
-		video: 62,
-		audio: 58,
-		document: 78,
-		text: 52,
-		archive: 48,
-		code: 55,
-		other: 8,
-	})
+test("a kind's colour and glyph are the same wherever they are read", () => {
+	// `lens.js` owns the tables; `rail.js` re-exports them for the drawer's
+	// chips and `play/corpus.js` for the play room's slabs — the same
+	// objects, not three copies that happen to agree today.
+	for (const table of ["KIND_HUE", "KIND_SAT", "KIND_GLYPH"]) {
+		assert.equal(rail[table], lens[table], `rail.js's ${table} is not the lens's`)
+		assert.equal(play[table], lens[table], `play/corpus.js's ${table} is not the lens's`)
+	}
+	assert.equal(rail.SHELF_HUE, SHELF_HUE, "the shelf's traffic light, same wherever read")
 	assert.deepEqual(Object.keys(KIND_GLYPH), Object.keys(KIND_HUE), "a glyph per kind")
-	assert.equal(kind_css("image"), "hsl(205 72% 55%)")
-	assert.equal(kind_css("other"), "hsl(220 8% 55%)")
-	assert.equal(kind_css("hologram"), "hsl(220 8% 55%)", "an unknown kind reads as other")
+	assert.equal(kind_css("image"), `hsl(${KIND_HUE.image} ${KIND_SAT.image}% 55%)`)
+	assert.equal(kind_css("hologram"), kind_css("other"), "an unknown kind reads as other")
 })
 
-test("the shelf's traffic light and the two tints", () => {
-	assert.deepEqual(SHELF_HUE, { keep: 150, tuck: 45, system: 0 })
+test("the shelf's two tints", () => {
 	assert.equal(TINT_BROWSE, 0.4)
 	assert.equal(TINT_BUILD, 0.85)
 })

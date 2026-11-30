@@ -151,6 +151,17 @@ export const DETENT_WHY = {
 	maybe: "everything it wondered about",
 }
 
+/** The three floors, `Detent::floor`'s own numbers
+ * (`slepau/kurji/src/db/views.rs:871`) — **one table**, because the sweep's
+ * clauses (`engine.js`), the chips' hover (`rail.js`), and the section
+ * header below all cut the same scores at the same place. The membership
+ * parity corpus pins them by behaviour: `label_default_floor_is_likely`,
+ * `label_floor_certain` and `label_floor_maybe` each put records exactly on
+ * a floor and just under it (`config/view_membership_vectors.json`), and
+ * `slepau/kurji/src/db/parity.rs` runs the same cases against
+ * `Detent::floor` — so a change here is red in both languages. */
+export const FLOORS = { certain: 0.8, likely: 0.6, maybe: 0.01 }
+
 /** What comes first (item 9) — part of the question, not the layout. */
 export const ORDERS = [
 	{ value: "newest", label: "Recent", note: "newest first" },
@@ -1405,11 +1416,11 @@ export const debounce_trailing = (fn, ms) => {
  * vocabulary. */
 export const UNGROUPED = "ungrouped"
 
-/** `likely` (`Detent::floor`, the same 0.6 `engine.js`'s `FLOORS` pins).
+/** `likely` (`FLOORS.likely` — `Detent::floor`'s own default).
  * `GET /kurji/marks` ships every guess it has down to 0.01, so a section
  * header — which is a *claim* about what a thing is — reads at the
  * view's own default detent instead of at the widest one. */
-const LIKELY_FLOOR = 0.6
+const LIKELY_FLOOR = FLOORS.likely
 
 const cap_first = (s) => String(s).charAt(0).toUpperCase() + String(s).slice(1)
 

@@ -3,9 +3,6 @@ import assert from "node:assert/strict"
 import {
 	BUCKETS,
 	KIND_GLYPH,
-	KIND_HUE,
-	KIND_SAT,
-	SHELF_HUE,
 	SLOTS,
 	TYPE_HUE,
 	axis_ticks,
@@ -35,7 +32,6 @@ import {
 } from "./rail.js"
 import { offer, q_key, sweep } from "./engine.js"
 import {
-	KIND_FACETS,
 	UNREADABLE_LINE,
 	empty_membership,
 	filter_key,
@@ -180,32 +176,7 @@ test("a changed question is never served the old strips, even over one sweep", (
 
 // ── the chip tables: play's exact values, pinned ─────────────────────────
 
-test("the kind chips wear play's exact hues, saturations and glyphs", () => {
-	assert.deepEqual(KIND_HUE, {
-		image: 205,
-		video: 282,
-		audio: 152,
-		document: 34,
-		text: 58,
-		archive: 18,
-		code: 320,
-		other: 220,
-	})
-	assert.deepEqual(KIND_SAT, {
-		image: 72,
-		video: 62,
-		audio: 58,
-		document: 78,
-		text: 52,
-		archive: 48,
-		code: 55,
-		other: 8,
-	})
-	assert.deepEqual(Object.keys(KIND_GLYPH).sort(), [...KIND_FACETS].sort(), "a glyph per kind")
-})
-
-test("the shelf is a traffic light and a vocab chip tells its type", () => {
-	assert.deepEqual(SHELF_HUE, { keep: 150, tuck: 45, system: 0 })
+test("a vocab chip tells its type", () => {
 	assert.deepEqual(TYPE_HUE, { label: 265, person: 330, event: 190 })
 })
 

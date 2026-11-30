@@ -21,6 +21,7 @@ import { readFileSync } from "node:fs"
 import { sweep, sweep_cold } from "./engine.js"
 import {
 	FILTER_KINDS,
+	FLOORS,
 	NEAR_CUT,
 	UNREADABLE_LINE,
 	filter_key,
@@ -208,6 +209,36 @@ test("the corpus covers every filter kind", () => {
  * copy — a change to either alone fails the other's cases. */
 test("NEAR_CUT is the corpus's own cut table", () => {
 	assert.deepEqual(NEAR_CUT, CORPUS.near_cuts)
+})
+
+/** The three floors are `views.js`'s one table (`FLOORS`) — the sweep's
+ * clauses, the rail's chips and the section header all read it — and the
+ * corpus is what pins it: `label_default_floor_is_likely`,
+ * `label_floor_certain` and `label_floor_maybe` each put records exactly on
+ * a floor and just under it, and `slepau/kurji/src/db/parity.rs` runs the
+ * same cases against `Detent::floor`
+ * (`slepau/kurji/src/db/views.rs:871`). The runner below is the pin; this
+ * cell keeps the boundary cases sitting on the table's numbers, so a floor
+ * that moved cannot be papered over by a retuned case. */
+const FLOOR_CASE = {
+	certain: "label_floor_certain",
+	likely: "label_default_floor_is_likely",
+	maybe: "label_floor_maybe",
+}
+test("every floor the page answers at is a case on the corpus's boundary", () => {
+	for (const [detent, floor] of Object.entries(FLOORS)) {
+		const kase = CORPUS.cases.find((c) => c.name === FLOOR_CASE[detent])
+		assert.ok(kase, `the corpus has no ${detent} floor case (${FLOOR_CASE[detent]})`)
+		const scores = Object.values(kase.answers?.[0]?.scores ?? {})
+		assert.ok(
+			scores.includes(floor),
+			`${FLOOR_CASE[detent]} sits no record exactly on ${detent}'s floor ${floor}`,
+		)
+		assert.ok(
+			scores.some((s) => s < floor),
+			`${FLOOR_CASE[detent]} has no record just under ${detent}'s floor ${floor}`,
+		)
+	}
 })
 
 /** The client's own refusal sentence is pinned to the box's, verbatim —

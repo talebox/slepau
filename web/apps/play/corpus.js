@@ -138,8 +138,10 @@
  *   places[].kids →  kids: ids of the group's DIRECT members
  *                    (`Group.members`); `total_files` is here and beneath
  *
- * Pure ESM, no imports, nothing but `Math` and `Date` for calendar work.
- * Deterministic: same seed, same corpus, every call.
+ * Pure ESM: its one import is the room's kind table
+ * (`web/apps/kurji/lens.js`), so a play slab wears the same hues and glyphs
+ * as the drawer's chips; otherwise nothing but `Math` and `Date` for
+ * calendar work. Deterministic: same seed, same corpus, every call.
  */
 
 // ── the dice ────────────────────────────────────────────────────────────
@@ -233,38 +235,10 @@ export const PROBE_KINDS = [
 	"unknown",
 ]
 
-export const KIND_HUE = {
-	image: 205,
-	video: 282,
-	audio: 152,
-	document: 34,
-	text: 58,
-	archive: 18,
-	code: 320,
-	other: 220,
-}
-
-export const KIND_SAT = {
-	image: 72,
-	video: 62,
-	audio: 58,
-	document: 78,
-	text: 52,
-	archive: 48,
-	code: 55,
-	other: 8,
-}
-
-export const KIND_GLYPH = {
-	image: "🖼️",
-	video: "🎬",
-	audio: "🎵",
-	document: "📄",
-	text: "📝",
-	archive: "📦",
-	code: "⌨️",
-	other: "❔",
-}
+/** The eight kinds' hues, chromas and glyphs are the room's own
+ * (`web/apps/kurji/lens.js`) — one home, so a play slab, a drawer chip and
+ * a grid tile cannot wear different colours for the same kind. */
+export { KIND_GLYPH, KIND_HUE, KIND_SAT } from "../kurji/lens.js"
 
 /** kind → the facet a `Filter::Kind` would put it in. */
 export const facet_of = (kind) =>

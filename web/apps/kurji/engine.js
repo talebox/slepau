@@ -83,6 +83,7 @@
  */
 import {
 	ARRIVALS,
+	FLOORS,
 	KIND_FACETS,
 	SHELF_FACETS,
 	dimension_of,
@@ -99,8 +100,6 @@ import {
 } from "./views.js"
 import { facts_state, marks_state, places_state, set_answer, set_refusal, source_refusal } from "./snapshot.js"
 
-/** The three floors, pinned to `Detent::floor` and nowhere else. */
-const FLOORS = { certain: 0.8, likely: 0.6, maybe: 0.01 }
 const WINDOW_SECS = {
 	"7d": 7 * 86400,
 	"30d": 30 * 86400,

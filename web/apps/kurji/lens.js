@@ -16,8 +16,10 @@
  * `blank`, `kind`, `arrival`, `counted`, `meaning`, `strength`,
  * `{token, filter}`, `person`/`{person, name}`, `shelf`/`{shelf, name}`,
  * `{word, kind, word}` — one lens per strip, so the legend stops
- * repeating itself. `rail.js` keeps twins of the tables below for its
- * chips; the values are pinned identical by both files' tests.
+ * repeating itself. The kind and shelf tables below have **one home here**:
+ * `rail.js` re-exports them for the drawer's chips and `play/corpus.js`
+ * imports them for the play room's slabs, so a kind's colour and glyph
+ * cannot mean two things on one screen.
  */
 import { MIXED_CSS, anchor_css, person_css } from "./anchors.js"
 import { conf_of } from "./engine.js"
@@ -25,8 +27,9 @@ import { is_moment } from "./librarian.js"
 import { places_state } from "./snapshot.js"
 import { kind_of, poster_q } from "../../common/utils/media.js"
 
-/** The eight kinds' hues and chromas — one table, chips and grid agree
- * (`docs/room.md` §4's colour table; the play room's exact values). */
+/** The eight kinds' hues and chromas — one table, read by the grid's tiles,
+ * the drawer's chips (`rail.js` re-exports it) and the play room's slabs
+ * (`play/corpus.js` imports it); `docs/room.md` §4's colour table. */
 export const KIND_HUE = {
 	image: 205,
 	video: 282,

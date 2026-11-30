@@ -49,10 +49,11 @@
  */
 import { q_key, question_key, sweep } from "./engine.js"
 import { bar_of } from "./correlation.js"
-import { month_year } from "./lens.js"
+import { KIND_GLYPH, month_year } from "./lens.js"
 import { facts_state, marks_state, places_state } from "./snapshot.js"
 import {
 	CLOCKS,
+	FLOORS,
 	KIND_FACETS,
 	NEAR_CUT,
 	SHELF_FACETS,
@@ -118,53 +119,15 @@ export const DIM_WORDS = {
 export const BUCKETS = 48
 
 // ── colour, the chip side (`docs/room.md` §4's table) ────────────────────
-// The strips are a spectrum you navigate by colour; these are play's
-// exact values (`play/Strips.svelte`, `play/corpus.js`), pinned here so
-// the chips and the drawer agree forever. The *lens* side keeps its own
-// tables in `lens.js` — the grid's ramp is one scale, the chips another.
-
-/** The eight kinds' chip hues — and the glyph that rides each label. */
-export const KIND_HUE = {
-	image: 205,
-	video: 282,
-	audio: 152,
-	document: 34,
-	text: 58,
-	archive: 18,
-	code: 320,
-	other: 220,
-}
-export const KIND_SAT = {
-	image: 72,
-	video: 62,
-	audio: 58,
-	document: 78,
-	text: 52,
-	archive: 48,
-	code: 55,
-	other: 8,
-}
-export const KIND_GLYPH = {
-	image: "🖼️",
-	video: "🎬",
-	audio: "🎵",
-	document: "📄",
-	text: "📝",
-	archive: "📦",
-	code: "⌨️",
-	other: "❔",
-}
-
-/** The shelf's traffic light: keep · tuck · system. */
-export const SHELF_HUE = { keep: 150, tuck: 45, system: 0 }
+// The strips are a spectrum you navigate by colour; the kind tables and the
+// shelf's traffic light are `lens.js`'s one home (`lens.js:29-95`), read by
+// the grid's tiles, these chips and the play room's slabs alike. The chip
+// side's own `TYPE_HUE` stays here — a vocabulary chip's type has no grid
+// twin.
+export { KIND_GLYPH, KIND_HUE, KIND_SAT, SHELF_HUE } from "./lens.js"
 
 /** A vocabulary chip's type, told at a glance: place-word, face, occasion. */
 export const TYPE_HUE = { label: 265, person: 330, event: 190 }
-
-/** The three floors, pinned to `Detent::floor` (`kurji/db/views.rs`) the
- * same way `engine.js` pins them — `likely` is the gate the index uses
- * when nobody tuned anything. */
-const FLOORS = { certain: 0.8, likely: 0.6, maybe: 0.01 }
 
 /** `DB::on_the_counter`'s local mirror — an arrival drop, or the flag. */
 const on_counter = (rec) => rec?.arrival?.how === "drop" || !!rec?.counted

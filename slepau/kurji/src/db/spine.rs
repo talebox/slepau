@@ -106,6 +106,12 @@ const K_VIEWS: &str = "views";
 /// table to hang it on (`db::plans` says why). The key keeps the name the
 /// plan map landed under; the entries have outgrown it.
 pub(super) const K_INGEST_PLANS: &str = "ingest_plans";
+/// Which birth-sniff generation this corpus has been healed to
+/// (`probe::retag_sweep`): the one-shot pass's marker, absent on a box that
+/// has never run it. It rides the spine and not the box's home because it is
+/// about **this corpus** — a spine restored from an older head is owed the
+/// pass again, and a fresh one must not be skipped.
+pub(super) const K_SNIFF: &str = "sniff_generation";
 
 /// The generic core's config table, opened here by name so kurji can read
 /// [`K_VIEWS`]'s **raw bytes** ([`load_views`]).

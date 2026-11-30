@@ -1,4 +1,7 @@
-use std::{io, path::PathBuf};
+use std::{
+	io::{self, Read as _, Seek as _},
+	path::PathBuf,
+};
 
 use base64::Engine as _;
 use common::proquint::Proquint;
@@ -163,8 +166,7 @@ pub struct FileMeta {
 
 impl From<&Vec<u8>> for FileMeta {
 	fn from(value: &Vec<u8>) -> Self {
-		let _type = infer::get(value);
-		let mime_type = _type.map(|v| v.mime_type()).unwrap_or_default();
+		let mime_type = mime_of(value).unwrap_or_default();
 		let extra = Exif::from_img(value).map(Box::new);
 		let b3 = BlobHash::from(blake3::hash(value));
 
@@ -205,8 +207,7 @@ impl FileMeta {
 		b3: Option<BlobHash>,
 		size: Option<u64>,
 	) -> Self {
-		let _type = infer::get_from_path(path).ok().flatten();
-		let mime_type = _type.map(|v| v.mime_type()).unwrap_or_default();
+		let mime_type = mime_of_path(path).unwrap_or_default();
 		let extra = Exif::from_path(path).map(Box::new);
 		let b3 = b3.or_else(|| super::blobs::hash_file(path).ok());
 
@@ -221,5 +222,117 @@ impl FileMeta {
 			exif: extra,
 			pool: None,
 		}
+	}
+}
+
+/// How long an ID3v2 tag ahead of the real magic is: `ID3`, two version
+/// bytes, a flags byte, then the size as a **syncsafe** integer at 6..10 —
+/// seven bits a byte, so the high bit of each is never part of it. `None`
+/// when no tag leads the buffer.
+fn id3_len(buf: &[u8]) -> Option<usize> {
+	let head = buf.get(..10)?;
+	if &head[..3] != b"ID3" {
+		return None;
+	}
+	let size = head[6..10]
+		.iter()
+		.try_fold(0usize, |n, b| (*b < 0x80).then(|| n * 128 + *b as usize))?;
+	Some(10 + size)
+}
+
+/// `infer`'s answer for these bytes, with one blind spot read past: an
+/// **ID3v2 tag ahead of the real magic**. Its mp3 matcher fires on the bare
+/// `ID3` bytes and nothing ever looks beyond them
+/// (`infer::matchers::audio::is_mp3`, infer 0.22), so a FLAC a tagger wrote
+/// an ID3 header onto sniffs `audio/mpeg` — the type the record is born with
+/// (`ingest.rs`'s `record_landed`, `FileMeta::from_path_parts`) and the
+/// header the door then serves it under (`ends.rs`'s `media_get`), which is
+/// a file Firefox refuses. What follows the tag is the file's own magic; a
+/// tag that leads to nothing recognisable leaves the answer alone.
+fn mime_of(buf: &[u8]) -> Option<&'static str> {
+	let past = id3_len(buf).and_then(|len| infer::get(buf.get(len..)?));
+	past
+		.or_else(|| infer::get(buf))
+		.map(|_type| _type.mime_type())
+}
+
+/// [`mime_of`], off a path — the read the ingest makes. A tagger's tag is
+/// often bigger than the 8192 bytes `infer` reads (`get_from_path`), so the
+/// window after it is a second read at its offset; the first window is what
+/// the answer falls back to. Also the one-shot boot heal's read
+/// (`db::probe::retag_sweep`), which is the only other caller: a header
+/// window, never a probe.
+pub(crate) fn mime_of_path(path: &PathBuf) -> Option<&'static str> {
+	let mut file = std::fs::File::open(path).ok()?;
+	let mut head = Vec::with_capacity(8192);
+	file.by_ref().take(8192).read_to_end(&mut head).ok()?;
+	let direct = infer::get(&head).map(|_type| _type.mime_type());
+	let Some(len) = id3_len(&head) else {
+		return direct;
+	};
+	let mut after = Vec::with_capacity(8192);
+	file.seek(io::SeekFrom::Start(len as u64)).ok()?;
+	file.take(8192).read_to_end(&mut after).ok()?;
+	infer::get(&after).map(|_type| _type.mime_type()).or(direct)
+}
+
+#[cfg(test)]
+mod test {
+	use super::*;
+
+	/// `ID3` + v2.4 + no flags + a syncsafe size, then `body` bytes of tag.
+	/// Seven bits a byte, big-endian: four bytes hold any tag under 2^28.
+	fn id3_tag(body: usize) -> Vec<u8> {
+		let mut tag = vec![b'I', b'D', b'3', 0x04, 0x00, 0x00];
+		tag.extend([21, 14, 7, 0].map(|shift| (((body as u32) >> shift) & 0x7f) as u8));
+		tag.resize(10 + body, 0);
+		tag
+	}
+
+	/// The shortest real FLAC stream: the magic and a streaminfo block
+	/// (header + its 34-byte body). Nothing here decodes — the sniff is a
+	/// header read.
+	fn flac_stream() -> Vec<u8> {
+		let mut bytes = b"fLaC\x80\x00\x00\x22".to_vec();
+		bytes.extend([0u8; 34]);
+		bytes
+	}
+
+	/// **The owner's report, in a cell** (`docs/kurji.md`, the type rule):
+	/// a FLAC whose tagger wrote an ID3v2 header ahead of the `fLaC` magic.
+	/// `infer` 0.22's mp3 matcher fires on the bare `ID3` bytes
+	/// (`infer::matchers::audio::is_mp3`) and no matcher ever looks past
+	/// them, so the birth sniff answered `audio/mpeg` — which is the header
+	/// the door then serves the bytes under, and Firefox, told it has an
+	/// mp3, refuses to play the FLAC it can decode.
+	#[test]
+	fn an_id3_tag_ahead_of_the_magic_does_not_type_the_file() {
+		let mut bytes = id3_tag(0);
+		bytes.extend(flac_stream());
+		assert_eq!(FileMeta::from(&bytes)._type.as_ref(), "audio/x-flac");
+	}
+
+	/// The same file on disk, through the read the ingest actually makes
+	/// (`ingest.rs`'s `record_landed` → `from_path_parts`): a tagger's tag
+	/// is often bigger than the 8192 bytes `infer` reads, and the type is
+	/// the first byte *after* it.
+	#[test]
+	fn a_tag_bigger_than_the_sniff_window_is_read_past() {
+		let dir = kurji::test_env::TmpDir::new("meta", "id3_window");
+		let path = dir.join("tagged.flac");
+		let mut bytes = id3_tag(20_000);
+		bytes.extend(flac_stream());
+		std::fs::write(&path, bytes).unwrap();
+		assert_eq!(
+			FileMeta::from_path_parts(&path, None, None)._type.as_ref(),
+			"audio/x-flac"
+		);
+	}
+
+	/// A tag that leads to nothing recognisable keeps the answer the bytes
+	/// gave before: reading past a tag narrows nothing into a guess.
+	#[test]
+	fn a_tag_that_leads_nowhere_leaves_the_answer_alone() {
+		assert_eq!(FileMeta::from(&id3_tag(4))._type.as_ref(), "audio/mpeg");
 	}
 }

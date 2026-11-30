@@ -61,6 +61,28 @@ its id and nothing moves. **Still owed, named:** tombstones (an ingest never
 removes rows); rewind is built (prior pointers per entry, `docs/dacru.md`
 §History).
 
+**A record's type is read once, from its own bytes, and healed when a later
+read knows better.** The door answers the record's `_type` (`ends.rs`'s
+`media_get`) — never a guess per request — so the birth read is the one that
+matters: magic bytes through `infer`, not a probe (ingest keeps no ffprobe at
+birth, `ingest.rs`'s `record_landed` → `db/meta.rs`'s `mime_of`). The read
+steps past an **ID3v2 tag**, whose size is the syncsafe word at bytes 6..10: a
+tagger can write one ahead of the real magic, and `infer`'s mp3 matcher fires
+on the bare `ID3` bytes alone — which is how a FLAC was born `audio/mpeg` and
+refused by Firefox (the owner's report, 2026-11-29). What follows the tag is
+the type; a tag that leads to nothing recognisable leaves the sniffer's own
+answer exactly as it was. A record born under the old read keeps its wrong
+word until something re-reads its bytes, and a re-upload cannot fix it — the
+same bytes are the same `b3`, a dedup join, never a birth. Two passes do that
+reading: the probe sweep, on a visit it already owes (`db/probe.rs`'s
+`probe_sweep`), and a **one-shot boot heal** for the records it will never
+revisit — scoped to `audio/mpeg` alone and to records whose bytes this box
+holds (a peer's record is theirs to heal), at **one 8 KiB header window per
+`audio/mpeg` record, once per box**: a config row in the spine
+(`sniff_generation`) remembers the sniff generation the pass ran for, so a
+second boot reads nothing and a spine restored from an older head is owed the
+pass again (`retag_sweep`).
+
 The old castes die with the pen: the `curated`/`kept` tier was a meaning claim
 stored as a custody fact, in the wrong service, decided by arrival path.
 **"Curated" now means: in somebody's view.** Nothing else. **Curation is a bit

@@ -1,4 +1,9 @@
-use std::{collections::HashMap, path::Path, sync::OnceLock, time::Duration};
+use std::{
+	collections::HashMap,
+	path::{Path, PathBuf},
+	sync::OnceLock,
+	time::Duration,
+};
 
 use common::{
 	socket::ResourceSender,
@@ -9,8 +14,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 
 use super::{
-	DB, Media, extract,
+	DB, Media, MediaId, extract,
 	meta::{Exif, FileMeta},
+	spine::K_SNIFF,
 	tool,
 };
 
@@ -743,6 +749,97 @@ fn wake() -> &'static Notify {
 	WAKE.get_or_init(Notify::new)
 }
 
+/// The sniff generation this box's records have been healed to
+/// ([`retag_sweep`]). Bumping it is the whole "run that one-shot pass again"
+/// ask: a new rule in the birth sniffer (`meta::mime_of`) can make records it
+/// already wrote wrong, and nothing else would ever re-read them.
+const SNIFF_GENERATION: &str = "id3-past-1";
+
+/// **The one-shot type heal** (`docs/kurji.md`, the type rule).
+///
+/// A record's `_type` is its birth sniff's word — written once and answered by
+/// the door for the record's life — and the sweep only heals it on a visit it
+/// owes (`probe_sweep`). A record that is already whole owes none, so one born
+/// under a sniffer that was fooled keeps the wrong header for ever; a re-upload
+/// cannot fix it either (same bytes, same `b3`, a dedup join, never a birth).
+/// This pass is the one that reaches those.
+///
+/// Scoped hard, because it is the one pass that reads bytes nothing asked for:
+/// `audio/mpeg` alone (the word `infer`'s ID3 matcher wrote over FLAC bytes) and
+/// records whose bytes this box holds (a peer's record is theirs to heal).
+/// **One 8 KiB header window each** (`meta::mime_of_path`) — two for a file
+/// that leads with an ID3 tag — and a row is written and announced only where
+/// the bytes disagree. Idempotent, and once per corpus per generation: the
+/// spine's config row is what makes a second boot read nothing at all.
+fn retag_sweep(db: &LockedAtomic<DB>, tx: &ResourceSender) {
+	// No spine, no durable corpus: nothing to key the once on. (A box that
+	// serves always has one — `serve`'s boot attaches it.)
+	let Some(spine) = db.rlock().spine() else {
+		return;
+	};
+	if spine.config_get::<String>(K_SNIFF).as_deref() == Some(SNIFF_GENERATION) {
+		return;
+	}
+	// A pass that loses a row write must not be stamped done: its commits are
+	// the hint lane, so a failure is logged and swallowed (`persist_media`),
+	// and the counter is the only way to know.
+	let failures = spine.commit_failures();
+	let candidates: Vec<(MediaId, PathBuf)> = {
+		let db = db.rlock();
+		let mut out = vec![];
+		db.for_each_record_lossy(|m| {
+			if &*m.meta._type != "audio/mpeg" {
+				return;
+			}
+			let path = m.original_path();
+			// Bytes the store doesn't have here are the holding box's to
+			// read; this one keeps the row for the librarian's sake.
+			if path.exists() {
+				out.push((m.id, path));
+			}
+		});
+		out
+	};
+	for (id, path) in candidates {
+		let Some(sniffed) = super::meta::mime_of_path(&path) else {
+			continue;
+		};
+		let Some(m) = db.rlock().get(id) else {
+			continue;
+		};
+		let moved = {
+			let mut m = m.wlock();
+			if m.meta._type.as_ref() == sniffed {
+				false
+			} else {
+				m.meta._type = sniffed.into();
+				true
+			}
+		};
+		if !moved {
+			continue;
+		}
+		// Derived facts: the row updates, no journal entry — the sweep's own
+		// rule, and a crash just means one re-read. The type is a fact the
+		// fanout reads, so the record's owners hear about it.
+		db.rlock().persist_media(&m, false);
+		let owners: std::collections::HashSet<String> =
+			db.rlock().owners_of(id).into_iter().collect();
+		if !owners.is_empty() {
+			tx.send((format!("media/{id}").as_str(), owners).into())
+				.ok();
+		}
+	}
+	// Written last, and only when the walk finished with every write landed: a
+	// marker over a pass whose rows didn't stick is a corpus half healed and
+	// never asked again.
+	if spine.commit_failures() != failures {
+		log::warn!("The one-shot type heal lost a row write — it runs again next boot.");
+	} else if let Err(e) = spine.config_put(K_SNIFF, &SNIFF_GENERATION) {
+		log::warn!("sniff generation ({K_SNIFF}): {e} — the pass runs again next boot");
+	}
+}
+
 /// Fills in probes for media that have none — legacy uploads at boot, and
 /// the attic's ingested records as they land. This is the **probe-only
 /// pass** the librarian asked for (`docs/lanli.md`, ask #2): header reads,
@@ -760,6 +857,18 @@ pub async fn probe_sweep(
 	tx_resource: ResourceSender,
 	shutdown: &mut watch::Receiver<()>,
 ) {
+	// The one-shot type heal comes before the first visit (`docs/kurji.md`,
+	// the type rule): the sweep heals what it owes, and the records this pass
+	// exists for are the ones that owe nothing. It reads a header per
+	// `audio/mpeg` record, so it runs off the runtime like a probe — and a
+	// panic in it is a boot pass aborted, never the sweep's death.
+	{
+		let db = db.clone();
+		let tx = tx_resource.clone();
+		if let Err(e) = tokio::task::spawn_blocking(move || retag_sweep(&db, &tx)).await {
+			log::error!("The one-shot type heal aborted: {e} — the probe sweep goes on.");
+		}
+	}
 	loop {
 		let pending = db.rlock().unprobed();
 		if pending.is_empty() {
@@ -798,7 +907,10 @@ pub async fn probe_sweep(
 					.exif
 					.take()
 					.or_else(|| Exif::transient_from_path(&path).map(Box::new));
-				probe_path(&path, &meta._type, exif.as_deref())
+				let probed = probe_path(&path, &meta._type, exif.as_deref());
+				// The bytes' own answer travels out with the probe: the record's
+				// stored type is healed from it below.
+				(meta._type, probed)
 			});
 			// A probe reads a file, and a blocking read can't be cancelled — on
 			// a two-gigabyte video it runs for seconds. So the *wait* gives way
@@ -806,9 +918,9 @@ pub async fn probe_sweep(
 			// whole service past its grace, and one probe it never heard back
 			// about is one it does again next boot. The alternative is a box
 			// that misses its window and gets killed mid-checkpoint.
-			let probed = tokio::select! {
+			let (sniffed, probed) = tokio::select! {
 				_ = shutdown.changed() => return,
-				read = reading => read.ok().flatten(),
+				read = reading => read.unwrap_or_default(),
 			};
 			let mut filled = false;
 			// The guard must not live into this block: `set_taken` below takes
@@ -819,6 +931,19 @@ pub async fn probe_sweep(
 			if let Some(m) = media {
 				{
 					let mut m = m.wlock();
+					// **The bytes' word heals the record's.** `_type` is the birth
+					// sniff's, written once (`meta::FileMeta::from_path_parts`) and
+					// answered by the door for the record's life (`ends.rs`'s
+					// `media_get`) — so a sniff that was ever fooled keeps serving
+					// the wrong header: a FLAC an ID3 tag put ahead of its magic
+					// read as `audio/mpeg` (`meta::mime_of`) and Firefox refused
+					// it. This visit read the bytes anyway; a recognised answer
+					// wins. Silence is not a contradiction — a file with no magic
+					// of its own keeps the type it has.
+					if !sniffed.is_empty() && m.meta._type.as_ref() != sniffed.as_ref() {
+						m.meta._type = sniffed;
+						filled = true;
+					}
 					match m.meta.probe.as_mut() {
 						None => {
 							// A failed probe still gets recorded (as an empty one)
@@ -830,7 +955,7 @@ pub async fn probe_sweep(
 						// `false` is a visit that moved nothing — a failed re-probe —
 						// and it is not "filled": no row write, no date ladder, no
 						// fanout, and the half stays owed (`DB::unprobed`).
-						Some(old) => filled = join(old, probed),
+						Some(old) => filled |= join(old, probed),
 					}
 				}
 				if filled {
@@ -1248,6 +1373,203 @@ mod test {
 		assert_eq!(probe.dims(), Some((5184, 3456)), "the old facts stand");
 		assert_eq!(m.taken.map(|t| t.confidence), Some(Confidence::Exif));
 		assert!(db.rlock().unprobed().is_empty(), "once is enough");
+	}
+
+	/// The shortest real FLAC stream: the magic and a streaminfo block
+	/// (header + its 34-byte body). Nothing here decodes — the sniff is a
+	/// header read.
+	fn flac_stream() -> Vec<u8> {
+		let mut bytes = b"fLaC\x80\x00\x00\x22".to_vec();
+		bytes.extend([0u8; 34]);
+		bytes
+	}
+
+	/// [`flac_stream`] behind a tagger's ID3v2 header (an empty tag body, so
+	/// the magic follows the 10-byte header directly) — the owner's file's
+	/// shape (`db::meta::mime_of`).
+	fn tagged_flac() -> Vec<u8> {
+		let mut bytes = b"ID3\x04\x00\x00\x00\x00\x00\x00".to_vec();
+		bytes.extend(flac_stream());
+		bytes
+	}
+
+	/// **The door serves the record's word, so a wrong word is a wrong
+	/// header** (`docs/kurji.md`, the type rule) — the owner's FLAC, born
+	/// `audio/mpeg` off its ID3 tag, refused in Firefox. The sweep already
+	/// reads the bytes for a probe, and that read is an existing record's
+	/// one chance to learn better: it takes it, without making the sweep
+	/// visit anything it wasn't already probing.
+	#[tokio::test]
+	async fn the_sweep_heals_a_type_the_bytes_contradict() {
+		use std::sync::{Arc, RwLock};
+
+		use crate::db::Media;
+		crate::test_env::init();
+		crate::test_env::own_home();
+		let bytes = tagged_flac();
+		let mut meta = FileMeta::from(&bytes);
+		assert_eq!(
+			meta._type.as_ref(),
+			"audio/x-flac",
+			"the sniffer reads past a tag"
+		);
+		// What an older binary wrote down, and a probe it had already filled: the
+		// type is the only thing this visit can move.
+		meta._type = "audio/mpeg".into();
+		meta.probe = Some(Box::new(Probe {
+			kind: SourceKind::Audio,
+			..Default::default()
+		}));
+		let blob = crate::db::blobs::path(&meta.b3().unwrap());
+		std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+		std::fs::write(&blob, &bytes).unwrap();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = db.rlock().new_id().unwrap();
+		db.wlock().add(
+			Media {
+				id,
+				name: "Amor_de_loca_juventud.flac".into(),
+				meta,
+				..Default::default()
+			},
+			"anna".into(),
+		);
+
+		let (tx, mut rx) = tokio::sync::broadcast::channel(8);
+		let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(());
+		let sweep = {
+			let db = db.clone();
+			tokio::spawn(async move { probe_sweep(db, tx, &mut shutdown_rx).await })
+		};
+		// Only a *fill* pings — so hearing one is the heal being persisted.
+		tokio::time::timeout(Duration::from_secs(20), rx.recv())
+			.await
+			.expect("the heal is written and announced")
+			.unwrap();
+		shutdown_tx.send(()).unwrap();
+		sweep.await.unwrap();
+
+		let m = db.rlock().get(id).unwrap();
+		assert_eq!(
+			m.rlock().meta._type.as_ref(),
+			"audio/x-flac",
+			"the bytes' own answer replaced the row's"
+		);
+	}
+
+	fn marker(db: &LockedAtomic<DB>) -> Option<String> {
+		db.rlock().spine()?.config_get::<String>(K_SNIFF)
+	}
+
+	/// **A fully probed record owes the sweep nothing — and the door still
+	/// answers its wrong word.** The one-shot boot heal is the only pass that
+	/// reaches it: `audio/mpeg` over FLAC bytes becomes `audio/x-flac`, its
+	/// config row is stamped in the spine, and a second boot — the spine
+	/// reopened from the file, as the next process finds it — reads nothing.
+	#[test]
+	fn the_boot_heal_retypes_an_mp3_word_once_and_never_again() {
+		crate::test_env::init();
+		crate::test_env::own_home();
+		let dir = crate::db::fixture::tmp("probe", "boot_heal");
+		let (flac, ogg) = {
+			let db: LockedAtomic<DB> =
+				std::sync::Arc::new(std::sync::RwLock::new(crate::db::fixture::adopted(&dir)));
+			let seed = |bytes: &[u8], name: &str, mime: &str| {
+				let mut meta = FileMeta::from(&bytes.to_vec());
+				meta._type = mime.into();
+				// Whole: nothing for `DB::unprobed` to owe, so `probe_sweep`
+				// would never visit it — the heal has to be its own pass.
+				meta.probe = Some(Box::new(Probe {
+					kind: SourceKind::Audio,
+					date_read: true,
+					tags_read: true,
+					..Default::default()
+				}));
+				let blob = crate::db::blobs::path(&meta.b3().unwrap());
+				std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+				std::fs::write(&blob, bytes).unwrap();
+				let id = db.rlock().new_id().unwrap();
+				db.wlock().add(
+					Media {
+						id,
+						name: name.into(),
+						meta,
+						..Default::default()
+					},
+					"anna".into(),
+				);
+				id
+			};
+			let flac = seed(&tagged_flac(), "Amor_de_loca_juventud.flac", "audio/mpeg");
+			// Another container's word is not this pass's business, even when
+			// the bytes behind it are a FLAC: nothing outside `audio/mpeg` is
+			// re-read.
+			let ogg = seed(&flac_stream(), "a song.ogg", "audio/ogg");
+			assert!(
+				db.rlock().unprobed().is_empty(),
+				"nothing owed — the sweep is not the road"
+			);
+
+			let (tx, mut rx) = tokio::sync::broadcast::channel(8);
+			retag_sweep(&db, &tx);
+			let heard = rx.try_recv().expect("the heal is announced");
+			assert_eq!(heard.message.resource, format!("media/{flac}"));
+			assert!(rx.try_recv().is_err(), "one heal, one ping");
+			assert_eq!(
+				db.rlock().get(flac).unwrap().rlock().meta._type.as_ref(),
+				"audio/x-flac"
+			);
+			assert_eq!(
+				db.rlock().get(ogg).unwrap().rlock().meta._type.as_ref(),
+				"audio/ogg",
+				"the pass reads `audio/mpeg` and nothing else"
+			);
+			assert_eq!(
+				marker(&db).as_deref(),
+				Some(SNIFF_GENERATION),
+				"the generation is stamped in the spine"
+			);
+			(flac, ogg)
+		};
+
+		// The next boot finds the same spine: the healed row and the stamped
+		// generation both survived, so the pass is already done.
+		let db: LockedAtomic<DB> = std::sync::Arc::new(std::sync::RwLock::new(
+			crate::db::spine::load(crate::db::fixture::spine_at(&dir)),
+		));
+		assert_eq!(
+			db.rlock().get(flac).unwrap().rlock().meta._type.as_ref(),
+			"audio/x-flac",
+			"the heal was written, not just announced"
+		);
+		assert_eq!(
+			db.rlock().get(ogg).unwrap().rlock().meta._type.as_ref(),
+			"audio/ogg"
+		);
+		// The wrong word back on the row, the bytes untouched: a pass that ran
+		// would heal it all over again, and none runs.
+		db.rlock().get(flac).unwrap().wlock().meta._type = "audio/mpeg".into();
+		let (tx, mut rx) = tokio::sync::broadcast::channel(8);
+		retag_sweep(&db, &tx);
+		assert!(
+			rx.try_recv().is_err(),
+			"a second boot reads and announces nothing"
+		);
+		assert_eq!(
+			db.rlock().get(flac).unwrap().rlock().meta._type.as_ref(),
+			"audio/mpeg",
+			"the stamped generation kept the pass from running"
+		);
+
+		// The row, not the records, is what says the corpus has run it: take it
+		// away and the same generation is owed all over again.
+		db.rlock().spine().unwrap().config_del(&[K_SNIFF]).unwrap();
+		retag_sweep(&db, &tx);
+		assert_eq!(
+			db.rlock().get(flac).unwrap().rlock().meta._type.as_ref(),
+			"audio/x-flac",
+			"a missing row means the pass is owed"
+		);
 	}
 
 	#[test]

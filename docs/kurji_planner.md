@@ -104,7 +104,12 @@ pub struct Probe {
   (`heal()` in `db/def.rs`) and the sweep re-probes it — a transient ffprobe
   failure must not permanently downgrade a video. "Contradicts" is
   `SourceKind::agrees_with`: sniffed kinds the mime *can't* know about survive
-  — svg served as `text/plain`, `Raw` for an `image/*` mime.
+  — svg served as `text/plain`, `Raw` for an `image/*` mime. The same visit
+  heals the record's own `_type` where the bytes' magic disagrees with it
+  (`docs/kurji.md`, the type rule): the door answers that word, so a wrong one
+  is a wrong `Content-Type`. The records no visit will ever reach — fully
+  probed, nothing owed — are a one-shot boot pass's instead
+  (`probe::retag_sweep`, `audio/mpeg` only, once per corpus generation).
 - Persisted with `#[serde(default)]`: old savefiles load, missing probe →
   conservative legacy path, heals at first conversion.
 - **`phash`**: a 64-bit dHash of the display-space raster, keyed off the

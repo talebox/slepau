@@ -27,6 +27,10 @@
  * once, not here).
  */
 import { load_line, load_state } from "./views.js"
+// The probe's bounds and its wait are the one derive policy's, not this
+// file's: a second spelling here once let the same box be asked to wait 7.5 s
+// by one loader and up to 20 s by another (`common/utils/derives.js`).
+import { DERIVE_BUDGET_MS, DERIVE_PROBES, retry_wait_ms } from "../../common/utils/derives.js"
 import { rung_at_most } from "../../common/utils/media.js"
 // **The probe is a `fetch`, not an element** (`@utils/origin::media_path`): the
 // `<img>` fetches its thumb off the loopback origin, but asking the door *why*
@@ -288,25 +292,6 @@ export function pretty_mtime(ns, locale = undefined, now = new Date()) {
 	return d.toLocaleDateString(locale, opts)
 }
 
-/** How many "come back"s a cell honours before it keeps its glyph for now,
- * and the clock it honours them on: the door's own `Retry-After` asked again
- * ([`thumb_wait_ms`]) — the queue in front of a build can be a minute or two,
- * so the two bounds together are roughly that (at the door's 2 s beat, 45
- * asks are ~90 s; a shorter eta runs into the ask cap first, a longer one
- * into the clock). Never baked — a real `204` stays terminal (`none`), a
- * `202` the cell gave up on claims nothing: a fresh mount asks again. */
-export const THUMB_PROBES = 45
-export const THUMB_BUDGET_MS = 90_000
-
-/** The wait the door asked for, in ms — its own `Retry-After`, honoured as
- * said (no doubling, no blind backoff), floored at a second and capped at
- * twenty so a nonsense header can't spin or sleep a cell away. */
-export const thumb_wait_ms = (header) => {
-	const secs = Number(header)
-	const door = Number.isFinite(secs) && secs > 0 ? secs * 1000 : 2000
-	return Math.min(20_000, Math.max(1000, door))
-}
-
 /** The cell's words for a 404: the record is there, its bytes are not — the
  * same sentence the Attic's own walk says for a folder that moved, in the
  * cell's own width. A browser would paint its broken glyph and the file name
@@ -373,8 +358,8 @@ export async function thumb_probe(href, opts = {}) {
 		// Queued. Say so, and come back when the door said to — bounded by
 		// asks *and* by the clock, so a deep queue can never spin a cell.
 		opts.on_state?.("deriving")
-		const wait = thumb_wait_ms(r.headers.get("retry-after"))
-		if (probe >= THUMB_PROBES || now() - started + wait > THUMB_BUDGET_MS)
+		const wait = retry_wait_ms(r.headers.get("retry-after"))
+		if (probe >= DERIVE_PROBES || now() - started + wait > DERIVE_BUDGET_MS)
 			return { said: "waiting" }
 		await sleep(wait)
 	}

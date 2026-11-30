@@ -27,7 +27,12 @@
  * testable under plain `node --test`.
  */
 
-/** How many "come back"s an ask honours before it settles on `no-picture`,
+/** **One ask policy for every derive**, whatever loader asks it — the poster's
+ *  (`ask_derive`) and the attic's thumb grid (`attic.js::thumb_probe`) read
+ *  these three names and nothing of their own, so the same box cannot be told
+ *  to wait 7.5 s by one loader and up to 20 s by another.
+ *
+ *  How many "come back"s an ask honours before it settles on `no-picture`,
  *  and the clock it honours them on: the door's own `Retry-After` asked again
  *  ([`retry_wait_ms`]) — the queue in front of a build can be a minute or
  *  two, so the two bounds together are roughly that (at the door's 2 s beat,

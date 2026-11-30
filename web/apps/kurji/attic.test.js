@@ -2,6 +2,10 @@ import test from "node:test"
 import assert from "node:assert"
 import { readFileSync } from "node:fs"
 import { compile } from "svelte/compiler"
+import { rust_const } from "../../common/utils/rust_source.js"
+// The thumb grid's ask bounds and its wait are the one derive policy's
+// (`common/utils/derives.js`), not a second copy in this suite.
+import { DERIVE_BUDGET_MS, DERIVE_PROBES, retry_wait_ms } from "../../common/utils/derives.js"
 import {
 	PAGE,
 	ATTIC_PATH,
@@ -29,10 +33,7 @@ import {
 	thumb_missed,
 	thumb_need,
 	thumb_probe,
-	thumb_wait_ms,
 	wants_thumb,
-	THUMB_PROBES,
-	THUMB_BUDGET_MS,
 	WALK_GONE,
 	walk_failure,
 } from "./attic.js"
@@ -330,7 +331,7 @@ test("a build that outlasts the probes waits, it does not go missing", async () 
 		make_url: () => "blob:picture",
 	})
 	assert.equal(said, "waiting")
-	assert.equal(seen.length, THUMB_PROBES)
+	assert.equal(seen.length, DERIVE_PROBES)
 })
 
 test("a probe that cannot reach the door is a glyph for now, not a 204", async () => {
@@ -353,19 +354,6 @@ test("a cell that left the document stops asking: the build is queued anyway", a
 	})
 	assert.equal(said, "waiting")
 	assert.equal(asked, 0, "not even one probe for an element nobody can see")
-})
-
-test("the retry wait is the door's own answer, clamped and never a sleeper", () => {
-	// The door's `Retry-After` is the wait — asked again when it says to,
-	// not our own backoff grown off it.
-	assert.equal(thumb_wait_ms("2"), 2000)
-	assert.equal(thumb_wait_ms("7.5"), 7500)
-	// No Retry-After (or a nonsense one) still gets the door's own beat
-	assert.equal(thumb_wait_ms(null), 2000)
-	assert.equal(thumb_wait_ms("soon"), 2000)
-	// Never quicker than a second, never longer than twenty
-	assert.equal(thumb_wait_ms("0.2"), 1000)
-	assert.equal(thumb_wait_ms("600"), 20_000)
 })
 
 // ── the ask's size: the cell's own box, on the planner's ladder ──────────
@@ -398,6 +386,16 @@ test("a cell asks the rung its box lands on, never the door's 500 default", () =
 	// box never goes below the smallest rung the door makes
 	assert.equal(thumb_max(100, 100, 4), thumb_max(100, 100, 2))
 	assert.equal(thumb_max(0, 0, 0), THUMB_SMALL)
+})
+
+/** **The cap is the door's own number, read out of the door** —
+ *  `attic.rs::THUMB_MAX` is the rung above which `thumb_rung` just snaps the
+ *  ask down, with no error. A page copy that drifted would ask a rung the door
+ *  only clamps: a cold build spent to be told no. */
+test("the thumb cap is the door's own THUMB_MAX, not a page's memory", () => {
+	const where = "slepau/kurji/src/attic.rs"
+	const rust = readFileSync(new URL(`../../../${where}`, import.meta.url), "utf8")
+	assert.equal(THUMB_MAX, rust_const(rust, "THUMB_MAX", where), "the rung past which the door clamps")
 })
 
 // ── the probe: 200 / 202 / 204 / 404, each said plainly ─────────────────
@@ -434,8 +432,9 @@ test("the door's Retry-After is honoured exactly — the wait is the door's, not
 	})
 	assert.equal(said.said, "ready")
 	assert.equal(said.blob, "the bytes")
-	// The door's own numbers, nothing doubled or grown
-	assert.deepEqual(waits, [2000, 7000])
+	// The door's own numbers through the one derive policy (`retry_wait_ms`,
+	// the poster ask's too): asserted once in `derives.test.js`, held here.
+	assert.deepEqual(waits, [retry_wait_ms("2"), retry_wait_ms("7")])
 	assert.equal(seen.length, 3)
 })
 
@@ -488,8 +487,8 @@ test("the probe is bounded in asks and in clock: a queue can never spin it", asy
 		now: () => clock,
 	})
 	assert.equal(said.said, "waiting", "the cell keeps its glyph for now, claiming nothing")
-	assert.ok(seen.length <= THUMB_PROBES, `asks: ${seen.length}`)
-	assert.ok(clock <= THUMB_BUDGET_MS, `clock: ${clock}`)
+	assert.ok(seen.length <= DERIVE_PROBES, `asks: ${seen.length}`)
+	assert.ok(clock <= DERIVE_BUDGET_MS, `clock: ${clock}`)
 })
 
 test("a cell that left the document stops asking before the next probe", async () => {

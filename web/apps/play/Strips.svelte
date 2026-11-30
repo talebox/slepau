@@ -779,7 +779,10 @@
 			}))
 			.filter((r) => r.n > 0)
 			.sort((a, b) => b.n - a.n);
-		const total = all.reduce((s, r) => s + r.n, 0) || 1;
+		// Summed as it stands, never `|| 1`: an empty bar is an empty slot,
+		// not a bar with a one-wide tail (`rest: 0`), and the shared drawing's
+		// `fits` guards the divide by nothing itself.
+		const total = all.reduce((s, r) => s + r.n, 0);
 		const slabs = all.slice(0, SLABS);
 		return {
 			slabs,

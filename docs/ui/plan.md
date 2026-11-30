@@ -834,6 +834,6 @@ tier (partly answered by the sheet pose: `web/apps/kurji/Room.svelte`) · **R6**
 sweep took part, the guard rule is owed (`web/apps/kurji/Details.svelte`) ·
 **R8** four glyph vocabularies and fixed pixel sizes beside fluid words — one
 `em` icon token (`web/common/optics/styles/index.css`) · **R9** numbers in JS
-that must match CSS (`web/apps/kurji/Bar.svelte`) · **R10** 64px buttons on a
+that must match CSS (`web/common/comps/SlabBar.svelte`'s `fits`) · **R10** 64px buttons on a
 phone (`index.css`) · **R11** auth and login have no width query at all
 (`web/apps/auth`, `web/apps/login`).

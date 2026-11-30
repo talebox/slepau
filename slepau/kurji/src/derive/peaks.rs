@@ -58,6 +58,12 @@ pub const MIN_BUCKETS: usize = 200;
 /// the whole track's decode spent on detail a screen has no room for.
 pub const MAX_BUCKETS: usize = 2000;
 
+/// One bucket per quarter second — the rate [`buckets`] counts a recording
+/// at, and the page's `web/common/utils/peaks.js::BUCKETS_PER_SEC` spells the
+/// same rate: the count is not carried in the artifact's bytes, so a rate that
+/// drifted on either side is a length check that refuses a valid artifact.
+pub const BUCKETS_PER_SEC: usize = 4;
+
 /// **How many buckets a recording's artifact holds** — one per quarter second,
 /// floored at [`MIN_BUCKETS`] (a short clip deserves the detail) and capped at
 /// [`MAX_BUCKETS`] (a long recording stops paying for shape nobody can see).
@@ -69,7 +75,7 @@ pub const MAX_BUCKETS: usize = 2000;
 pub fn buckets(secs: f32) -> usize {
 	// `max(0.0)` also turns a NaN duration into zero (a probe that answered
 	// nothing), so an unmeasurable recording lands at the floor, never a panic
-	let want = (secs.max(0.0) * 4.0).round();
+	let want = (secs.max(0.0) * BUCKETS_PER_SEC as f32).round();
 	want.clamp(MIN_BUCKETS as f32, MAX_BUCKETS as f32) as usize
 }
 

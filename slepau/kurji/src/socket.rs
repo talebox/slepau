@@ -28,8 +28,10 @@ use crate::{
 	serve::socket_opts,
 };
 
-/// Don't let clients ask for unbounded pages
-const MAX_PAGE_LIMIT: usize = 100;
+/// Don't let clients ask for unbounded pages. `pub` so the page's own cell
+/// (`web/apps/rilti/shelf.test.js`) reads this number out of the source instead
+/// of keeping a second copy of it.
+pub const MAX_PAGE_LIMIT: usize = 100;
 
 /// The reason a page carries when the cursor it was asked to resume from
 /// left the order between two pages — the record deleted, put away to

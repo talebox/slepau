@@ -39,9 +39,18 @@ export const FLOOR = 0.06;
 /** The fewest and the most buckets an artifact holds — the floor that gives a
  *  short clip the detail it can use, and the cap past which a long recording
  *  pays for shape nobody can see. Also the client's own sanity ceiling on a
- *  payload's size: no artifact, old or new, holds more than this. */
+ *  payload's size: no artifact, old or new, holds more than this. Mirrors
+ *  `slepau/kurji/src/derive/peaks.rs::MIN_BUCKETS` / `MAX_BUCKETS`.
+ */
 export const MIN_BUCKETS = 200;
 export const MAX_BUCKETS = 2000;
+
+/** One bucket per quarter second — the rate [`buckets_for`] counts a
+ *  recording at, and the client's spelling of
+ *  `slepau/kurji/src/derive/peaks.rs::BUCKETS_PER_SEC`. The count is not
+ *  carried in the payload's bytes, so a rate that drifted on either side is
+ *  a length check that refuses a valid artifact (or `unpack` that throws). */
+export const BUCKETS_PER_SEC = 4;
 
 /** base64 → the peak bytes. A payload whose length is not the `buckets` the
  *  door promised is a payload we cannot place time along, so it is refused
@@ -129,7 +138,9 @@ const px = (v) => Math.round(v * 100) / 100;
  * floored at 200 (a short clip deserves the detail) and capped at 2000 (a long
  * recording stops paying for shape nobody can see), deterministic in the
  * record's own duration. This is the client's spelling of the server's rule,
- * `slepau/kurji/src/derive/peaks.rs::buckets`, and the two move together: the
+ * `slepau/kurji/src/derive/peaks.rs::buckets` (one per
+ * [`BUCKETS_PER_SEC`], floored at [`MIN_BUCKETS`] and capped at
+ * [`MAX_BUCKETS`]), and the two move together: the
  * count is not carried in the payload's bytes, so each side recomputes it from
  * the same duration and a stale artifact is one whose length disagrees.
  *
@@ -138,7 +149,7 @@ const px = (v) => Math.round(v * 100) / 100;
  * one recording's — only denser than today's server would draw.
  */
 export function buckets_for(secs) {
-	const want = Math.round(Math.max(0, Number(secs) || 0) * 4);
+	const want = Math.round(Math.max(0, Number(secs) || 0) * BUCKETS_PER_SEC);
 	return Math.max(MIN_BUCKETS, Math.min(MAX_BUCKETS, want));
 }
 

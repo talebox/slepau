@@ -3,12 +3,18 @@
  * drawn from, pinned where there is no SVG to look at.
  *
  * The payload is the door's contract, so the cells below write it out by hand —
- * a base64 of bytes is the one input this module cannot invent.
+ * a base64 of bytes is the one input this module cannot invent. The bucket
+ * count's own constants are the box's, though, and the last cell reads them out
+ * of `slepau/kurji/src/derive/peaks.rs` rather than trusting a second copy.
  */
 import test from "node:test";
 import assert from "node:assert";
+import { readFileSync } from "node:fs";
+
+import { rust_const } from "./rust_source.js";
 
 import {
+	BUCKETS_PER_SEC,
 	COLUMNS_MAX,
 	COLUMNS_MIN,
 	FLOOR,
@@ -208,6 +214,28 @@ test("a recording's bucket count is its own length's answer", () => {	// One buc
 	assert.equal(buckets_for(undefined), MIN_BUCKETS);
 	assert.equal(buckets_for(NaN), MIN_BUCKETS);
 	assert.equal(buckets_for(Infinity), MAX_BUCKETS);
+});
+
+/** **The count is the box's formula, not a second spelling** — `MIN_BUCKETS`,
+ *  `MAX_BUCKETS` and the quarter-second rate are read out of
+ *  `slepau/kurji/src/derive/peaks.rs` and compared with the page's copies. A
+ *  drift on either side is the length check refusing a valid artifact
+ *  (`sized_for` at the door) or `unpack` throwing on a good one. */
+test("the bucket count is the box's own constants and rate", () => {
+	const where = "slepau/kurji/src/derive/peaks.rs";
+	const rust = readFileSync(new URL(`../../../${where}`, import.meta.url), "utf8");
+	assert.equal(MIN_BUCKETS, rust_const(rust, "MIN_BUCKETS", where), "the floor a short clip keeps");
+	assert.equal(MAX_BUCKETS, rust_const(rust, "MAX_BUCKETS", where), "the cap a long one stops at");
+	const per_sec = rust_const(rust, "BUCKETS_PER_SEC", where);
+	assert.equal(BUCKETS_PER_SEC, per_sec, "one bucket per quarter second, on both sides");
+	// The floor and the cap, expressed through the rate rather than re-typed
+	assert.equal(buckets_for(MIN_BUCKETS / per_sec - 1), MIN_BUCKETS);
+	assert.equal(buckets_for(MAX_BUCKETS / per_sec + 1), MAX_BUCKETS);
+	assert.equal(buckets_for(60), 60 * per_sec, "a minute is the rate's own count");
+	// …and the ceiling `unpack` enforces is the box's, so a payload at the cap
+	// is accepted and one bucket past it is refused before it can be drawn
+	assert.equal(unpack(b64(new Array(MAX_BUCKETS).fill(1)), MAX_BUCKETS).length, MAX_BUCKETS);
+	assert.throws(() => unpack(b64([1]), MAX_BUCKETS + 1), /not a bucket count/);
 });
 
 test("the drawing is as fine as the screen it is drawn on, and never finer than the data", () => {

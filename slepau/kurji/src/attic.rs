@@ -831,8 +831,10 @@ pub(crate) fn thumb_version(kind: SourceKind, max: Option<u32>) -> Option<Versio
 }
 
 /// The biggest look the thumb door makes, and what it makes unasked — the
-/// gallery's key, which is what this door always answered.
-const THUMB_MAX: u32 = 500;
+/// gallery's key, which is what this door always answered. `pub` so the page's
+/// own cell (`web/apps/kurji/attic.test.js`) reads this number out of the
+/// source instead of keeping a second copy of it.
+pub const THUMB_MAX: u32 = 500;
 
 /// The bottom rung of the ladder, and the one a dense cell asks —
 /// `web/apps/kurji/attic.js`'s `THUMB_SMALL`, mirrored: the field's 34–46px

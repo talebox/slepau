@@ -180,6 +180,15 @@ test("sprite geometry agrees with the sheet the server builds", () => {
 	assert.deepEqual(tile_at(-5, 1000), { index: 0, col: 0, row: 0 })
 })
 
+/** **The sheet's grid is the planner's own** — `SPRITE_COLS` is the number the
+ *  whole storyboard geometry hangs off, and `plan::SPRITE_COLS` is its owner.
+ *  Read it out of `slepau/kurji/src/db/plan.rs`, not a second 10. */
+test("the storyboard grid is plan::SPRITE_COLS, not a page's memory", () => {
+	const where = "slepau/kurji/src/db/plan.rs"
+	const plan = readFileSync(new URL(`../../../${where}`, import.meta.url), "utf8")
+	assert.equal(SPRITE_COLS, rust_const(plan, "SPRITE_COLS", where), "sheets are SPRITE_COLS² tiles")
+})
+
 test("the atlas is a timeline: the video's colours, and where it cuts", () => {
 	// What `ImageData` hands back over the sheet drawn at one pixel per tile:
 	// RGBA bytes, row-major — which is time's own order (`tile_at`)

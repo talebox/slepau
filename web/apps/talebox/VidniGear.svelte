@@ -51,19 +51,38 @@
 	let phase = 0;
 
 	onMount(() => {
+		/** **A frame that throws is a bad frame, not the end of the clock** —
+		 *  `Machine.svelte:433`'s shape, the one this file's clock was missing: the
+		 *  work in a `try`, the next frame owed by the `finally`, and the burn said
+		 *  with its stack and then throttled. A dead gear is a floor that never turns
+		 *  again; a silent one is a room that cannot say why. */
+		let burnt = 0;
+		const BURN_QUIET_MS = 5000;
+		let said = -Infinity;
 		let last = performance.now();
-		let raf = requestAnimationFrame(function tick(now) {
-			const dt = now - last;
-			last = now;
-			// **a floor behind a cover is not looked at**: the clock stands still
-			// while the gear is not the face — the same rule the ink's fade obeys
-			if (!still && up) {
-				phase = (phase + dt / 9000) % 1;
-				// the machine's own idiom: one property, written on the node
-				node?.style.setProperty("--phi", String(phase));
+		let raf = 0;
+		const tick = (now) => {
+			try {
+				const dt = now - last;
+				last = now;
+				// **a floor behind a cover is not looked at**: the clock stands still
+				// while the gear is not the face — the same rule the ink's fade obeys
+				if (!still && up) {
+					phase = (phase + dt / 9000) % 1;
+					// the machine's own idiom: one property, written on the node
+					node?.style.setProperty("--phi", String(phase));
+				}
+				burnt = 0;
+			} catch (e) {
+				if (now - said >= BURN_QUIET_MS) {
+					said = now;
+					console.error(`the idle gear's frame threw (${++burnt} in a row); still turning`, e);
+				} else burnt++;
+			} finally {
+				raf = requestAnimationFrame(tick);
 			}
-			raf = requestAnimationFrame(tick);
-		});
+		};
+		raf = requestAnimationFrame(tick);
 		return () => cancelAnimationFrame(raf);
 	});
 </script>

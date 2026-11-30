@@ -139,6 +139,14 @@
 		mq.addEventListener("change", on_mq);
 
 		let last = performance.now();
+		// **An unmounted landmine.** `Machine.svelte` replaced this drawing and
+		// nothing mounts `Chrome` any more — but its loop is the old shape: re-armed
+		// *after* the frame's work, so one throw would end the clock for the life of
+		// the page (`Machine.svelte:433` is the bug and the fix). If this is ever
+		// mounted again, its loop owes Machine's shape: the work in a `try`,
+		// `raf = requestAnimationFrame(loop)` in a `finally`, and a `catch` that
+		// counts `burnt`, logs the first throw with its stack and then at most one
+		// line per `BURN_QUIET_MS = 5000`, reset on a good frame.
 		const loop = (t) => {
 			// Clamped, and that is the whole of the background-tab story: a tab
 			// that slept for a minute resumes one frame later rather than

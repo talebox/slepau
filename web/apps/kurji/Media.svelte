@@ -246,13 +246,21 @@
 	let warming = false;
 	let warming_timer;
 	const WARM_MS = 4000;
-	const too_long = () => new Promise((_, no) => setTimeout(no, WARM_MS));
+	/** the warm-or-give-up deadline's handle (`:249`): it used to be dropped, so a
+	 *  landing could leave a 4 s timer behind — and the unmount left it running. */
+	let deadline;
+	const too_long = () =>
+		new Promise((_, no) => {
+			clearTimeout(deadline);
+			deadline = setTimeout(no, WARM_MS);
+		});
 	$: gate(media, query, grid);
 	function gate(next, next_q, next_g) {
 		const stamp = ++warm_stamp;
 		const commit = (warmed) => {
 			if (stamp !== warm_stamp) return;
 			clearTimeout(warming_timer);
+			clearTimeout(deadline);
 			warming = false;
 			const changed = `${next?.id}|${next_q}` !== `${m?.id}|${mq}`;
 			m = next;
@@ -578,6 +586,7 @@
 		clearTimeout(slow_timer);
 		clearTimeout(upgrade_timer);
 		clearTimeout(warming_timer);
+		clearTimeout(deadline);
 	});
 </script>
 

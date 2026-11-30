@@ -67,6 +67,7 @@
 	 * move is one `on_cut` (`docs/room.md` §1 — no round trip inside the
 	 * feel loop).
 	 */
+	import { onDestroy } from "svelte";
 	import { count_word } from "./views";
 	import { line_of } from "./correlation";
 
@@ -118,6 +119,10 @@
 		if (raf) cancelAnimationFrame(raf);
 		raf = 0;
 	}
+	// **A drag's coalesced frame dies with the panel** (`:111`): the frame answers a
+	// pointer that is no longer moving, and `on_cut` is the room's own write — it
+	// must not land after the row that asked for it is gone.
+	onDestroy(up);
 
 	// What the line says — `correlation.js`'s `line_of`, so the mode's own
 	// count, the words that say what it counts, and the wait's own words

@@ -110,6 +110,12 @@ const set = (p) => cover$.set((phase = p));
 let waiting = [];
 /** which crossing owns the cover — a `drop` from an older one is not news */
 let gen = 0;
+/**
+ * The wait's one frame handle. **Kept, so a chain can be cancelled:** the first
+ * rAF used to be dropped on the floor, which left a newer crossing unable to
+ * stop it and let a second `drop` start a second chain beside the first.
+ */
+let drop_raf = 0;
 
 /**
  * Ask for the cover. Resolves once it is opaque and the swap can happen —
@@ -156,17 +162,36 @@ export function drop() {
 	const mine = gen;
 	const c = calm_start();
 	let last = performance.now();
+	// one chain: a second `drop` (or a newer crossing) takes the handle over
+	if (drop_raf) cancelAnimationFrame(drop_raf);
+	drop_raf = 0;
 	const tick = (t) => {
 		// a newer crossing took the cover while we were waiting on this one
 		if (mine !== gen) return;
-		const dt = (t - last) / 1000;
-		last = t;
-		if (calm_step(c, dt)) {
+		let done = false;
+		try {
+			const dt = (t - last) / 1000;
+			last = t;
+			if (calm_step(c, dt)) {
+				dropped_at = performance.now();
+				set(null);
+				done = true;
+			}
+		} catch (e) {
+			// **a wait that cannot be measured is over.** The slab is a full screen
+			// over everything, so the one thing it may never do is stay up because a
+			// frame threw: uncover now and say why. `Machine.svelte:433`'s rule with
+			// the release where the re-arm would be — a cover whose measure is broken
+			// has no next frame to owe.
 			dropped_at = performance.now();
 			set(null);
-		} else requestAnimationFrame(tick);
+			done = true;
+			console.error("the cover's wait threw; uncovering now", e);
+		} finally {
+			if (!done) drop_raf = requestAnimationFrame(tick);
+		}
 	};
-	requestAnimationFrame(tick);
+	drop_raf = requestAnimationFrame(tick);
 }
 
 /**

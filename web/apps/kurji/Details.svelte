@@ -365,6 +365,10 @@
 	onDestroy(() => {
 		clearTimeout(ask_timer)
 		clearTimeout(hold_timer)
+		// the wait-for-the-id clock (`:109`), which used to be the one timer this
+		// lightbox left behind: an id that never answered armed a 5 s write into
+		// `media`, and the close that gave up on it only unmounted the view
+		clearTimeout(hold)
 	})
 	$: ask(zoom.scale)
 	// A new picture starts the climb again: the last one's high-water mark is

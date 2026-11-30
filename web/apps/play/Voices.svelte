@@ -16,6 +16,7 @@
 	 * the query, the opened profile, the fetch-by-id and the delete. It asks the
 	 * room for a refresh when it tombstones one; it never touches the answer.
 	 */
+	import { onDestroy } from "svelte";
 	import { refusal_of, ROSTER_FILTERS, voice_url } from "./speech.js";
 	import Refusal from "./Refusal.svelte";
 	import Profile from "./Profile.svelte";
@@ -72,6 +73,10 @@
 		clearTimeout(timer);
 		timer = setTimeout(() => on_search(current()), 250);
 	}
+	/** **The debounce dies with the panel** (`:73`): a tab switch is the roster's
+	 *  own unmount, and a query typed in the last 250 ms used to reach the room's
+	 *  `on_search` after the panel that asked was gone. */
+	onDestroy(() => clearTimeout(timer));
 
 	function toggle(field, value) {
 		filters = { ...filters, [field]: filters[field] === value ? "" : value };

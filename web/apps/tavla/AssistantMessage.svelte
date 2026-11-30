@@ -93,12 +93,32 @@
 	/** Its revealed prefix. */
 	let shown = ""
 	let raf = null
+	/** **A frame that throws is a bad frame, not the end of the letter** —
+	 *  `Machine.svelte:433`'s shape on a one-shot: the work in a `try`, the next
+	 *  frame owed by the `finally` while the reveal is still moving, and the burn
+	 *  said with its stack and then throttled. A dead sweep is her answer cut
+	 *  mid-word; the next state retries it. */
+	let burnt = 0
+	let said = -Infinity
+	const BURN_QUIET_MS = 5000
 
 	function frame() {
 		raf = null
-		const now = performance.now()
-		shown = reveal.shown(now)
-		if (!reveal.settled(now)) raf = requestAnimationFrame(frame)
+		let more = false
+		try {
+			const now = performance.now()
+			shown = reveal.shown(now)
+			more = !reveal.settled(now)
+			burnt = 0
+		} catch (e) {
+			const now = performance.now()
+			if (now - said >= BURN_QUIET_MS) {
+				said = now
+				console.error(`the letter reveal's frame threw (${++burnt} in a row); the next state retries`, e)
+			} else burnt++
+		} finally {
+			if (more) raf = requestAnimationFrame(frame)
+		}
 	}
 
 	$: parts = msg.parts || []

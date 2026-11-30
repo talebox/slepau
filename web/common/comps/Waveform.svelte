@@ -285,16 +285,26 @@
 	const ease = (t) => 1 - (1 - t) ** 3;
 
 	function morph_tick() {
-		morph_t = ease(Math.min(1, (Date.now() - morph_start) / MORPH_MS));
-		if (morph_t < 1) {
-			morph_raf = requestAnimationFrame(morph_tick);
-			return;
+		try {
+			morph_t = ease(Math.min(1, (Date.now() - morph_start) / MORPH_MS));
+			if (morph_t >= 1) {
+				// **the last frame is the resting face itself**: `drew`/`rang` below
+				// read `peaks` from here on, which is exactly the blend's `t = 1`
+				morphing = false;
+				morph_from = null;
+			}
+		} catch (e) {
+			// **a one-shot that throws has one resting state**: cut to the face it was
+			// morphing to, never leave `morphing` true and the loop running. The ink
+			// frame below (`:411`) is the continuous half of this rule; the re-arm is
+			// the `finally`'s, `Machine.svelte:433`'s shape.
+			morph_t = 1;
+			morphing = false;
+			morph_from = null;
+			console.error("the waveform's morph threw; cut to the resting face", e);
+		} finally {
+			morph_raf = morphing ? requestAnimationFrame(morph_tick) : 0;
 		}
-		// **the last frame is the resting face itself**: `drew`/`rang` below read
-		// `peaks` from here on, which is exactly the blend's `t = 1`
-		morphing = false;
-		morph_from = null;
-		morph_raf = 0;
 	}
 	function morph_stop() {
 		if (morph_raf) cancelAnimationFrame(morph_raf);

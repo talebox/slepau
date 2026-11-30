@@ -204,6 +204,10 @@ export function autoscroll(node, state) {
 	/** The last write of ours, so the scroll handler can tell it from a hand's. */
 	let auto_top = -1
 	let raf = null
+	/** the ease's burn (`Machine.svelte:433`): one quiet interval between lines */
+	let burnt = 0
+	let said = -Infinity
+	const BURN_QUIET_MS = 5000
 
 	/** The tail, **placed** — no frames, no easing: where a chat is when it opens. */
 	const to_tail = () => {
@@ -213,14 +217,34 @@ export function autoscroll(node, state) {
 
 	const follow = () => {
 		raf = null
-		if (!stick) return
-		const target = node.scrollHeight - node.clientHeight
-		const dist = target - node.scrollTop
-		if (dist <= 0) return
-		// 25%/frame exponential ease-out; min step so it always lands
-		auto_top = Math.min(node.scrollTop + Math.max(dist * 0.25, 2), target)
-		node.scrollTop = auto_top
-		if (auto_top < target) raf = requestAnimationFrame(follow)
+		let more = false
+		try {
+			if (!stick) {
+				burnt = 0
+				return
+			}
+			const target = node.scrollHeight - node.clientHeight
+			const dist = target - node.scrollTop
+			if (dist > 0) {
+				// 25%/frame exponential ease-out; min step so it always lands
+				auto_top = Math.min(node.scrollTop + Math.max(dist * 0.25, 2), target)
+				node.scrollTop = auto_top
+				more = auto_top < target
+			}
+			burnt = 0
+		} catch (e) {
+			// **a thrown frame is a bad frame, not the end of the ease** —
+			// `Machine.svelte:433`'s shape: the tail is still owed, so ask again next
+			// frame; the burn is said with its stack and then throttled.
+			more = stick
+			const now = performance.now()
+			if (now - said >= BURN_QUIET_MS) {
+				said = now
+				console.error(`the log's scroll threw (${++burnt} in a row); still following`, e)
+			} else burnt++
+		} finally {
+			if (more) raf = requestAnimationFrame(follow)
+		}
 	}
 
 	/** The reader has taken the log: the arriving is over, the following obeys. */

@@ -429,6 +429,15 @@
 
 		return () => {
 			stop();
+			// **every clock this pose owns dies with the pose** — the hold's (`:215`),
+			// the sheet's ten seconds (`:242`), the transport's three (`:267`) and the
+			// layer prune's (`:387`). A room is torn down with a sheet or a strip up
+			// whenever the shell leaves the screen pose, and a `setTimeout` outlives
+			// the component that armed it: the pose that left would fire into the pose
+			// that arrived. `stale` was the only one that died here.
+			clearTimeout(hold_timer);
+			clearTimeout(sheet_timer);
+			clearTimeout(hide_timer);
 			clearTimeout(stale);
 			mq.removeEventListener("change", on_mq);
 		};

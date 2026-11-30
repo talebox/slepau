@@ -87,12 +87,28 @@
 		const offset =
 			at >= plan.distance ? plan.ms : Math.round((plan.ms * at) / plan.distance)
 		const began = performance.now() - offset
+		/** **A frame that throws is a bad frame, not the end of the wall** —
+		 *  `Machine.svelte:433`'s shape: the work in a `try`, the next frame owed by
+		 *  the `finally`, the burn said with its stack and then throttled. The crawl
+		 *  is the note's only motion; a dead one leaves a wall frozen mid-line. */
+		let burnt = 0
+		const BURN_QUIET_MS = 5000
+		let said = -Infinity
 		const step = (now) => {
-			const y = crawl_at(plan, now - began)
-			shift = y
-			box.scrollTop = y
-			// **the loop never stops**: one frame per rAF, like the gear's own clock
-			raf = requestAnimationFrame(step)
+			try {
+				const y = crawl_at(plan, now - began)
+				shift = y
+				box.scrollTop = y
+				burnt = 0
+			} catch (e) {
+				if (now - said >= BURN_QUIET_MS) {
+					said = now
+					console.error(`the note's crawl threw (${++burnt} in a row); still moving`, e)
+				} else burnt++
+			} finally {
+				// **the loop never stops**: one frame per rAF, like the gear's own clock
+				raf = requestAnimationFrame(step)
+			}
 		}
 		raf = requestAnimationFrame(step)
 	}

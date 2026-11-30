@@ -451,8 +451,14 @@
 	}
 
 	/** The one timer the sticky owns: a chat switch clears it (above) and an
-	 *  unmount takes it with it. */
-	onDestroy(() => clearTimeout(sticky_timer))
+	 *  unmount takes it with it — and the seam's frame with it (`:267`): a reading
+	 *  armed by a draw must not land after the log is gone, when it would `fill`
+	 *  a window nobody is reading. */
+	onDestroy(() => {
+		clearTimeout(sticky_timer)
+		if (seam_frame) cancelAnimationFrame(seam_frame)
+		seam_frame = null
+	})
 </script>
 
 	<div class="log-slot">

@@ -1,5 +1,5 @@
 <script>
-	import { onMount } from "svelte";
+	import { onMount, onDestroy } from "svelte";
 	import { at } from "../base";
 	import { Router, Route, navigate, globalHistory } from "routing";
 	import Notes from "./Notes.svelte";
@@ -35,6 +35,12 @@
 	// comes back on the note. Mounted here, with the island's other furniture,
 	// because this component lives across every screen the overlay does.
 	onMount(() => watch_edit_url(globalHistory, editing_id$));
+	/** **The landing dies with the island** (`:50`): `navigate` is `routing`'s own,
+	 *  not this component's, so a 50 ms `setTimeout` left behind by an island that
+	 *  unmounted still moved the page — the reader left, and the new island was
+	 *  told to go where the old one's address said. */
+	let landing = 0;
+	onDestroy(() => clearTimeout(landing));
 
 	export let location;
 	$: {
@@ -47,7 +53,8 @@
 		// only the path is a landing that loses what the link said.
 		if ([at(), at("/")].includes(location?.pathname)) {
 			const query = location?.search ?? "";
-			setTimeout(() => navigate(`${at("/well/")}${query}`, { replace: true }), 50);
+			clearTimeout(landing);
+			landing = setTimeout(() => navigate(`${at("/well/")}${query}`, { replace: true }), 50);
 		}
 	}
 </script>

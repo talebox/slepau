@@ -358,6 +358,10 @@
 	let frame = null
 	let last_t = 0
 	let flung = 0
+	/** the frame's burn (`Machine.svelte:433`): one quiet interval between lines */
+	let burnt = 0
+	let said = -Infinity
+	const BURN_QUIET_MS = 5000
 	/** Where the gap stands in the *array* — the lifted tile is still in it, out
 	 * of flow, so everything after the hole it came from sits one place later. */
 	$: ghost_at = lift ? (lift.to <= lift.from ? lift.to : lift.to + 1) : -1
@@ -573,25 +577,39 @@
 	 *  coast instead; with neither, it is not running at all. */
 	function step(t) {
 		frame = null
-		const dt = last_t ? Math.min(t - last_t, 34) : 16.7
-		last_t = t
-		const k = dt / 16.7
-		if (lift && row) {
-			const r = row.getBoundingClientRect()
-			const dx = autoscroll_dx({ x: lift.hx, left: r.left, right: r.right }) * k
-			if (dx) {
-				const was = row.scrollLeft
-				row.scrollLeft = was + dx
-				// the row moved under the hand: the place under it is a new place
-				if (row.scrollLeft !== was) lift = { ...lift, to: drop_slot(boxes(), lift.hx, lift.hy) }
+		try {
+			const dt = last_t ? Math.min(t - last_t, 34) : 16.7
+			last_t = t
+			const k = dt / 16.7
+			if (lift && row) {
+				const r = row.getBoundingClientRect()
+				const dx = autoscroll_dx({ x: lift.hx, left: r.left, right: r.right }) * k
+				if (dx) {
+					const was = row.scrollLeft
+					row.scrollLeft = was + dx
+					// the row moved under the hand: the place under it is a new place
+					if (row.scrollLeft !== was) lift = { ...lift, to: drop_slot(boxes(), lift.hx, lift.hy) }
+				}
+				// a landed frame closes the burn, a drag's frame included
+				burnt = 0
+				return
 			}
-			wake()
-			return
-		}
-		if (flung && row) {
-			row.scrollLeft += flung * k
-			flung = fling_next(flung)
-			if (flung) wake()
+			if (flung && row) {
+				row.scrollLeft += flung * k
+				flung = fling_next(flung)
+			}
+			burnt = 0
+		} catch (e) {
+			// **a thrown frame is a bad frame, not the end of the strip** —
+			// `Machine.svelte:433`'s shape: the work is guarded, the next frame is owed
+			// by the `finally`, and the burn is said with its stack and then throttled.
+			if (t - said >= BURN_QUIET_MS) {
+				said = t
+				console.error(`the tray's frame threw (${++burnt} in a row); still moving`, e)
+			} else burnt++
+		} finally {
+			// work left: a hand's autoscroll, or a row still coasting
+			if (row && (lift || flung)) wake()
 		}
 	}
 

@@ -464,7 +464,15 @@
 		io.observe(svg);
 
 		let last = performance.now();
-		const tick = (t) => {
+		/** **A frame that throws is a bad frame, not the end of the clock** —
+		 *  `Machine.svelte:433`'s shape: the frame's work in a `try`, the next frame
+		 *  owed by the `finally`, and the burn said with its stack and then throttled.
+		 *  The room's/guest's gears used to re-arm after the work, so one throw ended
+		 *  every gear until a reload. */
+		let burnt = 0;
+		const BURN_QUIET_MS = 5000;
+		let said = -Infinity;
+		const work = (t) => {
 			// A frame the main thread sat on for a second is not a second of
 			// machine: the cap is what keeps a long stall (or a tab coming back
 			// before the visibility event lands) a pause rather than a jump.
@@ -520,7 +528,19 @@
 			// …and then it is simply gone, which is what puts every gear back on
 			// the solved frame: `pose` at t = dur *is* the seat, exactly.
 			if (ent && ent_done(ent)) ent = null;
-			raf = requestAnimationFrame(tick);
+		};
+		const tick = (t) => {
+			try {
+				work(t);
+				burnt = 0;
+			} catch (e) {
+				if (t - said >= BURN_QUIET_MS) {
+					said = t;
+					console.error(`a gear's frame threw (${++burnt} in a row); still turning`, e);
+				} else burnt++;
+			} finally {
+				raf = requestAnimationFrame(tick);
+			}
 		};
 		raf = requestAnimationFrame(tick);
 

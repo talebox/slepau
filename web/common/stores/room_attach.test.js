@@ -17,6 +17,7 @@ import { get } from "svelte/store"
 
 import { SCREEN, room } from "./room.js"
 import * as hand from "./hand.js"
+import { back_shelf } from "./lists.js"
 import { item_of, queue$, route_music, track_of } from "./queue.js"
 import { screen_door } from "./screen_door.js"
 import { pause as sound_pause, play as sound_play, sound, stop as sound_stop } from "./sound.js"
@@ -232,4 +233,166 @@ test("a list taken to the hand goes back to a screen as the list", async (t) => 
 	assert.equal(acts[0].bed.index, 1)
 	assert.equal(acts[0].bed.record, null, "a bed is a list or a record, never both")
 	assert.equal(acts[0].bed.position, 42, "the palm's own second rides the load")
+})
+
+/**
+ * **A taken list keeps the sleeve its owner gave it** (`docs/vidni.md` §7.2,
+ * §12.2) — the owner, after the #322 handover: the album's cover was drawn by
+ * rilti's player before the move and was a blank after it.
+ *
+ * `take_with_me` builds the palm's queue out of the *resolved list*
+ * (`@stores/lists::items_of`'s answer: `{kind, key, title, artist, cover,
+ * items}`), and `session.js::queue_of` is the inverse of `session_of` — a
+ * **wire** session is ids and display fields and carries no cover, so the fold
+ * answered `cover: null` for every list, the shelf's own picture included. A
+ * queue's sleeve is data the queue shape has (`@stores/queue::queue_of` keeps
+ * it), and rilti's bar draws exactly it while the palm's element carries the
+ * queue's item (`Bar.svelte`'s `on_queue`): no cover on the queue, no sleeve on
+ * the glass.
+ */
+test("a list taken to the hand keeps the sleeve its owner gave it", async (t) => {
+	const album = {
+		key: "Ana — Take the sleeve",
+		artist: "Ana",
+		title: "Take the sleeve",
+		// the shelf's own cover: the record id of the album's first picture
+		cover: ITEM.id,
+		tracks: [ITEM, SOPA],
+	}
+	const r = room({
+		facts: { kama_tulip: { kind: "audio", name: "Kama" }, sopa_lirun: { kind: "audio", name: "Sopa" } },
+	})
+	t.after(async () => {
+		// the shelf reader is the page's one seam (`lists.js::back_shelf`), and
+		// this cell is the page that backs it
+		back_shelf(null)
+		route_music(null)
+		await r.close()
+	})
+	back_shelf(async () => ({ albums: [album], rows: [ITEM, SOPA] }))
+	// **the hand's own road to a screen** (`hand.js:900`): the queue's `stop` on a
+	// take is a cast, and this room's page has no `@stores/screens` to install it
+	route_music((device, verb, queue) =>
+		hand.cast(device, verb, queue ? { session: session_of(queue) } : {}).catch(() => {}),
+	)
+	const el = r.element()
+	await r.flush()
+	r.play_list({ kind: "album", key: album.key, title: album.title, items: [ITEM, SOPA], index: 1 })
+	await r.flush()
+	el.duration = 200
+	el.fire("loadedmetadata")
+	el.currentTime = 42
+	el.fire("timeupdate")
+	await r.flush()
+
+	// **the palm holds nothing yet** (this room has one element, and the screen is
+	// playing on it — `room.js`'s own note), which keeps the pick's handover from
+	// carrying the *screen's* body
+	await r.as_hand(() => sound_stop())
+	const door = screen_door()
+	t.after(() => door.let_go())
+	await r.as_hand(() => door.take(SCREEN))
+	await r.flush()
+	assert.equal(r.claimed().session, album.key, "the screen holds the album: the panel draws `Take it with me`")
+
+	assert.equal(await r.as_hand(() => hand.take_with_me()), true, "the list moves into the palm")
+	await r.flush()
+	assert.equal(r.attached(), null)
+
+	// **the palm's queue is the list, and its sleeve came with it** — the id the
+	// shelf's album carried, never `null`: `Bar.svelte`'s `on_queue` sleeve is
+	// `$queue$.cover`, and a blank there is a blank on the glass
+	assert.equal(get(queue$).cover, ITEM.id, "the album's own sleeve rides the taken queue")
+})
+
+/**
+ * **A press that sends what the palm holds sends it at the palm's second**
+ * (`docs/vidni.md` §7.2, §7.13) — the owner, after the #322 handover: *after a
+ * take the palm plays; then pressing the screen's row hands it back and the
+ * song restarts at 0 instead of the palm's live second*.
+ *
+ * **A row holds two presses and only one of them carries the body.** Its door
+ * (`ScreensPanel.svelte:588`'s `pick`) claims and attaches and lets
+ * `hand.js::hand_over` move the palm's music — one act with the palm's second,
+ * which `room_attach.test.js`'s third cell already pins. Its **`Cast`**
+ * (`ScreensPanel.svelte:671`, `send_current`) is the press that *sends what the
+ * hand is holding*, and it **brings its own body** (`screen_door::take`'s
+ * `carry: false`, so the handover is not run beside it): the act it writes is
+ * the panel's own, and `cue_acts.js`'s `load` names a second only when its
+ * caller has one — so the screen started the item at `0:00` and the second the
+ * palm was playing was lost.
+ *
+ * The rule is the hand's, so it lives where the hand's press is written: **a
+ * cast that names the body the palm's element holds carries the palm's own
+ * second**, whoever presses it (`hand.js::cast`). `hand_over`'s two branches are
+ * exactly that case, which is why they no longer spell the second themselves.
+ */
+test("a cast of what the palm is playing names the palm's own second", async (t) => {
+	const r = room({
+		facts: { kama_tulip: { kind: "audio", name: "Kama" }, sopa_lirun: { kind: "audio", name: "Sopa" } },
+		playlists: [{ id: "ruben/tk4", name: "Sent list", tracks: [ITEM.id, SOPA.id] }],
+	})
+	t.after(async () => {
+		route_music(null)
+		await r.close()
+	})
+	// **the hand's own road to a screen** (`hand.js:900`): the queue's `stop` on a
+	// take is a cast, and this room's page has no `@stores/screens` to install it
+	route_music((device, verb, queue) =>
+		hand.cast(device, verb, queue ? { session: session_of(queue) } : {}).catch(() => {}),
+	)
+	const el = r.element()
+	await r.flush()
+	r.play_list({ kind: "playlist", key: "playlist:ruben/tk4", title: "Sent list", items: [ITEM, SOPA], index: 1 })
+	await r.flush()
+	el.duration = 200
+	el.fire("loadedmetadata")
+	el.currentTime = 42
+	el.fire("timeupdate")
+	await r.flush()
+
+	// **the palm holds nothing yet** (`room.js`'s own note: this room has one
+	// element, and the screen is playing on it)
+	await r.as_hand(() => sound_stop())
+	const door = screen_door()
+	t.after(() => door.let_go())
+	await r.as_hand(() => door.take(SCREEN))
+	await r.flush()
+	// **take it with me** — the list is the palm's now
+	assert.equal(await r.as_hand(() => hand.take_with_me()), true, "the list moves into the palm")
+	await r.flush()
+	assert.equal(r.attached(), null)
+
+	// **the palm's element, playing the list it took at its own second** — this
+	// room has one element and the screen's empty bed emptied it; a browser's two
+	// devices never do, so the palm's own body is put back the way `take` left it
+	const taken = get(queue$)
+	await r.as_hand(() => sound_play(item_of(taken, track_of(taken))))
+	el.currentTime = 42
+	el.fire("timeupdate")
+	await r.settle()
+	assert.equal(get(sound).playing, true, "the palm is playing the list it took")
+	const before = r.box.accepted.length
+
+	// **the row's `Cast` press, as the panel writes it** (`ScreensPanel.svelte:671`):
+	// the door carries nothing, and the page's own act is the session it holds. The
+	// act is not awaited here — a press's promise *is* the box's reply, and this
+	// room answers on a flush (`room.js`'s arrival order)
+	await r.as_hand(() => {
+		door.take(SCREEN, { carry: false })
+		hand.cast(SCREEN, "load", { session: session_of(get(queue$)) }).catch(() => {})
+	})
+	await r.flush()
+
+	const acts = r.box.accepted
+		.slice(before)
+		.map((one) => one.act)
+		.filter((act) => act.by === r.phone && act.bed)
+	assert.equal(acts.length, 1, "one act")
+	assert.equal(acts[0].bed.source, "playlist:ruben/tk4", "the list, as the bed")
+	assert.equal(acts[0].bed.index, 1)
+	assert.equal(acts[0].bed.position, 42, "the palm's live second rides the press's own act")
+	// **and the screen starts there** — the row is a `load` at a second, not a fresh
+	// cast of the list (`screen.js:935`)
+	assert.equal(r.box.row(SCREEN).bed.position, 42, "the screen starts where the palm was")
 })

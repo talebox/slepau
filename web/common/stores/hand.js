@@ -52,7 +52,7 @@ import {
 	row_of,
 	witness_of,
 } from "../../apps/talebox/cue.js"
-import { bar_at, bar_held, place_of, queue_of, session_key, session_of } from "../../apps/talebox/session.js"
+import { bar_at, bar_held, item_of, place_of, queue_of, session_key, session_of } from "../../apps/talebox/session.js"
 import { cast_of, exclusive_of } from "../../apps/talebox/stage.js"
 import { bar_state, press_act } from "./press.js"
 import { attach$, bar$, bed_at, beds$, remote$ } from "./bar.js"
@@ -622,6 +622,37 @@ const traced_at = {}
  *  own act, and a dead screen would look alive to its own press. */
 const heard_of = {}
 
+/** **The second the palm's element is at**, when the act a press is about to
+ *  write names the very body that element holds — the queue's own item for a
+ *  `load`, the record itself for a `play`.
+ *
+ *  **A move keeps its second** (`docs/vidni.md` §7.2): a hand that sends what it
+ *  holds — the panel's `Cast`, a page's own cast, `hand_over` — means *carry on
+ *  there*, and `cue_acts.js`'s `load`/`play` name the second only when their
+ *  caller has one. This is the caller having it, once: a press that brings its
+ *  own body (`screen_door::take`'s `carry: false`) writes its act without the
+ *  handover beside it, and the screen started the item at `0:00` for it (the
+ *  owner, after the #322 handover: *pressing the screen's row hands it back and
+ *  the song restarts at 0 instead of the palm's live second*).
+ *
+ *  A press about **another** body answers `null`, which is the act's own
+ *  `position: 0`: a body the hand is not holding starts at its first second.
+ *  The second is `sound.position`, the element's own (`sound.js:219`, `:231`),
+ *  never an extrapolation — and it is read off the paused element too, because
+ *  the pause a door's `attach` makes is the same body at the same second.
+ */
+function held_second(verb, want, held) {
+	const id = String(held?.id ?? "")
+	if (!id) return null
+	const names =
+		verb === "play"
+			? String(want?.record ?? "")
+			: verb === "load"
+				? String(item_of(want?.session)?.id ?? "")
+				: ""
+	return names && names === id ? held.position : null
+}
+
 /**
  * **A hand casts** (`docs/vidni.md` §2, §7.1, §7.2): translate the press and
  * write the act, hand back the row that now stands. `verb` is a word the
@@ -632,11 +663,19 @@ const heard_of = {}
  * `stop` is the screen going home, so the hand lets go with it.
  */
 export function cast(device, verb, opts = {}) {
+	// **the state the press was made in**, read before anything in this call can
+	// move it: a cast that names the body the palm's element holds is a *move* of
+	// that body, and a move keeps the second it was at (`held_second`, and a
+	// press that brings its own body — `ScreensPanel.svelte:671`'s `Cast`, a
+	// page's own cast — used to name no second at all, so the screen started the
+	// item at `0:00`)
+	const held = get(sound)
+	const position = opts.position ?? held_second(verb, opts, held)
 	const want = {
 		record: String(opts.record ?? ""),
 		kind: String(opts.kind ?? ""),
 		session: opts.session ?? null,
-		position: opts.position ?? null,
+		position,
 		name: String(opts.name ?? ""),
 		present: String(opts.present ?? ""),
 		home: opts.home ?? null,
@@ -713,13 +752,17 @@ export function cast(device, verb, opts = {}) {
  *   the screen keeps what it has and the palm is only paused.
  * - otherwise — a paused screen and an empty one are both fair game, §7.5:
  *   **one act** at that device — the list the palm is playing, or the record it
- *   holds, **with the palm's own second** (`cue_acts.js`'s `load` and `play`).
+ *   holds, **with the palm's own second** (`cue_acts.js`'s `load` and `play`,
+ *   whose caller is `cast` and whose rule is `hand.js::held_second`).
  *   Two acts — a `play` and then a `seek` — lost the second: a screen only seeks
  *   when a *patch* names one (`screen.js:801`, `:885`), and a seek that lands
  *   while the element is still loading is applied to nothing, so the song
- *   started at 0 (the owner, 2026-12-03). `sound.position` is the element's own
- *   second (`sound.js:219`, `:231`), never an extrapolation: `row_at`/`bar_at`
- *   read a *sample*, and a hand has no element to sample.
+ *   started at 0 (the owner, 2026-12-03). That second is not an argument this
+ *   function passes: `cast` reads it off the act's own body (`held_second`), so
+ *   the `Cast` press that brings its own body keeps it too (the owner, after the
+ *   #322 handover). `sound.position` is the element's own second (`sound.js:219`,
+ *   `:231`), never an extrapolation: `row_at`/`bar_at` read a *sample*, and a
+ *   hand has no element to sample.
  * - **a list goes back as the list** (`@stores/queue`'s own item): the palm
  *   playing the queue's track is carrying a *session*, and a `play` names a
  *   record — a bed is a list **or** a record (`cue_acts.js:116`), so a lone play
@@ -727,7 +770,7 @@ export function cast(device, verb, opts = {}) {
  *   take and a press back, the panel drew no `Take it with me` until a `Cast`
  *   reloaded the list — the bed the press exists for was gone. So the move is
  *   the session, in the `load` the panel's `Cast` writes too (the same fold,
- *   `ScreensPanel.svelte:314`); `play` stays the verb for a body that is not the
+ *   `ScreensPanel.svelte:671`); `play` stays the verb for a body that is not the
  *   queue's (a voice note, a clip, one record of the shelf).
  * - and then the palm is **empty, not paused** (`sound.js::stop`, `:884`):
  *   `stop` sets `EMPTY` (`:115-132`), and that is the whole of what "the song
@@ -759,13 +802,11 @@ export function hand_over(device) {
 	const session = session_of(get(queue$))
 	const act =
 		session && String(session.items[session.index]?.id ?? "") === String(held.id)
-			? cast(key, "load", { session, position: held.position })
+			? cast(key, "load", { session })
 			: cast(key, "play", {
 					record: held.id,
 					kind: held.kind,
 					title: held.title,
-					// the second rides the act — see this function's why, and `cue_acts.js`'s
-					position: held.position,
 				})
 	return act
 		.then(() => sound_stop())

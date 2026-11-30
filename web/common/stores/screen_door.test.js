@@ -86,8 +86,14 @@ test("a press that arrives with a body playing hands it over, and never steals a
 	// **one act, and it carries the second** (`cue_acts.js`'s `play`): a following
 	// `seek` lost it — a screen seeks only when a *patch* names a second
 	// (`screen.js:801`, `:885`), and the seek landed while the element was loading,
-	// so the song started at 0 (the owner, 2026-12-03)
-	assert.match(HAND, /cast\(key, "play", \{[\s\S]{0,320}?position: held\.position,/)
+	// so the song started at 0 (the owner, 2026-12-03). **The second is the
+	// hand's own rule and it lives in `cast`** (`held_second`): a press that brings
+	// its own body (`carry: false`) named none and started the item at `0:00` (the
+	// owner, after the #322 handover), so this seam no longer spells it a second
+	// time — one rule, one place.
+	assert.match(HAND, /const position = opts\.position \?\? held_second\(verb, opts, held\)/)
+	assert.match(HAND, /return names && names === id \? held\.position : null/)
+	assert.doesNotMatch(HAND, /position: held\.position/, "one rule, not two spellings")
 	assert.doesNotMatch(HAND, /cast\(key, "seek"/, "one act, not two")
 	// **and the palm is empty, not paused** (`sound.js::stop`): a refused write
 	// rejects, so a move that did not happen leaves the body playing here

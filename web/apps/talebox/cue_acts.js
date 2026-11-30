@@ -140,10 +140,11 @@ export function act_of(verb, { at = Date.now(), by = "", row = null, record = ""
 			if (!session?.key || !items.length) return null
 			const index = Math.max(0, Math.trunc(Number(session.index)) || 0)
 			// **a `load` names its second when the caller has one**
-			// (`hand.js::hand_over`: a list a palm played back to a screen): the device
+			// (`hand.js::cast`'s `held_second`: a list a palm played back to a screen,
+			// and the panel's `Cast` of the hand's own queue): the device
 			// starts the list's item and seeks to the row's own second (`screen.js:935`),
-			// the same road a screen that reloaded mid-song takes. A cast names none, so
-			// the list starts at its item's first second.
+			// the same road a screen that reloaded mid-song takes. A cast of a list the
+			// hand does not hold names none, so that list starts at its item's first second.
 			const from = Number(position)
 			// **a reel is not a bed** (§7.3): it is a slideshow, drawn on the
 			// presentation channel, and a load of one clears the bed it replaced
@@ -197,8 +198,8 @@ export function act_of(verb, { at = Date.now(), by = "", row = null, record = ""
 			// (the owner's recording, 2026-11-30)
 			//
 			// **A `position` is this verb's when the caller names one** (§7.2's
-			// `hand.js::hand_over`): a body that was playing on the palm moves to the
-			// screen at its own second, and that has to be **one** act — a `play` and then
+			// `hand.js::cast` → `held_second`): a body that was playing on the palm moves to
+			// the screen at its own second, and that has to be **one** act — a `play` and then
 			// a `seek` raced the device's load: it seeks when a *patch* names a second
 			// (`screen.js:801`, `:885`), and a seek that arrives while the element is
 			// still loading is a second nobody applies, so the song started at 0 and

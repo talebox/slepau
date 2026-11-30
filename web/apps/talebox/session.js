@@ -93,8 +93,17 @@ function place_in(index, count) {
 /**
  * **A session, as the queue shape** — the inverse of [`session_of`], for
  * "also play here": the hand's element takes the same album, on the same item.
- * The cover is not on the wire (a session is ids and display fields), so it is
- * `null` here and the hand's own queue may still hold the real one.
+ *
+ * **The sleeve is the caller's, when the caller has one.** A *wire* session is
+ * ids and display fields and carries no cover, so a fold over one answers
+ * `null`; but the same fold is what `hand.js::take_with_me` builds the palm's
+ * queue with, out of the **resolved list** (`@stores/lists::items_of`'s answer
+ * — `{kind, key, title, artist, cover, items}`, the shelf's or the playlist's
+ * own picture), and a queue's cover is data the queue shape has
+ * (`@stores/queue::queue_of`). Dropping it here made a taken album draw a
+ * blank sleeve in rilti's bar (`Bar.svelte`'s `on_queue`). A caller with no
+ * cover still gets `null` — a session off the wire is not given one it never
+ * had.
  */
 export function queue_of(session) {
 	const items = Array.isArray(session?.items) ? session.items : []
@@ -113,7 +122,10 @@ export function queue_of(session) {
 		key: String(session?.key ?? ""),
 		title: String(session?.title ?? ""),
 		artist: String(items[index]?.artist ?? items[0]?.artist ?? ""),
-		cover: null,
+		// **the list's own picture, when the caller handed one** (a resolved list,
+		// never a wire session): a record id — the queue's cover is a record's
+		// (`@stores/queue::queue_of`), and a blank is a blank sleeve
+		cover: String(session?.cover ?? "") || null,
 		tracks,
 		index,
 	}

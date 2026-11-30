@@ -341,6 +341,13 @@ impl PenWatch {
 }
 
 /// Per-connection context handed to the resource handler
+///
+/// **A clone is the same connection, not a second one**: both handles share the
+/// set of ids this connection claimed, so a notice the box holds for a window
+/// can keep its writer's handle and still claim the echo that one connection
+/// must skip (`slepau/chunk/src/socket.rs::Notices`). A second connection is
+/// [`SocketCtx::new`] with the same sender.
+#[derive(Clone)]
 pub struct SocketCtx {
 	pub tx_resource: ResourceSender,
 	/// Broadcast ids this connection sent itself, whose **value-carrying** echoes

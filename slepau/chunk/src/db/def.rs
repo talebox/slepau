@@ -586,6 +586,9 @@ impl From<DBData> for DB {
 			// about the device, so they ride the backup and come back at boot — with
 			// no live row beside them until the screen echoes again.
 			cues: Cues::with_devices(data.devices),
+			// The fold's held frames are not data: a restart owes nobody a notice
+			// it never sent (`crate::socket::Notices`).
+			notices: Default::default(),
 			spine: None,
 		}
 	}

@@ -10,6 +10,8 @@ use common::utils::{LockRecover, LockedAtomic};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::socket::Notices;
+
 pub type DBMap<K, V> = BTreeMap<K, V>;
 
 use self::{
@@ -70,6 +72,15 @@ pub struct DB {
 	/// through the spine like a member's marks and reads, so the fridge does not
 	/// need naming again after a restart.
 	cues: Cues,
+	/// **The notices this box is holding for the fold** ([`Notices`],
+	/// `crate::socket::NOTICE_FOLD`): what an applied `stage/{device}` / `stage`
+	/// write put aside so a burst leaves one value frame per resource. It is not
+	/// data — [`def::DBData`] never carries it (a restart owes nobody a frame it
+	/// never sent: a page re-reads), and it is here because the fold is per
+	/// database, not per connection: two writes inside one window may come from
+	/// two of this box's sockets, and the notice has to leave through the fanout
+	/// they share (`crate::socket::Notices` says why).
+	notices: Notices,
 	/// redb write-through (docs/persistence.md, step 3) — `None` is the
 	/// unit tests' DB.
 	spine: Option<Arc<spine::Spine>>,
@@ -84,6 +95,10 @@ impl DB {
 	/// The spine, once [`spine::boot`] attached it — what the seal lane
 	/// rides.
 	pub fn spine(&self) -> Option<Arc<spine::Spine>> { self.spine.clone() }
+
+	/// The fold's own handle — a pointer copy, taken with the guard gone
+	/// (`Notices` locks its own map and nothing here).
+	pub(crate) fn notices(&self) -> Notices { self.notices.clone() }
 
 	/// The graph at this moment, to build views from after the guard is
 	/// gone. A pointer copy; the next write leaves this one untouched.

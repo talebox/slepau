@@ -1620,6 +1620,19 @@ The row, in full — this is the whole of what a client may read:
   keeps no second spelling of it: a listing write sends two value notices — the
   row and the roster — and the page asks nothing for either**; a bare ping is
   still a ping (`apps/chunk/store.js`, `apps/chunk/store.test.js`).
+- **A burst of writes is one frame per resource** (`slepau/chunk/src/socket.rs`):
+  the box holds an applied write's `stage/{device}` and `stage` notices for
+  **`NOTICE_FOLD` (40 ms)** and sends the window's **last** value once, so the
+  owner's pause — the hand's press and the screen's own echo of it, 2 ms apart in
+  the trace, each re-listing the roster — leaves one row (the echo's) and one
+  list instead of two of each. The window is **per resource**: two screens moving
+  are two rows, never one. The skip law is folded with it: the last writer's
+  reply is the final row, so that one connection's row frame is the one skipped,
+  an earlier writer never claimed anything and must hear the echo, and the
+  roster is broadcast to everyone including its author. Nothing stale can leave
+  it — only an applied write holds a notice, a redelivery holds none — and the
+  reads are untouched, so a page that missed a frame still asks; the price is
+  named, a notice is late by at most the window.
 - **A read is asked at the open, once** (`common/stores/socket.ts::request_sub`):
   a subscription asks the moment somebody listens to it, but a read made while
   the wire is still dialing **is not queued** — `on_open` re-asks every

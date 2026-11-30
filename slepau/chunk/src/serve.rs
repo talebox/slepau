@@ -308,10 +308,17 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		shutdown_rx.clone(),
 	));
 
+	// **The notice fold's own tick** (`crate::socket::NOTICE_FOLD`): a burst of
+	// `stage` / `stage/{device}` writes inside one window leaves one value frame
+	// per resource, and this is what closes the window. Spawned beside the claims
+	// reconciler because the coalescer lives on the DB every socket shares, and
+	// listed below so a shutdown joins it like any other task.
+	let notices = tokio::spawn(socket::notices_service(db.clone(), shutdown_rx.clone()));
+
 	Slepau::bind(
 		conf,
 		app,
-		vec![backup, claims],
+		vec![backup, claims, notices],
 		Box::new(|| {
 			// Nothing to do on the way out: every accepted write was already
 			// committed durably, the tick's mark is a spine config row

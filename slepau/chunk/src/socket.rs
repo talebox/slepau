@@ -2,6 +2,7 @@ use std::{
 	collections::HashSet,
 	net::SocketAddr,
 	sync::{Arc, Mutex},
+	time::Duration,
 };
 
 use auth::UserClaims;
@@ -20,11 +21,12 @@ use common::{
 		upgrade_socket,
 	},
 	stage::Verdict,
-	utils::{DbError, LockedAtomic},
+	utils::{DbError, LockedAtomic, MutexRecover},
 	vreji::log_actor_id,
 };
 use log::warn;
 use serde_json::{Value, json};
+use tokio::sync::{Notify, watch};
 
 use crate::{
 	db::{
@@ -674,7 +676,11 @@ fn dispatch(
 		// roster itself — the same rows `Chunk::Stages` reads ([`roster`]) — and, unlike
 		// the row's, it reaches its author (`SocketCtx::broadcast`), because a hand that
 		// pauses a screen is exactly who must see that screen's picker change. A write
-		// that only re-stamped a group notices the row and no roster.
+		// that only re-stamped a group notices the row and no roster. **And a burst
+		// is one frame per resource** ([`NOTICE_FOLD`]): the hand's press and the
+		// screen's own echo of it are two applied writes 2 ms apart in the owner's
+		// trace, so the row and the roster are held for the window and the last value
+		// each moved leaves once, instead of ~1 KB twice to every socket.
 		Chunk::Stage => {
 			let device = hit.param("device").unwrap_or_default();
 			let Some(raw) = m.value else {
@@ -699,10 +705,20 @@ fn dispatch(
 			// exactly what the writer's reply gave it.
 			let row = db::read(db).stage(device).map(|stage| stage.json_at(common::utils::get_ms()));
 			if wrote.applied {
-				ctx.notify(authored(
-					ResourceMessage::from(format!("stage/{device}").as_str()).carrying(&row),
-					user,
-				));
+				// **The fold** ([`Notices`], [`NOTICE_FOLD`]): the row is claimed — its
+				// writer's reply is that same row, so that one connection skips it — and
+				// the roster is not: a list goes to everyone, its author included. The
+				// last write inside the window is the one whose value and whose claim
+				// leave (the reasoning is on [`Notices`]).
+				let notices = db::read(db).notices();
+				notices.hold(
+					authored(
+						ResourceMessage::from(format!("stage/{device}").as_str()).carrying(&row),
+						user,
+					),
+					ctx,
+					true,
+				);
 				// **The roster is a list, not a clock** (§7.1): a screen appearing in
 				// it, or changing a fact a picker draws — its `name`, `playing`,
 				// `idle`, what it plays — is the only thing that moves this notice, and
@@ -711,10 +727,11 @@ fn dispatch(
 				// a reply carries one row; a picker draws the list.
 				if wrote.listed {
 					let rows = roster(db, common::utils::get_ms());
-					ctx.broadcast(authored(
-						ResourceMessage::from("stage").carrying(&rows),
-						user,
-					));
+					notices.hold(
+						authored(ResourceMessage::from("stage").carrying(&rows), user),
+						ctx,
+						false,
+					);
 				}
 			}
 			Ok(Some((&row).into()))
@@ -904,6 +921,193 @@ fn roster(db: &LockedAtomic<DB>, now: u64) -> Vec<Value> {
 /// …and `{n}`, the step back.
 fn step_back(hit: &Hit<'_, Chunk>) -> Result<usize, String> {
 	hit.parse("n", |v| format!("'{v}' is not a step back"))
+}
+
+/// **How long one resource's notice waits for its burst to finish**
+/// (`docs/vidni.md` §7.1).
+///
+/// The owner's trace of a pause: the hand's press and the screen's own echo of
+/// it landed **2 ms apart**, each an applied write, each moving the row a picker
+/// draws (`db::cue::StageWrite::listed`) — so each pushed the row *and* the
+/// whole roster, ~1 KB to every socket, twice inside one blink. This window
+/// folds that burst into one frame per resource: the last value wins.
+///
+/// **40 ms is short enough that a person cannot see it** — the row and the list
+/// a page ends up holding are the ones it would have drawn — and it is orders
+/// below the page's clock tick (1 s, `apps/talebox/cue_age.js::CLOCK_TICK_MS`)
+/// and a screen's beat (15 s, `db::cue::STAGE_BEAT_MS`), so no notice ever
+/// waits for a tick. It is long enough to swallow an echo's round trip on a
+/// slow phone, which the trace's 2 ms is the fast case of. **The price is
+/// named**: a notice is late by at most this much, and the read
+/// (`Chunk::Stages`, `stage/{device}`'s own read) is untouched for a page that
+/// cannot wait.
+pub(crate) const NOTICE_FOLD: Duration = Duration::from_millis(40);
+
+/// **One resource's notice, held for the window** — its last value and the
+/// connection the last write came from.
+struct Pending {
+	message: ResourceMessage,
+	/// The connection the write came from: the frame leaves through its
+	/// `SocketCtx`, and `claim` decides whether that one connection's echo is
+	/// skipped.
+	writer: SocketCtx,
+	/// **`true` for `stage/{device}`, `false` for the roster.** A row notice is
+	/// its writer's reply in another frame, so it is claimed (`notify`); a
+	/// roster is a list, and the hand that moved it must see it (`broadcast`,
+	/// `c92b38d9`).
+	claim: bool,
+	/// When this resource's window closes. **The first write's window, never the
+	/// last's**: a stream of writes cannot push a notice out forever, so the
+	/// delay is bounded by [`NOTICE_FOLD`].
+	due: tokio::time::Instant,
+}
+
+/// **The box-side notice coalescer** (`docs/vidni.md` §7.1): the
+/// `stage/{device}` and `stage` notices of applied writes landing inside
+/// [`NOTICE_FOLD`] leave as **one value frame per resource**, carrying the last
+/// write's value.
+///
+/// **Why per database and not per connection.** A notice is not for the writer:
+/// the row reaches every other screen reading that device and the roster reaches
+/// every picker, *including its author*. Two writes inside one window may come
+/// from two connections — the owner's hand pressed and the owner's screen echoed
+/// — and a buffer owned by one connection could only fold its own writes, which
+/// is exactly the pair the trace shows. So the coalescer lives where the fanout
+/// does, on the DB every socket shares ([`DB::notices`]), and the tick
+/// ([`notices_service`]) sends through the writer's `SocketCtx`, whose
+/// `tx_resource` is the channel all of them subscribed to.
+///
+/// **The skip law folded across connections, and why it still holds.**
+/// `common/src/socket.rs::handle_resource` skips a value-carrying message whose
+/// id this connection claimed (`SocketCtx::notify`), and the claim is *per id
+/// and per connection*. Folding keeps exactly one id — the **last** write's —
+/// and the entry keeps **that write's** connection, so the claim is made at the
+/// tick, when the frame is about to leave:
+///
+///   - the last writer's connection claims the id and skips the row frame: its
+///     reply *is* the row the last write left, because it was the last write;
+///   - an earlier writer never claimed anything (its notice never left, and an
+///     id nothing sent must not be left in its set), so it hears the frame —
+///     which it must, its own reply is stale by the last write;
+///   - the roster is broadcast by `claim: false` and reaches every socket,
+///     writer or not, which is the law `c92b38d9` gave it.
+///
+/// So no socket is handed a row notice about another connection's write that it
+/// would have skipped: the only socket that skips is the one whose reply already
+/// carried the value.
+///
+/// **A held notice is replaced, never queued**, and only an applied write holds
+/// one (`Chunk::Stage`'s `wrote.applied`): a refused act never reaches here and a
+/// redelivered act applies nothing, so a tick can only send a value some applied
+/// write built — "nothing happened" cannot become a stale push. And the
+/// resources are separate keys, so a `stage/{device}` window never folds another
+/// device's row: two screens moving are two rows.
+#[derive(Clone, Default)]
+pub(crate) struct Notices(Arc<NoticesInner>);
+
+#[derive(Default)]
+struct NoticesInner {
+	/// One entry per resource, in the order the box would have sent them: a
+	/// replacement keeps its slot, so a write's row notice still leaves before
+	/// its roster (`the_presser_reads_its_own_accept`,
+	/// `the_roster_notice_carries_the_list_the_read_answers_with`).
+	held: Mutex<Vec<(String, Pending)>>,
+	/// Wakes [`notices_service`] when a window opens; the deadlines are in
+	/// `held`, and the task asks [`Notices::next_due`] after every wake.
+	wake: Notify,
+}
+
+impl Notices {
+	/// Hold `message` for its resource's window, replacing whatever that
+	/// resource held: the last write's value wins, and the first write's
+	/// deadline stands.
+	pub(crate) fn hold(&self, message: ResourceMessage, writer: &SocketCtx, claim: bool) {
+		let due = tokio::time::Instant::now() + NOTICE_FOLD;
+		let resource = message.message.resource.clone();
+		{
+			let mut held = self.0.held.mlock();
+			match held.iter_mut().find(|(name, _)| *name == resource) {
+				Some((_, pending)) => {
+					pending.message = message;
+					pending.writer = writer.clone();
+					pending.claim = claim;
+				},
+				None => held.push((resource, Pending {
+					message,
+					writer: writer.clone(),
+					claim,
+					due,
+				})),
+			}
+		}
+		self.0.wake.notify_one();
+	}
+
+	/// **The tick**: send every notice whose window has closed at `now`, in the
+	/// order the writes would have sent them. The production clock is
+	/// [`notices_service`]; a cell calls it as `tick` to be the window itself
+	/// (the tests below), which is the seam that keeps the fold pinnable without
+	/// a wall clock.
+	pub(crate) fn flush(&self, now: tokio::time::Instant) {
+		let due = {
+			let mut held = self.0.held.mlock();
+			let mut due = Vec::new();
+			let mut waiting = Vec::new();
+			for (resource, pending) in held.drain(..) {
+				if pending.due <= now {
+					due.push(pending);
+				} else {
+					waiting.push((resource, pending));
+				}
+			}
+			*held = waiting;
+			due
+		};
+		// Outside the lock: a send wakes every socket, and none of them should
+		// wait on this bookkeeping.
+		for pending in due {
+			if pending.claim {
+				pending.writer.notify(pending.message);
+			} else {
+				pending.writer.broadcast(pending.message);
+			}
+		}
+	}
+
+	/// When the next window closes — what [`notices_service`] sleeps until.
+	fn next_due(&self) -> Option<tokio::time::Instant> {
+		let held = self.0.held.mlock();
+		held.iter().map(|(_, pending)| pending.due).min()
+	}
+
+	/// Resolves when something was held; [`Self::next_due`] is the other half of
+	/// the tick's state machine.
+	async fn woken(&self) { self.0.wake.notified().await; }
+}
+
+/// **The window's clock**: sends what the fold holds when its window closes.
+/// Spawned by `serve::build` beside the claims reconciler, because the
+/// coalescer lives on the DB every socket shares; listed in the service's
+/// tasks, so a shutdown joins it like the rest.
+pub(crate) async fn notices_service(
+	db: LockedAtomic<DB>,
+	mut shutdown_rx: watch::Receiver<()>,
+) {
+	loop {
+		// A pointer copy; the guard is gone before anything below waits.
+		let notices = db::read(&db).notices();
+		let deadline = notices.next_due();
+		tokio::select! {
+			_ = shutdown_rx.changed() => break,
+			_ = notices.woken() => {},
+			_ = async {
+				match deadline {
+					Some(at) => tokio::time::sleep_until(at).await,
+					None => std::future::pending::<()>().await,
+				}
+			} => notices.flush(tokio::time::Instant::now()),
+		}
+	}
 }
 
 /// …and `{root?}`, which a subtree view may leave off to mean "from mine".
@@ -1550,7 +1754,32 @@ mod tests {
 		user_claims: &UserClaims,
 		ip: ClientIp,
 	) -> Result<Option<SocketMessage>, String> {
+		let out = in_window(m, ctx, db, user_claims, ip);
+		// The window closes behind a write the cell is not about: what a box with
+		// a little time in it would have sent. A cell about the burst itself
+		// dispatches with [`in_window`] twice and ends it with [`tick`].
+		tick(db);
+		out
+	}
+
+	/// **The box's dispatch with the fold's tick *not* fired**: two of these in a
+	/// row are two writes inside one window, which is the burst the fold is for
+	/// (`NOTICE_FOLD`). End the window with [`tick`].
+	fn in_window(
+		m: SocketMessage,
+		ctx: &SocketCtx,
+		db: &LockedAtomic<DB>,
+		user_claims: &UserClaims,
+		ip: ClientIp,
+	) -> Result<Option<SocketMessage>, String> {
 		super::dispatch(m, ctx, db, user_claims, ip, &None, None, &fence())
+	}
+
+	/// **The window's tick, as a cell**: every held notice is due one
+	/// [`NOTICE_FOLD`] after it was held, so the cell passes that moment — the
+	/// timer without a wall clock.
+	fn tick(db: &LockedAtomic<DB>) {
+		db.rlock().notices().flush(tokio::time::Instant::now() + NOTICE_FOLD);
 	}
 
 	/// DB with one chunk owned by john, readable by nina, invisible to poca
@@ -5793,6 +6022,261 @@ mod tests {
 			rx.try_recv().is_err(),
 			"a redelivery moved nothing: no row notice and no roster ping"
 		);
+	}
+
+	/// **A burst of acts leaves one row and one list** (`docs/vidni.md` §7.1, and the
+	/// owner's trace of a pause): the hand's press and the screen's own echo of it
+	/// landed 2 ms apart, two applied writes that each moved the row a picker draws —
+	/// so each pushed the row *and* the whole roster, ~1 KB to every socket, twice
+	/// inside one blink. The fold holds them for [`NOTICE_FOLD`] and the window's
+	/// last value wins: one row (the echo's) and one list, not four frames.
+	#[test]
+	fn a_burst_of_acts_leaves_one_row_and_one_list() {
+		let (db, ctx, mut rx) = test_setup();
+		let now = common::utils::get_ms();
+		// the hand's press: pause the screen where it stands — an intent, so no
+		// sample anchor (a `position` with no `sampled_at` clears it, `BedPatch::onto`)
+		let mut press = msg("stage/nunup_batum");
+		press.value = Some(
+			json!({
+				"at": now, "by": "babab_dabab",
+				"bed": {"position": 23.0, "playing": false},
+			})
+			.to_string(),
+		);
+		in_window(press, &ctx, &db, &user("john"), test_ip()).unwrap();
+		// the screen's own echo of the row it adopted, 2 ms later
+		std::thread::sleep(std::time::Duration::from_millis(2));
+		let mut echo = msg("stage/nunup_batum");
+		echo.value = Some(stage_sample(now + 1_000, now + 1_000, 23.0, false));
+		in_window(echo, &ctx, &db, &user("john"), test_ip()).unwrap();
+		assert!(
+			rx.try_recv().is_err(),
+			"inside the window nothing goes out per write"
+		);
+
+		tick(&db);
+		let row = rx.try_recv().expect("one row notice for the burst");
+		assert_eq!(row.message.resource, "stage/nunup_batum");
+		let carried = value_json(&row.message);
+		assert_eq!(carried["bed"]["position"].as_f64(), Some(23.0));
+		assert_eq!(carried["bed"]["playing"].as_bool(), Some(false));
+		assert_eq!(
+			carried["bed"]["sampled_at"].as_u64(),
+			Some(now + 1_000),
+			"the window's last value wins: the echo's row"
+		);
+		let list = rx.try_recv().expect("one roster notice for the burst");
+		assert_eq!(list.message.resource, "stage");
+		let rows: Vec<Value> =
+			serde_json::from_str(list.message.value.as_deref().unwrap()).unwrap();
+		assert_eq!(rows.len(), 1, "one screen");
+		assert_eq!(
+			rows[0]["bed"]["sampled_at"].as_u64(),
+			Some(now + 1_000),
+			"the list carries the final row too"
+		);
+		assert!(rx.try_recv().is_err(), "two writes, two value frames");
+		assert!(
+			(30..=60).contains(&(NOTICE_FOLD.as_millis() as u64)),
+			"a person cannot see the window, and it is far below a beat: {NOTICE_FOLD:?}"
+		);
+	}
+
+	/// **Two writes outside the window leave two of each** (`docs/vidni.md` §7.1): a
+	/// window that has closed is a frame already sent, so the next write opens a new
+	/// one — the fold is a burst law, not a rate limit on what a page hears.
+	#[test]
+	fn two_writes_outside_the_window_leave_two_rows_and_two_lists() {
+		let (db, ctx, mut rx) = test_setup();
+		let now = common::utils::get_ms();
+		let mut first = msg("stage/nunup_batum");
+		first.value = Some(stage_sample(now, now, 12.0, true));
+		// `dispatch` closes the window after the write, as a box with time in it does
+		dispatch(first, &ctx, &db, &user("john"), test_ip()).unwrap();
+		let row = rx.try_recv().expect("the first write's row");
+		assert_eq!(row.message.resource, "stage/nunup_batum");
+		let list = rx.try_recv().expect("the first write's list");
+		assert_eq!(list.message.resource, "stage");
+		assert!(rx.try_recv().is_err());
+
+		let mut second = msg("stage/nunup_batum");
+		second.value = Some(stage_sample(now + 1_000, now + 1_000, 20.0, false));
+		dispatch(second, &ctx, &db, &user("john"), test_ip()).unwrap();
+		let row = rx.try_recv().expect("the second write's row");
+		assert_eq!(
+			value_json(&row.message)["bed"]["position"].as_f64(),
+			Some(20.0)
+		);
+		let list = rx.try_recv().expect("the second write's list");
+		assert_eq!(list.message.resource, "stage");
+		assert!(rx.try_recv().is_err(), "two windows, two of each");
+	}
+
+	/// **The last writer of a burst skips the row, and both hear the list**
+	/// (`docs/vidni.md` §7.1): two writes inside one window from **two connections**
+	/// — the hand's press, then the screen's echo. The trailing row is the echo's,
+	/// so the screen's reply already carries it and only the screen skips that
+	/// frame; the hand's reply is stale by the echo, so the hand must hear it. The
+	/// roster is nobody's echo: it is broadcast, and reaches both.
+	#[test]
+	fn the_last_writer_of_a_burst_skips_its_row_and_both_hear_the_list() {
+		let (db, hand, mut rx) = test_setup();
+		// the screen is a second connection on the same box, and a picker a third
+		let screen = SocketCtx::new(hand.tx_resource.clone());
+		let picker = SocketCtx::new(hand.tx_resource.clone());
+		let now = common::utils::get_ms();
+		let mut press = msg("stage/nunup_batum");
+		press.value = Some(
+			json!({
+				"at": now, "by": "babab_dabab",
+				"bed": {"position": 23.0, "playing": false},
+			})
+			.to_string(),
+		);
+		in_window(press, &hand, &db, &user("john"), test_ip()).unwrap();
+		std::thread::sleep(std::time::Duration::from_millis(2));
+		let mut echo = msg("stage/nunup_batum");
+		echo.value = Some(stage_sample(now + 1_000, now + 1_000, 23.0, false));
+		in_window(echo, &screen, &db, &user("john"), test_ip()).unwrap();
+		tick(&db);
+
+		let row = rx.try_recv().expect("one row notice for the burst");
+		let roster = rx.try_recv().expect("one roster notice for the burst");
+		assert!(rx.try_recv().is_err(), "two writes, two value frames");
+		// the screen wrote last: its reply is the final row, so the row frame is the
+		// one its author skips — and an earlier writer's never-claimed id is not in
+		// its set, so it hears the frame it needs
+		assert_eq!(
+			common::socket::handle_resource("john", &screen, row.clone()),
+			Ok(None),
+			"the last writer holds the row its reply carried"
+		);
+		let Ok(Some(text)) = common::socket::handle_resource("john", &hand, row.clone())
+		else {
+			panic!("the earlier writer's reply is stale, so it must hear the last write's row")
+		};
+		let heard: SocketMessage = serde_json::from_str(&text).unwrap();
+		assert_eq!(
+			value_json(&heard)["bed"]["sampled_at"].as_u64(),
+			Some(now + 1_000)
+		);
+		// a socket that wrote nothing hears both; the roster reaches its authors too
+		assert!(matches!(
+			common::socket::handle_resource("john", &picker, row),
+			Ok(Some(_))
+		));
+		for ctx in [&hand, &screen, &picker] {
+			assert!(
+				matches!(
+					common::socket::handle_resource("john", ctx, roster.clone()),
+					Ok(Some(_))
+				),
+				"a hand's own press must move its picker"
+			);
+		}
+	}
+
+	/// **Two screens moving in one window are two rows** (`docs/vidni.md` §7.1):
+	/// `stage/{device}` windows are per device, so folding never puts one screen's
+	/// row under another's name; the roster is one resource, so it leaves once.
+	#[test]
+	fn two_screens_moving_in_one_window_are_two_rows() {
+		let (db, ctx, mut rx) = test_setup();
+		let now = common::utils::get_ms();
+		let beats = [("nunup_batum", 1.0), ("nunup_bunup", 2.0)];
+		for (device, position) in beats {
+			let mut beat = msg(&format!("stage/{device}"));
+			beat.value = Some(
+				json!({
+					"at": now, "by": device,
+					"bed": {"position": position, "duration": 242.0, "playing": true, "sampled_at": now},
+				})
+				.to_string(),
+			);
+			in_window(beat, &ctx, &db, &user("john"), test_ip()).unwrap();
+		}
+		tick(&db);
+		let mut moved = Vec::new();
+		let mut list = None;
+		while let Ok(frame) = rx.try_recv() {
+			if frame.message.resource == "stage" {
+				list = Some(frame);
+			} else {
+				moved.push(frame.message.resource);
+			}
+		}
+		moved.sort();
+		assert_eq!(
+			moved,
+			["stage/nunup_batum", "stage/nunup_bunup"],
+			"two screens moving are two rows"
+		);
+		let list = list.expect("one roster, however many rows it holds");
+		let rows: Vec<Value> =
+			serde_json::from_str(list.message.value.as_deref().unwrap()).unwrap();
+		assert_eq!(rows.len(), 2, "both screens are in the one list");
+		assert!(rx.try_recv().is_err(), "one list for the window");
+	}
+
+	/// **A redelivery inside an open window neither flushes nor doubles the burst**
+	/// (`docs/vidni.md` §7.2): the same act again applies nothing and holds nothing,
+	/// so the notice the first write opened is still the one that leaves — nothing
+	/// is turned into a stale push, and nothing is sent early.
+	#[test]
+	fn a_redelivery_inside_the_window_does_not_flush_or_double_the_notice() {
+		let (db, ctx, mut rx) = test_setup();
+		let now = common::utils::get_ms();
+		let act = stage_sample(now, now, 3.0, false);
+		let mut first = msg("stage/nunup_batum");
+		first.value = Some(act.clone());
+		in_window(first, &ctx, &db, &user("john"), test_ip()).unwrap();
+		let mut again = msg("stage/nunup_batum");
+		again.value = Some(act);
+		in_window(again, &ctx, &db, &user("john"), test_ip()).unwrap();
+		tick(&db);
+		let row = rx.try_recv().expect("the applied act's row");
+		assert_eq!(
+			value_json(&row.message)["bed"]["position"].as_f64(),
+			Some(3.0)
+		);
+		let list = rx.try_recv().expect("the applied act's list");
+		assert_eq!(list.message.resource, "stage");
+		assert!(
+			rx.try_recv().is_err(),
+			"a redelivery adds no frame and flushes nothing stale"
+		);
+	}
+
+	/// **The window closes on its own clock** (`NOTICE_FOLD`): the tick is not a
+	/// cell's convenience — [`notices_service`] sleeps until the first window
+	/// closes, sends what it held, and waits again. Pinned against a real (short)
+	/// clock, because the seam the cells above use is only honest if the task it
+	/// stands in for works.
+	#[tokio::test]
+	async fn the_window_closes_on_its_own_clock() {
+		let (db, ctx, mut rx) = test_setup();
+		let now = common::utils::get_ms();
+		let mut beat = msg("stage/nunup_batum");
+		beat.value = Some(stage_act(now, 0.0, false));
+		in_window(beat, &ctx, &db, &user("john"), test_ip()).unwrap();
+		assert!(rx.try_recv().is_err(), "held, not sent per write");
+
+		let (stop, shutdown_rx) = watch::channel(());
+		let tick = tokio::spawn(notices_service(db.clone(), shutdown_rx));
+		let row = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+			.await
+			.expect("the window closes on its own")
+			.expect("the row notice arrives");
+		assert_eq!(row.message.resource, "stage/nunup_batum");
+		let list = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+			.await
+			.expect("the roster follows in the same drain")
+			.expect("the roster arrives");
+		assert_eq!(list.message.resource, "stage");
+
+		stop.send(()).unwrap();
+		tick.await.unwrap();
 	}
 
 	/// **The roster notice carries the list** (`docs/vidni.md` §7.1): a write that

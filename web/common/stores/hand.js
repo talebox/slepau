@@ -56,7 +56,7 @@ import { bar_at, bar_held, place_of, queue_of, session_key, session_of } from ".
 import { cast_of, exclusive_of } from "../../apps/talebox/stage.js"
 import { bar_state, press_act } from "./press.js"
 import { attach$, bar$, bed_at, beds$, remote$ } from "./bar.js"
-import { attached$, route_music, take } from "./queue.js"
+import { attached$, queue$, route_music, take } from "./queue.js"
 import { door$ } from "../../apps/talebox/cast.js"
 import {
 	pause as sound_pause,
@@ -688,14 +688,23 @@ export function cast(device, verb, opts = {}) {
  *   — a bed making a sound, or a film of its own): a move is not a takeover, so
  *   the screen keeps what it has and the palm is only paused.
  * - otherwise — a paused screen and an empty one are both fair game, §7.5:
- *   **one act** at that device, a `play` that names the record **and its second**
- *   (`cue_acts.js`'s `play`). Two acts — a `play` and then a `seek` — lost the
- *   second: a screen only seeks when a *patch* names one (`screen.js:801`,
- *   `:885`), and a seek that lands while the element is still loading is applied
- *   to nothing, so the song started at 0 (the owner, 2026-12-03).
- *   `sound.position` is the element's own second (`sound.js:219`, `:231`), never
- *   an extrapolation: `row_at`/`bar_at` read a *sample*, and a hand has no
- *   element to sample.
+ *   **one act** at that device — the list the palm is playing, or the record it
+ *   holds, **with the palm's own second** (`cue_acts.js`'s `load` and `play`).
+ *   Two acts — a `play` and then a `seek` — lost the second: a screen only seeks
+ *   when a *patch* names one (`screen.js:801`, `:885`), and a seek that lands
+ *   while the element is still loading is applied to nothing, so the song
+ *   started at 0 (the owner, 2026-12-03). `sound.position` is the element's own
+ *   second (`sound.js:219`, `:231`), never an extrapolation: `row_at`/`bar_at`
+ *   read a *sample*, and a hand has no element to sample.
+ * - **a list goes back as the list** (`@stores/queue`'s own item): the palm
+ *   playing the queue's track is carrying a *session*, and a `play` names a
+ *   record — a bed is a list **or** a record (`cue_acts.js:116`), so a lone play
+ *   turned the screen's list into one record. The owner, 2026-11-29: after a
+ *   take and a press back, the panel drew no `Take it with me` until a `Cast`
+ *   reloaded the list — the bed the press exists for was gone. So the move is
+ *   the session, in the `load` the panel's `Cast` writes too (the same fold,
+ *   `ScreensPanel.svelte:314`); `play` stays the verb for a body that is not the
+ *   queue's (a voice note, a clip, one record of the shelf).
  * - and then the palm is **empty, not paused** (`sound.js::stop`, `:884`):
  *   `stop` sets `EMPTY` (`:115-132`), and that is the whole of what "the song
  *   moved" means. A refused write rejects (`cast`), and a move the box would not
@@ -720,13 +729,21 @@ export function hand_over(device) {
 	if (cast_of(held.kind || "audio").act !== "play") return Promise.resolve()
 	const row = (get(screens$) ?? []).find((one) => String(one?.device) === key) ?? null
 	if (active_of(row)) return Promise.resolve()
-	return cast(key, "play", {
-		record: held.id,
-		kind: held.kind,
-		title: held.title,
-		// the second rides the play — see this function's why, and `cue_acts.js`'s
-		position: held.position,
-	})
+	// **the palm's body *is* the session's item** (`ScreensPanel.svelte:308`'s
+	// `in_queue`): a tail entry (`queue.js:33`) or an index past the wire's
+	// `SESSION_ITEMS_MAX` is not the session — that body goes as the record it is
+	const session = session_of(get(queue$))
+	const act =
+		session && String(session.items[session.index]?.id ?? "") === String(held.id)
+			? cast(key, "load", { session, position: held.position })
+			: cast(key, "play", {
+					record: held.id,
+					kind: held.kind,
+					title: held.title,
+					// the second rides the act — see this function's why, and `cue_acts.js`'s
+					position: held.position,
+				})
+	return act
 		.then(() => sound_stop())
 		// **a refused write is not a move**: the palm keeps its body (`cast` rejects)
 		.catch(() => {})

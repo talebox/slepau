@@ -139,6 +139,12 @@ export function act_of(verb, { at = Date.now(), by = "", row = null, record = ""
 			const items = Array.isArray(session?.items) ? session.items : []
 			if (!session?.key || !items.length) return null
 			const index = Math.max(0, Math.trunc(Number(session.index)) || 0)
+			// **a `load` names its second when the caller has one**
+			// (`hand.js::hand_over`: a list a palm played back to a screen): the device
+			// starts the list's item and seeks to the row's own second (`screen.js:935`),
+			// the same road a screen that reloaded mid-song takes. A cast names none, so
+			// the list starts at its item's first second.
+			const from = Number(position)
 			// **a reel is not a bed** (§7.3): it is a slideshow, drawn on the
 			// presentation channel, and a load of one clears the bed it replaced
 			if (String(session.kind) === "reel")
@@ -173,7 +179,7 @@ export function act_of(verb, { at = Date.now(), by = "", row = null, record = ""
 					// a bed names a list **or** a record, so the record goes by name
 					record: null,
 					index,
-					position: 0,
+					position: Number.isFinite(from) && from > 0 ? from : 0,
 					duration: 0,
 					playing: true,
 				},

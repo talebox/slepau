@@ -16,7 +16,7 @@ import media from "@stores/media"
 import { SECONDS } from "/common/utils/utils"
 import { restore_path } from "./pages/history.js"
 import { is_transient } from "./pages/autosave.js"
-import { still_queued } from "./pages/fields.js"
+import { same_access, still_queued } from "./pages/fields.js"
 import { owed$, settle, with_owed } from "./owed.js"
 import { create_marks } from "./read.js"
 
@@ -285,16 +285,6 @@ export const queued_patch = (messages, id) => {
 
 const same_parents = (a, b) =>
 	Array.isArray(a) && a.length === b.length && b.every((v, i) => v === a[i])
-
-/** One access pair, as a key a `Set` can compare: order is not a change */
-const access_key = (entry) => `${entry?.user}\u0000${entry?.access}`
-
-/** Access is a **set of pairs** — a re-order is not a change, a level is */
-const same_access = (a, b) => {
-	const A = new Set((Array.isArray(a) ? a : []).map(access_key))
-	const B = new Set((Array.isArray(b) ? b : []).map(access_key))
-	return A.size === B.size && [...A].every((key) => B.has(key))
-}
 
 /**
  * **A queued patch is what the editor reopens on** (`docs/offline.md`).

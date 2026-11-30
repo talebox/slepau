@@ -24,6 +24,7 @@ import {
 	PUBLIC_HINT,
 	rejection_of,
 	row_title,
+	same_access,
 	same_fields,
 	seed_of,
 	share_names,
@@ -405,6 +406,25 @@ test("a level change is a change; a re-order is not", () => {
 		!same_fields(fields([{ user: "nina", access: "Read" }]), fields([])),
 		"adding is",
 	)
+})
+
+test("access is a set of pairs: a re-order is not a change, a level or a user is", () => {
+	const pair = (user, access) => ({ user, access })
+	// The box's prop arrives in a `HashSet`'s own order, so an order that
+	// mattered would call every reopen dirty
+	assert.equal(
+		same_access(
+			[pair("nina", "Read"), pair("poca", "Read")],
+			[pair("poca", "Read"), pair("nina", "Read")],
+		),
+		true,
+		"a re-order is not a change",
+	)
+	assert.equal(same_access([pair("nina", "Read")], [pair("nina", "Write")]), false, "a level is")
+	assert.equal(same_access([pair("nina", "Read")], [pair("poca", "Read")]), false, "a user swap is")
+	// nothing on both sides is the same set — a queued patch naming no access
+	assert.equal(same_access([], []), true)
+	assert.equal(same_access(undefined, []), true)
 })
 
 test("patch_of names the access it holds, collapsed", () => {

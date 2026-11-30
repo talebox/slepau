@@ -278,9 +278,10 @@ const access_key = (entry) => `${entry?.user}\u0000${entry?.access}`
  * Access is a **set of pairs**: a re-order is not a change, a level is
  * (`docs/notes.md`, "The touch editor"). The box's prop arrives in a
  * `HashSet`'s own order, so a comparison that cared would call every reopen
- * dirty.
+ * dirty. The queued patch's fold reads the same rule (`store.js`'s
+ * `view_with_patch`) — one comparator, not a second spelling that can drift.
  */
-const same_access = (a, b) => {
+export const same_access = (a, b) => {
 	const A = new Set((Array.isArray(a) ? a : []).map(access_key))
 	const B = new Set((Array.isArray(b) ? b : []).map(access_key))
 	return A.size === B.size && [...A].every((key) => B.has(key))

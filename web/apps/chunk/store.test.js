@@ -149,6 +149,15 @@ const quiet = (t) =>
 		for (const id in db.callbacks) clearTimeout(db.callbacks[id][2])
 	})
 
+test("access is compared by the editor's one rule, never a second copy", () => {
+	// Two byte-identical comparators (`store.js`'s `view_with_patch` and
+	// `pages/fields.js`'s `same_fields`) drifted apart once already; the rule
+	// moved to the editor's module and the store reads it from there.
+	const store = readFileSync(new URL("./store.js", import.meta.url), "utf8")
+	assert.match(store, /import \{ same_access, still_queued \} from "\.\/pages\/fields\.js"/)
+	assert.doesNotMatch(store, /const same_access =/, "the comparator has one home")
+})
+
 test("a read answers the patch's fields, and the base stays the node's", () => {
 	const read = view_with_patch(view(), queued_patch(waiting(), ID))
 	assert.deepEqual(fields_of(read), {

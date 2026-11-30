@@ -14,7 +14,7 @@
 > written by **acts** — with `pose/{device}` beside it, the device's own word, on chunk
 > (`slepau/chunk/src/db/cue.rs`, `web/common/stores/screens.js`, §2). What is
 > still unverified is §8. The pixel lane's `vidni` walk proves the pose through
-> `idle`, `sound`, `morph`, `dpad`, `echo`, `fade`, `cut`, `note` and `video`, the hand's
+> `idle`, `sound`, `morph`, `remote`, `echo`, `fade`, `cut`, `note` and `video`, the hand's
 > sentences through `superseded` and `refused`, slice B's session through
 > `session`, `skip`, `paused`, `drift`, `named` and its follow-up's `attached`,
 > `one-off`, `detach`, `reattach` and `take`, slice C's two
@@ -147,27 +147,44 @@ size the TV home row draws, rendered from the same mark as the launcher icon by
 `optics render` (`scripts/optics.nu`'s `tv_banner`) and gitignored like every
 other raster — a committed banner is a decision nobody can re-run.
 
-**What a remote can reach is a design rule, not a nicety.** A television has no
-pointer, so every control the stage draws must be focusable, must show focus,
-and must move with the D-pad: the transport's three buttons are real
-`<button>`s, `Vidni.svelte`'s `remote_key` walks them with the **vertical** axis
-of the D-pad (Chromium moves focus on nothing by itself) — `ArrowDown`/`ArrowUp`,
-because the horizontal pair became the timeline (§7.3, 2026-11-25) — and the
-ring is ours — 3px, drawn, not the engine's 1px `auto` hairline. **The ring's
-dial is a fourth focusable thing** — `@comps/Waveform`'s `role="slider"`, whose
-arrows seek — but no D-pad lands on it: `remote_key` moves between the three
-buttons only. The shell's own entry
-screen (`app/src/shell.css`) carries the same ring, because a television with
-no session opens there. The pixel lane's `dpad` checkpoint asserts the
-*structure* — focusable, ringed, ↓/↑ move, Enter clicks, the ring is painted
-— which is the most a desk can say; §8 keeps what only a television can settle.
+**What a remote can reach is a design rule, and it is the room's, not the
+WebView's.** A television has no pointer, so the keys a remote has are the
+stage's own: `Vidni.svelte`'s `remote_key` reads **one table**
+(`vidni.js::remote_act`) — `←`/`→` are the timeline (§7.3, 2026-11-25), **OK is
+the transport's play/pause**, and `↑`/`↓` are **nothing**. The owner, 2026-11-30:
+*"can we make the center button play/pause and top/bottom buttons not do
+anything for now (or is it an inherent android tv behaviour we can't change?)"*
+— **it is not inherent.** Android's WebView answers a D-pad it is not told about
+with the browser's default: centre raises a click on whatever has the focus, and
+`↑`/`↓` walk it. That *was* the room — every control was focusable, the
+transport's buttons were tab stops, and the vertical axis walked them — so the
+repair is the page's and the shell's: the controls are **no tab stops any more**
+(`tabindex="-1"`, `VidniTransport.svelte`), the focus ring is gone with the walk
+it was drawn for, and `MainActivity.dispatchKeyEvent` consumes OK/enter, media
+play-pause and the vertical pair **before the WebView sees them**, replaying the
+key as the page's own `keydown`/`keyup` (`Remote.key` → `commands::key` →
+`bridge.js`'s `talebox://key`). **One press, one answer**: the consumed Android
+event is the double-fire guard, and the page's one handler is the only thing that
+says what a key means. A **held** OK is still §7.10's way out — the hold speaks
+first, and a *short* press is the toggle, read at `keyup`.
+
+**The ring's dial is still a keyboard's slider** (`@comps/Waveform`'s
+`role="slider"`, drawn for a hand's page), but no D-pad can land on it and the
+room's CSS removes its ring. The shell's own entry screen (`app/src/shell.css`)
+keeps its ring: that page is a form, not the room.
+
+**What this costs.** The pixel lane's checkpoint is `remote` now (§6): it proved
+focusable controls, rings, a ↓/↑ walk and Enter's click, and it proves the
+reverse — no tab stop, no ring, a vertical pair that moves nothing, and a centre
+that is the transport's.
 
 **A video is the one thing whose strip is not always on** (2026-11-21): while it
-plays its transport is away (§7.3), and *away* means out of the tab order as
-well — `tabindex="-1"`, `inert`, `aria-hidden` — because a focus the D-pad can
-land on in a strip nobody can see is a ring with no control under it. An arrow
-brings the strip back (and, on a video, seeks ±10 s — §7.3); a paused picture
-keeps it up. `stage.js::transport_shown` is the rule, `Vidni.svelte` the timer.
+plays its transport is away (§7.3), and *away* means not drawn, not pressed and
+not read — `tabindex="-1"` (which the whole strip's controls carry now), `inert`
+and `aria-hidden` — because a control a tap can still find in a strip nobody can
+see is the worst of both. An arrow brings the strip back (and, on a video, seeks
+±10 s — §7.3); a paused picture keeps it up. `stage.js::transport_shown` is the
+rule, `Vidni.svelte` the timer.
 
 ## 2. The transport: the room's state on chunk
 
@@ -667,17 +684,17 @@ assertions throw (the lane's habit since `tavla-chat`'s `drop-middle`):
   (two transforms 700 ms apart differ) and stood still under reduce (`idle`); the
   shots' means go **3.4 (gear alone) → 19.8 (half of each) → 31.5 (ring
   landed)**, so the middle is *between* the two ends rather than a cut.
-- **`dpad`** — **a television has no pointer** (§1, §7.10): every interactive
-  element under the stage is focusable (`tabIndex >= 0`, not disabled) and, after
-  focusing it, its computed outline is **ours and not the engine's** (solid, at
-  least 2px — Chromium's free `1px auto` ring is invisible from a sofa); a real
-  arrow key moves focus along the row and wraps at both ends (**`ArrowDown` × 3
-  then `ArrowUp`** — the vertical axis, since the horizontal pair is the
-  timeline, `skip-key` below); a real `Enter` —
-  what a device delivers a remote's centre button as — raises a click on the
-  focused control; and the ring is **painted**, read off the pixels just beside
-  the button. Structural proof of the road a remote takes, never a remote: what
-  a real key code arrives as, and whether the ring reads across a room, is §8's.
+- **`remote`** — **a television's D-pad is the room's keys, not a focus walk**
+  (§1; the owner, 2026-11-30: *"can we make the center button play/pause and
+  top/bottom buttons not do anything for now"*): no interactive element under
+  the stage is a tab stop (`tabIndex < 0`), no control draws a ring (ours or the
+  engine's), a real **↓ ↓ ↓ ↑** leaves the focus on the body, and a real `Enter`
+  on the ground **toggles the transport** the control's own `aria-label` says —
+  not a click on a focused control. Structural proof of the page's half, never a
+  remote: Android consumes the D-pad first (`MainActivity.dispatchKeyEvent`) and
+  replays it through the bridge, so what a real key code arrives as, and
+  whether `KEYCODE_MEDIA_PLAY_PAUSE` reaches the activity rather than the media
+  session, is §8's.
 - **`note`** — the title appears once as a text row, the props block is *not*
   drawn (`id:` absent from the rendered text), and the body's computed
   `font-size` is at a **room's** reading size (fixed — a phone narrows the
@@ -1604,8 +1621,8 @@ list and a lone record at once:
 
 | verb | the act |
 |---|---|
-| `load` | `{bed: {kind, source, record: null, index: 0, position: 0, duration: 0, playing: true}}` — and **no `show`**: a new bed is not a new screen, so a note or a picture that is up stays up over it (§7.3). A **reel** is not a bed: it loads as `{show: {list: {kind: "reel", source}, index, record: null, kind: null, until: null}, bed: NO_BED}` |
-| `play` | naming a record, `{bed: {kind: null, source: null, record, index: 0, position: p, duration: 0, playing: true}}`; with no record, `{bed: {playing: true}}`. **A play names its second when the caller has one** (`hand.js::hand_over`, the move of a body that was playing here) and otherwise starts at the record's first second — the second has to ride *this* act because a screen seeks only when a patch names one (`screen.js:801`, `:885`), and a `seek` sent after the `play` landed while the element was still loading and was applied to nothing (2026-12-03) |
+| `load` | `{bed: {kind, source, record: null, index, position, duration: 0, playing: true}}` — **a list names its second when the caller has one** (`hand.js::hand_over`, a list a palm played back to a screen: the device starts the item and seeks to the row's second, `screen.js:935`), `0` for a fresh cast — and **no `show`**: a new bed is not a new screen, so a note or a picture that is up stays up over it (§7.3). A **reel** is not a bed: it loads as `{show: {list: {kind: "reel", source}, index, record: null, kind: null, until: null}, bed: NO_BED}` |
+| `play` | naming a record, `{bed: {kind: null, source: null, record, index: 0, position: p, duration: 0, playing: true}}`; with no record, `{bed: {playing: true}}`. **A play names its second when the caller has one** (`hand.js::hand_over`, a body that was playing here and is no queue's item) and otherwise starts at the record's first second — the second has to ride *this* act because a screen seeks only when a patch names one (`screen.js:801`, `:885`), and a `seek` sent after the `play` landed while the element was still loading and was applied to nothing (2026-12-03) |
 | `pause` | `{bed: {playing: false}}` |
 | `seek` | `{bed: {position: s}}` |
 | `skip` | `{bed: {index: i+1, position: 0, duration: 0, playing: true}}` — and **nothing at the last item**: a list is not a ring, so a skip at the end asks for nothing (the act is `null`, and the caller does not press) |
@@ -1951,23 +1968,25 @@ Rules the owner settled:
   It is **away by default** and comes back on a gesture — a pointer move or a
   tap on the stage, or any of the keys `remote_key` and the hold already read —
   then leaves after **three seconds of nothing** (`stage.js::STRIP_MS`): one
-  reach from a sofa, long enough for a D-pad to walk from the button it landed
-  on to the one it wants, short enough that the picture gets its middle back
-  while the person is still watching. **A different thing on the stage** puts it
-  away at once. **A paused video keeps its controls** — the one asymmetry with
-  playback: a picture with no controls is a room nobody can start again from a
-  remote, so `playing` off is `shown` on whatever the clock says.
+  reach from a sofa, long enough for a person to find the control they want,
+  short enough that the picture gets its middle back while the person is still
+  watching. **A different thing on the stage** puts it away at once. **A paused
+  video keeps its controls** — the one asymmetry with playback: a picture with
+  no controls is a room nobody can start again from a remote, so `playing` off is
+  `shown` on whatever the clock says.
 - **Away means unfocusable, not transparent.** `opacity: 0` is still a button a
-  tap finds and a D-pad's focus lands on, so an away strip is `visibility:
-  hidden`, `inert`, `aria-hidden`, its buttons `tabindex="-1"`, `pointer-events:
-  none`, and a tap at a control's own centre lands on the picture. An arrow that
-  reveals it moves focus once it is drawn (`transport_shown`, `Vidni.svelte`).
+  tap finds, so an away strip is `visibility: hidden`, `inert`, `aria-hidden`,
+  `pointer-events: none`, and a tap at a control's own centre lands on the
+  picture. Its buttons are `tabindex="-1"` in every shape, shown or away — the
+  strip is reached by the room's keys, not by a focus (`transport_shown`,
+  `Vidni.svelte`).
 - **A reel does not loop** unless it was cast from a source that loops; a *pinned*
   reel may loop (7.5).
-- **The arrows are the timeline, and the walk is the vertical axis** (the owner,
+- **The arrows are the timeline, and the vertical pair is nothing** (the owner,
   2026-11-25: *pressing right/left on the screen should skip a song not just
   forward 10s or so … right always skips forward, left goes to beginning of song
-  except in first 10s in which case it goes to the previous song*). On the
+  except in first 10s in which case it goes to the previous song*; and 2026-11-30:
+  *"top/bottom buttons not do anything for now"*). On the
   **bed** a song is the unit: `ArrowRight` is the session's next item — the act a
   hand's `skip` sends (`@stores/screens::skip`), and a screen with no session
   steps +10 s — and `ArrowLeft` is `stage.js::left_of`'s answer: the song's
@@ -1980,9 +1999,9 @@ Rules the owner settled:
   the same act over the same state, so the phone and the television cannot answer
   one song two ways — a bar's ⏮ that always named the item before (built before
   this fold) was that divergence, at 1:30 into a song as readily as at 0:02. The
-  focus walk over the three controls moved to
-  `ArrowDown`/`ArrowUp`, so nothing became unreachable — and the ring dial keeps
-  its own arrows (it is a slider), which stop propagating.
+  ring dial keeps its own arrows (it is a slider, for a hand with a keyboard),
+  which stop propagating; **no D-pad lands on it**, and the vertical pair is
+  nothing (§1, 2026-11-30).
 - **Every change is the 2 s fade** (§5), including a note arriving over a cover
   and the cover returning after it.
 
@@ -2702,6 +2721,9 @@ owner's.
 > the device, and the box refuses a write naming any other author
 > (`slepau/chunk/src/db/cue.rs::Cues::pose_apply`). The pixel lane's `pose-hold`
 > and `pose-idle` checkpoints prove the hold, and its red proof was run (§6).
+> **What a remote's OK means** since 2026-11-30: a *short* press is the
+> transport's play/pause (§1), and only a **held** one is this way out.
+>
 > *Forget* was G's and is now built there (§7.9): the family page's roster row
 > carries it beside the screen's name and key, and the screen drops back to
 > pairing at its next request. What was built is a 2000 ms hold with a 12 px
@@ -2723,7 +2745,9 @@ way back short of clearing the app's data.
    device fact, `@stores/pose::turn`) and comes back into the shell. It works when
    idle (the gear is the only thing there) and while something plays (hold on the
    cover). A **hold**, not a tap, so a sleeve cannot change the mode, and the
-   sheet is a second deliberate press.
+   sheet is a second deliberate press. **A short OK is not this**: it is the
+   room's play/pause (§1, 2026-11-30), read at `keyup` — the hold is what makes
+   the same key the way out.
 2. **Forget** — revocation (7.9): pressed on the screen's row in the family
    page's roster, it drops the device back to pairing, which is how it stops
    being a screen at all.
@@ -2909,7 +2933,9 @@ sent a page's Cast to whatever that instance last looked at.
 silenced** — the owner's fork 1 above, with the 2026-12-03 report (*"the user just
 asked to cast the image, not move the music"*) answered by `hand.js::hand_over`
 instead of by an exemption: a press that arrives with the palm *playing* sends one
-`play` that names the record **and the second it was at** at that screen and empties the palm (`stop`, §7.2's act
+act — the session as a `load` when the palm is on its queue's own item (a list
+stays a list; the owner, 2026-11-29), else a `play` that names the record — **with
+the second it was at**, at that screen, and empties the palm (`stop`, §7.2's act
 table), so the music a person pressed to move is not stopped at both ends. With **no destination
 at all**, the press writes the nomination and opens the card **on the record**, so
 the one question left is *which* screen. There is no third case, and no act that
@@ -3414,7 +3440,7 @@ took it* on home; a **holder is also a row's tail** (`held by tablet`, §7.4).
 | **an act in flight** | — (the row is where it lands) | the strip says `sending…` |
 | **a refusal** | the row's glyph is missing where nothing can act | the strip says `won't play: …` (§7.6) |
 | **gone quiet / taken** | the row is gone; the bar's pose is `quiet` | `The screen went quiet.`, the let-go |
-| **the empty room** | the corner says `No screens yet.`; home says nothing (a strip that has nothing is silent) | — |
+| **the empty room** |  home and the corner say nothing (a strip that has nothing is silent) | — |
 
 The cells behind the table are `apps/talebox/screens.test.js` (each pose and each
 row reachable in the source), `apps/talebox/cue.test.js` (the folds),
@@ -3493,6 +3519,33 @@ shape and `device` included, because a surface draws it whole.
 
 ## 8. Unverified, and not built
 
+- **How long a press takes on a real network.** The desk can prove the order of
+  the frames (`web/common/stores/room.js`'s fake box counts them) and nothing
+  about a phone on wifi, so the number is the owner's: **a cue trace, off unless
+  asked for**. `?cue_trace=1` on any page's URL turns it on (and
+  `localStorage.cue_trace = "1"` for a television that boots straight in; `"0"`
+  either way turns it back off), and with it down every door in the tree calls a
+  function that returns — no listener, no timer, no clock read.
+  One line per stage, on `performance.now()`, numbered per press (`#1`, `#2`):
+  `press` (the act a surface asked for), `act sent` → `act acked` (`rtt` is the
+  hand's whole round trip: the write, the box's merge, the answer), `heard hand`
+  (the row the hand re-read after the box pinged it — the reply already carried
+  it), `heard screen` (the act landing on the screen that draws it), `facts ask`
+  / `facts got` (the record's description, one round trip, serial before its
+  bytes), `media ask` (the element pointed at the record), `first frame`
+  (`loadeddata`/the picture's `load` — the picture is up).
+  **The two ends have no clock in common and the trace never subtracts them**:
+  a line carries the box's own stamps beside the page's `+ms` — `row.at`,
+  `bed.at`/`show.at` (`db/cue.rs`'s merge clock) and `age` (`cue_age.js::age_of`,
+  the age the box served the row at) — so the hand's `act acked` and the screen's
+  `heard screen` are lined up by the same `bed.at`, the hand's `rtt` is the
+  hand↔box leg, the screen's `age` is the box→screen ping + the screen's re-read,
+  and `first frame`'s `ask=` is the screen's own work after that. A chain lapses
+  sixty seconds after its first line, so a page left alone prints nothing; a
+  `heard hand` line about fifteen seconds after a press is the screen's beat, not
+  the press (`STAGE_BEAT_MS`). The trace changes no behaviour and holds no state
+  a store reads (`web/common/stores/cue_trace.js`).
+
 - **Whether chrome *surfaces* should answer the pointer as surfaces.** `#chrome`
   is transparent by decree and arms a list of controls (`shell.scss`); the cast
   card now opts in as a surface of its own (`.picker { pointer-events: auto }`,
@@ -3525,12 +3578,14 @@ shape and `device` included, because a surface draws it whole.
   **The owner's check, and the only proof of the thing worth proving**: install
   the app on the television, and see it list the house before anyone types.
 - **Whether a TV's own remote reaches the app at all, and as what.** The desk's
-  answer is structural only (`dpad`, §6): the row is focusable, a ring is drawn
-  and painted, an arrow key moves it and `Enter` clicks it — in chromium, with
-  keys a browser synthesizes. Whether a television's `KEYCODE_DPAD_*` arrives in
-  the WebView as exactly those arrow keys, whether its centre button arrives as
-  `Enter`, and whether 3px of white reads from a sofa are the owner's remote and
-  his eyes, not a lane's.
+  answer is structural only (`remote`, §6): no control takes the focus, the
+  vertical pair moves nothing, and a real `Enter` on the ground toggles the
+  transport — in chromium, with keys a browser synthesizes. Whether a
+  television's `KEYCODE_DPAD_CENTER`/`KEYCODE_ENTER` reach the activity's
+  `dispatchKeyEvent` (they must: it is the window's key entry), whether the
+  remote has a `KEYCODE_MEDIA_PLAY_PAUSE` that reaches it rather than the media
+  session, and whether the bridge's replay lands as the page's key are the
+  owner's remote and his eyes, not a lane's.
 - **Whether the television's home row draws the banner we rendered**, at the
   size and crop the launcher chooses: `android:banner` is proved present and
   resolvable in the packaged manifest (§1), and the picture itself is

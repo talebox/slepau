@@ -62,14 +62,15 @@
 //! a hand gave it and the idle it was showing.
 //!
 //! **The picker is the fresh rows and nothing else** ([`Cues::up`], judged by
-//! [`STAGE_FRESH_MS`]), and a write pings the **roster** when the list a picker
-//! *draws* moved ([`StageWrite::listed`]): the device set, a `name`, `idle`,
-//! what the bed plays, whether it is playing, a `show` — and the row's **clock**,
-//! which a picker draws on every tick, so a beat and a seek re-list it too (and
-//! one ping a beat per screen is also what keeps a screen inside the hand's fresh
-//! window, since a picker ages each row by the box's `age_ms`). **No bucket and
-//! no stamp**: the fold is the row minus the box's own `at`/`by`, so a write that
-//! changed nothing a person can see is silent. **Neither map is an archive**
+//! [`STAGE_FRESH_MS`]), and a write notices the **roster**, carrying the list,
+//! when the list a picker *draws* moved ([`StageWrite::listed`]): the device set,
+//! a `name`, `idle`, what the bed plays, whether it is playing, a `show` — and
+//! the row's **clock**, which a picker draws on every tick, so a beat and a seek
+//! re-list it too (and one notice a beat per screen is also what keeps a screen
+//! inside the hand's fresh window, since a picker ages each row by the box's
+//! `age_ms`). **No bucket and no stamp**: the fold is the row minus the box's own
+//! `at`/`by`, so a write that changed nothing a person can see is silent.
+//! **Neither map is an archive**
 //! ([`Cues::apply`]'s prune): a row nothing could list, and a pose nothing could
 //! obey, are dropped by the next write — a private-mode browser minting a device
 //! id a load cannot grow the box forever.
@@ -1097,10 +1098,10 @@ impl Pose {
 	}
 }
 
-/// **What one write did** (`docs/vidni.md` §7.1). The row pings when it moved;
-/// the **roster** (`stage`, the list a picker draws) is pinged when the row a
-/// picker *draws* changed, and nothing else — no timer and no budget decides it
-/// (`StageWrite::listed`).
+/// **What one write did** (`docs/vidni.md` §7.1). The row is noticed when it
+/// moved, carrying its row; the **roster** (`stage`, the list a picker draws) is
+/// noticed, carrying the list, when the row a picker *draws* changed — and
+/// nothing else, no timer and no budget decides it (`StageWrite::listed`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StageWrite {
 	/// The stored row moved — a group landed with a word that differs from the

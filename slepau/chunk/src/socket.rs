@@ -63,13 +63,7 @@ pub async fn websocket_handler(
 		staging,
 		..
 	} = app;
-	let opts = SocketOpts {
-		brotli: true,
-		conf: Some(conf()),
-		// A stream stays open long after the request that authenticated
-		// it; without this a revoked phone keeps reading until its TTL.
-		valid: Some(auth::revoke::still_valid(&user)),
-	};
+	let opts = socket_opts(&user);
 	upgrade_socket(
 		ws,
 		user.user.clone(),
@@ -662,18 +656,7 @@ fn dispatch(
 		// (`Stage::json_at`), so the picker can age it without ever subtracting its
 		// own clock from a writer's.
 		Chunk::Stages => {
-			let now = common::utils::get_ms();
-			let rows: Vec<Value> = db::read(db)
-				.screens_up(now)
-				.into_iter()
-				.map(|(device, stage)| {
-					let mut row = stage.json_at(now);
-					if let Value::Object(row) = &mut row {
-						row.insert("device".into(), Value::String(device.into()));
-					}
-					row
-				})
-				.collect();
+			let rows = roster(db, common::utils::get_ms());
 			Ok(Some((&json!(rows)).into()))
 		},
 
@@ -686,11 +669,12 @@ fn dispatch(
 		// the row it is about** (`stage/{device}`), and the writer's own socket skips
 		// it (`common/src/socket.rs`) because its reply is that same row — so a hand
 		// applies its own act in the push frame instead of re-reading a row it already
-		// holds. The picker's list (`stage`) is pinged, bare, when the row a picker
-		// **draws** moved (`db::cue::StageWrite::listed`): a press that chose
-		// something, a name, a `show`, a screen appearing — and the row's clock, so a
-		// beat's sample and a hand's seek re-list it too. A write that only re-stamped
-		// a group pings the row and no roster.
+		// holds. **The picker's list (`stage`) is a list, not a clock**: when the row a
+		// picker **draws** moved (`db::cue::StageWrite::listed`) its notice carries the
+		// roster itself — the same rows `Chunk::Stages` reads ([`roster`]) — and, unlike
+		// the row's, it reaches its author (`SocketCtx::broadcast`), because a hand that
+		// pauses a screen is exactly who must see that screen's picker change. A write
+		// that only re-stamped a group notices the row and no roster.
 		Chunk::Stage => {
 			let device = hit.param("device").unwrap_or_default();
 			let Some(raw) = m.value else {
@@ -721,9 +705,16 @@ fn dispatch(
 				));
 				// **The roster is a list, not a clock** (§7.1): a screen appearing in
 				// it, or changing a fact a picker draws — its `name`, `playing`,
-				// `idle` — is the only thing that moves this ping.
+				// `idle`, what it plays — is the only thing that moves this notice, and
+				// the list it carries is built once, here, from the read's own helper.
+				// **It reaches its author** (`common/src/socket.rs::SocketCtx::broadcast`):
+				// a reply carries one row; a picker draws the list.
 				if wrote.listed {
-					ctx.notify(authored(ResourceMessage::from("stage"), user));
+					let rows = roster(db, common::utils::get_ms());
+					ctx.broadcast(authored(
+						ResourceMessage::from("stage").carrying(&rows),
+						user,
+					));
 				}
 			}
 			Ok(Some((&row).into()))
@@ -865,6 +856,49 @@ fn not_found() -> Result<Option<SocketMessage>, String> {
 /// for a segment that isn't one. The wording is on the wire, so it stays.
 fn chunk_id(hit: &Hit<'_, Chunk>) -> Result<ChunkId, String> {
 	hit.parse("id", |v| format!("'{v}' is not a ChunkId"))
+}
+
+/// **What every chunk socket mounts** — one place, so the dev build's choice is
+/// one spelling.
+///
+/// **A debug build speaks text** (`brotli: !cfg!(debug_assertions)`): devtools
+/// shows frames a person can read (`{resource, value}`) and no binary, and the
+/// page understands both shapes (`web/common/stores/socket.ts::_on_message`
+/// goes straight to `on_message` for a string and brotli-decompresses a binary).
+/// **A debug box still reads both**: the option decides the reply, never what
+/// the loop can hear (`common/src/socket.rs::run_socket`), so the talebox client
+/// core — which sends brotli when its config says so — is answered by a dev box
+/// too. Both crossed pairs keep working: a release box with a dev bundle (the
+/// page sniffs the frame), and a debug box with a release bundle (text is always
+/// understood). A release build keeps the brotli wire, which is what the format
+/// is for at size.
+fn socket_opts(user: &UserClaims) -> SocketOpts {
+	SocketOpts {
+		brotli: !cfg!(debug_assertions),
+		conf: Some(conf()),
+		// A stream stays open long after the request that authenticated
+		// it; without this a revoked phone keeps reading until its TTL.
+		valid: Some(auth::revoke::still_valid(user)),
+	}
+}
+
+/// **The roster a picker draws** — every screen that is up at `now`, each row
+/// served with the box's own `age_ms` ([`db::cue::Stage::json_at`]) and its
+/// `device` spliced in. **One spelling for the read and the notice**
+/// (`Chunk::Stages`, `Chunk::Stage`): the list a page is pushed is exactly the
+/// list it would have read, so the two cannot drift.
+fn roster(db: &LockedAtomic<DB>, now: u64) -> Vec<Value> {
+	db::read(db)
+		.screens_up(now)
+		.into_iter()
+		.map(|(device, stage)| {
+			let mut row = stage.json_at(now);
+			if let Value::Object(row) = &mut row {
+				row.insert("device".into(), Value::String(device.into()));
+			}
+			row
+		})
+		.collect()
 }
 
 /// …and `{n}`, the step back.
@@ -5637,22 +5671,21 @@ mod tests {
 			"the answer is a row served now: {answer}"
 		);
 
-		// **the storm audit, as a cell** (`docs/vidni.md` §6): the write sends one
-		// notice carrying its row and one bare roster ping, and a **read notifies
-		// nothing** — so a reader that applies the row, or answers a ping with a read,
-		// re-pings nothing and cannot feed itself. One notice and one ping, then
-		// silence.
+		// **the storm audit, as a cell** (`docs/vidni.md` §6): the write sends two
+		// notices that carry their own answers — the row, and the roster's list —
+		// and a **read notifies nothing**, so a reader that applies them re-pings
+		// nothing and cannot feed itself. Two notices, then silence.
 		let notice = rx.try_recv().expect("the write's own row notice");
 		assert_eq!(notice.message.resource, "stage/nunup_batum");
 		assert!(
 			notice.message.value.is_some(),
 			"the notice carries the row, not a bare ping"
 		);
-		let roster = rx.try_recv().expect("the roster's own ping");
+		let roster = rx.try_recv().expect("the roster's own notice");
 		assert_eq!(roster.message.resource, "stage");
 		assert!(
-			roster.message.value.is_none(),
-			"the roster is still a bare ping"
+			roster.message.value.is_some(),
+			"the roster's notice carries the list"
 		);
 		assert!(rx.try_recv().is_err(), "and nothing else");
 
@@ -5762,26 +5795,159 @@ mod tests {
 		);
 	}
 
-	/// **The roster is still a bare ping** (`docs/vidni.md` §7.1): only the row's own
-	/// notice carries a value; the picker's list is a snapshot built per recipient
-	/// from the box's clock, so it stays a ping and every listener re-lists.
+	/// **The roster notice carries the list** (`docs/vidni.md` §7.1): a write that
+	/// moved the row a picker draws sends the *same* rows `Chunk::Stages` answers
+	/// with — one helper, so the list a page is pushed and the list it would read
+	/// cannot drift. Each row is served with its `device` and the box's own
+	/// `age_ms` (`Stage::json_at`).
 	#[test]
-	fn the_roster_is_still_a_bare_ping() {
+	fn the_roster_notice_carries_the_list_the_read_answers_with() {
 		let (db, ctx, mut rx) = test_setup();
 		let now = common::utils::get_ms();
-		// a screen appearing is a listing write: a row notice, then the roster
+		// a screen appearing is a listing write
 		let mut beat = msg("stage/nunup_batum");
 		beat.value = Some(stage_act(now, 0.0, false));
 		dispatch(beat, &ctx, &db, &user("john"), test_ip()).unwrap();
 		let row = rx.try_recv().expect("the row's notice");
 		assert_eq!(row.message.resource, "stage/nunup_batum");
-		assert!(row.message.value.is_some(), "the row rides its notice");
-		let roster = rx.try_recv().expect("the roster's ping");
-		assert_eq!(roster.message.resource, "stage");
+		let notice = rx.try_recv().expect("the roster's notice");
+		assert_eq!(notice.message.resource, "stage");
+		let rows: Vec<Value> =
+			serde_json::from_str(notice.message.value.as_deref().unwrap()).unwrap();
+		assert_eq!(rows.len(), 1, "one screen is up");
+		assert_eq!(rows[0]["device"], "nunup_batum", "each row says its screen");
 		assert!(
-			roster.message.value.is_none(),
-			"the roster is a list built per recipient: it stays bare"
+			rows[0]["age_ms"].is_u64(),
+			"served with the box's own age: {}",
+			rows[0]
 		);
-		assert!(rx.try_recv().is_err(), "and nothing else");
+		// the notice's own `now`, off the row the helper folded: the read below is
+		// taken a few milliseconds later, so its `age_ms` is the only number that
+		// may have moved
+		let served = rows[0]["at"].as_u64().unwrap() + rows[0]["age_ms"].as_u64().unwrap();
+		assert_eq!(roster(&db, served), rows, "one helper, one list");
+
+		// the read answers the same rows — the same content and the same age field
+		let read = dispatch(msg("stage"), &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		let answered = value_json(&read);
+		assert_eq!(answered.as_array().unwrap().len(), 1);
+		assert_eq!(answered[0]["device"], "nunup_batum");
+		assert!(answered[0]["age_ms"].is_u64(), "the read serves the age too");
+		let content = |row: &Value| {
+			let mut row = row.clone();
+			row.as_object_mut().unwrap().remove("age_ms");
+			row
+		};
+		assert_eq!(
+			content(&answered[0]),
+			content(&rows[0]),
+			"the read and the notice are one row"
+		);
+	}
+
+	/// **A beat that does not move the drawn row notices only the row**
+	/// (`docs/vidni.md` §7.1): a re-stamp lands (`applied`) and a picker could not
+	/// see a difference (`listed` is false — `db/cue.rs::drawn` leaves the stamps
+	/// out), so no roster is sent. A hand that paused a screen must not be handed a
+	/// list that did not change.
+	#[test]
+	fn a_beat_that_does_not_move_the_drawn_row_sends_no_roster() {
+		let (db, ctx, mut rx) = test_setup();
+		let now = common::utils::get_ms();
+		let mut first = msg("stage/nunup_batum");
+		first.value = Some(stage_sample(now, now, 2.0, true));
+		dispatch(first, &ctx, &db, &user("john"), test_ip()).unwrap();
+		while rx.try_recv().is_ok() {}
+		// the group's stamp is the **box's** clock: give it a millisecond, or a
+		// second write in the same one re-stamps nothing and `applied` is false
+		std::thread::sleep(std::time::Duration::from_millis(2));
+
+		// the same sample again under a new act clock: the group is re-stamped and
+		// the row notices, and nothing a picker draws moved
+		let mut again = msg("stage/nunup_batum");
+		again.value = Some(stage_sample(now + 1_000, now, 2.0, true));
+		dispatch(again, &ctx, &db, &user("john"), test_ip()).unwrap();
+		let row = rx.try_recv().expect("the row was re-stamped, so the row is noticed");
+		assert_eq!(row.message.resource, "stage/nunup_batum");
+		assert!(row.message.value.is_some(), "the row rides its notice");
+		assert!(rx.try_recv().is_err(), "a re-stamp re-lists nothing");
+	}
+
+	/// **The list reaches its writer, the row does not** (`docs/vidni.md` §7.1): a
+	/// reply carries one row, and the writer holds it — but a picker draws the
+	/// list, and a hand's own press is exactly when that list must move. So the
+	/// roster goes out through `SocketCtx::broadcast` (no id claimed) and the row
+	/// through `notify` (claimed), and the loop's own filter is what says so.
+	#[test]
+	fn the_roster_notice_reaches_its_author_and_the_row_notice_does_not() {
+		let (db, ctx, mut rx) = test_setup();
+		let now = common::utils::get_ms();
+		let mut beat = msg("stage/nunup_batum");
+		beat.value = Some(stage_act(now, 0.0, false));
+		dispatch(beat, &ctx, &db, &user("john"), test_ip()).unwrap();
+		let row = rx.try_recv().unwrap();
+		let roster = rx.try_recv().unwrap();
+		assert_eq!(
+			common::socket::handle_resource("john", &ctx, row.clone()),
+			Ok(None),
+			"the writer's own socket holds the row from its reply"
+		);
+		let Ok(Some(text)) = common::socket::handle_resource("john", &ctx, roster.clone()) else {
+			panic!("a hand's own press must move its picker")
+		};
+		let heard: SocketMessage = serde_json::from_str(&text).unwrap();
+		assert_eq!(heard.resource, "stage");
+		assert!(heard.value.is_some(), "the roster rides its notice");
+		// another socket still hears the row (`handle_resource` is per socket)
+		let other = SocketCtx::new(ctx.tx_resource.clone());
+		assert!(
+			matches!(
+				common::socket::handle_resource("nina", &other, row),
+				Ok(Some(_))
+			),
+			"the row reaches every socket but its writer's"
+		);
+	}
+
+	/// **The roster read is still a read** (`docs/vidni.md` §7.1): asking for
+	/// `stage` answers the list and notifies nobody — a read feeds no loop.
+	#[test]
+	fn the_roster_read_is_still_a_read() {
+		let (db, ctx, mut rx) = test_setup();
+		let now = common::utils::get_ms();
+		let mut present = msg("stage/nunup_batum");
+		present.value = Some(stage_act(now, 0.0, false));
+		dispatch(present, &ctx, &db, &user("john"), test_ip()).unwrap();
+		while rx.try_recv().is_ok() {}
+
+		let read = dispatch(msg("stage"), &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		let rows = value_json(&read);
+		assert_eq!(rows[0]["device"], "nunup_batum");
+		assert!(rx.try_recv().is_err(), "a read is answered, never pushed");
+	}
+
+	/// **A debug box speaks text, a release box speaks brotli** — the wire's two
+	/// shapes, chosen by the build (`socket_opts`). The page reads both
+	/// (`web/common/stores/socket.ts::_on_message`): a string goes straight to
+	/// `on_message`, a binary is brotli-decompressed. So a debug build's devtools
+	/// shows readable `{resource, value}` frames and no binary, and both crossed
+	/// pairs — a release box with a dev bundle, a debug box with a release bundle
+	/// — still work. `cargo test` is a debug build unless asked otherwise, so this
+	/// cell pins the side it can see; the other is the same expression read the
+	/// other way.
+	#[test]
+	fn a_debug_box_speaks_text_and_a_release_box_speaks_brotli() {
+		let opts = socket_opts(&user("john"));
+		assert_eq!(opts.brotli, !cfg!(debug_assertions), "the build decides the shape");
+		// the frame a developer sees, in the shape the page parses: a JSON object
+		// with `resource` and a `value` the page hands on — never a binary
+		let frame = SocketMessage::from(("stage", &json!([{"device": "nunup_batum"}])));
+		let parsed: Value = serde_json::from_str(&client::proto::to_text(&frame)).unwrap();
+		assert_eq!(parsed["resource"], "stage");
+		assert!(parsed["value"].is_string(), "the value rides as a string");
 	}
 }

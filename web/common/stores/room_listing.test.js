@@ -28,9 +28,16 @@ import { get } from "svelte/store"
 import { HAND, room } from "./room.js"
 import { screens$ } from "./hand.js"
 
-/** Every roster ping the box delivered — the picker's own answer moving. */
-const roster_pings = (r) =>
-	r.box.delivered.filter((frame) => frame.resource === "stage" && !("value" in frame)).length
+/** Every roster notice the box delivered — the picker's own list moving. The
+ *  notice **carries the list** (`slepau/chunk/src/socket.rs`), so it is a value
+ *  frame and no longer a bare ping; a read answer has the same shape, which is
+ *  why the baseline is taken after the room's boot read. */
+const roster_notices = (r) =>
+	r.box.delivered.filter((frame) => frame.resource === "stage" && "value" in frame).length
+
+/** The list the last roster notice carried — what a picker drew. */
+const roster_value = (r) =>
+	r.box.delivered.filter((frame) => frame.resource === "stage" && "value" in frame).at(-1).value
 
 /** Every notice of one screen's row — `stage/<device>`, the writer's own door:
  *  the row rides the notice now, so it is a value frame and no longer a bare ping
@@ -58,22 +65,23 @@ test("a seek's write re-lists the roster once, a beat's does, and a re-stamp's d
 	// **a hand's seek is a fact a picker draws**: the second jumps, and the box
 	// re-lists the roster exactly once — the reason the page's old shortcut
 	// existed, now said by the owner of the answer
-	const seeked = roster_pings(r)
+	const seeked = roster_notices(r)
 	r.box.write(device, { at: 2_000, by: HAND, bed: { position: 90 } })
 	await r.flush()
 	assert.equal(r.box.row(device).bed.position, 90, "the room moved to the seek's second")
-	assert.equal(roster_pings(r), seeked + 1, "a seek re-lists the roster exactly once")
+	assert.equal(roster_notices(r), seeked + 1, "a seek re-lists the roster exactly once")
 	assert.equal(picker()?.bed.position, 90, "and the picker's copy carries the seek's second")
+	assert.deepEqual(roster_value(r), r.box.roster(), "the notice carries the list a read would answer")
 
 	// **a beat is too**: the device's own sample moved the clock a picker draws
-	const beat = roster_pings(r)
+	const beat = roster_notices(r)
 	r.box.write(device, {
 		at: 3_000,
 		by: device,
 		bed: { position: 105, sampled_at: 3_000, duration: 242, playing: true },
 	})
 	await r.flush()
-	assert.equal(roster_pings(r), beat + 1, "a beat re-lists the roster exactly once")
+	assert.equal(roster_notices(r), beat + 1, "a beat re-lists the roster exactly once")
 	assert.equal(picker()?.bed.position, 105, "and the picker heard the beat")
 
 	// **a write that changed nothing a picker draws is silent**: the same words
@@ -81,7 +89,7 @@ test("a seek's write re-lists the roster once, a beat's does, and a re-stamp's d
 	// steps once per act) and no picker could see a difference. A fold over
 	// `age_ms` or a group's `at` would re-list here, which is the trap.
 	const stood = r.box.row(device).bed
-	const still = roster_pings(r)
+	const still = roster_notices(r)
 	const rows_before = row_notices(r, device)
 	r.box.write(device, {
 		at: 4_000,
@@ -95,5 +103,5 @@ test("a seek's write re-lists the roster once, a beat's does, and a re-stamp's d
 	})
 	await r.flush()
 	assert.equal(row_notices(r, device), rows_before + 1, "the row was noticed again")
-	assert.equal(roster_pings(r), still, "and no roster ping: no picker could see it")
+	assert.equal(roster_notices(r), still, "and no roster notice: no picker could see it")
 })

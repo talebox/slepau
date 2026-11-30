@@ -281,10 +281,14 @@ test("a detached screen's row holds its second: a pause is a word, and the box a
 	// ── the second pause, over the same older sample ─────────────────────────
 	await r.hand_press(() => page.cast(DEVICE, "pause"))
 	assert.equal(seen.at(-1), 137.889, "the second pause is drawn where the row stood")
+	// **the answer's frame** — one notice set now (`socket.rs` carries the roster,
+	// and it reaches its writer), so the hold is re-drawn here rather than on a
+	// read the ping would have caused
+	const before_answer = seen.length
 	r.box.step()
 	assert.equal(r.box.row(DEVICE).bed.position, 135.296, "the box merged this word onto the sample it still held")
 	assert.equal(seen.at(-1), 137.889, "…and the row does not walk back to 135.296")
-	const before_echo = seen.length
+	assert.ok(!seen.slice(before_answer).includes(135.296), "the answer's merged sample is never drawn")
 	r.box.write(DEVICE, {
 		at: 3_000,
 		by: DEVICE,
@@ -294,7 +298,7 @@ test("a detached screen's row holds its second: a pause is a word, and the box a
 		r.box.step()
 		await r.settle()
 	}
-	assert.deepEqual([...new Set(seen.slice(before_echo))], [137.889, 137.746], "…it stands until the echo, at the second the screen was really at")
+	assert.deepEqual([...new Set(seen.slice(before_answer))], [137.889, 137.746], "…it stands until the echo, at the second the screen was really at")
 
 	// ── a hand's own seek is a new measurement: the hold lets go ─────────────
 	// a real `bar_seek` folds through `@stores/bar` (`hand.js::bar_act`), which names

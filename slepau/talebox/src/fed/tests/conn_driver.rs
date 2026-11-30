@@ -601,10 +601,12 @@ pub(crate) fn note(id: &str, value: &str) -> String {
 /// **The real client core and the real chunk door meet for the first
 /// time, and agree.** One journaled create rides the real websocket —
 /// real upgrade, real PASETO cookie through `auth::validate::authenticate`,
-/// real brotli-binary both ways — lands in the door's DB under the
-/// client-minted id, and the ack round-trips into the journal. Then the
-/// read-modify-write handshake: the view's `value_hash` comes back over
-/// the same socket and an edit against it fast-forwards.
+/// the real codec both ways (a debug box answers in text and still reads
+/// the core's binary requests, `common/src/socket.rs::SocketOpts`) — lands
+/// in the door's DB under the client-minted id, and the ack round-trips into
+/// the journal. Then the read-modify-write handshake: the view's
+/// `value_hash` comes back over the same socket and an edit against it
+/// fast-forwards.
 ///
 /// Every leg here was pinned separately before (the client against a
 /// text-mode fake, chunk against synthetic messages); none of it had ever

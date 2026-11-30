@@ -226,8 +226,13 @@ fn never_sealed() -> watch::Receiver<Option<Sealed>> {
 /// Options for [`handle_socket`]
 #[derive(Default)]
 pub struct SocketOpts {
-	/// Accept brotli-compressed binary requests and send brotli-compressed
-	/// binary replies (chunk's wire format). Broadcasts stay plain text.
+	/// **What this box *speaks***: brotli-compressed binary replies (chunk's wire
+	/// format) when set, plain-text replies when not. Broadcasts stay plain text
+	/// either way. **Reading is wider than speaking**: every build accepts a
+	/// text request, and a debug build accepts a binary one too
+	/// (`run_socket`'s `decode` is asked with `brotli || cfg!(debug_assertions)`)
+	/// — a client that speaks brotli may be pointed at a dev box, and a dev box
+	/// must not drop its frames just because it answers in text.
 	pub brotli: bool,
 	/// Whose durability this connection reports. `None` sends no [`SEALED`]
 	/// broadcasts at all — which is what a service with no pool should do,
@@ -352,8 +357,21 @@ impl SocketCtx {
 	/// Broadcast a message, skipping its echo when it comes back around
 	pub fn notify(&self, m: ResourceMessage) {
 		self.own_ids.wlock().insert(m.id);
-		self.tx_resource.send(m).ok();
+		self.broadcast(m);
 	}
+	/// **Broadcast without claiming the echo.**
+	///
+	/// [`Self::notify`] is the answer's shadow: a value-carrying notice this socket
+	/// sent itself is skipped when it comes back around ([`handle_resource`]),
+	/// because the socket's reply already carried that value. That is right for a
+	/// **reply** — one row, handed to its writer as the answer — and wrong for a
+	/// **list**: a hand that pauses a screen draws the picker's list, and its own
+	/// press is exactly when that list must move; skipping it would leave the
+	/// panel showing `playing` until some other press or a 15 s beat
+	/// (`slepau/chunk/src/socket.rs`, the roster's notice). So a notice whose
+	/// value is not a copy of the writer's reply goes out through here: delivered
+	/// to everyone, its author included. The skip law itself is untouched.
+	pub fn broadcast(&self, m: ResourceMessage) { self.tx_resource.send(m).ok(); }
 }
 
 fn decode(m: Message, brotli: bool) -> Option<SocketMessage> {
@@ -394,7 +412,12 @@ fn encode(v: &SocketMessage, brotli: bool) -> Message {
 /// Filters a broadcast for this connection's user:
 /// Ok(Some) gets delivered, Ok(None) gets skipped, Err closes the connection.
 /// `close_for_users` wins over everything, including echo skipping.
-fn handle_resource(
+///
+/// Public so a service's own cells can put a notice through the loop's law
+/// rather than a second copy of it (`slepau/chunk/src/socket.rs`'s roster cell:
+/// a value-carrying notice reaches its author only when it went out through
+/// [`SocketCtx::broadcast`]).
+pub fn handle_resource(
 	user: &str,
 	ctx: &SocketCtx,
 	message: ResourceMessage,
@@ -547,7 +570,11 @@ async fn run_socket<Tx, Rx, F>(
 							tx_socket.close().await.ok();
 							break;
 						}
-						if let Some(req) = decode(m, opts.brotli) {
+						// **A debug build reads both shapes and speaks text**: a box's
+						// `brotli` option decides its reply (`encode`), never what it can
+						// hear — the talebox client core sends brotli when its config says
+						// so, and `cargo test` must still meet it.
+						if let Some(req) = decode(m, opts.brotli || cfg!(debug_assertions)) {
 							let req_resource = req.resource.clone();
 							let req_id = req.id;
 							let out = match handler(req, &ctx) {
@@ -875,6 +902,31 @@ mod tests {
 			handle_resource("anna", &test_ctx(), ResourceMessage::from("stage/x")),
 			Ok(Some(_))
 		));
+	}
+
+	/// **A broadcast value reaches its author; a notified value does not**
+	/// (`docs/vidni.md` §7.1): a reply carries one row, and its writer already
+	/// holds it — but a picker draws a list, and a hand's own press is exactly
+	/// when that list must move. Two shapes, two methods, one skip law.
+	#[test]
+	fn a_broadcast_value_reaches_its_author_while_a_notified_value_does_not() {
+		let ctx = test_ctx();
+		// the roster: sent with no claim on its id, so the same socket hears it
+		let roster = ResourceMessage::from("stage")
+			.carrying(&serde_json::json!([{"device": "nunup_batum", "age_ms": 0}]));
+		ctx.broadcast(roster.clone());
+		let Ok(Some(text)) = handle_resource("anna", &ctx, roster) else {
+			panic!("a picker's list must reach the hand that pressed")
+		};
+		let parsed: SocketMessage = serde_json::from_str(&text).unwrap();
+		assert_eq!(parsed.resource, "stage");
+		assert!(parsed.value.is_some(), "the list rides the notice");
+
+		// the row: its writer's reply already carried it, so the echo is skipped
+		let row = ResourceMessage::from("stage/nunup_batum")
+			.carrying(&serde_json::json!({"at": 1, "by": "hand", "age_ms": 0}));
+		ctx.notify(row.clone());
+		assert_eq!(handle_resource("anna", &ctx, row), Ok(None));
 	}
 
 	#[test]

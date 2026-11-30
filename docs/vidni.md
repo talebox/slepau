@@ -317,19 +317,22 @@ track stops there.
 either row. A write to `stage/{device}` **sends the row it is about** — a page
 applies it where it lands, and the writer's own socket skips it because its
 reply carried the same row (`common/src/socket.rs`) — so a read is only for a
-page that missed the push. The **roster** (`stage`, the picker's list) is pinged,
-bare, when **the row a picker draws moved** (`db/cue.rs::StageWrite::listed`) —
-a device appearing, its `name`, `idle`, `playing`, what it plays, its `show` —
-and never for a write that only re-stamped a group. **The clock is one of those
-facts**: a picker draws its second from `position`/`sampled_at`, so a beat
-re-lists the roster too — and that ping is also what keeps a screen listed, since
-a hand ages each row by its served `age_ms` against `STAGE_FRESH_MS` and a
+page that missed the push. The **roster** (`stage`, the picker's list) **sends
+the list**, built once from the read's own rows, when **the row a picker draws
+moved** (`db/cue.rs::StageWrite::listed`) — a device appearing, its `name`,
+`idle`, `playing`, what it plays, its `show` — and never for a write that only
+re-stamped a group. **Unlike the row's notice it reaches its writer**
+(`SocketCtx::broadcast`): a reply carries one row, a picker draws the list, and
+a hand's own press is exactly when its picker must move. **The clock is one of
+those facts**: a picker draws its second from `position`/`sampled_at`, so a beat
+re-sends the roster too — and that notice is also what keeps a screen listed,
+since a hand ages each row by its served `age_ms` against `STAGE_FRESH_MS` and a
 playing screen nobody re-said would drop out of the hand's list mid-song (the
-owner's vanishing door, 2026-11-27). A hand's **seek** re-lists it for the same
+owner's vanishing door, 2026-11-27). A hand's **seek** re-sends it for the same
 reason: an intent names a second the picker draws, so the page keeps **no second
-spelling** of "the roster changed" (`apps/chunk/store.js`) — a value notice is
-applied where it lands, a bare ping is re-read, and the roster's ping is the
-roster's. A `pose/{device}` write pings that row and never the roster.
+spelling** of "the roster changed" (`apps/chunk/store.js`) — every notice is
+applied where it lands, and no read is asked for it. A `pose/{device}` write
+notices that row and never the roster.
 Both are `ChunkDB::quiet_resources` — a room's rows never turn the machine's
 gear — and a reader applies the row a notice names, or re-reads the row a bare
 ping names. A change is written at
@@ -1583,24 +1586,26 @@ The row, in full — this is the whole of what a client may read:
   no reader's clock is ever compared with a writer's. **A write's notice carries
   the row it is about** (`stage/{device}`) — a page applies it instead of asking,
   and the writer's own socket skips it, its reply being that same row
-  (`common/src/socket.rs`) — **and pings the roster (`stage`) once, bare,** when
-  the row a picker **draws** moved — a screen appearing, its `name`, its `idle`,
-  what it plays, whether it is playing, its `show`, its `error`, and its **clock**
-  (a beat's sample, a hand's seek) — never for a write that only re-stamped a
-  group. **The box's own rule is `before != listed(now)` over the row minus the
-  box's stamps**
+  (`common/src/socket.rs`) — **and the roster's notice (`stage`) carries the
+  list**, the same rows the read answers (one helper, `slepau/chunk/src/socket.rs`),
+  when the row a picker **draws** moved — a screen appearing, its `name`, its
+  `idle`, what it plays, whether it is playing, its `show`, its `error`, and its
+  **clock** (a beat's sample, a hand's seek) — never for a write that only
+  re-stamped a group. **Unlike the row's notice, the roster's reaches its
+  writer** (`SocketCtx::broadcast`): a reply carries one row, a picker draws the
+  list, and a hand that pauses a screen is exactly who must see that screen's
+  picker change — the row notice is the one its author skips. **The box's own
+  rule is `before != listed(now)` over the row minus the box's stamps**
   (`db/cue.rs::drawn`: the row's `at`/`by` and each group's `at` are the merge
   order, and the served `age_ms` is recomputed on every answer, so a fold over
-  either would re-list for nothing a person can see): a beat re-lists because
-  the clock it draws moved — the same ping that keeps a screen inside the hand's
-  fresh window — and a seek re-lists because its own write moved it.
-  **`db/cue.rs::Cues::apply` is the truth**, `common/stores/room.js` models the
-  same rule (`room_roster.test.js`, `room_listing.test.js`), and **the page keeps
-  no second spelling of it: a listing write sends one value notice and one bare
-  roster ping, and the roster's ask re-lists exactly when the picker would draw
-  something different** — a notice carries its row, so the read is only for a
-  page that missed it; a bare ping is still a ping (`apps/chunk/store.js`,
-  `apps/chunk/store.test.js`).
+  either would re-list for nothing a person can see): a beat re-sends the list
+  because the clock it draws moved — the same notice that keeps a screen inside
+  the hand's fresh window — and a seek re-sends it because its own write moved
+  it. **`db/cue.rs::Cues::apply` is the truth**, `common/stores/room.js` models
+  the same rule (`room_roster.test.js`, `room_listing.test.js`), and **the page
+  keeps no second spelling of it: a listing write sends two value notices — the
+  row and the roster — and the page asks nothing for either**; a bare ping is
+  still a ping (`apps/chunk/store.js`, `apps/chunk/store.test.js`).
 - **A read is asked at the open, once** (`common/stores/socket.ts::request_sub`):
   a subscription asks the moment somebody listens to it, but a read made while
   the wire is still dialing **is not queued** — `on_open` re-asks every

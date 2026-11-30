@@ -177,10 +177,11 @@ export const up = (row, now, window = STAGE_FRESH_MS) =>
 export const claim_up = (row, now = Date.now()) => up(row, now)
 
 /** **The rows of a picker's list that are still screens that are up** — [`up`]
- *  applied to the box's answer, on this page's own tick. The box pings the
- *  `stage` roster on every press that chose something and once per beat
+ *  applied to the box's answer, on this page's own tick. The box sends the
+ *  `stage` roster, carrying the list, on every press that chose something and
+ *  once per beat
  *  (`db/cue.rs::StageWrite`, `ListedRow`), but a row that merely went quiet
- *  between pings is the page's to drop: `@stores/screens::screens$` re-filters
+ *  between notices is the page's to drop: `@stores/screens::screens$` re-filters
  *  with this on a local tick, and never waits for a wire the roster may not
  *  send. */
 export const fresh_rows = (rows, now = Date.now()) =>

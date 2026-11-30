@@ -74,11 +74,12 @@ import { maybe_request_update, send, subscribeTo } from "./wire.js"
 
 /** **The box's list of the screens that are up** — every `stage/{device}` row
  *  it sent (`Chunk::Stages`), with the screen's `device` folded in beside it.
- *  Freshness is judged above (`fresh_rows`), because the wire pings this resource
- *  when **the row a picker draws** moved (`db/cue.rs::StageWrite::listed` — the
- *  row without the box's stamps, so a name, an `idle`, a `show`, a screen
- *  appearing, a beat's clock and a seek all re-list it, and a write that only
- *  re-stamped a group does not), and never on every write.
+ *  Freshness is judged above (`fresh_rows`), because the wire **sends this
+ *  resource, carrying the list**, when **the row a picker draws** moved
+ *  (`db/cue.rs::StageWrite::listed` — the row without the box's stamps, so a
+ *  name, an `idle`, a `show`, a screen appearing, a beat's clock and a seek all
+ *  re-list it, and a write that only re-stamped a group does not), and never on
+ *  every write.
  *
  *  **Opened by the first reader, not by the import** (`./wire.js`): a module
  *  gets its box from whoever backs the wire, and the app does that in the store
@@ -89,7 +90,8 @@ let rows$ = null
 const roster = () => (rows$ ??= subscribeTo(CHUNK.stages, { init_with: [] }))
 
 /** **How often the picker re-judges its list on this page's clock**, ms. The box
- *  pings `stage` when the row a picker **draws** moved (`db/cue.rs::StageWrite`)
+ *  sends `stage`, carrying the list, when the row a picker **draws** moved
+ *  (`db/cue.rs::StageWrite`)
  *  — a beat's clock included, which is what keeps a live screen inside the
  *  window — so a screen that merely went quiet sends nothing: the row ages out
  *  here, against `cue.js::up`'s `STAGE_FRESH_MS`, on a tick rather than a frame. */
@@ -104,9 +106,9 @@ const FRESH_TICK_MS = 5_000
 const acts = {}
 /** **The row the box answered each press with** — the write's reply is the one
  *  standing row (`slepau/chunk/src/socket.rs`), and the presser never hears its
- *  own `stage` ping, so this is the freshest reading of that screen the page
- *  will get. `cue.js::outranks` is the one comparison that folds it over the row
- *  it was pressed at, until that row's own stamp reaches the answer. */
+ *  own `stage/{device}` notice, so this is the freshest reading of that screen
+ *  the page will get. `cue.js::outranks` is the one comparison that folds it over
+ *  the row it was pressed at, until that row's own stamp reaches the answer. */
 const answered = {}
 /** A counter a press bumps so every `screens$` reader repaints its own row now
  *  (`answered` above); the value is never read. */
@@ -321,8 +323,8 @@ export const screens$ = readable([], (set) => {
 		push()
 	})
 	// **the press paints its own row now**: the box answers the write, and the
-	// answer is folded over the roster without waiting for a ping that will never
-	// come (`answered`)
+	// answer is folded over the roster at the speed of the press (`answered`) —
+	// the row the presser holds, which its own `stage/{device}` notice skips.
 	const stop_stamp = stamped$.subscribe(push)
 	// **a bed's list landed, or was forgotten** — `@stores/bar`'s cache is the one
 	// resolution (`bed_at`), and a roster that did not repaint when it landed would
@@ -543,8 +545,8 @@ export function watch_holders(devices = []) {
  *
  *  **The press is remembered twice** (§7.1, §7.2): `acts` for the projection
  *  (`drawn_row`) and the beat's deadline (`pending_of`), and the box's own
- *  answer in `answered` — the reply is the standing row, and the roster will not
- *  tell this presser anything until it catches up.
+ *  answer in `answered` — the reply is the standing row, and the tick a claim
+ *  draws it from (`stage/{device}`) is the frame its own socket skips.
  */
 function press(device, verb, opts = {}) {
 	const reading = opts.row ?? heard_of[device] ?? null
@@ -1091,8 +1093,8 @@ function open_claim(device) {
 	const publish = () => {
 		if (stopped) return
 		// **the row the box holds, then the row this hand draws** (§7.1): the
-		// presser never hears its own `stage` notice (`common/src/socket.rs` skips
-		// the value its own socket sent), so the box's answer to its last write
+		// presser never hears its own `stage/{device}` notice (`common/src/socket.rs`
+		// skips the value its own socket sent), so the box's answer to its last write
 		// outranks the roster (`cue.js::outranks`), and the act still in
 		// flight is projected over it (`cue.js::drawn_row`) — a press is on the
 		// glass at the speed of a press, and the projection is a no-op the moment

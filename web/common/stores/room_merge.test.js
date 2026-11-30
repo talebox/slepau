@@ -26,8 +26,10 @@ import assert from "node:assert/strict"
 
 import { SCREEN, HAND, room } from "./room.js"
 
-/** Every roster ping the box delivered — the picker's own answer moving. */
-const roster_pings = (r) => r.box.delivered.filter((frame) => frame.resource === "stage" && !("value" in frame)).length
+/** Every roster notice the box delivered — the picker's own list moving. It
+ *  carries the list now (`slepau/chunk/src/socket.rs`), so it is a value frame. */
+const roster_notices = (r) =>
+	r.box.delivered.filter((frame) => frame.resource === "stage" && "value" in frame).length
 
 test("the box's three merge laws, replayed in one page", async (t) => {
 	const r = room()
@@ -45,11 +47,11 @@ test("the box's three merge laws, replayed in one page", async (t) => {
 
 	// **1. an `until` change is a choice** — a reel's hold moving is a fact the
 	// picker's copy carries, so the box re-lists the roster for it
-	const before = roster_pings(r)
+	const before = roster_notices(r)
 	r.box.write(SCREEN, { at: 2, by: HAND, show: { until: 2_000 } })
 	await r.flush()
 	assert.equal(r.box.row(SCREEN).show.until, 2_000, "the hold is on the row")
-	assert.equal(roster_pings(r), before + 1, "an `until` change re-lists the room")
+	assert.equal(roster_notices(r), before + 1, "an `until` change re-lists the room")
 
 	// **2. a refused act does not advance the box's clock, and lands nothing** —
 	// this `until` ends before the film's own sample

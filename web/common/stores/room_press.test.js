@@ -21,6 +21,7 @@ import { get } from "svelte/store"
 import { act_of } from "../../apps/talebox/cue.js"
 import { CLOCK_TICK_MS, LOST_SAID, PENDING_SAID, STAGE_BEAT_MS, pending_said } from "../../apps/talebox/cue.js"
 import { bar_state, press_act } from "./press.js"
+import { screens$ } from "./hand.js"
 import { HAND, SCREEN, room } from "./room.js"
 import { sound } from "./sound.js"
 
@@ -251,4 +252,33 @@ test("the last item's ⏭ is not written by either road", async (t) => {
 	assert.equal(r.box.accepted.length, wrote, "…and writes none either")
 	assert.equal(bed_of(r).index, 1)
 	assert.equal(bed_of(r).playing, true)
+})
+
+test("a hand's own press moves its own picker at once, with no read", async (t) => {
+	// **The roster's notice reaches its writer** (`docs/vidni.md` §7.1,
+	// `common/src/socket.rs::SocketCtx::broadcast`): a reply carries one row, a
+	// picker draws the list — and a hand that pauses the screen it is on is
+	// exactly who must see the picker say `paused`. The old box pinged the roster
+	// bare; the page then asked and re-read the whole list. This cell pins the
+	// value instead: one notice, carrying the list, and no read behind it.
+	const { r } = await staged(t, { index: 1, position: 40 })
+	const frames = () => r.box.delivered.filter((frame) => frame.resource === "stage")
+	const before = frames().length
+	await r.hand_press(() => r.hand.bar_toggle())
+	// **drain as the hand** (`room.js::as_hand`): the page whose picker this is
+	// reads the roster with its own device filtered out, and during `flush()` the
+	// harness is the *screen* — so the hand's turn is when its list is drawn
+	await r.as_hand(async () => {
+		r.box.flush()
+		await r.settle()
+		r.box.flush()
+		await r.settle()
+	})
+	assert.equal(bed_of(r).playing, false, "the press landed as a pause")
+	const after = frames().slice(before)
+	assert.equal(after.length, 1, "one roster notice for the press — a read would be a second frame")
+	assert.ok("value" in after[0], "the roster's notice carries the list, not a bare ping")
+	assert.deepEqual(after[0].value, r.box.roster(), "…the same list a read would answer")
+	const row = await r.as_hand(() => get(screens$).find((one) => one?.device === SCREEN))
+	assert.equal(row?.bed?.playing, false, "the hand's own picker shows the pause it made")
 })

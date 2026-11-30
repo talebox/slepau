@@ -1770,8 +1770,8 @@ test("the box's answer outranks the roster until the roster catches up", () => {
 		{ device: "tv", at, name: "TV" },
 		{ device: "kitchen", at: at + 500, name: "Kitchen" },
 	]
-	// **the presser's own row**: the roster is a beat behind (the ping skips the
-	// presser), the answer is the box's own standing row
+	// **the presser's own row**: the row's notice skips the presser (a reply
+	// already carried that row), the answer is the box's own standing row
 	const answered = { tv: { device: "tv", at: at + 100, name: "TV", bed: list_bed({ at: at + 100 }) } }
 	const rows = drawn_rows(roster, answered)
 	assert.equal(rows.length, 2)

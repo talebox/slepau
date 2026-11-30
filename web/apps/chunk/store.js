@@ -172,14 +172,13 @@ class ChunkDB extends SocketDB {
 				// re-ask exactly that one.
 				//
 				// **One ping, one ask** (`docs/vidni.md` §7.1): a bare ping carries
-				// nothing, so the page drawing it asks once — the roster (`stage`) is
-				// news of its own, and a `stage/{device}` notice no longer arrives here:
-				// it carries its row and is applied above. The box pings the roster
-				// whenever the row a picker draws moved, the row's clock included, so a
-				// seek reaches every picker as a roster ping; a second re-ask on the
-				// row's frame was a shortcut from the days when the box's roster rule
-				// was a budget, and it made one write cost two full rosters. There is
-				// no second spelling of "the roster changed".
+				// nothing, so the page drawing it asks once. The room's own notices do
+				// not arrive here: a `stage/{device}` notice carries its row, the roster
+				// (`stage`) carries the list, and both are applied above — a seek reaches
+				// every picker as a value frame, and no re-ask follows it. A second
+				// re-ask on the row's frame was a shortcut from the days when the box's
+				// roster rule was a budget, and it made one write cost two full rosters.
+				// There is no second spelling of "the roster changed".
 				this.maybe_request_update(m.resource)
 			}
 		}

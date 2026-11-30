@@ -23,16 +23,18 @@
  *     `slepau/chunk/src/socket.rs`), and **the writer's own socket skips it**
  *     (`common/src/socket.rs`): the reply already set the writer's reading, so a
  *     press costs no re-read and every other socket fills its store from the push.
- *   - **a bare ping** (`{resource}`, no value) says a held resource moved — the
- *     roster's own, and any push the box makes without a row — and it is
- *     delivered **to its own writer too** (`common/src/socket.rs`: *a bare ping
+ *   - **a bare ping** (`{resource}`, no value) says a held resource moved, and it
+ *     is delivered **to its own writer too** (`common/src/socket.rs`: *a bare ping
  *     is never skipped*). The reader then asks again, and the answer is the new
- *     row. The roster (`stage`) is pinged when a write
- *     moved **the row a picker draws** — a screen **appearing** with its first
- *     word, a `playing`, a `name`, a `show`, the row's **clock** (a beat's
- *     sample, a hand's seek) — and never for a write that only re-stamped a
- *     group (`Cues::apply`'s `before != listed(now)` over the row without the
- *     box's stamps, the box's own rule; `room_roster.test.js`).
+ *     row. The roster (`stage`) is no bare ping any more: its notice **carries
+ *     the list** the read would answer, and it is delivered **to its author as
+ *     well** (`SocketCtx::broadcast` — a reply carries one row, a picker draws
+ *     the list). It is sent when a write moved **the row a picker draws** — a
+ *     screen **appearing** with its first word, a `playing`, a `name`, a
+ *     `show`, the row's **clock** (a beat's sample, a hand's seek) — and never
+ *     for a write that only re-stamped a group (`Cues::apply`'s `before !=
+ *     listed(now)` over the row without the box's stamps, the box's own rule;
+ *     `room_roster.test.js`).
  *   - **a read** answers `{resource, value}` with the row, or `null`.
  *   - **arrival is the order**: a frame is applied when `flush()` (or `step()`)
  *     delivers it, so a cell can put a sample *after* a skip's answer on purpose
@@ -416,7 +418,9 @@ export function fake_box() {
 	 *  subscription that is listening (a resource nobody holds is dropped, as the
 	 *  socket drops a broadcast nobody listens for). **A value the writer's own
 	 *  socket sent is skipped** (`common/src/socket.rs`): the page holds that row
-	 *  from its reply, so the frame is recorded as the box's and sets nothing. */
+	 *  from its reply, so the frame is recorded as the box's and sets nothing. The
+	 *  roster's notice is not skipped — its writer is the hand whose own press must
+	 *  move its picker (`SocketCtx::broadcast`). */
 	const land = (frame) => {
 		for (const sub of [...(subs.get(frame.resource) ?? [])]) if (sub.listening) sub.store.set(frame.value)
 	}
@@ -459,10 +463,12 @@ export function fake_box() {
 		if (outcome.applied) {
 			// **the notice carries the row it is about** (`socket.rs`), and the
 			// writer's own socket skips it (`common/src/socket.rs`): a press is heard
-			// once, as its reply, and never re-read; the roster is still a bare ping
-			// when the row a picker draws moved
+			// once, as its reply, and never re-read. **The roster's notice carries the
+			// list**, and unlike the row's it reaches its writer (`SocketCtx::broadcast`)
+			// — a hand's own press is exactly when its picker must move, so no read is
+			// queued for it either.
 			deliver({ resource: frame.resource, value: reply }, { own: true })
-			if (outcome.listed) deliver({ resource: "stage" })
+			if (outcome.listed) deliver({ resource: "stage", value: roster() })
 		}
 	}
 
@@ -509,13 +515,15 @@ export function fake_box() {
 		row: row_json,
 		/** The roster as the box would list it. */
 		roster,
-		/** **The screen goes quiet** — its row is dropped and its readers pinged:
-		 *  `Cues::apply`'s prune, and what a device that stopped beating leaves. */
+		/** **The screen goes quiet** — its row is dropped and its readers told:
+		 *  `Cues::apply`'s prune, and what a device that stopped beating leaves. The
+		 *  row has no value to carry (`null` is what a read would answer); the roster
+		 *  carries the list it now is, like every roster notice. */
 		remove: (device) => {
 			const gone = held.delete(String(device))
 			if (!gone) return false
 			deliver({ resource: `stage/${device}` })
-			deliver({ resource: "stage" })
+			deliver({ resource: "stage", value: roster() })
 			return true
 		},
 		/** **Deliver everything** — every act applied, every answer, ping and

@@ -815,8 +815,8 @@ const clocked = (one) => !!one && typeof one === "object" && ("position" in one 
  * - `heard` is the box's own answer to this page's last write (the reply a
  *   `stage/{device}` write is served, `slepau/chunk/src/socket.rs`). It is the
  *   freshest reading of that screen the page will get — the presser never hears
- *   its own `stage` ping — so a millisecond-old answer is drawn instead of a
- *   fifteen-second-old row, **until the row's own stamp reaches it**
+ *   its own `stage/{device}` notice — so a millisecond-old answer is drawn instead
+ *   of a fifteen-second-old row, **until the row's own stamp reaches it**
  *   (`outranks`), and a stale answer never walks a newer row backwards.
  * - `drawn` is the hand's own act while it is in flight: `{at, by, groups,
  *   patch, stamps?, …}`, where `patch` is the act's own group values and

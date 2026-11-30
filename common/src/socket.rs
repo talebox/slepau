@@ -182,17 +182,6 @@ impl From<(&str, HashSet<String>)> for ResourceMessage {
 	}
 }
 /**
- * (Resource, Value)
- */
-impl<T: Serialize> From<(&str, &T)> for ResourceMessage {
-	fn from((resource, value): (&str, &T)) -> Self {
-		Self {
-			message: SocketMessage::from((resource, value)),
-			..Default::default()
-		}
-	}
-}
-/**
  * (Resource, Users, Value)
  */
 impl<T: Serialize> From<(&str, HashSet<String>, &T)> for ResourceMessage {
@@ -202,6 +191,24 @@ impl<T: Serialize> From<(&str, HashSet<String>, &T)> for ResourceMessage {
 			users: Some(users),
 			..Default::default()
 		}
+	}
+}
+
+impl ResourceMessage {
+	/// **A notice that carries the value it is about** (`docs/vidni.md` §7.1):
+	/// the row a subscriber's store should hold, on a message with no id and no
+	/// type — which is what makes it a notice and not a reply.
+	///
+	/// A spelling like `ResourceMessage::from((resource, &value))` would read
+	/// better and cannot exist: a free `From<(&str, &T)>` collides with
+	/// `From<(&str, HashSet<String>)>` above, so every `("x", y.into()).into()`
+	/// in the tree loses its answer — six `E0282`s in
+	/// `slepau/kurji/src/views.rs` were the price of trying it (2026-12-06), and
+	/// no `cargo test` sees that class because the test configuration compiles
+	/// the failing item.
+	pub fn carrying(mut self, value: &impl Serialize) -> Self {
+		self.message.value = serde_json::to_string(value).ok();
+		self
 	}
 }
 
@@ -878,10 +885,9 @@ mod tests {
 		let (tx, _rx) = broadcast::channel(1);
 		let writer = SocketCtx::new(tx.clone());
 		let other = SocketCtx::new(tx);
-		let m = ResourceMessage::from((
-			"stage/nunup_batum",
+		let m = ResourceMessage::from("stage/nunup_batum").carrying(
 			&serde_json::json!({"at": 1, "by": "hand", "idle": "gear", "age_ms": 0}),
-		));
+		);
 		writer.own_ids.wlock().insert(m.id);
 		assert_eq!(handle_resource("anna", &writer, m.clone()), Ok(None));
 		assert!(

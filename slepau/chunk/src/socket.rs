@@ -716,7 +716,7 @@ fn dispatch(
 			let row = db::read(db).stage(device).map(|stage| stage.json_at(common::utils::get_ms()));
 			if wrote.applied {
 				ctx.notify(authored(
-					ResourceMessage::from((format!("stage/{device}").as_str(), &row)),
+					ResourceMessage::from(format!("stage/{device}").as_str()).carrying(&row),
 					user,
 				));
 				// **The roster is a list, not a clock** (§7.1): a screen appearing in

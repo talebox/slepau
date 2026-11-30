@@ -59,6 +59,15 @@ export const probe_of = (media) => media?.meta?.probe ?? undefined
 /**
  * Which family this media belongs to. Mirrors `SourceKind::from_mime` for a
  * record with no probe — the probe is authoritative when it's there.
+ *
+ * **The raw leg is the box's, prefixes and all** (`probe.rs:49`): it answers
+ * `Raw` for `extract::is_heif` — `image/heif*`, `image/heic*`, and the one
+ * exact `image/avif` (`extract.rs:188`) — and for `image/x-canon-cr2`. A heif
+ * still or a camera raw read as `raster` wears another reader's family here:
+ * the page's facts call it a picture the in-process decoder can open, and
+ * `Media.svelte`'s stage hands it a raster's `srcset` a probed raw never gets.
+ * `media.test.js` parses that Rust out and holds this leg to it: a spelling
+ * either file changes alone is red.
  */
 export function kind_of(media) {
 	const probed = probe_of(media)?.kind
@@ -66,6 +75,9 @@ export function kind_of(media) {
 	const type = media?.meta?.type ?? ""
 	if (type === "application/pdf") return "document"
 	if (type === "image/svg+xml") return "vector"
+	if (type === "image/x-canon-cr2") return "raw"
+	if (type.startsWith("image/heif") || type.startsWith("image/heic") || type === "image/avif")
+		return "raw"
 	if (type.startsWith("image")) return "raster"
 	if (type.startsWith("video")) return "video"
 	if (type.startsWith("audio")) return "audio"

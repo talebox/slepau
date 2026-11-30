@@ -50,6 +50,56 @@ test("kind comes from the probe, and falls back to the mime", () => {
 	assert.equal(kind_of(undefined), "unknown")
 })
 
+/** A Rust function's body, by name — from its `{` to its own closing line. */
+const rust_fn = (source, name) => {
+	const at = source.indexOf(`fn ${name}(`)
+	assert.ok(at > 0, `the Rust still has \`fn ${name}\``)
+	const open = source.indexOf("{", at)
+	const close = source.indexOf("\n}", open)
+	assert.ok(open > 0 && close > open, `\`fn ${name}\` has a body a cell can read`)
+	return source.slice(open, close)
+}
+
+/**
+ * **A probe-less heif or camera raw is `raw`, exactly as the box answers it**
+ * (`slepau/kurji/src/db/probe.rs:49`): `SourceKind::from_mime` returns `Raw`
+ * for `extract::is_heif(mime)` and for `image/x-canon-cr2`. Both are read out
+ * of the Rust — `is_heif`'s own *forms* (`starts_with`/`==`, because that
+ * predicate is not a list a page could re-spell) and the one mime `from_mime`
+ * names beside it — and the page's `kind_of` is driven from them: a spelling
+ * either file changes alone is red here, with the box's word and the page's in
+ * the sentence.
+ *
+ * A prefix is covered with its `-sequence` spelling, and the one equality is
+ * held *exact*: `image/avif-sequence` is a heif still on neither side.
+ */
+test("a probe-less heif or camera raw is raw, as the box's from_mime answers", () => {
+	const rust = (file) =>
+		readFileSync(new URL(`../../../slepau/kurji/src/db/${file}`, import.meta.url), "utf8")
+	const heif = rust_fn(rust("extract.rs"), "is_heif")
+	const prefixes = [...heif.matchAll(/starts_with\("([^"]+)"\)/g)].map((m) => m[1])
+	const exact = [...heif.matchAll(/mime == "([^"]+)"/g)].map((m) => m[1])
+	const besides = /is_heif\(mime\)\s*\|\|\s*mime == "([^"]+)"/.exec(rust("probe.rs"))?.[1]
+	assert.ok(prefixes.length && exact.length && besides, `is_heif is \`${heif.trim()}\``)
+	const box_raw = (type) =>
+		prefixes.some((p) => type.startsWith(p)) || exact.includes(type) || type === besides
+
+	for (const type of [
+		...prefixes.map((p) => `${p}-sequence`),
+		...exact,
+		besides,
+		"image/avif-sequence",
+		"image/jpeg",
+		"image/tiff",
+		"image/webp",
+	])
+		assert.equal(
+			kind_of(media({ type })),
+			box_raw(type) ? "raw" : "raster",
+			`${type}: the box says ${box_raw(type) ? "Raw" : "Raster"}`,
+		)
+})
+
 test("a sleeve's identity is the URL, and a blank is not a picture", () => {
 	// **the owner's rule** (2026-12-06): *"cover doesn't fade in/out if it's the
 	// same cover"* — two tracks of one album drawn at the album's own URL are one

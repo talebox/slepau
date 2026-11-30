@@ -21,7 +21,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { strip_comments } from "../../lint_islands.js";
-import { KNOBS } from "../../common/utils/chrome.js";
+import { KNOBS, start, pose } from "../../common/utils/chrome.js";
 
 const code = (rel) => strip_comments(readFileSync(new URL(rel, import.meta.url), "utf8"));
 const raw = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
@@ -816,4 +816,49 @@ test("only a screen page subscribes to its own stage row", () => {
 	// the subscription's lifetime is still the shell's
 	assert.match(shell, /const unwatch = watch_screen\(\);/);
 	assert.match(shell, /return \(\) => \{\s*unwatch\(\);/);
+});
+
+/**
+ * **A wake from home prices no trip** — the owner: *the machine looking really
+ * small and bugging out after clicking on a search item and going to kurji to
+ * see that item… I end up having to restart the app after that.*
+ *
+ * A search hit lands on `k/{id}`, and that page's lightbox is a takeover, so
+ * the machine owes the screen a berth. The takeover can be up **before the
+ * machine's first frame on the new island**: `Details` reads its record through
+ * `subscribeTo`'s memoised store (`@stores/socket`), which still carries the
+ * last visit's answer, so `media` is set in the island's *first* render and the
+ * entry is in `takeovers$` even before `announce` tells the shell which island
+ * it is standing in.
+ *
+ * `p` — the traveler's geometry — is a `$:` statement, and Svelte runs those in
+ * a flush of its own. On the frame `reconcile` wakes the machine out of `home`
+ * (nothing drawn there, so `p` is null) the traveler is set *inside* the frame
+ * while `p` is still home's — so a berth routed from that frame prices a trip
+ * against `null`: `pose` → `x_rest(p)` reads `p.tip` and throws. And the throw
+ * is the end of the machine, because `onMount`'s `loop` re-arms its next frame
+ * *after* the frame's work: no gear drawing, no berth taken and no corner
+ * hitbox coming back for the life of the page. That is the restart.
+ *
+ * The rule is the invariant: a frame is priced only when the gear and its parts
+ * are one epoch. The wake's own frame is the wake's alone; the next one has both.
+ */
+test("a wake from home prices no trip: the gear and its parts are one epoch", () => {
+	// scoped to `reconcile`, because `paint` keeps the same guard for the same
+	// reason and one of the two is the frame, the other the drawing
+	const body = machine.slice(
+		machine.indexOf("function reconcile("),
+		machine.indexOf("function lead_now(")
+	);
+	const wake = body.indexOf('if (mode === "home")');
+	const guard = body.indexOf("if (!traveler || !p) return;");
+	const berth = body.indexOf("if (!same_berth(bt_to, berth))");
+	assert.ok(wake > -1 && guard > wake, "the wake is above the guard — it is what sets the half");
+	assert.ok(guard > -1 && berth > -1, "`reconcile` holds the gear, its parts, and the berth");
+	assert.ok(guard < berth, "…and a frame with no parts never prices a trip");
+	// the why, executed rather than asserted twice: the pose machine throws
+	// without parts, from the very `x` a fresh schedule leaves null — which is
+	// the state a wake sets up (`ch_start`), and the state a berth would price
+	assert.equal(start().x, null, "a fresh schedule has no x — the frame a wake is in");
+	assert.throws(() => pose(start(), null, KNOBS), /tip/, "a pose with no parts is a throw");
 });

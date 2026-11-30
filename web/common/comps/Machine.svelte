@@ -485,7 +485,22 @@
 			// the rest pose from *this* gear's parts, not the last island's
 			st = ch_start();
 		}
-		if (!traveler) return;
+		// **`p` is the traveler's geometry, and it is a `$:`** — so it is one
+		// *flush* behind a change made inside this frame, which is exactly what
+		// the wake above is (`sync_traveler` sets the traveler here, while `p` is
+		// still home's, where nothing is drawn: null). A gear with no parts is not
+		// a pose to price, and the berth below is the one place that would try: a
+		// record the socket still holds answers `Details`' `media` from
+		// `subscribeTo`'s memoised store in the island's *first* render, so its
+		// `Takeover` can be up before this machine's first frame on the new
+		// island — and routing that berth read `p.tip` through `x_rest` and threw
+		// (the owner: *the machine looking really small and bugging out after
+		// clicking on a search item and going to kurji to see that item… I end up
+		// having to restart the app*). A thrown frame is the end of the machine:
+		// `loop` re-arms the next rAF *after* the frame's work, so nothing draws,
+		// no berth is taken and no corner hitbox comes back until a reload. The
+		// next frame has both halves, and owes this one nothing.
+		if (!traveler || !p) return;
 		if (dv) return; // the dive owns the stage until it parks
 		// A takeover's berth outranks the launcher's wish, and is honoured only
 		// from the poses that own nothing else: a trip is a trip, and the machine

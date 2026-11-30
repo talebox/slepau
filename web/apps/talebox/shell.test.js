@@ -836,9 +836,11 @@ test("only a screen page subscribes to its own stage row", () => {
  * (nothing drawn there, so `p` is null) the traveler is set *inside* the frame
  * while `p` is still home's — so a berth routed from that frame prices a trip
  * against `null`: `pose` → `x_rest(p)` reads `p.tip` and throws. And the throw
- * is the end of the machine, because `onMount`'s `loop` re-arms its next frame
- * *after* the frame's work: no gear drawing, no berth taken and no corner
- * hitbox coming back for the life of the page. That is the restart.
+ * was the end of the machine then, because `onMount`'s `loop` re-armed its next
+ * frame *after* the frame's work: no gear drawing, no berth taken and no
+ * corner hitbox came back for the life of the page. That was the restart. The
+ * loop now re-arms in a `finally` and says the burn (the cell below), so this
+ * guard is the one that keeps a half-priced frame from burning once a frame.
  *
  * The rule is the invariant: a frame is priced only when the gear and its parts
  * are one epoch. The wake's own frame is the wake's alone; the next one has both.
@@ -861,4 +863,44 @@ test("a wake from home prices no trip: the gear and its parts are one epoch", ()
 	// the state a wake sets up (`ch_start`), and the state a berth would price
 	assert.equal(start().x, null, "a fresh schedule has no x — the frame a wake is in");
 	assert.throws(() => pose(start(), null, KNOBS), /tip/, "a pose with no parts is a throw");
+});
+
+/**
+ * **A throwing frame is a bad frame, never the end of the clock.** The same
+ * owner report as the wake cell above, seen from the other side: `loop` used to
+ * re-arm its next rAF *after* the frame's work, so the one `TypeError` the
+ * berth router threw (221bec19) ended every drawing, berth and hitbox until a
+ * reload. The fix is the loop's, not the guard's — re-arm in `finally`, so the
+ * next frame is owed whatever this one did, and say so: a dead machine is
+ * worse than a logged burn, an unbounded silent log is worse than both
+ * (`slepau/kurji/src/serve.rs::record_sweep_abort`'s rule, on the box side).
+ */
+test("a throwing frame re-arms in the finally, and the burn is said, throttled, and reset", () => {
+	const mount = machine.slice(
+		machine.indexOf("onMount(() => {"),
+		machine.indexOf("function reconcile("),
+	);
+	const loop = mount.slice(
+		mount.indexOf("let burnt = 0;"),
+		mount.indexOf("onDestroy(() => cancelAnimationFrame(raf));"),
+	);
+	// the re-arm is the finally's: whatever the frame did, the next one is owed
+	assert.match(
+		loop,
+		/try \{[\s\S]*\} finally \{\s*raf = requestAnimationFrame\(loop\);\s*\}/,
+		"the frame's work is guarded, and the re-arm is the finally's",
+	);
+	assert.equal(
+		(loop.match(/requestAnimationFrame\(loop\)/g) ?? []).length,
+		2,
+		"two arms and no third: the finally's, and the mount's first",
+	);
+	// never silent: the error goes out with its stack, and a burn is throttled
+	assert.match(loop, /catch \(e\)/, "a thrown frame is described, never swallowed");
+	assert.match(loop, /console\.error\(/, "the first throw is said out loud");
+	assert.match(loop, /BURN_QUIET_MS = \d+/, "the quiet interval is a named constant");
+	assert.match(loop, /t - said >= BURN_QUIET_MS/, "…and the burn is throttled by it");
+	assert.match(loop, /,\s*e,?\s*\)/, "the throw itself (and so its stack) is the line's tail");
+	// and a frame that lands closes the burn, so a second one is news again
+	assert.match(loop, /burnt = 0/, "a good frame resets the count");
 });

@@ -24,6 +24,8 @@ import { get } from "svelte/store"
 
 import { in_app, make_socket, on_resume } from "@stores/bridge"
 import { SocketDB } from "@stores/socket"
+// the row's own patience, the one `place_name` gives every name door
+import { NAME_WAIT_MS } from "./viewer.js"
 
 class ChatsDB extends SocketDB {
 	/** A bare ping is the box saying a conversation moved (a save, a rename,
@@ -75,10 +77,20 @@ export const chat_title = (id) =>
 		// synchronous first value, which is the copy just judged.
 		let first = true
 		let stop
+		// **The read is the row's patience, not the page's.** `viewer.js::place_name`
+		// gives a name `NAME_WAIT_MS` and then goes with "a chat you can't see"; a
+		// subscription still standing after that is a socket held open for a
+		// promise nobody is waiting on. So the never-arrives path stops too — the
+		// unsubscribe outlives the answer, not the caller.
+		const wait = setTimeout(() => {
+			stop?.()
+			yes(null)
+		}, NAME_WAIT_MS)
 		stop = rows$.subscribe((rows) => {
 			if (first) return void (first = false)
 			const name = name_in(rows, id)
 			if (name === undefined) return
+			clearTimeout(wait)
 			stop?.()
 			yes(name)
 		})

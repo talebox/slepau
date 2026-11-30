@@ -43,8 +43,12 @@
 
 	// One clock. `phi` cycles 0→1 over the dialect's duration; `loop` holds
 	// it at the end for the once case, or breathes and restarts.
+	/** the breath between one loop's end and the next's start, ms */
+	const BREATH_MS = 600;
 	let phi = 0;
 	let raf;
+	/** the breath's timer — kept, because it outlives the frame that armed it */
+	let timer;
 	let start_ts;
 	const tick = (ts) => {
 		if (start_ts == null) start_ts = ts;
@@ -53,17 +57,27 @@
 		if (phi < 1) {
 			raf = requestAnimationFrame(tick);
 		} else if (loop) {
-			// pause at the end, then restart — a breath, not a hard cut.
-			setTimeout(() => {
+			// pause at the end, then restart — a breath, not a hard cut. **The
+			// timer is the clock's one owner that a frame cannot hold**: 600 ms
+			// after this frame the rAF is gone and this `setTimeout` is all that
+			// is left, so an island destroyed mid-breath used to wake a
+			// permanent loop nobody draws (`onDestroy` below).
+			timer = setTimeout(() => {
+				timer = null;
 				start_ts = null;
 				raf = requestAnimationFrame(tick);
-			}, 600);
+			}, BREATH_MS);
 		}
 	};
 	onMount(() => {
 		raf = requestAnimationFrame(tick);
 	});
-	onDestroy(() => cancelAnimationFrame(raf));
+	// a `loop` turned off mid-breath must not start the next one either
+	$: if (!loop) clearTimeout(timer);
+	onDestroy(() => {
+		cancelAnimationFrame(raf);
+		clearTimeout(timer);
+	});
 
 	$: scene = (DIALECTS[dialect] ?? DIALECTS.vreji)(phi, k);
 </script>

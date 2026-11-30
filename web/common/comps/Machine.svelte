@@ -415,40 +415,76 @@
 	onMount(() => {
 		reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
 
+		/** Consecutive frames that threw — a good frame puts it back to 0, so a
+		 *  second burn is news again and not the tail of the first. */
+		let burnt = 0;
+		/** What a still-burning frame owes the console, ms. **A dead machine is
+		 *  worse than a logged burn; an unbounded silent log is worse than both**
+		 *  — `slepau/kurji/src/serve.rs::record_sweep_abort`'s rule, the box side
+		 *  of the same promise. The first throw carries its stack; a frame that
+		 *  throws every frame says one line per interval, because a console that
+		 *  repeats itself sixty times a second buries the stack that explains
+		 *  it. Nothing here may be a silent burn. */
+		const BURN_QUIET_MS = 5000;
+		/** when the burn was last said, on the frame clock (`t`) */
+		let said = -Infinity;
+
 		let last = performance.now();
 		const loop = (t) => {
-			// two deltas, and the difference matters: the clamped one is the
-			// physics' (one stalled frame must not teleport a gear), the raw one is
-			// the cover's, which is *measuring* stalled frames (`@utils/calm`).
-			const real = (t - last) / 1000;
-			const dt = Math.min(real, 0.1);
-			last = t;
-			// `document.hidden` is read per frame, never latched from the
-			// visibilitychange event: Android's WebView drops the "visible again"
-			// edge on resume, and a latch that misses it freezes every paint
-			// while the loop keeps spinning. The property is always current.
-			if (!document.hidden && svg) {
-				if (!reduce.matches) phiu += dt / DUR;
-				const s = phiu * DUR;
-				reconcile(s);
-				// A settled berth runs the *same* schedule, and that is the whole claim
-				// the pose makes: a takeover is where the news is being made, so the
-				// machine that reports it had better still be listening. What differs
-				// is only how the readings are drawn — the visit has no corner to roll
-				// out of and the jam no mesh to fall out of, so both are projected onto
-				// the pip instead (`pip`).
-				//
-				// Only where there is somebody to tell, though. Mid-trip the gear is
-				// crossing the outside of the screen, and a berth with no edge is a
-				// takeover that asked the machine to leave — in both, the schedule stays
-				// where it is and the news piles up in `work$`, to be paid as one visit
-				// at whichever end the gear next becomes visible.
-				if ((mode === "parked" || (mode === "berthed" && bt_to?.edge)) && p)
-					st = ch_advance(news(st), dt, p, CK, reduce.matches);
-				step(s, real);
-				paint(s);
+			// **Re-armed in `finally`, before the throw is described.** A frame
+			// that throws is a bad frame, never the end of the clock: the loop
+			// used to re-arm *after* the work, so one TypeError (`reconcile`'s
+			// berth router pricing a `null` traveler, 221bec19) left the shell
+			// with no drawing, no berth and no hitbox until a reload. The work
+			// still runs first — a frame owns its own badness — and the next
+			// frame is owed whatever it did.
+			try {
+				// two deltas, and the difference matters: the clamped one is the
+				// physics' (one stalled frame must not teleport a gear), the raw one is
+				// the cover's, which is *measuring* stalled frames (`@utils/calm`).
+				const real = (t - last) / 1000;
+				const dt = Math.min(real, 0.1);
+				last = t;
+				// `document.hidden` is read per frame, never latched from the
+				// visibilitychange event: Android's WebView drops the "visible again"
+				// edge on resume, and a latch that misses it freezes every paint
+				// while the loop keeps spinning. The property is always current.
+				if (!document.hidden && svg) {
+					if (!reduce.matches) phiu += dt / DUR;
+					const s = phiu * DUR;
+					reconcile(s);
+					// A settled berth runs the *same* schedule, and that is the whole claim
+					// the pose makes: a takeover is where the news is being made, so the
+					// machine that reports it had better still be listening. What differs
+					// is only how the readings are drawn — the visit has no corner to roll
+					// out of and the jam no mesh to fall out of, so both are projected onto
+					// the pip instead (`pip`).
+					//
+					// Only where there is somebody to tell, though. Mid-trip the gear is
+					// crossing the outside of the screen, and a berth with no edge is a
+					// takeover that asked the machine to leave — in both, the schedule stays
+					// where it is and the news piles up in `work$`, to be paid as one visit
+					// at whichever end the gear next becomes visible.
+					if ((mode === "parked" || (mode === "berthed" && bt_to?.edge)) && p)
+						st = ch_advance(news(st), dt, p, CK, reduce.matches);
+					step(s, real);
+					paint(s);
+				}
+				// landed: the burn is over, and the next one is the first
+				burnt = 0;
+			} catch (e) {
+				// the first throw carries the stack, then one line per quiet
+				// interval — the machine is still drawing, and the line says so
+				if (t - said >= BURN_QUIET_MS) {
+					said = t;
+					console.error(
+						`the machine's frame threw (${++burnt} in a row); still drawing`,
+						e,
+					);
+				} else burnt++;
+			} finally {
+				raf = requestAnimationFrame(loop);
 			}
-			raf = requestAnimationFrame(loop);
 		};
 		raf = requestAnimationFrame(loop);
 	});
@@ -496,10 +532,12 @@
 		// island — and routing that berth read `p.tip` through `x_rest` and threw
 		// (the owner: *the machine looking really small and bugging out after
 		// clicking on a search item and going to kurji to see that item… I end up
-		// having to restart the app*). A thrown frame is the end of the machine:
-		// `loop` re-arms the next rAF *after* the frame's work, so nothing draws,
-		// no berth is taken and no corner hitbox comes back until a reload. The
-		// next frame has both halves, and owes this one nothing.
+		// having to restart the app*). A thrown frame used to be the end of the
+		// machine — `loop` re-armed the next rAF *after* the frame's work — and
+		// it still must not price a trip against null: the loop now survives a
+		// throw (and says so), but the guard is what keeps a frame with half an
+		// epoch from burning once a frame. The next frame has both halves, and
+		// owes this one nothing.
 		if (!traveler || !p) return;
 		if (dv) return; // the dive owns the stage until it parks
 		// A takeover's berth outranks the launcher's wish, and is honoured only

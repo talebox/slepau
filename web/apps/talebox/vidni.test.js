@@ -10,7 +10,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
 import { room_source } from "../../common/stores/room_source.js"
-import { CHANNELS, FADE, LAYERED, next_layers, top_of } from "./vidni.js"
+import { CHANNELS, FADE, LAYERED, next_layers, remote_act, top_of } from "./vidni.js"
 import { drawn } from "./stage.js"
 
 const bed = (id, extra = {}) => ({
@@ -371,6 +371,55 @@ test("the strip's ⏮/⏭ are the room's skips, not a ten-second step", () => {
 	assert.match(strip, /songs\s*\n?\s*\? "Previous song"/, "…and so does back");
 	assert.match(strip, /"Back to the start"/, "a single record says what is left of it");
 });
+
+/**
+ * **The room's remote is one table** (`docs/vidni.md` §7.3) — the owner's keys
+ * (2026-11-30): *"can we make the center button play/pause and top/bottom
+ * buttons not do anything for now"*. The answers are cells here and not a
+ * browser in the room; the comps are asked below, because the focus walk and
+ * the ring it drew are the half a pure table cannot hold.
+ */
+test("a remote's keys: arrows are the timeline, the centre is play/pause, the vertical is nothing", () => {
+	assert.equal(remote_act("ArrowLeft"), "prev")
+	assert.equal(remote_act("ArrowRight"), "skip")
+	for (const key of ["Enter", " ", "Spacebar", "MediaPlayPause"])
+		assert.equal(remote_act(key), "toggle", `${key === " " ? "space" : key} is the centre`)
+	for (const key of ["ArrowUp", "ArrowDown", "Tab", "Escape", "a", ""])
+		assert.equal(remote_act(key), null, `${key || "no key"} is not the room's`)
+})
+
+/**
+ * **A television's controls are pressed, never focused** (the owner, 2026-11-30:
+ * the focus look was *"ugly"*, and a centre press landed on whatever the walk
+ * had found). The room keeps one keymap, the three buttons refuse the focus and
+ * the ring the old walk was drawn for is gone.
+ */
+test("the room's controls take no focus, and no ring is left on the glass", () => {
+	const room = readFileSync(new URL("./Vidni.svelte", import.meta.url), "utf8");
+	const strip = readFileSync(new URL("./VidniTransport.svelte", import.meta.url), "utf8");
+	// one keymap, read by the one handler — a private branch would be a second
+	// meaning for a key, and Android's D-pad replay (`app/src/bridge.js`) reaches
+	// this same handler
+	assert.match(room, /remote_act/, "the room asks `vidni.js::remote_act`");
+	assert.doesNotMatch(room, /ArrowRight" \? "skip"/, "no key spelled a second time");
+	// a button is pressed, never focused
+	assert.equal(
+		(strip.match(/^\t+tabindex="-1"$/gm) ?? []).length,
+		3,
+		"all three controls refuse focus"
+	);
+	assert.doesNotMatch(strip, /export function walk/, "no vertical walk between them");
+	assert.doesNotMatch(strip, /button:focus-visible/, "no ring for a remote to leave behind");
+	assert.match(strip, /\.transport button:active/, "a press is the one state a control has");
+	assert.match(room, /:global\(:focus-visible\)/, "and the room draws no browser outline");
+	// **a short OK is the transport's and a held one is §7.10's** (§1): the short
+	// press is read at `keyup`, off the timer that says the hold never fired — one
+	// key, not two presses
+	assert.match(room, /const short = hold_timer !== 0;/);
+	assert.match(room, /if \(short && screen_press\("toggle"\)\) e\.preventDefault\(\);/);
+	// …and the vertical pair is swallowed, not read
+	assert.match(room, /e\.key === "ArrowUp" \|\| e\.key === "ArrowDown"/);
+})
 
 /**
  * **The doc names the store's own function** (`docs/vidni.md` §7.3, §7.5). Three

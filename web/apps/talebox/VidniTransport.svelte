@@ -4,17 +4,24 @@
 	 * every shape the stage wears: the bed's **ring** (`@comps/Waveform`'s dial at
 	 * the gear's own diameter, the three controls in its hollow), the **hairline**
 	 * under a note or a picture, and a **video's guest strip** along the bottom.
-	 * One transport, never two: this strip is what a hand presses and what the
-	 * room's `ArrowUp`/`ArrowDown` walk, whichever shape it wears.
+	 * One transport, never two: this strip is what a hand presses, whichever shape
+	 * it wears — and what the room's keys toggle (`Vidni.svelte::remote_key`),
+	 * never a window a focus walks.
 	 *
 	 * **What this file owns**: the drawing of the three shapes, the words each
-	 * button says, the strip's own focus walk and the rule that a strip that goes
-	 * away blurs what it held. **What it does not own**: which shape is up
+	 * button says, and the rule that a strip that goes away blurs what it held.
+	 * **What it does not own**: which shape is up
 	 * (`transport`, `shown`, `ring_shape`, `ring_up`), what a press *means* — the
 	 * room's acts (`skip()`/`rewind()` on the bed, `present_step`/`present_toggle`
 	 * on a video) are dispatched as events — nor whether the bed is on a session
 	 * (`songs`, published by the room). It reads no store the room already reads:
 	 * the numbers arrive as props.
+	 *
+	 * **Nothing here takes the focus** (the owner, 2026-11-30: the focus look was
+	 * *"ugly"*): the three buttons are `tabindex="-1"`, and the room's remote is
+	 * the page's key handler (`Vidni.svelte::remote_key`) — a television has no
+	 * tab walk, and a centre press that landed on a focused control was the bug.
+	 * The one state a control has is the press under a hand (`:active`).
 	 */
 	import { createEventDispatcher } from "svelte";
 	import Waveform from "@comps/Waveform.svelte";
@@ -51,30 +58,13 @@
 
 	const dispatch = createEventDispatcher();
 
-	/** the transport's strip, bound: the one focusable thing a room has */
+	/** the transport's strip, bound: a browser's own focus can still land inside a
+	 *  strip that is going, and a ring nobody can see is worse than none */
 	let strip;
 
 	// **nothing invisible keeps the focus** (§7.3): the moment the strip goes, a
 	// ring left on one of its buttons is a focus nobody can see or find again
 	$: if (!shown && strip && strip.contains(document.activeElement)) document.activeElement.blur();
-
-	/** **The vertical axis is the strip's walk** (§7.3): `ArrowDown`/`ArrowUp`
-	 *  step through the three controls, and a row with no ring yet lands on the
-	 *  room's own play. Answers whether it had buttons to walk — the room's
-	 *  `remote_key` only takes the key (preventDefault) when it did. */
-	export function walk(step) {
-		const buttons = strip ? [...strip.querySelectorAll("button")] : [];
-		if (!buttons.length) return false;
-		const at = buttons.indexOf(document.activeElement);
-		// nothing in the row yet (a boot, or a hand back from a sheet): the
-		// room's own play is where a remote lands
-		if (at < 0) {
-			(buttons.find((b) => b.classList.contains("go")) ?? buttons[0]).focus();
-			return true;
-		}
-		buttons[(at + step + buttons.length) % buttons.length].focus();
-		return true;
-	}
 </script>
 
 <!-- **A video's is away by default** (#154): a gesture brings it back for
@@ -129,7 +119,7 @@
 	{/if}
 	<div class="row">
 		<button
-			tabindex={shown ? 0 : -1}
+			tabindex="-1"
 			aria-label={transport === "video"
 				? "Back 10 seconds"
 				: songs
@@ -143,7 +133,7 @@
 		</button>
 		<button
 			class="go"
-			tabindex={shown ? 0 : -1}
+			tabindex="-1"
 			aria-label={transport === "video"
 				? present_playing
 					? "Pause"
@@ -167,7 +157,7 @@
 			{/if}
 		</button>
 		<button
-			tabindex={shown ? 0 : -1}
+			tabindex="-1"
 			aria-label={transport === "video"
 				? "Forward 10 seconds"
 				: songs
@@ -253,39 +243,28 @@
 		/* **no outline on the glass** (the owner, 2026-11-27): three white rings
 		   read as three buttons on a control panel, and the room is not one. The
 		   glyphs sit on the room; the primary keeps its own dark body so the
-		   play/pause is still the one you can find from a sofa, and the focus
-		   ring below is still drawn when a remote walks here. */
+		   play/pause is still the one you can find from a sofa. No focus ring
+		   follows: these controls are not tab stops any more (2026-11-30). */
 		border: 0;
 		background: none;
 		color: #fff;
 		cursor: pointer;
 	}
 
-	.transport button:hover,
-	.transport button:focus-visible {
+	.transport button:hover {
 		background: rgba(0, 0, 0, 0.6);
 	}
 
-	/* **The focus ring, and it has to be seen from a sofa** (`docs/vidni.md` §1,
-	   §7.10): a television's only input is a remote, whose D-pad arrives as the
-	   arrow keys the room answers — and a ring you cannot find is the same as
-	   no focus at all. Ours, not the engine's hairline: Chromium's own is a 1px
-	   `auto` outline, which at three metres is invisible, so the width and the
-	   style here are both deliberate. The dark halo keeps the ring legible over a
-	   bright cover, where a bare white outline is not (§7.3's blur can be pale).
-	   `:focus-visible` and not `:focus` so a hand on the glass never sees it. */
-	.transport button:focus-visible {
+	/* **A press is the only state a control has** (the owner, 2026-11-30: the
+	   focus look was *"ugly"*). The ring that used to be drawn here — 3px, then
+	   a dark halo so it could be read over a pale cover — is gone with the walk
+	   that found it: the buttons are `tabindex="-1"` and a remote's centre is
+	   the page's key (`Vidni.svelte::remote_key`), so a control is never focused
+	   by a television and the glass stays one calm picture. `:active` is kept
+	   for the hand on the glass (`transforms` would move the glyph off its
+	   mezzotint; an ink behind it is enough). */
+	.transport button:active {
 		background: rgba(0, 0, 0, 0.72);
-		outline: 3px solid #fff;
-		outline-offset: 4px;
-		box-shadow: 0 0 0 10px rgba(0, 0, 0, 0.55);
-	}
-
-	/* the hairline is a tenth of the strip's height, so its ring is drawn close */
-	.transport.hairline button:focus-visible {
-		outline-width: 2px;
-		outline-offset: 2px;
-		box-shadow: 0 0 0 6px rgba(0, 0, 0, 0.6);
 	}
 
 	.transport .go {
@@ -385,12 +364,13 @@
 		pointer-events: none;
 	}
 
-	/* **Away** (§7.3): not drawn, not pressed, not focused and not read. An
-	   `opacity: 0` alone is a button a tap still finds and a D-pad still walks
-	   — the owner's bug has a second half — so the strip goes
-	   `visibility: hidden` once its fade has run (`transition` holds it for the
-	   200ms), its buttons are `tabindex="-1"` and it carries
-	   `aria-hidden`/`inert` (`VidniTransport.svelte`). */
+	/* **Away** (§7.3): not drawn, not pressed and not read. An `opacity: 0`
+	   alone is still a button a tap finds, and `visibility: hidden` is what
+	   takes it off the glass for good — the owner's bug has a second half — so
+	   the strip goes `visibility: hidden` once its fade has run (`transition`
+	   holds it for the 200ms) and it carries `aria-hidden`/`inert`
+	   (`VidniTransport.svelte`). Its buttons are `tabindex="-1"` in every shape,
+	   shown or away. */
 	.transport.video.away {
 		opacity: 0;
 		visibility: hidden;

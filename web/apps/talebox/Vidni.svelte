@@ -8,10 +8,11 @@
 	 *
 	 * **The room's job is the parts that change the room**: the three channels'
 	 * layer arithmetic (`vidni.js::next_layers`/`top_of`), the transport's shape
-	 * and clock, the keymap (the arrows are the timeline, the vertical axis walks
-	 * the strip), the pointer gesture, and **the way out** (§7.10 — a hold on the
-	 * ground, a sheet, ten seconds of nothing). It draws the room's own ground and
-	 * composes three drawings that each own one thing:
+	 * and clock, the keymap (`vidni.js::remote_act`: the arrows are the timeline,
+	 * the centre is the transport's, the vertical pair is nothing), the pointer
+	 * gesture, and **the way out** (§7.10 — a hold on the ground, a sheet, ten
+	 * seconds of nothing). It draws the room's own ground and composes three
+	 * drawings that each own one thing:
 	 *
 	 * - `VidniStage.svelte` — the layers: the floor's gear, cover, scrim, note,
 	 *   image, video, unknown;
@@ -46,7 +47,7 @@
 	import { peaks_of } from "@stores/peaks";
 	import { turn as turn_pose } from "@stores/pose";
 	import { drawn, transport_shown, STRIP_MS } from "./stage.js";
-	import { FADE, next_layers, top_of } from "./vidni.js";
+	import { FADE, next_layers, remote_act, top_of } from "./vidni.js";
 	import { on_ground, press_hold } from "./hold.js";
 	import VidniStage from "./VidniStage.svelte";
 	import VidniTransport from "./VidniTransport.svelte";
@@ -138,14 +139,20 @@
 		layers.some((l) => l.channel === "bed" && l.arrived);
 	let still = false;
 	let stale;
-	/** the transport, bound: its element is where a remote's vertical axis walks */
-	let transport_el;
 
-	/** **The arrows are the timeline, and the walk is the vertical axis**
-	 *  (`docs/vidni.md` §7.3; the owner, 2026-11-25: *pressing right/left on the
-	 *  screen should skip a song not just forward 10s or so … right always skips
-	 *  forward, left goes to beginning of song except in first 10s in which case it
-	 *  goes to the previous song*).
+	/** **The room's remote** (`docs/vidni.md` §7.3) — `vidni.js::remote_act`'s
+	 *  table and one reader. The arrows are the timeline (the owner, 2026-11-25:
+	 *  *pressing right/left on the screen should skip a song not just forward 10s
+	 *  or so …*), and **the centre is the transport's play/pause** (the owner,
+	 *  2026-11-30: *can we make the center button play/pause and top/bottom
+	 *  buttons not do anything for now*).
+	 *
+	 *  The room used to walk its three controls with `ArrowUp`/`ArrowDown`, which
+	 *  was the WebView's focus walk wearing the room's clothes: a ring read from
+	 *  three metres, and a centre press that landed on whichever control the walk
+	 *  had found — a remote's OK pressed a ⏮. No control is focusable any more
+	 *  (`VidniTransport.svelte`'s `tabindex="-1"`), nothing walks, and the centre
+	 *  means one thing wherever it is pressed.
 	 *
 	 *  **Both arrows are the room's one fold** (`@stores/screens::screen_press` →
 	 *  `@stores/press`): right is the session's next item — the same act a hand's
@@ -157,41 +164,17 @@
 	 *  branch of its own: it hands the verb over and asks whether the press was
 	 *  made.
 	 *
-	 *  Answering `true` means the key was taken, so the focus walk below only ever
-	 *  runs on the vertical axis: `ArrowDown`/`ArrowUp` walk the three controls,
-	 *  which keeps every one of them reachable from a sofa — the horizontal arrows
-	 *  used to do that walk, and they did it *instead of* being the timeline.
-	 *  (`Waveform`'s ring dial keeps its own arrow keys — it is a slider and says so
-	 *  — and it stops their propagation, so a dial that has the focus seeks; the
-	 *  room's focus starts on the transport, which is where a remote lands.) */
-	function timeline_key(e) {
-		if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return false;
-		// **nothing to press is no key taken**: a still over a stopped room, a list's
-		// last item and a film at its own end ask for nothing (`press.js`)
-		if (!screen_press(e.key === "ArrowRight" ? "skip" : "prev")) return false;
-		e.preventDefault();
-		return true;
-	}
-
+	 *  **A held `Enter`/`' '` is not read here**: it is §7.10's way out, and a
+	 *  *short* press of it is the toggle, read at `keyup` — the hold speaks first
+	 *  (`on_keydown`), and one key must not be two presses. */
 	function remote_key(e) {
 		if (e.defaultPrevented) return;
-		if (timeline_key(e)) return;
-		const one_of = { ArrowDown: 1, ArrowUp: -1 };
-		const step = one_of[e.key];
-		if (step === undefined) return;
-		// **a strip that is away is not a place focus can land** (§7.3): the same
-		// arrow brings it back and moves focus once it is drawn — a button under
-		// `visibility: hidden` refuses focus, and one that took it would be a ring
-		// nobody can see
-		if (transport === "video" && !shown) {
-			e.preventDefault();
-			reveal();
-			tick().then(() => transport_el?.walk(step));
-			return;
-		}
-		// the strip only takes the key if it had a row to walk (a room with no
-		// transport at all leaves the arrow to the page)
-		if (transport_el?.walk(step)) e.preventDefault();
+		if (HOLD_KEYS.has(e.key)) return;
+		const act = remote_act(e.key);
+		if (!act) return;
+		// **nothing to press is no key taken**: a still over a stopped room, a list's
+		// last item and a film at its own end ask for nothing (`press.js`)
+		if (screen_press(act)) e.preventDefault();
 	}
 
 	/**
@@ -217,6 +200,7 @@
 		"Enter",
 		" ",
 		"Spacebar",
+		"MediaPlayPause",
 	]);
 	const gesture = press_hold();
 	let sheet = false;
@@ -355,15 +339,21 @@
 	function on_keyup(e) {
 		if (!HOLD_KEYS.has(e.key)) return;
 		// the keyup that ends the press which opened the sheet is not a choice
-		if (!sheet) end();
+		if (sheet) return;
+		// **a short centre press is the transport's play/pause** (the owner,
+		// 2026-11-30) and a held one is §7.10's way out: `hold_timer` is armed by
+		// `on_keydown` and cleared the moment the hold fires, so a timer still on
+		// is exactly "this press was never a hold"
+		const short = hold_timer !== 0;
+		end();
+		if (short && screen_press("toggle")) e.preventDefault();
 	}
 
 	/** **One keydown, two readers.** The hold (§7.10) speaks first: Enter/Space
 	 *  on the ground are its gesture and it preventDefaults them, and with the
-	 *  sheet up a fresh Enter/Space is the choice. A remote's arrows are the
-	 *  transport's own Tab (`remote_key`), which bows out on a `defaultPrevented`
-	 *  event — so the two never fight over a key, and neither needed its own
-	 *  listener. */
+	 *  sheet up a fresh Enter/Space is the choice. The room's own keys are
+	 *  `remote_key`, which bows out on a `defaultPrevented` event — so the two
+	 *  never fight over a key, and neither needed its own listener. */
 	function on_keys(e) {
 		// **a key is a gesture too** (§7.3): the arrows and the OK are every key a
 		// screen has, and any of them brings a video's strip back. The reveal
@@ -371,6 +361,13 @@
 		// `remote_key` only bows out on a `defaultPrevented` someone else wrote
 		if (!sheet && REMOTE_KEYS.has(e.key)) reveal();
 		on_keydown(e);
+		// **the vertical axis is nothing, for now** (the owner, 2026-11-30):
+		// swallowed here so neither the WebView's focus walk nor the page can
+		// answer a key the room does not use
+		if (!e.defaultPrevented && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+			e.preventDefault();
+			return;
+		}
 		remote_key(e);
 	}
 
@@ -451,7 +448,6 @@
 	     picture and the video's own. -->
 	{#if transport !== "none" || bed_here}
 		<VidniTransport
-			bind:this={transport_el}
 			{transport}
 			{shown}
 			{ring_shape}
@@ -528,5 +524,16 @@
 		/* the cover's scale(1.12) is deliberate (no blur edge); paint containment
 		   keeps that overflow out of the page's own scrollable width */
 		contain: paint;
+	}
+
+	/* **The room shows no focus ring** (the owner, 2026-11-30: the focus look
+	   was *"ugly"*). Nothing on the glass is reachable by a focus walk — the
+	   transport's controls are `tabindex="-1"` and the remote's keys are the
+	   page's own (`remote_key`, `vidni.js::remote_act`) — so a ring here can only
+	   be a browser's leftover, and a press is the one state a control has
+	   (`VidniTransport.svelte`'s `:active`). `:global` because the ring's dial is
+	   `@comps/Waveform`'s, drawn for a hand's page and not this one. */
+	.vidni :global(:focus-visible) {
+		outline: none;
 	}
 </style>

@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.View
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
@@ -90,6 +91,49 @@ class MainActivity : TauriActivity() {
   override fun onPause() {
     super.onPause()
     visible = false
+  }
+
+  /**
+   * **A television's remote is the page's** (`docs/vidni.md` §7.3).
+   *
+   * The WebView's own answer to a D-pad is the browser's: centre raises a click
+   * on whatever has the focus, and up/down walk the focus between controls —
+   * which is exactly what the room does not want (the owner, 2026-11-30: *"could
+   * we make the center button play/pause and top/bottom buttons not do anything
+   * for now"*). So the keys are taken before the WebView sees them and replayed
+   * as the page's own `keydown`/`keyup` (`Remote.key` → `commands::key` →
+   * `bridge.js`), where the room's one keymap lives (`Vidni.svelte`,
+   * `vidni.js::remote_act`).
+   *
+   * **Consuming them is the double-fire guard**: a key that returns `true` here
+   * never reaches the WebView, so the page hears the replay and nothing else.
+   * Only a screen does this — `Vidni.screen()` is the pose's own word
+   * (`commands::screen_awake`) — because a hand's media keys are its media
+   * session's (`NowPlaying.kt`), and a hand has no D-pad.
+   */
+  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    if (!Vidni.screen()) return super.dispatchKeyEvent(event)
+    val phase = when (event.action) {
+      KeyEvent.ACTION_DOWN -> "down"
+      KeyEvent.ACTION_UP -> "up"
+      else -> return super.dispatchKeyEvent(event)
+    }
+    val key = when (event.keyCode) {
+      KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> "Enter"
+      // **a media key with a session held is the session's** (`NowPlaying.kt`):
+      // the system routes media buttons to the `MediaSession`, whose callback
+      // presses the same page (`talebox://media` → `stores/sound.js`), so taking
+      // the key here as well would press one press twice. With no session held
+      // (a film's own strip, a still), this is the only road left.
+      KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ->
+        if (Playing.held()) return super.dispatchKeyEvent(event) else "MediaPlayPause"
+      // **the vertical axis is nothing, for now**: consumed and never replayed,
+      // so neither the WebView nor the page moves anything
+      KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> return true
+      else -> return super.dispatchKeyEvent(event)
+    }
+    Remote.key(key, phase, event.repeatCount > 0)
+    return true
   }
 
   /**

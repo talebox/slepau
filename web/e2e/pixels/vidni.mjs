@@ -73,13 +73,13 @@
  *                gear turns while motion is allowed and stands still under
  *                reduce; the room lands on the ring alone, and on the gear alone
  *                after the hand's Stop.
- *   dpad         the room without a pointer: every control under the stage is
- *                focusable and shows a ring of **ours** (≥2px, solid, read off
- *                the computed style after focusing), a real arrow key moves the
- *                focus along the row and wraps at both ends, a real Enter on the
- *                focused control raises a click, and the ring is *painted* (the
- *                pixels beside the button are bright). Structural proof of a
- *                remote's road, not a remote — `docs/vidni.md` §1, §6.
+ *   remote       the room a television's D-pad drives (the owner, 2026-11-30:
+ *                the centre is play/pause, the vertical pair nothing): no
+ *                control under the stage is a tab stop (`tabIndex < 0`), no
+ *                ring is drawn, a real ↓ ↓ ↓ ↑ moves the focus nowhere, and a
+ *                real Enter on the ground toggles the transport it says.
+ *                Structural proof of a remote's road, not a remote —
+ *                `docs/vidni.md` §1, §6.
  *   fade-mid     with motion allowed, ~1 s into a cue's record change: the
  *                arriving layer's opacity is strictly between 0 and 1, and the
  *                shot's mean luminance is between the two landed ends'.
@@ -2771,159 +2771,117 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	)
 	await shoot("sound", size)
 
-	// ── dpad: the room a remote can drive ─────────────────────────────────
-	// **A television has no pointer** (`docs/vidni.md` §1), so every control the
-	// stage draws has to be reachable with arrows and OK *and* has to show
-	// focus: a ring nobody can see is a button nobody can press. The D-pad
-	// reaches the page as arrow keys (`KEYCODE_DPAD_DOWN` → `ArrowDown`), and the
-	// **row is walked with the vertical axis** since the horizontal arrows became
-	// the timeline (§7.3, `skip-key`): one row's worth of motion, no behaviour
-	// lost. Chromium moves focus on nothing by itself, spatial navigation being
-	// off, so this is `Vidni.svelte::remote_key`'s walk — and the ring is read off
-	// the computed style *after focusing*, because that is the only place a
-	// stylesheet's promise can be checked.
+	// ── remote: the room a television's D-pad drives ──────────────────────
+	// **The rule turned over** (the owner, 2026-11-30: *"can we make the center
+	// button play/pause and top/bottom buttons not do anything for now"*). The
+	// room's keys are the page's own (`Vidni.svelte::remote_key`,
+	// `vidni.js::remote_act`): `←`/`→` are the timeline (`skip-key` below), the
+	// **centre is the transport's play/pause**, and the vertical pair is
+	// **nothing**. No control under the stage is a tab stop and no control draws
+	// a ring: a television's OK must never land on a button, because the button
+	// it lands on is the one it presses.
 	//
-	// **This is structural proof, not a television's remote.** It says the row
-	// is reachable and drawn; it cannot say that a real remote sends these keys,
-	// that its OK arrives as `Enter`, or that 3px of white reads from a sofa —
-	// those are §6's ledger and a device's answer.
-	const dpad = await page.eval(`(() => {
-		const strip = document.querySelector(".vidni .transport")
-		const els = [...document.querySelectorAll(".vidni button, .vidni [tabindex], .vidni a[href]")]
+	// **This is structural proof, not a television's remote.** It says the room
+	// offers no focus, that the vertical pair moves it nowhere, and that the
+	// centre reaches the transport. It cannot say that a real remote's keys are
+	// these keys — Android consumes them before the WebView
+	// (`MainActivity.dispatchKeyEvent`) and replays them through the bridge
+	// (`talebox://key`) — or that 3 px of white reads from a sofa: those are
+	// §6's ledger and a device's answer.
+	const remote = await page.eval(`(() => {
+		// **the room's controls** — the buttons and anything else a press or a form
+		// would reach. The ring's dial is @comps/Waveform's slider (role=slider, a
+		// hand's keyboard), and it is the one focusable thing left: no D-pad lands
+		// on it, and the room draws no ring for it either.
+		const els = [...document.querySelectorAll(".vidni button, .vidni a[href], .vidni input, .vidni select, .vidni textarea")]
 		const rows = els.map((el) => {
+			// focus it the way the old checkpoint did, then read what the room
+			// promises now: no tab stop, and no ring of ours
 			el.focus()
 			const cs = getComputedStyle(el)
-			return {
+			const row = {
 				label: (el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 24),
 				tabIndex: el.tabIndex,
-				disabled: el.disabled === true || el.getAttribute("aria-disabled") === "true",
-				reached: document.activeElement === el,
 				ring: el.matches(":focus-visible"),
 				style: cs.outlineStyle,
 				width: parseFloat(cs.outlineWidth) || 0,
-				color: cs.outlineColor,
 			}
+			el.blur()
+			return row
 		})
-		// start from a known end so a key's move is unambiguous, and count real
-		// clicks to prove OK reaches the control it is drawn on
-		window.__dpad_clicks = 0
-		document.addEventListener("click", () => window.__dpad_clicks++, true)
-		const buttons = [...strip.querySelectorAll("button")]
-		if (buttons.length) buttons[0].focus()
-		return { rows, count: rows.length, buttons: buttons.length }
+		return { rows, count: rows.length }
 	})()`)
-	// a real Tab first: the keyboard is the modality a remote is, and it is what
-	// makes a `:focus-visible` honest. Then back to the row's first control, so
-	// what the arrows do below is a known start.
-	await page.key("Tab", { keyCode: 9 })
-	await page.eval(`document.querySelectorAll(".vidni .transport button")[0].focus()`)
-	const walk_focus = async (key, keyCode) => {
-		await page.key(key, { keyCode })
-		return page.eval(`(() => {
-			const buttons = [...document.querySelectorAll(".vidni .transport button")]
-			return { at: buttons.indexOf(document.activeElement), count: buttons.length }
+	/** where a key left the focus — `"body"` when nothing took it */
+	const focus_at = () =>
+		page.eval(`(() => {
+			const at = document.activeElement
+			return at && at !== document.body ? (at.getAttribute("aria-label") || at.tagName) : "body"
 		})()`)
+	// a real arrow key is the desk's D-pad: three down and one up, the walk the
+	// old checkpoint made, must now move nothing
+	const down_at = []
+	for (let i = 0; i < 3; i++) {
+		await page.key("ArrowDown", { keyCode: 40 })
+		down_at.push(await focus_at())
 	}
-	// one full lap from the first control: ↓ ↓ ↓ wraps to it, ↑ wraps back
-	const downs = [
-		await walk_focus("ArrowDown", 40),
-		await walk_focus("ArrowDown", 40),
-		await walk_focus("ArrowDown", 40),
-	]
-	const left = await walk_focus("ArrowUp", 38)
-	// **and OK**: a real Enter on whatever is focused — the type a device sends a
-	// remote's centre button as (`\r` text; a raw keydown activates nothing)
-	await page.cmd("Input.dispatchKeyEvent", {
-		type: "keyDown",
-		key: "Enter",
-		code: "Enter",
-		windowsVirtualKeyCode: 13,
-		nativeVirtualKeyCode: 13,
-		text: "\r",
-	})
-	await page.cmd("Input.dispatchKeyEvent", {
-		type: "keyUp",
-		key: "Enter",
-		code: "Enter",
-		windowsVirtualKeyCode: 13,
-		nativeVirtualKeyCode: 13,
-	})
-	const clicks = await page.eval(`window.__dpad_clicks`)
-	add(
-		"every_control_is_focusable",
-		dpad.count > 0 && dpad.rows.every((r) => r.reached && r.tabIndex >= 0 && !r.disabled),
-		`${dpad.count} interactive elements under the stage: ` +
-			dpad.rows.map((r) => `"${r.label}" tabIndex ${r.tabIndex}${r.disabled ? " DISABLED" : ""}`).join(", "),
+	await page.key("ArrowUp", { keyCode: 38 })
+	const up_at = await focus_at()
+	// **and OK is the transport's**, not a click on a control: a real Enter's
+	// keydown/keyup on the ground is the *short* press `Vidni.svelte` reads at
+	// `keyup` (a held one is §7.10's way out, which this walk does not spend)
+	const go_said = () =>
+		page.eval(`document.querySelector(".vidni .transport .go")?.getAttribute("aria-label") ?? ""`)
+	const before = await go_said()
+	await page.key("Enter", { keyCode: 13 })
+	const flipped = await wait_for(
+		page,
+		`document.querySelector(".vidni .transport .go")?.getAttribute("aria-label") !== ${JSON.stringify(before)}`,
+		"the room's OK pressed its own transport",
+		5000,
 	)
-	// ours, not the engine's hairline: a `1px auto` outline is what a page gets
-	// for free and what nobody can see from across a room
+		.then(() => true)
+		.catch(() => false)
 	add(
-		"every_control_shows_focus",
-		dpad.count > 0 && dpad.rows.every((r) => r.ring && r.width >= 2 && r.style === "solid"),
-		`after focusing: ` +
-			dpad.rows
-				.map((r) => `"${r.label}" ${r.style} ${r.width}px ${r.color} (focus-visible ${r.ring})`)
-				.join(", "),
-	)
-	// the ring is painted, not only declared: the pixels beside a control's own
-	// box are brighter with the ring than with none
-	await page.eval(`document.querySelectorAll(".vidni .transport button")[1].focus()`)
-	await page.settle()
-	const ring_box = dpad.buttons
-		? await page.eval(`(() => {
-			const b = document.querySelectorAll(".vidni .transport button")[1].getBoundingClientRect()
-			return { x: b.x, y: b.y, w: b.width, h: b.height }
-		})()`)
-		: null
-	const ring_px = ring_box
-		? pixels(await page.screenshot(), {
-				x: Math.round(ring_box.x - 8),
-				y: Math.round(ring_box.y + ring_box.h / 2 - 2),
-				right: Math.round(ring_box.x - 2),
-				bottom: Math.round(ring_box.y + ring_box.h / 2 + 2),
-			})
-		: null
-	add(
-		"the_focus_ring_is_painted",
-		!!ring_px && ring_px.bright > 0,
-		ring_px
-			? `the 6x4px strip just left of the focused control is ${(ring_px.bright * 100).toFixed(2)}% bright (mean ${ring_px.mean.toFixed(1)})`
-			: "no control to measure",
-	)
-	const lap = [...downs, left].map((r) => r.at).join("→")
-	add(
-		"arrows_move_the_focus",
-		dpad.buttons === 3 &&
-			downs[0].at === 1 &&
-			downs[1].at === 2 &&
-			downs[2].at === 0 &&
-			left.at === 2,
-		`from control 0: ↓ ↓ ↓ ↑ landed on ${lap} of ${dpad.buttons} (want 1→2→0→2)`,
+		"no_control_takes_focus",
+		remote.count > 0 && remote.rows.every((r) => r.tabIndex < 0),
+		`${remote.count} interactive elements under the stage, tabIndexes ` +
+			remote.rows.map((r) => r.tabIndex).join("/"),
 	)
 	add(
-		"ok_reaches_the_control",
-		clicks >= 1,
-		`a real Enter on the focused control raised ${clicks} click(s)`,
+		"no_ring_is_drawn",
+		remote.count > 0 && remote.rows.every((r) => !r.ring || r.width === 0),
+		`focused one at a time: ` +
+			remote.rows.map((r) => `"${r.label}" ${r.style} ${r.width}px`).join(", "),
 	)
-	evidence(`dpad-${size.name}`, {
-		controls: dpad.count,
-		rows: dpad.rows.map((r) => ({
+	add(
+		"the_vertical_pair_moves_nothing",
+		down_at.length === 3 && down_at.every((at) => at === "body") && up_at === "body",
+		`↓ ↓ ↓ ↑ left the focus on ${[...down_at, up_at].map((s) => `"${s}"`).join(" ")}`,
+	)
+	add(
+		"ok_is_the_transport",
+		flipped,
+		`a real Enter on the ground: the transport said "${before}" and ` +
+			(flipped ? "then changed" : "did not change"),
+	)
+	evidence(`remote-${size.name}`, {
+		controls: remote.count,
+		rows: remote.rows.map((r) => ({
 			label: r.label,
 			tabIndex: r.tabIndex,
-			disabled: r.disabled,
-			outline: `${r.style} ${r.width}px`,
 			focus_visible: r.ring,
+			outline: `${r.style} ${r.width}px`,
 		})),
-		lap: [...downs, left].map((r) => r.at),
-		clicks,
-		ring_bright_pct: ring_px ? +(ring_px.bright * 100).toFixed(2) : null,
+		focus: [...down_at, up_at],
+		centre: { before, flipped },
 	})
 	console.log(
-		`[pixels]   vidni dpad ${size.name}: ${dpad.count} controls, outlines ` +
-			dpad.rows.map((r) => `${r.style} ${r.width}px`).join(" / ") +
-			`, arrows ${lap}, Enter ${clicks} click(s), ring ${ring_px ? `${(ring_px.bright * 100).toFixed(2)}%` : "-"}`,
+		`[pixels]   vidni remote ${size.name}: ${remote.count} controls (tabIndex ` +
+			remote.rows.map((r) => r.tabIndex).join("/") +
+			`), ↓↓↓↑ left the focus on ${[...down_at, up_at].join("→")}, ` +
+			`the centre ${flipped ? "moved" : "did not move"} "${before}"`,
 	)
-	await shoot("dpad", size)
+	await shoot("remote", size)
 	// ── the mark inside the middle button, in both states ───────────────
 	// A pause mark is two strokes with no area: **filled, it draws nothing** —
 	// the app's pause button was an empty circle on WebKitGTK (2026-11-21),
@@ -5064,7 +5022,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			came.aria === null &&
 			came.buttons.length === 3 &&
 			came.over_band === 0 &&
-			came.buttons.every((b) => b.tabIndex === 0 && b.box.y > came.viewport.h / 2 && b.box.h >= 56),
+			came.buttons.every((b) => b.tabIndex === -1 && b.box.y > came.viewport.h / 2 && b.box.h >= 56),
 		`after a pointer move the strip is "${came.transport}" at opacity ${came.opacity} (${came.visibility}), ` +
 			`its controls at ` +
 			came.buttons
@@ -5072,21 +5030,22 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 				.join(", ") +
 			` of a ${came.viewport.h}-tall room`,
 	)
-	// **a remote's arrow lands in it** (§1): the same keys `remote_key` walks the
-	// transport with, and the 3px ring the `dpad` checkpoint built — a television
-	// has no pointer, so this is the only way its controls are reached. The walk
-	// is the **vertical** axis since the horizontal arrows became the timeline
-	// (§7.3, `skip-key`), so a video's row is reached with `ArrowUp`.
+	// **a key of the room's remote lands in it** (§1): any of them brings a video's
+	// strip back (`on_keys`'s reveal), and no control takes the focus — the strip
+	// is reached by the room's own keys, never by a tab walk.
 	await page.key("ArrowUp", { keyCode: 38 })
 	await sleep(200)
 	const focused = await page.eval(STRIP_STATE)
-	const on = focused.buttons.find((b) => b.focused)
 	add(
-		"the_strip_keeps_the_sofa_ring",
-		!!on && on.ring.style === "solid" && on.ring.width >= 3 && on.ring.focus_visible,
-		on
-			? `the focused control ("${on.label}") wears ${on.ring.style} ${on.ring.width}px ${on.ring.color} (focus-visible ${on.ring.focus_visible})`
-			: "no control in the strip took the focus",
+		"the_strip_takes_no_focus",
+		focused.transport === "video" &&
+			focused.opacity === 1 &&
+			focused.aria === null &&
+			focused.buttons.every((b) => !b.focused && b.tabIndex === -1),
+		`after ArrowUp the strip is "${focused.transport}" and ` +
+			focused.buttons
+				.map((b) => `"${b.label}" tabIndex ${b.tabIndex}${b.focused ? " FOCUSED" : ""}`)
+				.join(", "),
 	)
 	await shoot("video-shown", size)
 	// **it does the job**: the middle control pauses the video's own element
@@ -5108,7 +5067,7 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			held.playing?.paused === true &&
 			still_held.buttons.some((b) => b.label === "Play") &&
 			still_held.opacity === 1 &&
-			still_held.buttons.every((b) => b.tabIndex === 0),
+			still_held.buttons.every((b) => b.tabIndex === -1),
 		`a click on the middle control left the picture ${held.playing?.paused ? "paused" : "playing"} ` +
 			`(${still_held.buttons.map((b) => b.label).join("/")}), and 3.6 s later the strip is ` +
 			`still at opacity ${still_held.opacity} with tabIndex ${still_held.buttons.map((b) => b.tabIndex).join("/")}`,

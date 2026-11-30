@@ -450,6 +450,23 @@ The webview renders; the core owns the network.\n\n"
 				})
 			});
 
+			// A screen's remote is the page's too (`Vidni.svelte`'s one keymap,
+			// `vidni.js::remote_act`): Android consumes the D-pad key before the
+			// WebView can answer it with a focus walk or a click on whatever has the
+			// focus (`MainActivity.dispatchKeyEvent`), and the page hears the key from
+			// here instead — one press, one answer.
+			#[cfg(target_os = "android")]
+			commands::keys_with({
+				let handle = handle.clone();
+				Arc::new(move |key: &str, phase: &str, repeat: bool| {
+					core::emit(
+						&handle,
+						commands::EV_KEY,
+						serde_json::json!({ "key": key, "phase": phase, "repeat": repeat }),
+					);
+				})
+			});
+
 			// How a notice reaches a person. The desktop has a service for
 			// it; a phone says nothing here on purpose — the OS channel
 			// speaks for it, on the far side of the same door. Either way the

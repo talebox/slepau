@@ -1694,7 +1694,7 @@ export const rewind = () => screen_press("prev")
  *  here: a **reel**'s items move on `advance_reel`'s own clock, a screen with no
  *  list steps +10 s (the only thing left to mean, §7.3), and a list's last item
  *  asks for nothing (§7.9's answered question). The screen's `ArrowRight` is
- *  this act (`Vidni.svelte::timeline_key`), which is the same one a hand's
+ *  this act (`Vidni.svelte::remote_key`), which is the same one a hand's
  *  `skip` sends.
  */
 export const skip = () => screen_press("skip")

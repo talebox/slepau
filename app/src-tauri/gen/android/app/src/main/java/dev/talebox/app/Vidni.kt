@@ -15,7 +15,10 @@
 // nothing — it only reads what Android already knows.
 //
 // The pose's **other** half lives here too, and it is one flag: a screen's
-// window stays lit (`commands::screen_awake`) — see `awake` below.
+// window stays lit (`commands::screen_awake`) — see `awake` below. And the
+// screen's **input** half: a television's remote is the page's keymap, so the
+// keys Android would answer with a focus walk are replayed into the page
+// (`Remote`, `MainActivity.dispatchKeyEvent`).
 package dev.talebox.app
 
 import android.app.Activity
@@ -102,6 +105,12 @@ class Vidni(private val activity: Activity) : Plugin(activity) {
       lit(activity, said)
     }
 
+    /** **Is this window a screen?** The pose's own word, said by the page
+     *  (`commands::screen_awake`) and the gate on a remote's keys: a hand's
+     *  media keys belong to its media session (`NowPlaying.kt`), and a hand has
+     *  no D-pad to take. Before the page has said anything, this is a hand. */
+    @JvmStatic fun screen(): Boolean = said
+
     private fun lit(activity: Activity, awake: Boolean) {
       val window = activity.window
       val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
@@ -114,4 +123,21 @@ class Vidni(private val activity: Activity) : Plugin(activity) {
       }
     }
   }
+}
+
+/**
+ * **A television's remote, said to the page** — the other half of the room's
+ * one keymap (`Vidni.svelte`, `vidni.js::remote_act`).
+ *
+ * `MainActivity.dispatchKeyEvent` consumes the Android event (the WebView would
+ * otherwise raise a click on whatever has the focus, and walk it with up/down)
+ * and calls this, so **one press is one answer**: the page hears the bridge's
+ * replay (`bridge.js`'s `talebox://key`) and nothing else. The page is what
+ * says what a key means; this side only carries it.
+ */
+object Remote {
+  /** One key down or up: the name a DOM `key` would carry, the phase
+   *  (`"down"`/`"up"`), and whether Android called it a repeat. The core's end
+   *  is `commands::key` (`commands.rs`). */
+  @JvmStatic external fun key(key: String, phase: String, repeat: Boolean)
 }

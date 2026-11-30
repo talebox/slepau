@@ -24,6 +24,9 @@
  *   - `now_playing(state)` / `now_playing_clear()` / `on_media(cb)` -> the
  *     phone's media notification, both ways: one sound as the shade draws it,
  *     and the keys it presses back (`NowPlaying.kt`, `commands::now_playing`).
+ *   - the screen's remote (`talebox://key`) -> the page's own `keydown`/`keyup`
+ *     (`Vidni.kt`, `MainActivity.dispatchKeyEvent`): a television's D-pad is the
+ *     room's keymap (`Vidni.svelte`) and never the WebView's focus walk.
  *
  * …and the family seam — `family()`, `families()`, `switch_family(root)`,
  * and `nearby()` (the boxes in this house, for an install that knows no
@@ -738,6 +741,40 @@
 			}
 		}
 	})
+
+	// ── the room's remote ───────────────────────────────────────────────────
+	/**
+	 * **A screen's remote key, replayed as the page's own** (`docs/vidni.md`
+	 * §7.3, `MainActivity.dispatchKeyEvent`): a television's centre and its
+	 * vertical pair never reach the WebView, because the WebView's own answer to
+	 * them is the browser's — centre raises a click on whatever has the focus, and
+	 * up/down walk it. The room has exactly **one** key handler (`Vidni.svelte`'s
+	 * `on_keys`), so the key is replayed here as the `keydown`/`keyup` a keyboard
+	 * would send and the page's own table decides what it means; a second road
+	 * that pressed an act directly would be a second keymap, and the two would
+	 * drift.
+	 *
+	 * **The Android event is consumed**, which is what keeps one press from being
+	 * answered twice: Kotlin returns `true` from `dispatchKeyEvent` and only then
+	 * calls `Remote.key`, so the WebView never delivers its own copy — this replay
+	 * is the only one the page hears.
+	 */
+	const key_event = (cmd) => {
+		// outside a webview (a test, a shell with no DOM) there is nothing to send
+		// a key to
+		if (typeof KeyboardEvent !== "function") return
+		const target = globalThis.document
+		if (typeof target?.dispatchEvent !== "function") return
+		target.dispatchEvent(
+			new KeyboardEvent(cmd?.phase === "up" ? "keyup" : "keydown", {
+				key: String(cmd?.key ?? ""),
+				repeat: !!cmd?.repeat,
+				bubbles: true,
+				cancelable: true,
+			})
+		)
+	}
+	listen("talebox://key", key_event)
 
 	globalThis.__talebox__ = {
 		version: 1,

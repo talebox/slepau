@@ -20,6 +20,19 @@ const listeners = new Map()
 const clicked = []
 /** Every anchor the bridge made — so the outside-landing mark can be read */
 const created = []
+/** Every event the bridge replayed on the document — a remote's key, today */
+const dispatched = []
+/**
+ * A `KeyboardEvent` the way a webview has one. Node has none, and the bridge
+ * must not invent a key outside a page (`bridge.js`'s `key_event`): a test that
+ * ran there would be asking a guard it also proves.
+ */
+globalThis.KeyboardEvent = class {
+	constructor(type, init) {
+		Object.assign(this, init)
+		this.type = type
+	}
+}
 
 /** What the *real* fetch was handed — i.e. what the bridge declined to carry */
 const passed = []
@@ -54,6 +67,7 @@ globalThis.history = {
 const on_document = new Map()
 globalThis.document = {
 	addEventListener: (event, cb) => on_document.set(event, cb),
+	dispatchEvent: (e) => dispatched.push(e),
 	body: { appendChild: () => {} },
 	createElement: () => {
 		const a = {
@@ -585,6 +599,28 @@ test("a sound reaches the phone's card, and the card's keys reach the page", asy
 	stop()
 	media({ payload: { action: "play", position: 0 } })
 	assert.equal(pressed.length, 1, "released means released")
+})
+
+test("a screen's remote key is replayed as the page's own keydown", async () => {
+	// **One handler, one keymap** (`docs/vidni.md` §7.3): Android consumes the
+	// D-pad event (`MainActivity.dispatchKeyEvent`), so the WebView never answers
+	// it — the page hears exactly this replay, which a keyboard would have sent
+	// natively. Kotlin's half of the guard is that `return true`.
+	const key = listeners.get("talebox://key")
+	assert.equal(typeof key, "function", "the bridge listens for the room's keys")
+	dispatched.length = 0
+	key({ payload: { key: "Enter", phase: "down", repeat: false } })
+	key({ payload: { key: "Enter", phase: "up", repeat: false } })
+	key({ payload: { key: "MediaPlayPause", phase: "down", repeat: true } })
+	assert.deepEqual(
+		dispatched.map((e) => [e.type, e.key, e.repeat, e.bubbles, e.cancelable]),
+		[
+			["keydown", "Enter", false, true, true],
+			["keyup", "Enter", false, true, true],
+			["keydown", "MediaPlayPause", true, true, true],
+		],
+		"the phase is the event type, and a repeat is a repeat"
+	)
 })
 
 test("a clicked notice becomes an <a> click, not a pushState", async () => {

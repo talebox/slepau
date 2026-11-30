@@ -164,3 +164,39 @@ export const top_of = (layers) => {
 	const live = (layers ?? []).filter((l) => !l.leaving)
 	return live.length ? live[live.length - 1].key : null
 }
+
+/**
+ * **The room's remote, as one table** (`docs/vidni.md` §7.3) — what a key a
+ * television has *means*, or `null` for one the room lets go. `Vidni.svelte` is
+ * the only caller, and it is the only keymap a screen has: the browser's own
+ * `keydown` reaches it directly, and Android's D-pad reaches it replayed
+ * through the bridge (`MainActivity.dispatchKeyEvent` → `Remote.key` →
+ * `app/src/bridge.js`), so a second road cannot mean a second thing.
+ *
+ * The arrows are the timeline (§7.3). **The centre is the transport's
+ * play/pause** (the owner, 2026-11-30: *"could we make the center button
+ * play/pause and top/bottom buttons not do anything for now"*) — it used to be
+ * the browser's click on whatever had the focus, which is why a remote's OK
+ * pressed a ⏮. The vertical pair is **nothing**: it is not in the table, and
+ * the page swallows it so the WebView cannot walk a focus ring the room no
+ * longer draws.
+ *
+ * `Enter`/`' '` are also the way out's hold (`Vidni.svelte`'s `HOLD_KEYS`): the
+ * hold speaks first, so a *short* press of them is this table's toggle, read at
+ * `keyup` — a held one is §7.10's sheet and presses nothing.
+ */
+export const remote_act = (key) => {
+	switch (key) {
+		case "ArrowLeft":
+			return "prev"
+		case "ArrowRight":
+			return "skip"
+		case "Enter":
+		case " ":
+		case "Spacebar":
+		case "MediaPlayPause":
+			return "toggle"
+		default:
+			return null
+	}
+}

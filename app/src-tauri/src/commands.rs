@@ -466,6 +466,31 @@ pub fn media(action: &str, position: f64) {
 	}
 }
 
+/// **The screen's remote, from the hardware** (`Vidni.kt`,
+/// `MainActivity.dispatchKeyEvent`): one key down or up, as the page's own
+/// `keydown`/`keyup` would carry it. The page is the only thing that says what
+/// a key *means* (`Vidni.svelte`, `vidni.js::remote_act`), and the Android event
+/// never reaches the WebView — Kotlin consumed it — so this is the **only** copy
+/// of a screen's D-pad press: one press, one answer.
+pub const EV_KEY: &str = "talebox://key";
+
+/// Says what a screen's key means, once, from `setup`: `bridge.js` replays it
+/// as the page's own key event, which is the one key handler the room has.
+pub type Keyed = Arc<dyn Fn(&str, &str, bool) + Send + Sync>;
+
+static KEY: std::sync::Mutex<Option<Keyed>> = std::sync::Mutex::new(None);
+
+/// Says what a screen's key means, once, from `setup`.
+pub fn keys_with(report: Keyed) { *KEY.mlock() = Some(report); }
+
+/// One key of a screen's remote: the name a DOM `key` would carry, the phase
+/// (`"down"`/`"up"`), and whether Android called it a repeat.
+pub fn key(name: &str, phase: &str, repeat: bool) {
+	if let Some(report) = KEY.mlock().clone() {
+		report(name, phase, repeat);
+	}
+}
+
 /// Android's end of the notification's transport: one plain function, called
 /// from `Playing.kt` on whatever thread the session's callback runs on.
 #[cfg(target_os = "android")]
@@ -490,6 +515,30 @@ pub mod android {
 		};
 		let _ =
 			std::panic::catch_unwind(AssertUnwindSafe(|| super::media(&action, position)));
+	}
+
+	/// `Remote.key(key, phase, repeat)` — a screen's remote pressed a key
+	/// (`MainActivity.dispatchKeyEvent` consumed the Android event, so the page
+	/// hears this replay and nothing else). The same never-cross-JNI rule as
+	/// `Playing.report`: a television aborting because a remote's key went
+	/// nowhere is far worse than the key.
+	#[unsafe(no_mangle)]
+	pub extern "system" fn Java_dev_talebox_app_Remote_key<'a>(
+		mut env: JNIEnv<'a>,
+		_class: JClass<'a>,
+		key: JString<'a>,
+		phase: JString<'a>,
+		repeat: u8,
+	) {
+		let Some(key) = env.get_string(&key).ok().map(Into::<String>::into) else {
+			return;
+		};
+		let Some(phase) = env.get_string(&phase).ok().map(Into::<String>::into) else {
+			return;
+		};
+		let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+			super::key(&key, &phase, repeat != 0)
+		}));
 	}
 }
 

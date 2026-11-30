@@ -20,3 +20,6 @@
 /src-tauri/icons
 /src-tauri/gen/android/app/src/main/res/mipmap-*/*.png
 /src-tauri/gen/android/app/src/main/res/drawable-xhdpi/banner.png
+
+# Kotlin's own compiler daemon dir — a build side-effect, never a source
+.kotlin/

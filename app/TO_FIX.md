@@ -42,20 +42,24 @@ promptly and re-request 206 windows), and #7's redirect delivery.
 TV-installable (`touchscreen`/`faketouch` and `software.leanback`, all
 `required="false"`), gives `MainActivity` a `LEANBACK_LAUNCHER` filter and a
 320×180 `android:banner` (`docs/vidni.md` §1), and the stage's controls are
-focusable with a drawn ring (`Vidni.svelte`'s `remote_key`, the pixel lane's
-`dpad` checkpoint — structural only, in chromium, with synthesized keys). A
-Google TV / Android TV owes what a desk cannot say:
+pressed with the page's own keymap (`Vidni.svelte`'s `remote_key`,
+`vidni.js::remote_act`), Android consuming the D-pad before the WebView and
+replaying it through the bridge (`MainActivity.dispatchKeyEvent`, the pixel
+lane's `remote` checkpoint — structural only, in chromium, with synthesized
+keys). A Google TV / Android TV owes what a desk cannot say:
 
 - **The app appears on the TV home row**, with the rendered banner at the
   launcher's own crop, and **opens when its tile is pressed** — that is
   `LEANBACK_LAUNCHER` and `android:banner` surviving a real launcher, not a
   merged manifest.
-- **A real remote drives the transport**: the D-pad's arrows move the focus
-  ring between Skip back / Play / Skip forward (and wrap at both ends), the
-  centre button presses the control it is drawn on, and the ring is readable
-  from where you sit. A television's `KEYCODE_DPAD_*` arriving as `ArrowLeft`/
-  `ArrowRight` and its OK arriving as `Enter` is exactly the assumption the
-  desk could not check.
+- **A real remote drives the room**: `←`/`→` are the timeline (a session's
+  previous/next item, else the start and +10 s), the centre button is the
+  transport's **play/pause**, and `↑`/`↓` do **nothing** (the owner,
+  2026-11-30); a *held* centre is §7.10's way out. That the D-pad reaches
+  `MainActivity.dispatchKeyEvent`, that the bridge's `talebox://key` replay
+  lands as the page's `keydown`/`keyup`, that a short press reads as one press
+  and not two, and whether a remote sends `KEYCODE_MEDIA_PLAY_PAUSE` at all are
+  exactly the assumptions the desk could not check.
 - **Nothing on the screen needs a pointer**: no control is reachable only by
   touch or hover anywhere in the screen pose, including a note's hairline
   transport and any sheet opened over the stage (§7.10's way out, when it

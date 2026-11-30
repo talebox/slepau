@@ -313,22 +313,26 @@ the position it believes the screen should be at. A screen that plays a list's
 track out moves on to the next item itself; an album is not a ring, so its last
 track stops there.
 
-**Every change is a ping; nothing is ever executed twice.** Nothing polls either
-row. A write to `stage/{device}` pings that row; the **roster** (`stage`, the
-picker's list) is pinged when **the row a picker draws moved**
-(`db/cue.rs::StageWrite::listed`) — a device appearing, its `name`, `idle`,
-`playing`, what it plays, its `show` — and never for a write that only re-stamped
-a group. **The clock is one of those facts**: a picker draws its second from
-`position`/`sampled_at`, so a beat re-lists the roster too — and that ping is
-also what keeps a screen listed, since a hand ages each row by its served
-`age_ms` against `STAGE_FRESH_MS` and a playing screen nobody re-said would drop
-out of the hand's list mid-song (the owner's vanishing door, 2026-11-27). A
-hand's **seek** re-lists it for the same reason: an intent names a second the
-picker draws, so the page keeps **no second spelling** of "the roster changed"
-(`apps/chunk/store.js`) — a row's ping re-reads the row, and the roster's ping
-is the roster's. A `pose/{device}` write pings that row and never the roster.
+**Every change is a notice; nothing is ever executed twice.** Nothing polls
+either row. A write to `stage/{device}` **sends the row it is about** — a page
+applies it where it lands, and the writer's own socket skips it because its
+reply carried the same row (`common/src/socket.rs`) — so a read is only for a
+page that missed the push. The **roster** (`stage`, the picker's list) is pinged,
+bare, when **the row a picker draws moved** (`db/cue.rs::StageWrite::listed`) —
+a device appearing, its `name`, `idle`, `playing`, what it plays, its `show` —
+and never for a write that only re-stamped a group. **The clock is one of those
+facts**: a picker draws its second from `position`/`sampled_at`, so a beat
+re-lists the roster too — and that ping is also what keeps a screen listed, since
+a hand ages each row by its served `age_ms` against `STAGE_FRESH_MS` and a
+playing screen nobody re-said would drop out of the hand's list mid-song (the
+owner's vanishing door, 2026-11-27). A hand's **seek** re-lists it for the same
+reason: an intent names a second the picker draws, so the page keeps **no second
+spelling** of "the roster changed" (`apps/chunk/store.js`) — a value notice is
+applied where it lands, a bare ping is re-read, and the roster's ping is the
+roster's. A `pose/{device}` write pings that row and never the roster.
 Both are `ChunkDB::quiet_resources` — a room's rows never turn the machine's
-gear — and the reader re-reads the row the ping names. A change is written at
+gear — and a reader applies the row a notice names, or re-reads the row a bare
+ping names. A change is written at
 once, so the beat is only the row's **liveness**. **A redelivered act changes
 nothing** (§7.2): the same `at` and the same words are the same row, so a resubscribed
 read, a reconnecting socket and the app's focused-window edge (`wake() →
@@ -1576,12 +1580,15 @@ The row, in full — this is the whole of what a client may read:
   **age**): there is no other device directory here, and freshness is served,
   not subtracted — the box hands each row over with `age_ms` (its own clock
   minus the row's `at`), the page adds the time it has held it (`heard_at`), and
-  no reader's clock is ever compared with a writer's. **A write pings its own
-  row, and pings the roster (`stage`) once** when the row a picker **draws**
-  moved — a screen appearing, its `name`, its `idle`, what it plays, whether it
-  is playing, its `show`, its `error`, and its **clock** (a beat's sample, a
-  hand's seek) — never for a write that only re-stamped a group. **The box's own
-  rule is `before != listed(now)` over the row minus the box's stamps**
+  no reader's clock is ever compared with a writer's. **A write's notice carries
+  the row it is about** (`stage/{device}`) — a page applies it instead of asking,
+  and the writer's own socket skips it, its reply being that same row
+  (`common/src/socket.rs`) — **and pings the roster (`stage`) once, bare,** when
+  the row a picker **draws** moved — a screen appearing, its `name`, its `idle`,
+  what it plays, whether it is playing, its `show`, its `error`, and its **clock**
+  (a beat's sample, a hand's seek) — never for a write that only re-stamped a
+  group. **The box's own rule is `before != listed(now)` over the row minus the
+  box's stamps**
   (`db/cue.rs::drawn`: the row's `at`/`by` and each group's `at` are the merge
   order, and the served `age_ms` is recomputed on every answer, so a fold over
   either would re-list for nothing a person can see): a beat re-lists because
@@ -1589,9 +1596,10 @@ The row, in full — this is the whole of what a client may read:
   fresh window — and a seek re-lists because its own write moved it.
   **`db/cue.rs::Cues::apply` is the truth**, `common/stores/room.js` models the
   same rule (`room_roster.test.js`, `room_listing.test.js`), and **the page keeps
-  no second spelling of it: a listing write pings the roster once, and the
-  roster's ask re-lists exactly when the picker would draw something different**
-  — one write, one ping, one ask (`apps/chunk/store.js`,
+  no second spelling of it: a listing write sends one value notice and one bare
+  roster ping, and the roster's ask re-lists exactly when the picker would draw
+  something different** — a notice carries its row, so the read is only for a
+  page that missed it; a bare ping is still a ping (`apps/chunk/store.js`,
   `apps/chunk/store.test.js`).
 - **A read is asked at the open, once** (`common/stores/socket.ts::request_sub`):
   a subscription asks the moment somebody listens to it, but a read made while
@@ -3474,8 +3482,9 @@ drawn)`: a row, what this page has **heard** back about it, and what it has
 
 - **`heard`** is the box's answer to this page's last write — the reply is the
   standing row (`slepau/chunk/src/socket.rs`), the freshest reading of that
-  screen the page will get, because the presser never hears its own `stage`
-  ping. It outranks the row until **the row's own stamp reaches it**, and a
+  screen the page will get, because the presser never hears its own
+  `stage/{device}` notice (`common/src/socket.rs` skips a value its own socket
+  sent). It outranks the row until **the row's own stamp reaches it**, and a
   stale answer never walks a newer row backwards.
 - **`drawn`** is the hand's in-flight act (`{at, by, groups, patch, stamps?}`):
   its group values are projected over the row until the row's group carries the

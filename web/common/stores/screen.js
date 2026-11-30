@@ -1788,6 +1788,13 @@ function advance_at_the_end(s) {
 	const next = next_of(list_now())
 	if (next) {
 		advancing = true
+		// **the body that ran out is not a body to resume** (§7.2): the skip is
+		// written first, and until its answer draws the next item the row still
+		// names this one — a sync in that window would `play()` an ended element
+		// from `0:00` (`sound.js::re_ask`'s wrap), and the departure below would
+		// then read as one somebody made. The next row's own `want` starts the item
+		// it names.
+		want = { playing: false }
 		press_here("skip")
 			.catch(() => false)
 			.finally(() => (advancing = false))

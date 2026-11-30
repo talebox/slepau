@@ -32,9 +32,11 @@ import { screens$ } from "./hand.js"
 const roster_pings = (r) =>
 	r.box.delivered.filter((frame) => frame.resource === "stage" && !("value" in frame)).length
 
-/** Every ping of one screen's row — `stage/<device>`, the writer's own door. */
-const row_pings = (r, device) =>
-	r.box.delivered.filter((frame) => frame.resource === `stage/${device}` && !("value" in frame)).length
+/** Every notice of one screen's row — `stage/<device>`, the writer's own door:
+ *  the row rides the notice now, so it is a value frame and no longer a bare ping
+ *  (`slepau/chunk/src/socket.rs`). */
+const row_notices = (r, device) =>
+	r.box.delivered.filter((frame) => frame.resource === `stage/${device}` && "value" in frame).length
 
 test("a seek's write re-lists the roster once, a beat's does, and a re-stamp's does not", async (t) => {
 	const r = room()
@@ -80,7 +82,7 @@ test("a seek's write re-lists the roster once, a beat's does, and a re-stamp's d
 	// `age_ms` or a group's `at` would re-list here, which is the trap.
 	const stood = r.box.row(device).bed
 	const still = roster_pings(r)
-	const rows_before = row_pings(r, device)
+	const rows_before = row_notices(r, device)
 	r.box.write(device, {
 		at: 4_000,
 		by: HAND,
@@ -92,6 +94,6 @@ test("a seek's write re-lists the roster once, a beat's does, and a re-stamp's d
 		},
 	})
 	await r.flush()
-	assert.equal(row_pings(r, device), rows_before + 1, "the row was stamped again")
+	assert.equal(row_notices(r, device), rows_before + 1, "the row was noticed again")
 	assert.equal(roster_pings(r), still, "and no roster ping: no picker could see it")
 })

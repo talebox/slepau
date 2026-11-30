@@ -19,11 +19,15 @@
  *   - **the answer to a write is the row that stands** — read *after* the merge,
  *     served with the box's `age_ms` (`Stage::json_at`) — and a redelivered act
  *     (same clock, author and words) is not stamped again.
- *   - **a bare ping** (`{resource}`, no value) says a held resource moved, and it
- *     is delivered **to its own writer too** (`common/src/socket.rs`: *a bare
- *     ping is never skipped*). The reader then asks again, and the answer is the
- *     new row — which is how a device hears its own act, and how a sample it
- *     wrote earlier comes back to it. The roster (`stage`) is pinged when a write
+ *   - **a write's notice carries the row it is about** (`stage/{device}`,
+ *     `slepau/chunk/src/socket.rs`), and **the writer's own socket skips it**
+ *     (`common/src/socket.rs`): the reply already set the writer's reading, so a
+ *     press costs no re-read and every other socket fills its store from the push.
+ *   - **a bare ping** (`{resource}`, no value) says a held resource moved — the
+ *     roster's own, and any push the box makes without a row — and it is
+ *     delivered **to its own writer too** (`common/src/socket.rs`: *a bare ping
+ *     is never skipped*). The reader then asks again, and the answer is the new
+ *     row. The roster (`stage`) is pinged when a write
  *     moved **the row a picker draws** — a screen **appearing** with its first
  *     word, a `playing`, a `name`, a `show`, the row's **clock** (a beat's
  *     sample, a hand's seek) — and never for a write that only re-stamped a
@@ -408,17 +412,21 @@ export function fake_box() {
 		return { applied, listed }
 	}
 
-	/** **Deliver one frame**: a ping asks its readers again; an answer sets every
+	/** **Deliver one frame**: a ping asks its readers again; a value sets every
 	 *  subscription that is listening (a resource nobody holds is dropped, as the
-	 *  socket drops a broadcast nobody listens for). */
-	const deliver = (frame) => {
+	 *  socket drops a broadcast nobody listens for). **A value the writer's own
+	 *  socket sent is skipped** (`common/src/socket.rs`): the page holds that row
+	 *  from its reply, so the frame is recorded as the box's and sets nothing. */
+	const land = (frame) => {
+		for (const sub of [...(subs.get(frame.resource) ?? [])]) if (sub.listening) sub.store.set(frame.value)
+	}
+	const deliver = (frame, { own = false } = {}) => {
 		delivered.push(frame)
-		const held = subs.get(frame.resource)
 		if (!("value" in frame)) {
-			if ([...(held ?? [])].some((sub) => sub.listening)) ask(frame.resource)
+			if ([...(subs.get(frame.resource) ?? [])].some((sub) => sub.listening)) ask(frame.resource)
 			return
 		}
-		for (const sub of [...(held ?? [])]) if (sub.listening) sub.store.set(frame.value)
+		if (!own) land(frame)
 	}
 
 	/** A read: queue `{resource}`, so its answer lands in arrival order. */
@@ -441,12 +449,19 @@ export function fake_box() {
 		}
 		if (outcome.refused) return frame.on_err?.(outcome.refused)
 		accepted.push({ device, act: JSON.parse(frame.act), applied: outcome.applied })
-		frame.on_ok?.(row_json(device))
+		// **A reply is a frame with a value, and the page applies it**
+		// (`socket.ts::on_message`): the writer's reading holds the row its write was
+		// answered with. This page is one socket and the room is two halves, so the
+		// reply stands where the *other* half's socket would have heard the notice.
+		const reply = row_json(device)
+		land({ resource: frame.resource, value: reply })
+		frame.on_ok?.(reply)
 		if (outcome.applied) {
-			// **a write pings its own row, and the writer hears it** (`socket.rs`), so
-			// a hand that pressed re-reads what it wrote; the roster only moves when
-			// the row a picker draws moved
-			deliver({ resource: frame.resource })
+			// **the notice carries the row it is about** (`socket.rs`), and the
+			// writer's own socket skips it (`common/src/socket.rs`): a press is heard
+			// once, as its reply, and never re-read; the roster is still a bare ping
+			// when the row a picker draws moved
+			deliver({ resource: frame.resource, value: reply }, { own: true })
 			if (outcome.listed) deliver({ resource: "stage" })
 		}
 	}

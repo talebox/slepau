@@ -222,6 +222,20 @@ function hold(device, slot, raw, row, now) {
 	// walked the second back and took the line with it. The answer is what stands.
 	const at_row = heard ? Number(heard.at) || 0 : 0
 	if (!flight?.lost && line_ && at_row < line_.row_at) return { drawn, held: Number(line_.at) || 0, playing: !!line_.playing }
+	// **a word press on its way outranks a sample that lands before its answer**
+	// (§7.2): the element's echo of the state *before* the press used to reach this
+	// page a round trip late, behind the answer; a notice carries its row now, so
+	// the echo can land first — and its second is one the person's press already
+	// drew past. The press's drawing stands until the box answers its word; the
+	// answer's own sample is then the key a later echo is compared with
+	// (`bar_held`). A republish of the same row is the projection itself, not a
+	// sample landing after it (`at_row` did not move), so only a newer row holds.
+	// The line moves onto the sample that landed, so the answer's own row (that
+	// same sample) is not read as a second measurement when it follows.
+	if (owed && line_ && at_row > line_.row_at) {
+		line[slot] = { ...line_, key, sample: sample || key, row_at: at_row }
+		return { drawn: Number(line_.at) || drawn, held: Number(line_.at) || 0, playing }
+	}
 	// **the sample the line stands on is either one it drew from** — the heard one
 	// it stands on, or the drawn one the box's answer named: the echo that later
 	// carries the answer's own beat is not a new measurement
@@ -247,7 +261,8 @@ function hold(device, slot, raw, row, now) {
  *  **A press is drawn at the speed of the press** (§7.1): each row carries the
  *  hand's own in-flight act and the box's answer to its last write (`cue.js::
  *  drawn_rows` folds both), so the presser's row — which never hears its own
- *  ping (`common/src/socket.rs`) — is right in milliseconds. */
+ *  notice (`common/src/socket.rs` skips a value its own socket sent) — is right
+ *  in milliseconds. */
 export const screens$ = readable([], (set) => {
 	let rows = []
 	const push = () => {
@@ -1079,8 +1094,9 @@ function open_claim(device) {
 	const publish = () => {
 		if (stopped) return
 		// **the row the box holds, then the row this hand draws** (§7.1): the
-		// presser never hears its own `stage` ping, so the box's answer to its last
-		// write outranks the roster (`cue.js::outranks`), and the act still in
+		// presser never hears its own `stage` notice (`common/src/socket.rs` skips
+		// the value its own socket sent), so the box's answer to its last write
+		// outranks the roster (`cue.js::outranks`), and the act still in
 		// flight is projected over it (`cue.js::drawn_row`) — a press is on the
 		// glass at the speed of a press, and the projection is a no-op the moment
 		// the echo catches up.

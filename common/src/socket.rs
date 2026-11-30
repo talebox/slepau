@@ -182,6 +182,17 @@ impl From<(&str, HashSet<String>)> for ResourceMessage {
 	}
 }
 /**
+ * (Resource, Value)
+ */
+impl<T: Serialize> From<(&str, &T)> for ResourceMessage {
+	fn from((resource, value): (&str, &T)) -> Self {
+		Self {
+			message: SocketMessage::from((resource, value)),
+			..Default::default()
+		}
+	}
+}
+/**
  * (Resource, Users, Value)
  */
 impl<T: Serialize> From<(&str, HashSet<String>, &T)> for ResourceMessage {
@@ -391,12 +402,15 @@ fn handle_resource(
 	}
 	// Skip the echo of a **value-carrying** message this socket sent itself — it
 	// already holds that value (`chunks/<id>/value/diff` carries the diff the
-	// writer just applied). **A bare ping is never skipped**: it carries nothing,
-	// and it is the only push a client gets — skipping it left the writer waiting
-	// for something else to move the row (a screen's `stage` row up to
-	// `STAGE_BEAT_MS` later, the owner's *"out of sync for a whole 15 seconds"*).
-	// A writer hears its own act and re-reads its own state at once; a read
-	// notifies nothing, so the rule cannot feed a loop.
+	// writer just applied, and a `stage/{device}` notice carries the row its reply
+	// already carried, `slepau/chunk/src/socket.rs`). **A bare ping is never
+	// skipped**: it carries nothing, and it is the only push a client gets —
+	// skipping it left the writer waiting for something else to move the row (a
+	// screen's `stage` row up to `STAGE_BEAT_MS` later, the owner's *"out of sync
+	// for a whole 15 seconds"*). Fewer pings are bare now that a notice can carry
+	// its row, but the ones left are still never skipped; a writer hears such a
+	// ping and re-reads its own state at once, and a read notifies nothing, so the
+	// rule cannot feed a loop.
 	//
 	// The id is consumed whether it is skipped or not, so a redelivered message
 	// is not skipped twice.
@@ -854,6 +868,26 @@ mod tests {
 			handle_resource("anna", &test_ctx(), ResourceMessage::from("stage/x")),
 			Ok(Some(_))
 		));
+	}
+
+	#[test]
+	fn a_second_socket_of_the_same_user_hears_the_value() {
+		// **The skip is per socket, not per user** (`docs/vidni.md` §7.1): the
+		// writer's own socket holds the row from its reply, and every other socket
+		// the same person is holding — a phone, a television — hears the notice.
+		let (tx, _rx) = broadcast::channel(1);
+		let writer = SocketCtx::new(tx.clone());
+		let other = SocketCtx::new(tx);
+		let m = ResourceMessage::from((
+			"stage/nunup_batum",
+			&serde_json::json!({"at": 1, "by": "hand", "idle": "gear", "age_ms": 0}),
+		));
+		writer.own_ids.wlock().insert(m.id);
+		assert_eq!(handle_resource("anna", &writer, m.clone()), Ok(None));
+		assert!(
+			matches!(handle_resource("anna", &other, m), Ok(Some(_))),
+			"the same user's other socket still hears the row"
+		);
 	}
 
 	#[test]

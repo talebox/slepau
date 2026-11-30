@@ -569,20 +569,22 @@ test("a `null` answer is an answer: the page does not ask itself again", (t) => 
 })
 
 /**
- * **One write, one roster ask** (`docs/vidni.md` §7.1) — the client half of the
- * box's own rule (`db/cue.rs::StageWrite::listed`).
+ * **One write, one ask** (`docs/vidni.md` §7.1) — the client half of the box's
+ * own rule (`db/cue.rs::StageWrite::listed`).
  *
- * A screen's write arrives as **two** pings: `stage/{device}` (the row moved)
- * and `stage` (the picker's answer moved — the row a picker draws changed). A
- * page drawing that row re-reads it on the first; a page drawing a *picker*
- * holds the roster, and the roster's own ping is its one reason to ask. This
- * store used to re-ask the roster on the row ping too — a shortcut from the days
- * when the box re-listed on a beat bucket, and a hand's seek slipped between
- * beats — so one write cost two full rosters. The box owns "the roster changed"
- * now (a seek's own write re-lists it), and the client keeps no second spelling:
- * **a write costs one ping and one ask**.
+ * A screen's write arrives as **a notice carrying the row it is about** and, when
+ * the row a picker draws moved, **a bare `stage` ping**. A page drawing that row
+ * applies the notice and asks nothing — the box handed it the answer — while a
+ * page drawing a *picker* holds the roster, and the roster's own ping is its one
+ * reason to ask. This store used to re-ask the roster on the row's ping too — a
+ * shortcut from the days when the box re-listed on a beat bucket, and a hand's
+ * seek slipped between beats — so one write cost two full rosters. The box owns
+ * "the roster changed" now (a seek's own write re-lists it), and the client keeps
+ * no second spelling: **a listing write is one value notice, one bare roster
+ * ping, and one ask**. A bare ping is still a ping: it carries nothing, and the
+ * one thing a page can do with it is ask.
  */
-test("one write, one ask: the roster is asked by its own ping, never by a row's", (t) => {
+test("one write, one ask: a row's notice asks nothing, a bare ping asks once", (t) => {
 	quiet(t)
 	const stops = [
 		db.subscribeTo(CHUNK.stages).subscribe(() => {}),
@@ -599,11 +601,24 @@ test("one write, one ask: the roster is asked by its own ping, never by a row's"
 			.map((one) => JSON.parse(one.text))
 			.filter((m) => m.resource === resource)
 	const ping = (resource) => db.on_message(JSON.stringify({ resource }))
+	const row = {
+		at: 7,
+		by: "nunup_batum",
+		age_ms: 0,
+		name: "",
+		idle: "gear",
+		bed: { at: 7, kind: "", source: "", record: "", index: 0, position: 0, duration: 0, playing: false, sampled_at: 0 },
+		show: null,
+	}
+	const notice = () =>
+		db.on_message(JSON.stringify({ resource: CHUNK.stage("nunup_batum"), value: JSON.stringify(row) }))
 
-	// **a listing write** — the box's two pings for a press, a seek or a beat: the
-	// row's own and the roster's
+	// **a listing write** — the box's two frames for a press, a seek or a beat:
+	// the row itself, and the roster's bare ping
 	db.messages = []
-	ping(CHUNK.stage("nunup_batum"))
+	notice()
+	assert.deepEqual(get(db.subs[CHUNK.stage("nunup_batum")]), row, "the notice sets the row's reading")
+	assert.equal(db.messages.length, 0, "the row came in the frame: nothing is asked for it")
 	ping(CHUNK.stages)
 	assert.equal(asks(CHUNK.stages).length, 1, "one listing write, one roster ask")
 	assert.equal(
@@ -611,15 +626,16 @@ test("one write, one ask: the roster is asked by its own ping, never by a row's"
 		1,
 		"and it is the roster's own frame, said once",
 	)
-	assert.equal(
-		asks(CHUNK.stage("nunup_batum")).length,
-		1,
-		"and the row's own ping re-reads the row, once",
-	)
 
-	// **a write that changed nothing a picker draws** — the box pings only the row;
-	// the roster is not the row's news, so nothing is asked
+	// **a write that changed nothing a picker draws** — the box sends only the
+	// row's notice; the roster is not the row's news, so nothing is asked
+	db.messages = []
+	notice()
+	assert.equal(asks(CHUNK.stages).length, 0, "a row notice never re-asks the roster")
+
+	// **a bare ping is still a ping** — a resource that carries nothing is asked
+	// for exactly once, which is the shape the row's own frame used to have
 	db.messages = []
 	ping(CHUNK.stage("nunup_batum"))
-	assert.equal(asks(CHUNK.stages).length, 0, "a row ping never re-asks the roster")
+	assert.equal(asks(CHUNK.stage("nunup_batum")).length, 1, "a bare row ping re-reads the row, exactly once")
 })

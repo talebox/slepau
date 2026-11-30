@@ -682,14 +682,15 @@ fn dispatch(
 		// same shape whatever it does (`skip`, `pause`, `load`, a beat). The box
 		// **owns the merge**: each group the act names is stamped with the box's own
 		// clock (`db::cue::Cues::apply`), so two machines' clocks are never compared
-		// and a press cannot lose to a faster group's writer. **A write pings its own
-		// row — and the writer hears it** (`common/src/socket.rs`: a bare ping is
-		// never skipped), so a hand's page re-reads its own act at once instead of
-		// waiting for the screen's next beat. The picker's list (`stage`) is pinged
-		// when the row a picker **draws** moved (`db::cue::StageWrite::listed`): a
-		// press that chose something, a name, a `show`, a screen appearing — and the
-		// row's clock, so a beat's sample and a hand's seek re-list it too. A write
-		// that only re-stamped a group pings the row and no roster.
+		// and a press cannot lose to a faster group's writer. **A write's notice carries
+		// the row it is about** (`stage/{device}`), and the writer's own socket skips
+		// it (`common/src/socket.rs`) because its reply is that same row — so a hand
+		// applies its own act in the push frame instead of re-reading a row it already
+		// holds. The picker's list (`stage`) is pinged, bare, when the row a picker
+		// **draws** moved (`db::cue::StageWrite::listed`): a press that chose
+		// something, a name, a `show`, a screen appearing — and the row's clock, so a
+		// beat's sample and a hand's seek re-list it too. A write that only re-stamped
+		// a group pings the row and no roster.
 		Chunk::Stage => {
 			let device = hit.param("device").unwrap_or_default();
 			let Some(raw) = m.value else {
@@ -707,9 +708,15 @@ fn dispatch(
 			// A patch that merges into a group nobody could draw is refused here, with
 			// the row exactly as it stood.
 			let wrote = db::write(db).stage_act(device, act, now)?;
+			// The row that stands, whether this act was the one that moved it or not —
+			// a redelivered act is answered the row it is already in, in the place it
+			// asked (`age_ms` says how old the box's stamp is). **Built once**: the same
+			// row rides the notice and is the reply, so a subscriber's store holds
+			// exactly what the writer's reply gave it.
+			let row = db::read(db).stage(device).map(|stage| stage.json_at(common::utils::get_ms()));
 			if wrote.applied {
 				ctx.notify(authored(
-					ResourceMessage::from(format!("stage/{device}").as_str()),
+					ResourceMessage::from((format!("stage/{device}").as_str(), &row)),
 					user,
 				));
 				// **The roster is a list, not a clock** (§7.1): a screen appearing in
@@ -719,10 +726,6 @@ fn dispatch(
 					ctx.notify(authored(ResourceMessage::from("stage"), user));
 				}
 			}
-			// The row that stands, whether this act was the one that moved it or not —
-			// a redelivered act is answered the row it is already in, in the place it
-			// asked (`age_ms` says how old the box's stamp is).
-			let row = db::read(db).stage(device).map(|stage| stage.json_at(common::utils::get_ms()));
 			Ok(Some((&row).into()))
 		},
 
@@ -5604,8 +5607,8 @@ mod tests {
 	/// (`docs/vidni.md` §7.1; `common/src/socket.rs` skips only a message that
 	/// carries a **value** it sent, never a bare ping). A write is answered with the
 	/// standing row, and a read of the same resource straight after says the same
-	/// thing: one row, one merge stamp, one age. A presser whose answer and whose
-	/// own echo disagreed would watch its screen's age jump on the glass.
+	/// thing: one row, one merge stamp, one age — and the notice carries that same
+	/// row, so the writer's own socket skips it and needs no read at all.
 	#[test]
 	fn the_presser_reads_its_own_accept() {
 		let (db, ctx, mut rx) = test_setup();
@@ -5634,19 +5637,24 @@ mod tests {
 			"the answer is a row served now: {answer}"
 		);
 
-		// **the storm audit, as a cell** (`docs/vidni.md` §6): the write pings its own
-		// row and the roster, and a **read notifies nothing** — so a presser that
-		// hears its own bare ping, reads the row, and re-pings nothing cannot feed
-		// itself. Two pings, then silence.
-		let mut pings = Vec::new();
-		while let Ok(ping) = rx.try_recv() {
-			pings.push(ping.message.resource);
-		}
-		assert_eq!(
-			pings,
-			vec!["stage/nunup_batum".to_string(), "stage".to_string()],
-			"the write's own two bare pings, and nothing else"
+		// **the storm audit, as a cell** (`docs/vidni.md` §6): the write sends one
+		// notice carrying its row and one bare roster ping, and a **read notifies
+		// nothing** — so a reader that applies the row, or answers a ping with a read,
+		// re-pings nothing and cannot feed itself. One notice and one ping, then
+		// silence.
+		let notice = rx.try_recv().expect("the write's own row notice");
+		assert_eq!(notice.message.resource, "stage/nunup_batum");
+		assert!(
+			notice.message.value.is_some(),
+			"the notice carries the row, not a bare ping"
 		);
+		let roster = rx.try_recv().expect("the roster's own ping");
+		assert_eq!(roster.message.resource, "stage");
+		assert!(
+			roster.message.value.is_none(),
+			"the roster is still a bare ping"
+		);
+		assert!(rx.try_recv().is_err(), "and nothing else");
 
 		// the presser's own read follows its accept, and is the same row
 		let read = dispatch(msg("stage/nunup_batum"), &ctx, &db, &user("john"), test_ip())
@@ -5664,5 +5672,116 @@ mod tests {
 			row["age_ms"].as_u64().unwrap() <= 5,
 			"the same row, a moment older: {row}"
 		);
+	}
+
+	/// **A notice carries the row it is about** (`docs/vidni.md` §7.1): an applied
+	/// act's `stage/{device}` push holds exactly the row its reply holds — shape and
+	/// `age_ms` included — so a page that missed the reply fills its store from the
+	/// push, and the writer's own socket skips it because its reply is that row
+	/// (`common/src/socket.rs`). **Built once**: the two are one string.
+	#[test]
+	fn an_acts_notice_carries_the_row_it_is_about() {
+		let (db, ctx, mut rx) = test_setup();
+		let now = common::utils::get_ms();
+		let mut beat = msg("stage/nunup_batum");
+		beat.value = Some(stage_act(now, 12.5, true));
+		let reply = dispatch(beat, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+
+		let notice = rx.try_recv().expect("the applied act is noticed");
+		assert_eq!(notice.message.resource, "stage/nunup_batum");
+		assert_eq!(
+			notice.message.value.as_deref(),
+			reply.value.as_deref(),
+			"the notice is the reply's row, not a second reading of it"
+		);
+		// the shape a subscriber's store now holds, checked field by field
+		let carried: Value =
+			serde_json::from_str(notice.message.value.as_deref().unwrap()).unwrap();
+		let answered = value_json(&reply);
+		assert_eq!(carried, answered, "one row, whichever frame a page heard");
+		assert_eq!(carried["bed"]["position"].as_f64(), Some(12.5));
+		assert_eq!(carried["by"], "nunup_batum");
+		assert!(
+			carried["age_ms"].as_u64().is_some(),
+			"served with the box's own age: {carried}"
+		);
+	}
+
+	/// **A refused act notifies nothing** (`docs/vidni.md` §7.1): a patch that names
+	/// no group the row can take is refused before the map, so the row stands and no
+	/// page is told it moved.
+	#[test]
+	fn a_refused_act_notifies_nothing() {
+		let (db, ctx, mut rx) = test_setup();
+		let now = common::utils::get_ms();
+		let mut answer = msg("stage/nunup_batum");
+		// `pose` is not a stage group (`docs/vidni.md` §7.10): the act names nothing
+		answer.value =
+			Some(json!({"at": now, "by": "nunup_batum", "pose": "hand"}).to_string());
+		assert!(
+			dispatch(answer, &ctx, &db, &user("john"), test_ip()).is_err(),
+			"an act that names no group is refused"
+		);
+		assert!(
+			rx.try_recv().is_err(),
+			"a refused act stores nothing, so it notices nobody"
+		);
+		assert!(db::read(&db).stage("nunup_batum").is_none());
+	}
+
+	/// **An act that applied nothing sends no notice** (`docs/vidni.md` §7.1): a
+	/// redelivered act is answered the row it is already in, and the row did not move
+	/// — one landing, one notice.
+	#[test]
+	fn a_redelivered_act_sends_no_notice() {
+		let (db, ctx, mut rx) = test_setup();
+		let now = common::utils::get_ms();
+		let act = stage_act(now, 3.0, false);
+		let mut first = msg("stage/nunup_batum");
+		first.value = Some(act.clone());
+		let landed = dispatch(first, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		while rx.try_recv().is_ok() {}
+
+		let mut again = msg("stage/nunup_batum");
+		again.value = Some(act);
+		let answered = dispatch(again, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(
+			value_json(&answered),
+			value_json(&landed),
+			"the same words are answered with the same row"
+		);
+		assert!(
+			rx.try_recv().is_err(),
+			"a redelivery moved nothing: no row notice and no roster ping"
+		);
+	}
+
+	/// **The roster is still a bare ping** (`docs/vidni.md` §7.1): only the row's own
+	/// notice carries a value; the picker's list is a snapshot built per recipient
+	/// from the box's clock, so it stays a ping and every listener re-lists.
+	#[test]
+	fn the_roster_is_still_a_bare_ping() {
+		let (db, ctx, mut rx) = test_setup();
+		let now = common::utils::get_ms();
+		// a screen appearing is a listing write: a row notice, then the roster
+		let mut beat = msg("stage/nunup_batum");
+		beat.value = Some(stage_act(now, 0.0, false));
+		dispatch(beat, &ctx, &db, &user("john"), test_ip()).unwrap();
+		let row = rx.try_recv().expect("the row's notice");
+		assert_eq!(row.message.resource, "stage/nunup_batum");
+		assert!(row.message.value.is_some(), "the row rides its notice");
+		let roster = rx.try_recv().expect("the roster's ping");
+		assert_eq!(roster.message.resource, "stage");
+		assert!(
+			roster.message.value.is_none(),
+			"the roster is a list built per recipient: it stays bare"
+		);
+		assert!(rx.try_recv().is_err(), "and nothing else");
 	}
 }

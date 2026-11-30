@@ -447,8 +447,9 @@
      a row of this same list (`{#if held}` below), so a hand playing with no screen
      in the room draws its one row instead of nothing.
 
-     The room (`all`) keeps the box for its one sentence at an empty house (§7.13):
-     *no screens yet* is a thing to say. -->
+     The room (`all`) keeps the box even with nothing drawn: an empty room is still
+     the room, and since the owner's 2026-11-29 word it says nothing in it
+     (`docs/vidni.md` §7.13) — home and the corner are both silent. -->
 {#if drawn.length || held || all}
 <div class="screens" data-screens={rows.length} data-pose={pose} data-attached={attached}>
 	<!-- **one list, one call** (`docs/ui/rilti.dedup.md` §3): every screen the page
@@ -519,11 +520,6 @@
 			<p class="told" data-said={told}>{told}</p>
 		{/if}
 	{/each}
-	{#if all && !rows.length}
-		<!-- the corner is the *room*, so an empty one says so; home's list is one
-		     strip among many and silence is its way of having nothing -->
-		<p class="none">No screens yet.</p>
-	{/if}
 	<!-- **this hand's own sound is the same card** (§3, 4b), its facts the element's
 	     own: no screen, so no `data-screen` — the one row wearing `data-local`. Its
 	     cast door is `$door$` (`cue.js::cast_door_of`), and its wave is a seeker
@@ -579,13 +575,5 @@
 		font-size: 0.74em;
 		line-height: 1.3;
 		opacity: 0.7;
-	}
-	/* the empty room says so — in the corner, where the room is the thing asked
-	   for; home is one strip among many and silence is its way of having nothing */
-	.none {
-		margin: 0;
-		padding: 0.4em 0.3em;
-		font-size: 0.76em;
-		opacity: 0.6;
 	}
 </style>

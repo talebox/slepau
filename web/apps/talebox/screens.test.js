@@ -735,12 +735,13 @@ test("the attached bar's next is drawn only where the list has a next", () => {
 	assert.doesNotMatch(ROOM, /skip=\{\$bar\.film \|\| !!\$bar\.place\}/);
 });
 
-test("the empty room says so in the corner, and says nothing on home", () => {
-	// the corner is the *room*, so an empty one owes the sentence; home's room is one
-	// strip among many and silence is its way of having nothing — the same rule as
-	// every other capability-gated strip on the page
-	assert.match(ROOM, /\{#if all && !rows\.length\}[\s\S]{0,400}?No screens yet\./);
-	assert.match(ROOM, /<p class="none">/);
+test("the empty room says nothing, and home is silent too", () => {
+	// the owner, 2026-11-29: the corner said `No screens yet.` and he took the
+	// sentence away — an empty room is drawn as the room, nothing said (`docs/vidni.md`
+	// §7.13, the table's `the empty room` row). Both surfaces are silent, so the cell
+	// asserts the *absence*, which is the whole rule now.
+	assert.doesNotMatch(ROOM, /No screens yet/);
+	assert.doesNotMatch(ROOM, /<p class="none">/);
 });
 
 test("the bar that is already the screen's is not a door to *where to?*", () => {

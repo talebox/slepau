@@ -345,7 +345,7 @@ class FakeVideo {
 		this.listeners = {};
 		this.attrs = {};
 		this.paused = true;
-		this.currentTime = 0;
+		this._time = 0;
 		this.duration = NaN;
 		this.volume = 1;
 		this.muted = false;
@@ -359,6 +359,15 @@ class FakeVideo {
 		this._src = "";
 		/** every body the store pointed it at, in order */
 		this.srcs = [];
+		/** **the body has played out** (HTML's `ended`), which is what makes a
+		 *  `play()` asked of the element restart it from `0:00` — the wrap the
+		 *  owner heard at a track's end when the next body was slow. */
+		this.ended = false;
+		/** a `play()` was asked and its promise has not landed yet */
+		this.play_pending = false;
+		/** **the finished body was heard from 0 again** — the bug, in the
+		 *  element's own terms: it is never true for a body that was let go. */
+		this.wrapped = false;
 	}
 	get src() {
 		return this._src;
@@ -367,11 +376,27 @@ class FakeVideo {
 		this._src = String(v);
 		this.srcs.push(this._src);
 	}
+	get currentTime() {
+		return this._time;
+	}
+	set currentTime(v) {
+		// a seek on a body that has played out, with a play already asked, is
+		// that body heard from 0 — the same wrap by the queue's own road
+		if (this.ended && this.play_pending) this.wrapped = true;
+		this._time = v;
+	}
 	setAttribute(k, v) {
 		this.attrs[k] = String(v);
 	}
 	removeAttribute(k) {
 		delete this.attrs[k];
+		// a body with no source is gone: nothing of it can be played again
+		if (k === "src") {
+			this._src = "";
+			this._time = 0;
+			this.ended = false;
+			this.play_pending = false;
+		}
 	}
 	addEventListener(type, fn) {
 		(this.listeners[type] ??= []).push(fn);
@@ -383,19 +408,70 @@ class FakeVideo {
 		for (const fn of this.listeners[type] ?? []) fn();
 	}
 	play() {
+		// HTML's play(): a body that has played out starts again from its top.
+		// Right for a held item (a queue's repeat); wrong for the body being
+		// replaced, which is the window this fake exists to catch.
+		if (this.ended) {
+			this.wrapped = true;
+			this.ended = false;
+			this._time = 0;
+		}
 		this.paused = false;
+		this.play_pending = true;
 		this.emit("play");
 		return Promise.resolve();
 	}
 	pause() {
+		this.play_pending = false;
 		if (this.paused) return;
 		this.paused = true;
 		this.emit("pause");
 	}
-	load() {}
+	load() {
+		this.ended = false;
+		this.play_pending = false;
+	}
 }
 
 const fake = new FakeVideo();
+
+/** **The prefetch's element** — a second `<audio>`, minted by `@stores/queue`
+ *  for the item ahead (`warm`): it must carry the next body, `preload="auto"`,
+ *  and must never be `play()`ed or adopted. */
+class FakeAudio {
+	constructor() {
+		this.attrs = {};
+		this.preload = "";
+		this._src = "";
+		this.played = 0;
+		this.parentNode = null;
+	}
+	get src() {
+		return this._src;
+	}
+	set src(v) {
+		this._src = String(v);
+	}
+	setAttribute(k, v) {
+		this.attrs[k] = String(v);
+	}
+	removeAttribute(k) {
+		delete this.attrs[k];
+		if (k === "src") this._src = "";
+	}
+	load() {}
+	play() {
+		this.played++;
+		return Promise.resolve();
+	}
+}
+const audios = [];
+globalThis.Audio = class extends FakeAudio {
+	constructor() {
+		super();
+		audios.push(this);
+	}
+};
 class FakeNode {
 	constructor() {
 		this.attrs = {};
@@ -420,10 +496,19 @@ globalThis.document = {
 	addEventListener() {},
 };
 
-/** The door: every fact the store posts, kept in the order it posts them. */
+/** The play door: every fact the store posts, in the order it posts them. */
 const posted = [];
+/** **Every other door the stores ask** — the prefetch's facts and peaks
+ *  (`@stores/facts`, `@stores/peaks`), kept apart from the facts the queue
+ *  itself posts. */
+const asked = [];
 globalThis.fetch = async (url, init = {}) => {
-	posted.push({ url: String(url), body: JSON.parse(init.body ?? "null") });
+	const href = String(url);
+	if (href === "/rilti/played") {
+		posted.push({ url: href, body: JSON.parse(init.body ?? "null") });
+		return { ok: true, status: 200, json: async () => ({}) };
+	}
+	asked.push(href);
 	return { ok: true, status: 200, json: async () => ({}) };
 };
 
@@ -434,7 +519,7 @@ const { attached$, begin, begin_at, drop_after, last$, play_next, queue$, route_
 // one seam this test installs for itself)
 const { attach$ } = await import("./bar.js")
 const { queue_of: queue_of_session, session_of } = await import("../../apps/talebox/session.js");
-const { play: sound_play, pause: sound_pause, seek: sound_seek, sound } = await import("./sound.js");
+const { play: sound_play, pause: sound_pause, resume: sound_resume, seek: sound_seek, sound } = await import("./sound.js");
 
 /** One cue a route spy saw. The queue writes no cue itself — `@stores/screens`
  *  installs the road at boot — so a test installs its own and reads it. */
@@ -454,6 +539,12 @@ function played_out(seconds = 2) {
 	fake.emit("loadedmetadata");
 	fake.currentTime = seconds;
 	fake.emit("timeupdate");
+	// **the element's own word before the event** (HTML sets `paused` and the
+	// ended state, then fires `ended`): a body that has played out is the one a
+	// later `play()` restarts from its top
+	fake.paused = true;
+	fake.play_pending = false;
+	fake.ended = true;
 	fake.emit("ended");
 }
 
@@ -501,9 +592,120 @@ test("a duration of zero is not evidence of an ending", () => {
 	fake.duration = 0;
 	fake.currentTime = 0;
 	fake.emit("loadedmetadata");
+	fake.paused = true;
+	fake.ended = true;
 	fake.emit("ended"); // playing false, position 0, duration 0
 	assert.equal(at().index, 0, "the queue stayed on its track");
 	assert.equal(state().playing, false, "the element really did stop");
+});
+
+// ── a finished track ends, whatever the wire is doing ──────────────────
+// The owner, over a real network: *"we need to check a real bug when the
+// network latency lags, the current song upon finishing keeps playing from
+// start until the next song (basically wrapping at start from <1sec)"*. A
+// queue advance asks for the next body while the element still holds the
+// **ended** one; a `play()` asked of it in that window restarts the old bytes
+// from `0:00` (HTML's own rule, deliberately — a held item's replay), and the
+// queue's own start-seek landed on it too. The finished body must be let go
+// **before** the next source is named (`sound.js::re_ask`), so there is nothing
+// left that the wire's latency can play.
+test("a track that plays out is never heard from its start while the next is on the wire", async () => {
+	attached$.set(null);
+	stop();
+	begin(album);
+	assert.equal(state().id, "babab_dabad");
+	assert.equal(state().playing, true);
+
+	// **the next body is slow**: `play()` is asked, and its promise waits for
+	// bytes that are still on the wire
+	const was_play = fake.play;
+	let land = null;
+	fake.play = () => {
+		const started = was_play.call(fake);
+		return new Promise((yes) => {
+			land = () => started.then(yes);
+		});
+	};
+	fake.wrapped = false;
+	try {
+		played_out(2);
+		assert.equal(at().index, 1, "the queue moved on at once");
+		assert.equal(state().id, "babab_dabab", "and the next item is what the state names");
+		assert.equal(fake.wrapped, false, "the finished body was not heard again from 0");
+		assert.equal(fake.src, "/kurji/kurji/babab_dabab", "the element names the next body");
+	} finally {
+		fake.play = was_play;
+		land?.();
+		await new Promise((yes) => setTimeout(yes, 0));
+	}
+});
+
+// ── the next item, on the wire before the bar reaches it ──────────────
+// The owner: *"sound player (everywhere) should fetch next song (and all info
+// needed) on the playlist so the transition is as fast as possible"*. One item
+// ahead, while the current one plays — `@stores/queue`'s `warm`.
+test("the next item's bytes are asked for while this one plays — one ahead, never the list", () => {
+	attached$.set(null);
+	stop();
+	audios.length = 0;
+	asked.length = 0;
+	begin(album);
+
+	assert.equal(audios.length, 1, "exactly one item ahead");
+	const scratch = audios[0];
+	assert.equal(scratch.src, "/kurji/kurji/babab_dabab", "the next track's body");
+	assert.equal(scratch.preload, "auto");
+	assert.equal(scratch.played, 0, "a prefetch never plays — the palm's element keeps the media session");
+	assert.equal(scratch.parentNode, null, "and it is adopted into no view");
+	assert.deepEqual(
+		asked.filter((u) => u.startsWith("/kurji/")).sort(),
+		["/kurji/kurji/babab_dabab/facts", "/kurji/kurji/babab_dabab/peaks"],
+		"its facts and peaks are asked too, so the bar can draw it before it is on",
+	);
+	assert.ok(
+		!asked.some((u) => u.includes("babab_dabaf")),
+		"the rest of the list is never fetched for a track nobody is near",
+	);
+});
+
+test("a pause, a new queue and a stop all let the warmed bytes go", async () => {
+	attached$.set(null);
+	stop();
+	audios.length = 0;
+	begin(album);
+	const first = audios.at(-1);
+	assert.ok(first.src, "warmed while the first track plays");
+
+	// **a pause is a track nobody may play next**: no data behind a stopped bar
+	sound_pause();
+	assert.equal(first.src, "", "the pause let the body go");
+
+	// playing again warms it again
+	await sound_resume();
+	assert.equal(audios.at(-1).src, "/kurji/kurji/babab_dabab", "a resumed sound warms its next again");
+
+	// a new queue is a new next, and the old body is abandoned
+	const other = {
+		kind: "playlist",
+		key: "playlist:ana/other",
+		title: "Other",
+		artist: "Ana",
+		cover: null,
+		tracks: [
+			{ id: "babab_daccc", title: "One" },
+			{ id: "babab_daccd", title: "Two" },
+		],
+	};
+	begin(other);
+	assert.equal(audios.at(-1).src, "/kurji/kurji/babab_daccd", "the new queue's next item is warmed");
+	assert.ok(
+		audios.filter((one) => one.src === "/kurji/kurji/babab_dabab").every((one) => one === first),
+		"and the old queue's item is not fetched twice",
+	);
+
+	// **cancelling the queue cancels it**
+	stop();
+	assert.equal(audios.at(-1).src, "", "a stopped queue fetches nothing behind it");
 });
 
 // The owner's report: pausing a track and pressing `End` on its wave (or the

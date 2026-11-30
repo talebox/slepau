@@ -54,6 +54,9 @@
  */
 import { get, writable } from "svelte/store";
 import { fetchJson } from "../utils/network.ts";
+import { media_url } from "../utils/origin.js";
+import { facts_of } from "./facts.js";
+import { peaks_of } from "./peaks.js";
 import { pause, play as sound_play, route_own, seek, sound } from "./sound.js";
 import { plays } from "../../apps/rilti/report.js";
 import { place_of as session_place_of } from "../../apps/talebox/session.js";
@@ -309,19 +312,23 @@ const listening = plays((fact) => {
 function start(queue) {
 	const track = track_of(queue);
 	if (!track) return halt();
+	// **the item being played is the one that was warmed** — its bytes are on
+	// the wire in a scratch element, and that body is let go before the real
+	// one asks for the same URL (`warm`; `blob_cache.rs` keeps no in-flight
+	// entry, so two elements on one URL are two whole downloads)
+	if (warming?.id === String(track.id ?? "")) cold();
 	listening.started(track);
-	sound_play(item_of(queue, track));
 	// **A start is a new play, even when the record is the one the element
-	// already holds.** `@stores/sound::play` keeps the body *and the clock* for a
-	// record asked again — a note's strip and its viewer are one sound — but a
-	// queue's place is the item: a step onto a record the line carries twice (a
+	// already holds** — `@stores/sound::play`'s `from` is that start. A queue's
+	// place is the item: a step onto a record the line carries twice (a
 	// playlist, *Play next* of the record already on) moved the queue and left
 	// the element, and the wave, at the old second (the owner: *in rilti's own
 	// player, prev/next work, but the seeker stays at the old position instead
-	// of starting from the beginning*). A different record has already been
-	// re-pointed by `play`; this says the same for the one that was not, and it
-	// is the element's own `0:00` too.
-	seek(0);
+	// of starting from the beginning*). `play` puts a held body at `0:00`
+	// **before** asking it to play; a new body is let go and re-pointed instead,
+	// which is also what keeps a finished track from being heard from its start
+	// while the next is on the wire (`sound.js::re_ask`).
+	sound_play(item_of(queue, track), { from: 0 });
 }
 
 /** The same start, awaited — [`take`] wants to seek the element only once the
@@ -329,6 +336,8 @@ function start(queue) {
 async function start_and_wait(queue) {
 	const track = track_of(queue);
 	if (!track) return;
+	// the same one-download rule as `start`: the taken item may be the warmed one
+	if (warming?.id === String(track.id ?? "")) cold();
 	listening.started(track);
 	await sound_play(item_of(queue, track));
 }
@@ -535,3 +544,99 @@ route_own(() => {
 	if (!queue || get(attached$)) return null;
 	return { prev: !!previous(queue), next: !!next(queue), step };
 });
+
+// ── the next item, on the wire before the bar reaches it ──────────────
+/**
+ * **One item ahead, warming** — the bytes and the facts of the track the queue
+ * will play next, taken while this one plays, so the transition does not wait
+ * on the wire (the owner: *sound player should fetch next song and all info
+ * needed on the playlist so the transition is as fast as possible*).
+ *
+ * Three rules, and they are the whole design:
+ *
+ * - **One item, never the list.** `next(queue)` is the only item warmed: a
+ *   list is left wherever a person leaves it, and item nine's bytes are bytes
+ *   nobody may hear — so this waits for `sound.playing`, and a pause lets the
+ *   body go (`docs/offline.md`: media is not fetched for a track nobody plays).
+ * - **Never the palm's element.** The bytes ride a scratch `Audio` minted
+ *   here, `preload="auto"` and a `src`, and **`play()` is never called**: a
+ *   media session belongs to the element that plays (`sound.js`'s one), so a
+ *   prefetch that played would take the phone's card from the track that is
+ *   on. It is never in the document, and holds no `src` again after [`cold`].
+ * - **Abandonable.** [`cold`] drops the body (`removeAttribute("src")`, then
+ *   `load()`): a pause, a stop, a new queue, and the step onto the item being
+ *   warmed (which is now the real play — `blob_cache.rs` keeps no in-flight
+ *   entry, so two elements on one URL are two whole downloads) all take it.
+ *
+ * The facts are the stores' own one-per-record caches (`@stores/facts`,
+ * `@stores/peaks`): a view drawing the next item asks the same doors and joins
+ * this answer, and an answer that lands after [`cold`] is still the cache's —
+ * so they are not aborted.
+ */
+let warming = null
+
+/** let the one item ahead go: its body is dropped, its facts stay cached */
+function cold() {
+	const was = warming
+	warming = null
+	if (!was?.el) return
+	was.el.removeAttribute("src")
+	try {
+		was.el.load()
+	} catch {
+		/* nothing loaded to unload */
+	}
+}
+
+/** warm the item this queue plays next, unless it is the record already on */
+function warm(queue) {
+	const after = next(queue)
+	const track = after ? track_of(after) : undefined
+	const id = String(track?.id ?? "")
+	// **the record already on is not warmed**: its bytes are already streaming,
+	// and a second element on the same URL is one download too many
+	if (!id || id === String(get(sound).id ?? "")) return cold()
+	if (warming?.id === id) return
+	cold()
+	warming = { id, el: null }
+	// **its facts** — name, poster, length and the peaks a face draws — through
+	// the same one-ask stores its own views use, so the answer is already here
+	// when the bar reaches it
+	void facts_of(id)
+	void peaks_of(id)
+	// **its bytes** — a scratch element over the element's own origin, never
+	// `play()`ed and never adopted (the media session stays the palm's own)
+	const Audio_ = globalThis.Audio
+	if (typeof Audio_ !== "function") return
+	const el = new Audio_()
+	el.preload = "auto"
+	el.setAttribute("preload", "auto")
+	el.src = media_url(item_of(queue, track).src)
+	warming.el = el
+}
+
+/** **Is the sound the queue's own item?** — one element plays a chat's note as
+ *  readily as a list's track, and a note is not a queue playing: the item after
+ *  it is not next, and nothing may be fetched behind it. */
+const on_queue = (queue, s) =>
+	!!queue && !!s && String(s.id ?? "") === String(track_of(queue)?.id ?? "")
+
+/** **The one item ahead follows the queue and the sound** — warmed while the
+ *  queue's item really plays, let go on a pause, a stop, a queue that moved, a
+ *  note through the same element, or a screen that took the music. `sound`
+ *  ticks four times a second, so this acts on the two edges only (which item,
+ *  and whether it plays). */
+let warm_edge = ""
+sound.subscribe((s) => {
+	const edge = `${s.id}:${s.playing}`
+	if (edge === warm_edge) return
+	warm_edge = edge
+	const queue = get(queue$)
+	if (!s.playing || get(attached$) || !on_queue(queue, s)) return cold()
+	warm(queue)
+})
+queue$.subscribe((queue) => {
+	const s = get(sound)
+	if (!s.playing || get(attached$) || !on_queue(queue, s)) return cold()
+	warm(queue)
+})

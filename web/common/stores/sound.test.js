@@ -45,6 +45,11 @@ class FakeVideo {
 	}
 	removeAttribute(k) {
 		delete this.attrs[k];
+		// a body with no source is gone: nothing of it can be played again
+		if (k === "src") {
+			this._src = "";
+			this.currentTime = 0;
+		}
 	}
 	addEventListener(type, fn) {
 		(this.listeners[type] ??= []).push(fn);
@@ -270,6 +275,62 @@ test("a body that would not load says so in its own words, and a retry re-asks i
 	fake.load = was_load;
 });
 
+// ── a body that will not decode stops the palm's clock ─────────────────
+// The owner's report: a FLAC whose record carried the wrong mime — the UI said
+// the sound had stopped, and **the scrubber's position went on moving**. The
+// element had said `play` and then `error`, and no `pause` ever came: the
+// refusal published the error and left `playing` true, so every drawing clock
+// that counts while the word says playing (`@utils/ink::ink_at`, through
+// `@comps/Waveform`'s frames and `@comps/Serration::position_at`) counted a
+// sound that was not there. A body that would not load is not a sound at all
+// (`card.js::own_card` draws no card for it); the palm's clock is frozen where
+// the last `timeupdate` left it.
+test("an element error stops the palm's clock at the last second it heard", async () => {
+	stop();
+	fake.error = null;
+	await play({ src: "/kurji/kurji/flac?type=audio/mpeg", kind: "audio", title: "flac" });
+	fake.duration = 200;
+	fake.emit("loadedmetadata");
+	fake.currentTime = 12.4;
+	fake.emit("timeupdate");
+	assert.equal(state().playing, true);
+
+	// the element gives up on the bytes: an `error`, and no `pause` of its own
+	fake.error = { code: 4, message: "no supported source was found" };
+	fake.emit("error");
+
+	assert.equal(state().error?.code, "media", "the refusal is the element's own");
+	assert.equal(state().playing, false, "a body that would not load is no longer a playing sound");
+	assert.equal(state().waiting, false, "…nor one waiting on bytes");
+	assert.equal(state().position, 12.4, "the clock freezes at the last second a tick carried");
+	fake.error = null;
+});
+
+// ── a pause is the store's word, not only the element's event ──────────
+// `@stores/queue::halt` (`queue.js:388`) is a `pause()` — an album put down, a
+// list stopped — and `pause()` used to be only `el.pause()`. An element that
+// has stopped itself (a decode failure leaves it paused, and the browser owes
+// the store no second `pause` event) fires nothing, so the state kept saying
+// `playing: true` with nothing playing and the scrubber kept counting
+// (`@utils/ink`). The press means *stopped*: the one writer says so, and the
+// element's own event, when it comes, confirms the position.
+test("a pause publishes the word even when the element has already stopped itself", async () => {
+	stop();
+	fake.error = null;
+	await play({ src: "/kurji/kurji/quiet?audio", kind: "audio", title: "quiet" });
+	fake.duration = 90;
+	fake.emit("loadedmetadata");
+	fake.currentTime = 21;
+	fake.emit("timeupdate");
+	assert.equal(state().playing, true);
+
+	// the element stopped on its own and told nobody: the queue's stop is this call
+	fake.paused = true;
+	pause();
+	assert.equal(state().playing, false, "the palm's clock stops with the press");
+	assert.equal(state().position, 21, "…at the second the last tick left");
+});
+
 // ── the identity is the record, not the URL ───────────────────────────
 // The owner's report: a sound started in a conversation, opened in that
 // record's own viewer, drew a paused stage at `0:00` — because every view asked
@@ -340,6 +401,49 @@ test("a different record is a new item: the element is re-pointed, from zero", a
 	assert.equal(state().id, "zzz");
 	assert.equal(state().position, 0, "a new record starts at zero");
 	assert.equal(state().duration, 0, "and is not the old record's length");
+});
+
+// **A finished track must really end** — the owner, over a real network: *"when
+// the network latency lags, the current song upon finishing keeps playing from
+// start until the next song (basically wrapping at start from <1sec)"*. Naming
+// a new `src` on a media element leaves the old body playable until the new
+// resource's first data arrives, and a `play()` on an ended body restarts it
+// from `0:00` (HTML's own rule) — so the *old* bytes were heard while the next
+// were on the wire. The element is emptied before the next source is named.
+test("a body being replaced is let go before the next one is named", async () => {
+	stop();
+	await play({ src: "/kurji/kurji/old?audio", kind: "audio", title: "old" });
+	fake.duration = 40;
+	fake.emit("loadedmetadata");
+	fake.currentTime = 40;
+	fake.emit("timeupdate");
+	fake.emit("ended");
+	assert.equal(state().ended, true, "the store heard the body play out");
+
+	// the next body's bytes are slow: the element is asked to play only after the
+	// old source has been dropped, so nothing of the finished track is left to
+	// restart at its zero
+	const order = [];
+	const was_load = fake.load;
+	const was_play = fake.play;
+	fake.load = () => order.push(`load:${fake.src}`);
+	fake.play = () => {
+		order.push(`play:${fake.src}`);
+		fake.paused = false;
+		fake.emit("play");
+		return Promise.resolve();
+	};
+	try {
+		await play({ src: "/kurji/kurji/new?audio", kind: "audio", title: "new" });
+		assert.deepEqual(
+			order,
+			["load:", "play:/kurji/kurji/new?audio"],
+			"the old body is dropped before the new one is named and asked to play",
+		);
+	} finally {
+		fake.load = was_load;
+		fake.play = was_play;
+	}
 });
 
 test("a measured length belongs to the record, so another spelling asks nothing", async () => {

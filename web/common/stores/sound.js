@@ -185,7 +185,15 @@ function set(patch) {
 
 /** the refusal shape every player already speaks (`@utils/network`'s words) */
 function refuse(code, message) {
-	set({ error: { status: 0, code, message } });
+	// **A refusal is not a playing sound.** An element says `play` and then gives
+	// up on the body (a codec it lacks, an HTTP failure) without a `pause` of its
+	// own, so a refusal that left `playing` true left every clock that counts
+	// while the word says playing counting — the owner's FLAC: *the UI said the
+	// sound had stopped, but the scrubber's position kept moving*. The position is
+	// deliberately not written: the last `timeupdate` is the last second the
+	// element really carried, and a failed load has usually reset `currentTime` to
+	// zero (`HTMLMediaElement`'s load algorithm), which would draw a rewind.
+	set({ error: { status: 0, code, message }, playing: false, waiting: false });
 }
 
 /** **The element's own refusal, in the element's own words** — one spelling, for
@@ -654,6 +662,16 @@ media_wire();
  * that URL altogether. `load()` is the element's own way of starting resource
  * selection over, so a retry is that — not a second `play()` offered a src that
  * already failed.
+ *
+ * **A body being replaced is let go before the next is named.** A `src` write
+ * alone leaves the old bytes playable until the new resource's first data
+ * arrives, and what a `play()` (HTML restarts an ended body from `0:00`) or the
+ * queue's own start-seek does in that window is the *old* track — the wrap the
+ * owner heard at a track's end on a lagging network: *"upon finishing keeps
+ * playing from start until next song (basically wrapping at start from <1sec)"*.
+ * Emptying the source first is what makes the finished track really **end**: an
+ * ended element stays silent until the next source is named, whatever the wire
+ * is doing.
  */
 function re_ask(src, item) {
 	const e = element();
@@ -675,6 +693,17 @@ function re_ask(src, item) {
 			/* nothing loaded to unload */
 		}
 	} else {
+		// **the body being replaced is let go first** (`re_ask`'s doc): a source
+		// write alone leaves the old bytes playable for as long as the new
+		// resource takes to select, and a `play()` on an ended body restarts it
+		// from `0:00` (HTML's own rule) — so the finished track was heard from its
+		// start while the next one was on the wire. An empty source cannot play.
+		e.removeAttribute("src");
+		try {
+			e.load();
+		} catch {
+			/* nothing loaded to unload */
+		}
 		// **The body is asked over the loopback origin** (`@utils/origin`): the
 		// webview's scheme door buffers a whole file and caps a range at 4 MiB,
 		// which is why a sound could not be scrubbed and a video could not seek.
@@ -724,9 +753,17 @@ export const route_sound = (send) => {
  *  never a bare key on the element, which resolves as a relative path and is
  *  no cover at all. An audio has no picture on the element: its image is
  *  `artwork`, the OS's, and **the same rule composes it** — the album queue
- *  hands an id and nothing else (`queue.js:68`), so a card that trusted the
- *  caller's word drew no cover at all on the phone's shade. */
-export async function play(item = {}) {
+ *  hands an id and nothing else (`queue.js:71`), so a card that trusted the
+ *  caller's word drew no cover at all on the phone's shade.
+ *
+ *  **`from` is a list's start, not a transport press.** A queue's place is the
+ *  item (`queue.js::start`), so a step onto a record the element already holds
+ *  — a playlist with it twice, *Play next* of the record already on — is put at
+ *  `0:00` **before** the play is asked, never after: the seek is what a queue
+ *  asks of the one element, and a `seek` offered after `play()` would land on
+ *  whatever body the element still had (see `re_ask`). A new body is never
+ *  seeked — a load starts at zero by itself. */
+export async function play(item = {}, opts = {}) {
 	if (!item.src) return;
 	const id = item.id || record_id(item.src) || "";
 	const kind = item.kind || "audio";
@@ -798,6 +835,10 @@ export async function play(item = {}) {
 		// a decode or an HTTP failure.
 		if (current.error) re_ask(load_src || current.src, next);
 		set({ ...next, kind: current.kind, src: current.src, id, error: null, ended: false });
+		// **a list's own start** (`play`'s doc): the held body and its clock are
+		// kept, so the item's top is put by hand — before the play is asked, so
+		// the seek cannot land on a body being replaced
+		if (Number.isFinite(opts.from)) seek(Number(opts.from));
 	}
 	// The card's own words change here too (a new title, or the same record under
 	// another one) — the `set` above says them (`publish_card`).
@@ -856,7 +897,14 @@ export async function resume() {
 
 export function pause() {
 	if (!el) return;
+	// **The press is the word, not only the element's echo** — `@stores/queue::halt`
+	// (`queue.js:388`) stops an album with this call, and an element that has
+	// stopped itself (a body it could not decode leaves it paused and owes the
+	// store no second `pause` event) would otherwise fire nothing, leaving the
+	// state saying `playing: true` under a stop and the scrubber still counting.
+	// The element's own event still carries the second it stopped at.
 	el.pause();
+	set({ playing: false, waiting: false });
 }
 
 /** Absolute seconds, clamped to the item when its length is known; a step

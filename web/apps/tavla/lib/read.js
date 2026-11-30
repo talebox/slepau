@@ -3,8 +3,12 @@
  * whether the page is in front, and a debounced write of **the newest node
  * drawn** ([`read_node`]: the tail's own page while the log is at the tail, the
  * window's slice while one stands — and nothing at all while a reader is parked
- * in history). Pure and clock-free, so `read.test.js` holds it without a browser
- * (the timers are handed in).
+ * in history). In front, the debounce, held/taken memory, the retry and `stop`
+ * are the shared read machine (`@stores/read`), the one chunk's note read uses
+ * too; this file keeps tavla's nouns — a conversation id and a node — and its
+ * verdict: a node is a mark while it is a *different* node. Pure and
+ * clock-free, so `read.test.js` holds it without a browser (the timers are
+ * handed in).
  *
  * The stance it keeps: **a read you did not do is worse than a dot you did not
  * clear.** The watermark only moves while the conversation is mounted and the
@@ -14,10 +18,9 @@
  * the sidebar's rows); this side only ever *clears* it, by saying **which node
  * it drew** — [`read_node`]'s answer, never the box's own `head`.
  */
+import { create_marks as machine } from "../../../common/stores/read.js"
 
-/** How long a mark waits: the same beat §5 names (~1 s), so a turn's pings
- *  (~4/s) cost one write, and leaving a room costs one more. */
-export const MARK_DELAY = 1000
+export { in_front, MARK_DELAY } from "../../../common/stores/read.js"
 
 /**
  * **The node a view marks read**: the newest node **drawn**, and only where the
@@ -62,83 +65,29 @@ export function read_node(drawn, edges) {
 }
 
 /**
- * Is the page in front of the person? The app's own notion, in the browser's
- * spelling: the window is visible and focused — the web half of the Tauri
- * shell's `notify::in_front` (`is_visible() && is_focused()`). Read at the
- * moment it is asked, never latched from an event.
- */
-export function in_front(doc = globalThis.document) {
-	if (!doc || doc.hidden) return false
-	return typeof doc.hasFocus !== "function" || doc.hasFocus()
-}
-
-/**
- * The debounced watermark (`docs/tavla.md` §5). `post(conversation, node)` is
- * the one way out — store.js sends it to the `/seen` door, a test passes a
- * fake box. `set`/`clear` are `setTimeout`/`clearTimeout`, so a test can wind
- * the clock by hand.
- *
- * The newest node per conversation wins (a whole transcript renders between
- * two writes, and only the head of what was rendered matters), a node already
- * written is not written again, and a failed write keeps its mark: the next
- * node, or the way-out flush, tries again. A dot that stays is the honest
- * direction of that failure.
+ * The debounced watermark, in tavla's nouns (`docs/tavla.md` §5).
+ * `post(conversation, node)` is the one way out — store.js sends it to the
+ * `/seen` door, a test passes a fake box. Tavla's verdict is identity, not
+ * order: a node drawn again is still what was rendered, so only the *same*
+ * node is nothing to say, and the box's own monotone watermark stays the box's
+ * business (`slepau/tavla/src/conversation/spine.rs::mark_seen`).
  *
  * **What a mark is a mark of is [`read_node`]'s rule**, not this scene's: the
  * caller says the newest node it drew, and the scene only decides *when* to say
  * it.
  */
-export function create_marks({
-	post,
-	delay = MARK_DELAY,
-	set = (fn, ms) => setTimeout(fn, ms),
-	clear = (t) => clearTimeout(t),
-} = {}) {
-	/** conversation → the newest node rendered but not yet written. */
-	let held = new Map()
-	/** conversation → the newest node the box has taken, so a ping that moved
-	 *  nothing costs nothing. A failed write is not one. */
-	const taken = new Map()
-	let timer = null
-
-	function write() {
-		timer = null
-		const batch = [...held]
-		held = new Map()
-		for (const [id, node] of batch) {
-			Promise.resolve()
-				.then(() => post(id, node))
-				.then(() => {
-					if (!held.has(id)) taken.set(id, node)
-				})
-				.catch(() => {
-					// Nothing newer was marked in the meantime: keep it, so a
-					// later view (or the way out) tries again.
-					if (!held.has(id)) held.set(id, node)
-				})
-		}
-	}
+export function create_marks({ post, ...rest } = {}) {
+	const marks = machine({
+		...rest,
+		advances: (was, node) => node !== was,
+		post,
+	})
 
 	/** This device rendered up to `node` in `conversation`. */
 	function mark(id, node) {
 		if (!id || !node) return
-		if (held.get(id) === node || taken.get(id) === node) return
-		held.set(id, node)
-		if (timer) clear(timer)
-		timer = set(write, delay)
+		marks.mark(id, node)
 	}
 
-	/** The way out: write now, everything still owed — the id is the guard, so
-	 *  a flush for a conversation with nothing pending writes nothing at all
-	 *  (and a switch that owes two of them writes both: each was rendered). */
-	function flush(id) {
-		if (id && !held.has(id)) return
-		if (timer) clear(timer)
-		write()
-	}
-
-	/** What is waiting, for a caller that wants to know (tests, mostly). */
-	const pending = () => new Map(held)
-
-	return { mark, flush, pending }
+	return { ...marks, mark }
 }

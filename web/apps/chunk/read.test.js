@@ -12,44 +12,9 @@ import { readdirSync, readFileSync } from "node:fs"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
 import { build_compiler } from "./test_compilers.js"
+import { box, clock, settle } from "../../common/stores/read_harness.mjs"
 
 import { create_marks, in_front, MARK_DELAY } from "./read.js"
-
-/** Let the write promise (and its failure path) settle. */
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
-
-/** A hand-wound clock: `set` collects the callback, `wind()` runs whatever is
- *  waiting, `waiting()` says how many timers there are. */
-function clock() {
-	let next = 0
-	const timers = new Map()
-	return {
-		set: (fn) => {
-			timers.set(++next, fn)
-			return next
-		},
-		clear: (id) => timers.delete(id),
-		wind: () => {
-			const all = [...timers]
-			timers.clear()
-			for (const [, fn] of all) fn()
-		},
-		waiting: () => timers.size,
-	}
-}
-
-/** A fake `/chunk/read`: what was written, and whether it lands. */
-function box({ fails = false } = {}) {
-	const written = []
-	return {
-		written,
-		post: (read) => {
-			if (fails) return Promise.reject("offline")
-			written.push(read)
-			return Promise.resolve()
-		},
-	}
-}
 
 /** The note the editor has open in front, as `pages/Edit.svelte` names it. */
 const read = (chunk, modified) => ({ chunk, modified })

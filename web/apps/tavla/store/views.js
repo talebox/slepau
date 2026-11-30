@@ -38,7 +38,7 @@
  */
 import { writable, derived, get } from "svelte/store"
 
-import { SocketDB } from "../../../common/stores/socket"
+import { is_ping, SocketDB } from "../../../common/stores/socket"
 import { make_socket, in_app, on_resume } from "../../../common/stores/bridge"
 import { user_promise } from "@stores/user"
 import { app_base } from "@utils/base"
@@ -78,7 +78,7 @@ const boot_rows = cache.conversations.length ? cache.conversations : null
 class TavlaDB extends SocketDB {
 	on_message(text) {
 		const m = super.on_message(text)
-		if (m.resource && !m.id && !m.type && typeof m.value === "undefined") {
+		if (is_ping(m)) {
 			this.maybe_request_update(m.resource)
 		}
 		return m

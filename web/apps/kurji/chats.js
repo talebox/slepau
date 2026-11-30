@@ -23,7 +23,7 @@
 import { get } from "svelte/store"
 
 import { in_app, make_socket, on_resume } from "@stores/bridge"
-import { SocketDB } from "@stores/socket"
+import { is_ping, SocketDB } from "@stores/socket"
 // the row's own patience, the one `place_name` gives every name door
 import { NAME_WAIT_MS } from "./viewer.js"
 
@@ -32,7 +32,7 @@ class ChatsDB extends SocketDB {
 	 *  a turn) — ask the list again, exactly as tavla's own store does. */
 	on_message(text) {
 		const m = super.on_message(text)
-		if (m.resource && !m.id && !m.type && typeof m.value === "undefined") {
+		if (is_ping(m)) {
 			this.maybe_request_update(m.resource)
 		}
 		return m

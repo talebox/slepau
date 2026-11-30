@@ -16,7 +16,7 @@
 import { derived } from "svelte/store"
 
 import { in_app, make_socket, on_resume } from "@stores/bridge"
-import { SocketDB } from "@stores/socket"
+import { is_ping, SocketDB } from "@stores/socket"
 
 import { home_of } from "../../kurji/views.js"
 
@@ -26,7 +26,7 @@ class ListingDB extends SocketDB {
 	 *  tavla's own store does for its conversations. */
 	on_message(text) {
 		const m = super.on_message(text)
-		if (m.resource && !m.id && !m.type && typeof m.value === "undefined") {
+		if (is_ping(m)) {
 			this.maybe_request_update(m.resource)
 		}
 		return m

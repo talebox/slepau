@@ -21,9 +21,11 @@
  * home, 4 362 in two on a note's editor (measured on the lane, no page touched).
  *
  * Two facts, and the second is the one the class of bug needs: the predicate
- * itself, and that **no store in the tree spells it its own way and gets it
- * wrong**. `is_ping` is the one home (`@stores/socket`); a store may use it or
- * write the absence check out, but it may never test a value's *truthiness*.
+ * itself, and that **no store in the tree spells it its own way**. `is_ping`
+ * is the one home (`@stores/socket`): a store that reacts to a ping imports it,
+ * and the scan below fails a hand-spelled absence check — the truthiness one
+ * (`!m.value`), and its cousins that read a value-less *reply* or a `null` as
+ * news.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
@@ -52,6 +54,14 @@ test("a ping is the absence of a value; `null` is the box's answer", () => {
 		is_ping({ resource: "cue/babab_dabab", id: 3, type: "Ok" }),
 		false,
 		"a reply carries no ping, even one with no value of its own",
+	)
+	// The shape a write's ack travels in (`app/src-tauri/src/commands.rs:148`:
+	// Ok, the resource echoed, no value at all) — the loosest copy read this as
+	// a ping and fired the re-read behind every write
+	assert.equal(
+		is_ping({ id: 8, type: "Ok", resource: "chunks/babab_dabab/value" }),
+		false,
+		"a value-less reply is still a reply",
 	)
 	assert.equal(is_ping({}), false, "and a frame naming no resource pings nobody")
 })
@@ -92,7 +102,16 @@ const overrides = () => {
 	return found
 }
 
-test("no store decides a ping by a value's truthiness", () => {
+/** Hand-spelled ways of saying "no value": each is `is_ping` re-invented, and
+ *  the looser ones read a `null` answer or a value-less reply as news. */
+const SPELLINGS = [
+	[/!\s*m\.value\b/, "a truthiness test"],
+	[/\.value\s*===?\s*(?:undefined|null)\b/, "an equality test"],
+	[/typeof\s+\w+\.value\s*[!=]==?\s*["']undefined["']/, "a typeof test"],
+	[/["']value["']\s+in\s+m/, "an `in` test"],
+]
+
+test("no store spells a ping its own way; every one decides with is_ping", () => {
 	const stores = overrides()
 	assert.ok(stores.length >= 5, `the scan found the stores (${stores.length})`)
 	const names = stores.map((s) => s.file)
@@ -100,17 +119,18 @@ test("no store decides a ping by a value's truthiness", () => {
 		assert.ok(names.includes(must), `${must} still overrides on_message`)
 
 	for (const { file, body } of stores) {
-		// the mistake: `if (m.resource && !m.value)` — a `null` answer read as news
-		assert.doesNotMatch(
-			body,
-			/!\s*m\.value\b/,
-			`${file}: a ping is the absence of a value, never a falsy one — use is_ping(m)`,
-		)
-		// …and it must still decide *something*: silence here would pass the line above
+		for (const [bad, what] of SPELLINGS)
+			assert.doesNotMatch(
+				body,
+				bad,
+				`${file}: ${what} is is_ping spelled a second time — import it instead`,
+			)
+		// …and the decision itself is the one predicate: a hand-spelled copy
+		// that happens to reject today's frames can still drift from this one
 		assert.match(
 			body,
-			/is_ping\(m\)|typeof\s+m\.value\s*===\s*["']undefined["']/,
-			`${file}: a store that listens for pings tests for the missing value`,
+			/is_ping\(m\)/,
+			`${file}: a store that listens for pings decides with is_ping(m)`,
 		)
 	}
 })

@@ -66,3 +66,16 @@ test("the store's search is the pure two-leg ask, never a second implementation"
 	assert.doesNotMatch(STORE, /views\/all/)
 	assert.doesNotMatch(STORE, /subscribeTo\(`views\//)
 })
+
+test("the snapshot road is the one predicate's: a value-less reply is no ping", () => {
+	const at = STORE.indexOf("on_message(text)")
+	const open = STORE.indexOf("{", at)
+	const body = STORE.slice(open, STORE.indexOf("\n\t}\n", open))
+	// A write's ack — `{id, type: "Ok", resource}`, no value at all — is a
+	// reply (`app/src-tauri/src/commands.rs:148`), and the looser
+	// `m.resource && typeof m.value === "undefined"` read it as news: every
+	// ack would have fired a whole snapshot re-pull. The gate is `is_ping`'s.
+	assert.match(body, /if \(is_ping\(m\)\) \{/)
+	assert.doesNotMatch(body, /typeof|!m\.value/)
+	assert.match(STORE, /import \{ is_ping, SocketDB \} from "\.\.\/\.\.\/common\/stores\/socket"/)
+})

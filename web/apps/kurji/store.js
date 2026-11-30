@@ -1,4 +1,4 @@
-import { SocketDB } from "../../common/stores/socket"
+import { is_ping, SocketDB } from "../../common/stores/socket"
 import { make_socket, in_app, on_resume, on_wire_back } from "../../common/stores/bridge"
 import { fetchE, is_offline } from "@utils/network"
 import { make_no_box } from "../../common/utils/backoff.js"
@@ -480,7 +480,7 @@ class MediaDB extends SocketDB {
 		// view's own door; `ingest/tree` adds the facts pages, because the
 		// naming leg is what makes a record newly visible — and the runs, so
 		// the card's own numbers still move.
-		if (m.resource && typeof m.value === "undefined") {
+		if (is_ping(m)) {
 			const eff = ping_effects(m.resource)
 			if (eff.views) this.maybe_request_views()
 			if (eff.snapshot) this.maybe_refresh_snapshot()

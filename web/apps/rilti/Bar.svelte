@@ -60,7 +60,7 @@
 		waiting_of,
 	} from "@stores/queue";
 	import { bar$ as bar, on_bar_of } from "@stores/bar";
-	import { POSTER_Q, VIDEO_POSTER_Q, time_readout } from "@utils/media";
+	import { POSTER_Q, VIDEO_POSTER_Q, same_cover, time_readout } from "@utils/media";
 	import { session_key } from "../talebox/session.js";
 	import { chunk_owned } from "../talebox/stage.js";
 	import {
@@ -435,7 +435,18 @@
 	 *  hue now (`tint || null`), so the fallback is the fallback.
 	 */
 	let tint = "";
+	/** the sleeve URL the wash was last sampled **for** — a picture's identity, the
+	 *  same one `Cover.svelte` draws (`@utils/media::same_cover`) */
 	let tint_for = "";
+	/** **the URL a sleeve is fetched from** — `Cover.svelte`'s own join, by the raw
+	 *  same-origin path: the loopback origin (`media_url`) is another origin, and a
+	 *  canvas over it is tainted and can read nothing */
+	const tint_url = (id) =>
+		!id
+			? ""
+			: /^([a-z][\w+.-]*:|\/)/i.test(id)
+				? id
+				: `/kurji/kurji/${id}?${cover_kind === "video" ? VIDEO_POSTER_Q : POSTER_Q}`;
 	/** sRGB channel (0–255) → linear light */
 	const lin = (v) => {
 		const s = v / 255;
@@ -454,14 +465,10 @@
 	function sample_tint(id) {
 		if (!id || typeof document === "undefined") return;
 		// `cover` is a **record's id**, not a URL (`Cover.svelte` builds the sleeve
-		// from it). The sampler asks the same door, by the raw same-origin path —
-		// the loopback origin (`media_url`) is another origin, and a canvas over it
-		// is tainted and can read nothing.
-		const src = /^([a-z][\w+.-]*:|\/)/i.test(id)
-			? id
-			: `/kurji/kurji/${id}?${cover_kind === "video" ? VIDEO_POSTER_Q : POSTER_Q}`;
-		// the id this sample is *for*: the stale guard compares like with like
-		const want = id;
+		// from it), so the sampler asks the same door by the same URL
+		const src = tint_url(id);
+		// the URL this sample is *for*: the stale guard compares like with like
+		const want = src;
 		const img = new Image();
 		img.crossOrigin = "anonymous";
 		img.onload = () => {
@@ -487,22 +494,34 @@
 				if (!seen || tint_for !== want) return;
 				a /= seen;
 				b /= seen;
-				// a grey sleeve has no hue to lend
-				if (Math.hypot(a, b) < 0.015) return;
+				// a grey sleeve has no hue to lend: the bar gives the fallback back
+				if (Math.hypot(a, b) < 0.015) {
+					tint = "";
+					return;
+				}
 				// **the average's own angle, in OKLCH degrees** — the one number the
 				// ink does not own: the CSS decides how much of it the bar wears
 				tint = String(Math.round(((Math.atan2(b, a) * 180) / Math.PI + 360) % 360));
 			} catch {
 				/* a tainted canvas is no tint, not a failure */
+				if (tint_for === want) tint = "";
 			}
 		};
-		img.onerror = () => {};
+		img.onerror = () => {
+			if (tint_for === want) tint = "";
+		};
 		img.src = src;
 	}
-	$: if (cover !== tint_for) {
-		tint_for = cover;
-		tint = "";
+	// **a same picture keeps the wash** (the owner, 2026-12-06: *"cover doesn't fade
+	// in/out if it's the same cover"*): the hue is a fact about the sleeve, and the
+	// URL is the sleeve's identity (`@utils/media::same_cover`). A **different**
+	// sleeve is sampled while the old hue is still worn — the `.now` transition fades
+	// one into the next — so the bar never snaps through the fallback between two
+	// pictures, and a sleeve that lends no hue gives it back where the sample lands.
+	$: if (!same_cover(tint_url(cover), tint_for)) {
+		tint_for = tint_url(cover);
 		if (cover) sample_tint(cover);
+		else tint = "";
 	}
 
 
@@ -552,6 +571,8 @@
 		const want = on_bar?.id || queue_item?.id || "";
 		if (want && want !== face_for) {
 			face_for = want;
+			// **a `null` here is not a blink**: the drawing holds the face it is on across
+			// the gap and morphs to the next payload (`@comps/Waveform`'s `HOLD_MS`)
 			face = null;
 			peaks_of(want).then((v) => {
 				if (face_for === want) face = v;
@@ -693,6 +714,16 @@
 	   **The drawing is `ScreenRow`'s** (`bar` shape): the band, the presses and the
 	   readout are one card's, the same component the room's rows come from. This is
 	   only the measured, tinted surface they hang on. */
+	/* **the wash fades from one sleeve to the next** (the owner's rule for a track
+	   change: a cover that is the same is not a new drawing, and one that is not
+	   should cross rather than snap). `--bar-tint` is registered so the browser can
+	   interpolate the one number a sleeve lends — `Bar.svelte` writes it inline from
+	   the sampler; an engine without `@property` cuts, which is the old behaviour. */
+	@property --bar-tint {
+		syntax: "<number>";
+		inherits: false;
+		initial-value: 250;
+	}
 	.now {
 		position: relative;
 		display: flex;
@@ -700,6 +731,7 @@
 		flex-direction: column;
 		box-sizing: border-box;
 		padding-bottom: env(safe-area-inset-bottom, 0px);
+		transition: --bar-tint 420ms ease;
 		background:
 			linear-gradient(
 				to bottom,

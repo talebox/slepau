@@ -121,18 +121,22 @@ test("the second bar is gone: rilti reads the room's fold", () => {
 test("the bar's two lines, one sleeve, and one ✕ (§12.2, §12.4.2, B2/B3)", () => {
 	// **the loud line is the name the buttons act on** — `on_bar` is the room's
 	// record while a reading stands, and its `title` is the loud channel's word
-	// (`cue.js::channels_of`), so the strong line is never a file name
-	assert.match(ROW, /<strong>\{row\.title\}/);
+	// (`cue.js::channels_of`), so the strong line is never a file name. It is the
+	// keyed copy of a cross-fade (`transition:dip`), so a track change moves the
+	// words and never the row (`ScreenRow.svelte`'s `.line` cells)
+	assert.match(ROW, /<strong transition:dip\s*\n?\s*>\{row\.title\}/);
 	assert.match(BAR, /title: on_name,/);
 	// …and a transport's sentence rides that line, never the picture's (§12.4.9, B7)
 	assert.match(ROW, /\{#if row\.act\}<i class="sending">/);
 	assert.match(BAR, /act: loud_said,/);
-	// **the faint line is the other channel** — one span, first in `.what`, so the
-	// lane's `BAR_FIT` reads the same element it always did
-	assert.match(ROW, /<span>\s*\{#if row\.stopped\}/);
+	// **the faint line is the other channel** — its own cell in `.what`, so the
+	// lane's `BAR_FIT` reads the same element it always did, and the same keyed
+	// cross-fade keeps its height while the words change
+	assert.match(ROW, /<span class="line faint">/);
+	assert.match(ROW, /<span class="stopped" transition:dip>\{row\.stopped\}/);
 	assert.match(BAR, /stopped: \$sound\.error \? STOPPED_SAID : ""/);
 	assert.match(ROW, /\{:else if row\.said\}/);
-	assert.match(ROW, /\{:else\}\s*\{faint\}/);
+	assert.match(ROW, /\{:else\}\s*<span transition:dip>\{faint\}<\/span>/);
 	assert.match(BAR, /line: album_line,/);
 	assert.match(BAR, /\$: album_line = words\.faint/);
 	// **the two words are the door's** (`cue.js::words_of`): the bar hands it the
@@ -170,8 +174,8 @@ test("the bar's two lines, one sleeve, and one ✕ (§12.2, §12.4.2, B2/B3)", (
 	// numbers ride the peaks' band instead of owning a line of their own (the owner,
 	// 2026-12-03: *push up those numbers into the seeker/peaks — they're not
 	// interactive anyway*), so the band costs the bar no third row
-	assert.match(css_of(ROW), /\.strip \.what strong \{[^}]*font-size: 1\.05em/s);
-	assert.match(css_of(ROW), /\.strip \.what > span \{[^}]*font-size: 0\.9em/s);
+	assert.match(css_of(ROW), /\.strip \.what \.line\.loud > strong \{[^}]*font-size: 1\.05em/s);
+	assert.match(css_of(ROW), /\.strip \.what \.line\.faint \{[^}]*font-size: 0\.9em/s);
 	// **the room's own band is not the bar's**: the row's `.top .what` and the
 	// bar's `.strip .what` are two type scales, so one rule cannot size both
 	assert.match(css_of(ROW), /\.top \.what strong \{/, "the room's words keep their own size");
@@ -326,4 +330,19 @@ test("one truth for which screen: the bar and its door row cannot disagree", () 
 	assert.equal(bar_now().name, "Kitchen");
 	remote$.set(null);
 	attached$.set(null);
+});
+
+test("the wash is a fact about the picture: it is kept, and crosses to the next", () => {
+	// **the owner's rule for a track change** (2026-12-06: *"cover doesn't fade
+	// in/out if it's the same cover"*): the sleeve's URL is the wash's identity
+	// (`@utils/media::same_cover`), so a re-render of the same picture never
+	// re-samples the hue — and a *different* picture is sampled while the old hue is
+	// still worn (the `.now` transition carries it across), never snapped through
+	// the fallback first
+	assert.match(BAR, /\$: if \(!same_cover\(tint_url\(cover\), tint_for\)\)/);
+	assert.match(BAR, /const src = tint_url\(id\)/);
+	// the one line that made every change flash: the hue was cleared before the new
+	// sample had a chance to land
+	assert.doesNotMatch(BAR, /tint_for = cover;\s*\n\s*tint = "";/);
+	assert.match(css_of(BAR), /transition: --bar-tint/);
 });

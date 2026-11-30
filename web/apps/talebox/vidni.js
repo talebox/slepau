@@ -44,6 +44,7 @@
  */
 
 import { exclusive_of } from "./stage.js"
+import { POSTER_Q, poster_at, same_cover } from "../../common/utils/media.js"
 
 /** The one clock the fade runs on (`docs/vidni.md` §3, §5.6). */
 export const FADE = 2000
@@ -111,8 +112,27 @@ export function next_layers(layers, state = {}) {
 	// a second `"video"` here. The layer carries its `kind` so the drawing
 	// (`VidniStage.svelte`) asks the same predicate. A bed over a **drawn floor**
 	// draws no layer: the cover would hide the pin, and the pin is wallpaper.
+	// **a session is one picture** (the owner, 2026-12-06: *"cover doesn't fade
+	// in/out if it's the same cover"*): a list's own sleeve (`lists.js::items_of`'s
+	// `cover`, the album's art) dresses every item it walks through, so a track
+	// change inside one album draws the *same* URL and the layer below keeps it.
+	// `poster_at` is the join from a record id to the URL the browser fetches — a
+	// list's cover is an id, and `same_cover` compares URLs (`common/utils/
+	// media.js:247`, one cell in `media.test.js`). The rung is the gallery's
+	// own (`POSTER_Q`): a list's sleeve is a picture, never a film's poster, and it is
+	// the same string a record's own sleeve is drawn at (`shown_of`'s `cover`), so a
+	// bed that starts on the cover's own track does not even re-fetch. A lone record
+	// cast has no session and wears its own poster, as before.
+	const session_cover = String(state?.session?.cover ?? "")
+	const cover_of = (item) =>
+		session_cover ? poster_at(session_cover, POSTER_Q) : String(item?.cover ?? "")
 	if (bed && !floor && !exclusive_of(present?.kind) && !exclusive_of(idle?.kind))
-		wanted.push({ channel: "bed", mode: "sound", item: bed.item, key: `bed:${bed.item.key}` })
+		wanted.push({
+			channel: "bed",
+			mode: "sound",
+			item: { ...bed.item, cover: cover_of(bed.item) },
+			key: `bed:${bed.item.key}`,
+		})
 	if (present)
 		wanted.push({
 			channel: "present",
@@ -136,7 +156,17 @@ export function next_layers(layers, state = {}) {
 	const kept = new Set()
 	const added = []
 	const next = wanted.map((want) => {
-		const same = live.find((l) => l.channel === want.channel && l.key === want.key)
+		const same = live.find(
+			(l) =>
+				l.channel === want.channel &&
+				// **the same picture is not a new drawing**: two songs of one album draw
+				// the same blurred cover, and a cross-fade between two copies of one
+				// picture dips (the two layers' 50% scrims pass through each other) while
+				// a *different* cover is the transition this stage owes. The layer keeps
+				// the key it was drawn with — the record's own name is not this layer's
+				// (the room draws it in `VidniNowPlaying`) — and only its item moves on.
+				(l.key === want.key || (want.channel === "bed" && same_cover(l.item?.cover, want.item?.cover))),
+		)
 		if (same) {
 			kept.add(same)
 			return { ...same, item: want.item, mode: want.mode, kind: want.kind, leaving: false }

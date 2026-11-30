@@ -389,6 +389,14 @@
 
 	function sync(state) {
 		const next = next_layers(layers, state);
+		// **the next item's picture is drawn while the old one is still on screen**
+		// (§7.3): a cover the browser has not decoded yet is an empty frame under the
+		// new layer's scrim while its 2 s fade climbs — so the bytes are asked for the
+		// moment the item is named (a cache hit is free; a miss is paid under the
+		// fade, never on the glass)
+		if (typeof Image !== "undefined")
+			for (const l of next.layers)
+				if (next.added.includes(l.key) && l.item?.cover) new Image().src = l.item.cover;
 		layers = next.layers;
 		const face = drawn(state);
 		// a different thing on the stage — a new layer, or another transport — puts

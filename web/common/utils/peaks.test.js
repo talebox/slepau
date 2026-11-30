@@ -17,6 +17,7 @@ import {
 	RING_MAX,
 	RING_MIN,
 	buckets_for,
+	blend,
 	columns_for,
 	columns_used,
 	fold,
@@ -63,6 +64,24 @@ test("fold takes the loudest bucket down, and repeats the nearest up", () => {
 	// Nothing to draw is a flat face, not a throw
 	assert.deepEqual([...fold(null, 3)], [0, 0, 0]);
 	assert.deepEqual([...fold([1, 2], 0)], []);
+});
+
+test("a morph resamples both faces to the drawing's count, and lands on it", () => {
+	// the two ends are exactly the shapes the drawing keeps — a morph that ended
+	// anywhere else would pop on its own last frame
+	assert.deepEqual([...blend([0, 255], [255, 0], 0, 2)], [0, 255]);
+	assert.deepEqual([...blend([0, 255], [255, 0], 1, 2)], [255, 0]);
+	// halfway is the lerp, column by column
+	assert.deepEqual([...blend([0, 200], [100, 0], 0.5, 2)], [50, 100]);
+	// **different payload lengths morph whole**: both are folded to the drawing's
+	// count first (max down, nearest up — `fold`'s one rule), never cut at the
+	// shorter one's proportion
+	assert.deepEqual([...blend([10, 20, 30, 255], [0, 0], 0, 2)], [20, 255]);
+	assert.deepEqual([...blend([10, 200], [10, 200], 0, 4)], [10, 10, 200, 200]);
+	// t is clamped, and a face with no numbers is the flat hairline it draws
+	assert.deepEqual([...blend([0], [255], 7, 1)], [255]);
+	assert.deepEqual([...blend(null, [255], 1, 2)], [255, 255]);
+	assert.deepEqual([...blend(null, null, 0.5, 2)], [0, 0]);
 });
 
 test("a strip is one point per column, on the height it is given", () => {

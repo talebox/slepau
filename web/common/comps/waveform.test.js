@@ -183,9 +183,41 @@ test("a face the row cannot press is the peaks and the clock, and no scrub", () 
 	has(ROW, "seekable={row.wave.seekable !== false}", "the caller's word, and the default is a press");
 })
 
+test("a new record's face morphs from the old series, and it is not the ink's clock", () => {
+	// **the owner's morph** (2026-12-06: *"example peaks animate between one value
+	// and another"*): a payload's identity change is one one-shot blend, not a
+	// clear-to-hairline. `blend` is `@utils/peaks`' own — the resampling rule lives
+	// there, and a cell beside it pins that two lengths morph whole
+	has(WAVE_BODY, "blend,", "the helper is the peaks module's");
+	has(WAVE_BODY, "const HOLD_MS = 1200;", "a face is held across the change, not dropped");
+	const trig = WAVE_BODY.match(/\$: if \(peaks !== seen_peaks\) \{([\s\S]*?)\n\t\}/);
+	assert.ok(trig, "a payload's identity is the trigger");
+	assert.match(trig[1], /const from = held \?\? was;/, "the new face is drawn from the one on the glass");
+	assert.match(trig[1], /morph_begin\(from\)/, "…as one blend");
+	assert.match(trig[1], /if \(!seen_peaks\) held = null;/, "a record that never answers is the hairline after the hold");
+	assert.match(WAVE_BODY, /if \(!from \|\| still\(\) \|\| typeof requestAnimationFrame !== "function"\) return;/, "reduced motion cuts the morph");
+	assert.match(WAVE_BODY, /morph_start = Date\.now\(\)/, "the page's one clock, never performance.now");
+	has(WAVE_BODY, "requestAnimationFrame(morph_tick)", "the one-shot runs on frames");
+	has(WAVE_BODY, "cancelAnimationFrame(morph_raf)", "and stops");
+	has(WAVE_BODY, "halt();\n\t\tmorph_stop();", "a destroyed face stops its morph");
+	// the shape reads the blend at each pose's own resolution, so the last frame
+	// is the very shape the resting drawing keeps — and a held face is drawn as it
+	// was while the next ask is out
+	has(WAVE_BODY, "$: drew = morphing ? blend(morph_from, peaks, morph_t, W) : (peaks ?? held);");
+	has(WAVE_BODY, "$: rang = morphing ? blend(morph_from, peaks, morph_t, RING_N) : (peaks ?? held);");
+	// **it is not the drawing clock**: the ink's advance still rebuilds no path,
+	// and the morph's frames build exactly the two shapes they always build
+	assert.match(WAVE_BODY, /\$: strip_d = strip_path\(columns\);/);
+	assert.match(WAVE_BODY, /\$: band_d = ring_path\(ring_points\(fold\(rang, RING_N\), R, IN\)\);/);
+	// **a held face is not an arrival**: the rise's class stays on across the gap,
+	// so the morph is not drawn over a second `rise`
+	assert.equal((WAVE_BODY.match(/class:risen=\{\!\!\(peaks \?\? held\)\}/g) ?? []).length, 2);
+});
+
 test("a face arrives as ink, and the box a caller gave it leaves as ink", () => {
+
 	// the in is the drawing's own (a component can play an intro)…
-	has(WAVE_BODY, 'import { dip } from "@utils/dip"', "one spelling of the gesture");
+	has(WAVE_BODY, 'import { dip, still } from "@utils/dip"', "one spelling of the gesture");
 	has(WAVE_BODY, '<div class="face" class:inert={!seekable} style={ink ? `color: ${ink}` : null} in:dip>');
 	// …and the out is the host's, on the element that holds the face: Svelte 4
 	// refuses a transition on a component and destroys it without one, so a

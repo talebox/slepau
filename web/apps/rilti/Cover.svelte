@@ -16,7 +16,7 @@
 	 * video, and frame 0 is a black tile). A record's own kind decides, and a
 	 * cast record's kind is the screen's echo's.
 	 */
-	import { POSTER_Q, VIDEO_POSTER_Q } from "@utils/media";
+	import { POSTER_Q, VIDEO_POSTER_Q, same_cover } from "@utils/media";
 	import { media_url } from "@utils/origin";
 	import { DISC_HOLE, DISC_OUT, HEARD } from "@comps/marks.js";
 
@@ -34,11 +34,42 @@
 	 *  policy pre-warms. */
 	const url = (id, kind) =>
 		media_url(`/kurji/kurji/${id}?${kind === "video" ? VIDEO_POSTER_Q : POSTER_Q}`);
+
+	/** **the URL this sleeve is drawing** — the picture the `<img>` holds, advanced
+	 *  only when a *different* picture has landed.
+	 *
+	 *  **One picture, one drawing** (the owner, 2026-12-06: *"cover doesn't fade
+	 *  in/out if it's the same cover"*): a re-render that names the same URL leaves
+	 *  the element alone, and a different one is asked for off the glass first
+	 *  (`@utils/media::same_cover` owns the decision). The old picture stays until
+	 *  the new bytes decode, so a row or a bar never shows a frame of nothing where
+	 *  its sleeve was — Svelte 4 re-points an `<img>` as soon as the attribute
+	 *  changes, and an engine is free to blank it while the new body loads. */
+	let drawn = "";
+	let asked = "";
+	$: want = src ? url(src, kind) : "";
+	$: if (want !== asked) {
+		asked = want;
+		const target = want;
+		const settle = () => {
+			if (asked === target) drawn = target;
+		};
+		if (!want) drawn = "";
+		else if (!drawn) drawn = want;
+		else if (!same_cover(drawn, want) && typeof Image !== "undefined") {
+			const next = new Image();
+			next.onload = settle;
+			next.onerror = settle;
+			next.src = want;
+		}
+	}
 </script>
 
 <span class="cover">
+	<!-- the sleeve is the URL drawn now (`drawn`): a same picture is never re-fetched,
+	     and a different one replaces the old only once its bytes are in hand -->
 	{#if src}
-		<img src={url(src, kind)} alt="" loading={lazy ? "lazy" : undefined} />
+		<img src={drawn || url(src, kind)} alt="" loading={lazy ? "lazy" : undefined} />
 	{:else}
 		<span class="blank" aria-hidden="true">
 			<svg viewBox="0 0 16 16" fill="currentColor"

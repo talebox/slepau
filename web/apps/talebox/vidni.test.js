@@ -10,6 +10,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
 import { room_source } from "../../common/stores/room_source.js"
+import { POSTER_Q, poster_at } from "../../common/utils/media.js"
 import { CHANNELS, FADE, LAYERED, next_layers, remote_act, top_of } from "./vidni.js"
 import { drawn } from "./stage.js"
 
@@ -221,6 +222,31 @@ test("a new bed is a new layer; the same one is refreshed, not remounted", () =>
 	const c = next_layers(b.layers, state(bed("c")))
 	assert.equal(c.layers.length, 2)
 	assert.deepEqual(c.layers.map((l) => l.key), ["bed:b", "bed:c"])
+})
+
+test("a new song in the same picture keeps the cover; a different one fades", () => {
+	// **the owner's rule** (2026-12-06: *"cover doesn't fade in/out if it's the same
+	// cover"*): a session's own sleeve dresses every item, so a track change inside
+	// one album is the *same* cover layer — nothing fades, nothing reloads
+	const album = { kind: "album", key: "Night Ferry", title: "Night Ferry", cover: "night_1" }
+	const first = next_layers([], { ...state(bed("a")), session: album })
+	const second = next_layers(first.layers, { ...state(bed("b")), session: album })
+	assert.deepEqual(second.added, [], "the same picture is not a new layer")
+	assert.deepEqual(keys(second.layers), ["bed:a:top"], "the layer already on the glass stays")
+	assert.equal(second.layers[0].item.id, "b", "…while its item is the next song's")
+	assert.equal(second.layers[0].item.cover, poster_at("night_1", POSTER_Q), "one picture for one album")
+
+	// a **different** picture is the existing cross-fade: out with the old, in with
+	// the new, both on the glass for the house's 2 s
+	const other = { ...album, cover: "night_2" }
+	const third = next_layers(second.layers, { ...state(bed("c")), session: other })
+	assert.deepEqual(third.added, ["bed:c"])
+	assert.deepEqual(keys(third.layers), ["bed:a:leaving", "bed:c:top"])
+
+	// **a blank is not a picture**: two records with no cover are two records, and
+	// their change is still the transition (there is no URL to prove otherwise)
+	const lone = next_layers([], state(bed("a", { cover: "" })))
+	assert.deepEqual(next_layers(lone.layers, state(bed("b", { cover: "" }))).added, ["bed:b"])
 })
 
 test("a note is a second layer over the bed, and the cover stays under it", () => {

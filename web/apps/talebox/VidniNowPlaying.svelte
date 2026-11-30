@@ -35,14 +35,16 @@
 </script>
 
 {#if title || artist || album}
+	<!-- **the box is reserved; only the words change in it** (the owner, 2026-12-06:
+	     the title/artist/time strip must not jump when the item changes): all three
+	     lines are always drawn while there is a name at all, so a record with an
+	     artist after one without does not move the title's line — `.now` is
+	     bottom-anchored, so an absent line would grow the box upward and lift every
+	     line above it. An empty line still takes its own height (`.who`/`.clock`). -->
 	<div class="now" class:corner={shape !== "ring"}>
-		{#if title}<p class="what" data-vidni-track>{title}</p>{/if}
-		{#if artist || album}
-			<p class="who" data-vidni-who>{artist}{artist && album ? " — " : ""}{album}</p>
-		{/if}
-		{#if duration > 0}
-			<p class="clock" data-vidni-clock>{clock_of(position, duration)}</p>
-		{/if}
+		<p class="what" data-vidni-track>{title}</p>
+		<p class="who" data-vidni-who>{artist}{artist && album ? " — " : ""}{album}</p>
+		<p class="clock" data-vidni-clock>{duration > 0 ? clock_of(position, duration) : ""}</p>
 	</div>
 {/if}
 
@@ -92,6 +94,13 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	/* **one line each, even when the record says nothing on it**: the space is
+	   reserved so a track change changes words, never the caption's geometry (the
+	   ring's caption is bottom-anchored — an absent line moves everything above it) */
+	.now .who,
+	.now .clock {
+		min-height: 1.2em;
 	}
 
 	.what {

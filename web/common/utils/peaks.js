@@ -91,6 +91,35 @@ export function fold(peaks, n) {
 	return out;
 }
 
+/**
+ * **Two faces, part way between** — the morph a new record's wave is drawn with
+ * (`@comps/Waveform.svelte`): `t` from 0 to 1, `n` columns, the old series at
+ * the left and the new one at the right.
+ *
+ * **Two lengths are resampled, never truncated.** A payload's bucket count is
+ * its own record's (`buckets_for`), so two tracks can arrive at 200 and 800
+ * buckets while the box's `n` fits neither or both. Both are [`fold`]ed to `n`
+ * first — max-down, nearest-up, the one resampling rule (`web/common/utils/
+ * peaks.js:69`) — so the morph is a lerp of two amplitudes per column and
+ * *neither* series loses its head or its tail: what moves is the same sound at
+ * the drawing's resolution, which is what the still frames either side already
+ * draw. Morphing only the shared head would cut one record at a proportion no
+ * record owns.
+ *
+ * `t` is clamped; `0` is `from` and `1` is `to`, exactly as each is drawn at
+ * rest (`fold(from, n)` / `fold(to, n)`), so a caller may finish on the shape it
+ * will keep — no last-frame jump.
+ */
+export function blend(from, to, t, n) {
+	const width = Math.max(0, Math.floor(Number(n) || 0));
+	const a = fold(from, width);
+	const b = fold(to, width);
+	const k = Math.min(1, Math.max(0, Number(t) || 0));
+	const out = new Uint8Array(width);
+	for (let i = 0; i < width; i++) out[i] = Math.round(a[i] + (b[i] - a[i]) * k);
+	return out;
+}
+
 /** Two decimals is finer than a pixel of any strip, and keeps a few thousand
  *  columns a few kilobytes instead of tens. */
 const px = (v) => Math.round(v * 100) / 100;

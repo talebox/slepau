@@ -24,6 +24,7 @@ import {
 	poster_q_box,
 	poster_rung,
 	poster_url,
+	same_cover,
 	scrub_note,
 	sprite_interval,
 	sprite_tiles,
@@ -48,6 +49,23 @@ test("kind comes from the probe, and falls back to the mime", () => {
 	assert.equal(kind_of(media({ type: "application/zip" })), "unknown")
 	assert.equal(kind_of(undefined), "unknown")
 })
+
+test("a sleeve's identity is the URL, and a blank is not a picture", () => {
+	// **the owner's rule** (2026-12-06): *"cover doesn't fade in/out if it's the
+	// same cover"* — two tracks of one album drawn at the album's own URL are one
+	// picture, and the caller keeps its layer
+	const night = poster_at("night-1")
+	assert.equal(same_cover(night, poster_at("night-1")), true, "the same URL is the same picture")
+	assert.equal(same_cover(night, poster_at("night-2")), false, "another record's rung is another fetch")
+	assert.equal(same_cover(night, `${night}&ss=1`), false, "a video's later rung is a different picture")
+	// **empty is never the same**: two records with no cover are two records
+	assert.equal(same_cover("", ""), false)
+	assert.equal(same_cover(null, ""), false)
+	assert.equal(same_cover(undefined, undefined), false)
+	// whitespace is not a URL either
+	assert.equal(same_cover("  ", "  "), false)
+	assert.equal(same_cover(" /kurji/kurji/a?x ", "/kurji/kurji/a?x"), true, "the URL, trimmed")
+});
 
 test("a tile's shape is the media's own, clamped at the extremes", () => {
 	assert.equal(aspect_of(raster(1600, 900)), 16 / 9)

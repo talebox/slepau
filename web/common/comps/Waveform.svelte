@@ -26,11 +26,13 @@
 	**What is cheap.** The path is derived from `peaks` alone, so it is built
 	once per payload — a five-second voice note is its own 200 buckets, folded to
 	the box's columns (or the box's points, for the ring) and then never touched
-	again. **The played portion is never a path and never a layout:** both poses
-	are **one dash on a mask** — the strip's window is a dash across its band,
-	the dial's arc a dash round its rim, and the dash's offset is the fraction —
-	the strip's head is two x numbers and the dial's one rotation, and nothing is
-	laid out per frame.
+	again, **except across the short morph between two payloads**
+	(`@utils/peaks::blend`, one path rebuild per frame for `MORPH_MS`): that is the
+	one place a face may change shape without being a new face. **The played
+	portion is never a path and never a layout:** both poses are **one dash on a
+	mask** — the strip's window is a dash across its band, the dial's arc a dash
+	round its rim, and the dash's offset is the fraction — the strip's head is two
+	x numbers and the dial's one rotation, and nothing is laid out per frame.
 
 	**Why a mask and not a clip** (measured, 2026-11-25): a `clipPath`'s edge is
 	rounded to whole device pixels, so a clipped window can only move a column at
@@ -48,6 +50,14 @@
 	(`apps/talebox/cue.js::seen_at` turns a room row's age into one before a
 	screen's row is ever drawn — `docs/vidni.md` §6). A sound that is not
 	playing costs **no frames at all**.
+
+	**A change of record is a morph, not a blink.** The old series is still in
+	hand when the new one lands (`@stores/peaks` keeps every answer for the page
+	session, and a queue warms the next record before the swap), so the `null`
+	between two payloads is **held** for `HOLD_MS` — the face on the glass — and the
+	next payload is drawn from it to itself over `MORPH_MS`: the owner's *"peaks
+	animate between one value and another"*. A record that really has no numbers is
+	still the flat hairline, once the hold has run out.
 
 	**It arrives and leaves as ink, not as a pop** (`@utils/dip`): the drawing
 	fades up where it is created, and the box a caller gave it fades out where
@@ -75,6 +85,7 @@
 	import { createEventDispatcher } from "svelte";
 	import { onDestroy, onMount } from "svelte";
 	import {
+		blend,
 		columns_used,
 		fold,
 		ring_path,
@@ -84,7 +95,7 @@
 		strip_path,
 		turn_at,
 	} from "@utils/peaks";
-	import { dip } from "@utils/dip";
+	import { dip, still } from "@utils/dip";
 	import { ink_at } from "@utils/ink";
 
 	/** The buckets (`Uint8Array`, sqrt-scaled peaks) — or `null` for none yet. */
@@ -223,16 +234,126 @@
 	});
 	onDestroy(() => {
 		halt();
+		morph_stop();
+		if (hold_timer) clearTimeout(hold_timer);
 		watcher?.disconnect();
 	});
 
-	// The shape: from the buckets only, so it is built once per payload and
-	// never on a clock tick.
+	// ── one record's face becomes the next ─────────────────────────────────
+	//
+	// **A new payload is drawn, not swapped** (the owner, 2026-12-06: *"example
+	// peaks animate between one value and another"*): an item change hands this
+	// face the next record's buckets while the last ones are still in hand —
+	// `@stores/peaks` keeps every answer for the page session, and a queue warms
+	// the record it is about to play (`@stores/queue`'s warm: bytes through a
+	// detached `Audio`, plus `peaks_of`), so the shape lerps from one series to
+	// the other instead of clearing to a hairline and growing again. Both are
+	// resampled to the incoming drawing's column count, so two payloads of
+	// different lengths morph whole, never a truncated head
+	// (`common/utils/peaks.js:113` — the rule is `blend`'s own doc).
+	//
+	// **This is not the drawing clock** (`@utils/ink`): that moves the head and
+	// rebuilds no path, and it has no reduced-motion gate — the advance *is* the
+	// sound. This is a one-shot on the payload, over inside `MORPH_MS` before a
+	// track's first second is up, and `prefers-reduced-motion` cuts it like every
+	// other entrance (`@utils/dip::still`). A *first* face is still the rise's
+	// (`class:risen` below): the morph is a change, not an arrival.
+	const MORPH_MS = 380;
+	/** **how long a face without a record keeps its last shape**, ms. An item change
+	 *  reaches this drawing as a `null` between two payloads (every caller clears its
+	 *  face while `@stores/peaks` answers the next record), and the morph needs the
+	 *  old shape when the new one lands — so the shape is **held** across the gap,
+	 *  not dropped and re-grown. Long enough for the cache's own answer (a queue
+	 *  warms the next record before the swap); short enough that a record that really
+	 *  has no face is the honest hairline before a person reads the silence as a
+	 *  shape. */
+	const HOLD_MS = 1200;
+	/** the payload the prop last carried — an identity change is a new face */
+	let seen_peaks = null;
+	/** the face still on the glass while the prop is empty (`null` once the hold ends) */
+	let held = null;
+	let hold_timer = 0;
+	/** the series the morph is leaving; `null` when none is running */
+	let morph_from = null;
+	/** its progress, eased — 1 is the resting face */
+	let morph_t = 1;
+	let morphing = false;
+	let morph_start = 0;
+	let morph_raf = 0;
+	/** the house's ease (`@utils/dip`'s own curve), so the morph and every dip
+	 *  land on the same deceleration */
+	const ease = (t) => 1 - (1 - t) ** 3;
+
+	function morph_tick() {
+		morph_t = ease(Math.min(1, (Date.now() - morph_start) / MORPH_MS));
+		if (morph_t < 1) {
+			morph_raf = requestAnimationFrame(morph_tick);
+			return;
+		}
+		// **the last frame is the resting face itself**: `drew`/`rang` below read
+		// `peaks` from here on, which is exactly the blend's `t = 1`
+		morphing = false;
+		morph_from = null;
+		morph_raf = 0;
+	}
+	function morph_stop() {
+		if (morph_raf) cancelAnimationFrame(morph_raf);
+		morph_raf = 0;
+		morphing = false;
+		morph_from = null;
+		morph_t = 1;
+	}
+	/** a new face, drawn from whatever is on the glass — never a cut, and never a
+	 *  morph under `prefers-reduced-motion` (that audience gets the swap) */
+	function morph_begin(from) {
+		morph_stop();
+		// no frame loop, no morph: the swap is the answer where a clock cannot run
+		if (!from || still() || typeof requestAnimationFrame !== "function") return;
+		morph_from = from;
+		morph_t = 0;
+		morphing = true;
+		morph_start = Date.now();
+		morph_raf = requestAnimationFrame(morph_tick);
+	}
+	// **a payload's identity is the change**: the store answers the same object
+	// for the same record for the page session, so one item rendered twice is not
+	// a morph, and the next record is
+	$: if (peaks !== seen_peaks) {
+		const was = seen_peaks;
+		seen_peaks = peaks;
+		if (hold_timer) clearTimeout(hold_timer);
+		hold_timer = 0;
+		if (peaks) {
+			// the new face: from the shape held across the gap, else the one just left
+			const from = held ?? was;
+			held = null;
+			if (from && from !== peaks) morph_begin(from);
+			else morph_stop();
+		} else if (was) {
+			// **the face was taken away**: hold it while the next record's ask is out,
+			// then fall back to the hairline — `null` is still an answer, and a record
+			// with no numbers is still a face, just a flat one
+			held = was;
+			morph_stop();
+			hold_timer = setTimeout(() => {
+				hold_timer = 0;
+				if (!seen_peaks) held = null;
+			}, HOLD_MS);
+		} else morph_stop();
+	}
+
+	// **The shape: from the buckets only** — built once per payload and once per
+	// frame of the short morph between two of them, never on the drawing clock.
 	// **the columns are the box's**, so the drawing's units and the caller's pixels
-	// are the same thing: one column per two device pixels, spread across the width
-	$: columns = strip_columns(peaks, W, view_h).map(({ x, y }) => ({ x: x * step, y }));
+	// are the same thing: one column per two device pixels, spread across the width.
+	// `drew`/`rang` are the payload itself at rest, the held face while the next one
+	// is asked for, and `blend`'s answer while a morph runs (the strip and the dial
+	// ask at their own resolutions).
+	$: drew = morphing ? blend(morph_from, peaks, morph_t, W) : (peaks ?? held);
+	$: rang = morphing ? blend(morph_from, peaks, morph_t, RING_N) : (peaks ?? held);
+	$: columns = strip_columns(drew, W, view_h).map(({ x, y }) => ({ x: x * step, y }));
 	$: strip_d = strip_path(columns);
-	$: band_d = ring_path(ring_points(fold(peaks, RING_N), R, IN));
+	$: band_d = ring_path(ring_points(fold(rang, RING_N), R, IN));
 
 	// ── the drawing clock ─────────────────────────────────────────────────
 	//
@@ -240,7 +361,8 @@
 	// `position` (a sample, about once a second) and the motion is this clock,
 	// derived and never written back. Every pose reads the one fraction: the
 	// strip's clip, the dial's sweep and both heads. Nothing here rebuilds a
-	// path — `strip_d`/`band_d` belong to `peaks` and the box.
+	// path — `strip_d`/`band_d` belong to `peaks` and the box (and to the one-shot
+	// morph above), never to this clock.
 
 	/** the page instant this face last saw the fact move, ms */
 	let sampled_at = 0;
@@ -534,7 +656,7 @@
 			     grow an empty path and then pop the wave in. Once, on a real drawing. -->
 			<path
 				class="quiet"
-				class:risen={!!peaks}
+				class:risen={!!(peaks ?? held)}
 				d={strip_d}
 				stroke={ink ? "currentColor" : `url(#${tint})`}
 			/>
@@ -543,7 +665,7 @@
 			     what the window has not reached yet -->
 			<path
 				class="loud"
-				class:risen={!!peaks}
+				class:risen={!!(peaks ?? held)}
 				d={strip_d}
 				stroke={ink ? "currentColor" : `url(#${tint})`}
 				mask="url(#{window})"
@@ -661,7 +783,9 @@
 
 	   It is a one-shot on a *class the data adds* (`risen`), never on mount: the
 	   peaks land after the component does, and a rise over an empty path would
-	   pop the wave in at the end of it. `transform-box: fill-box` with the
+	   pop the wave in at the end of it. **A change of record is not an arrival**,
+	   so the held face keeps the class while the next payload is asked for — the
+	   morph above plays alone, never over a second rise. `transform-box: fill-box` with the
 	   origin at the bottom measures from the drawing's own box — its lowest
 	   point is the sound's floor. The stroke stays a pixel: `non-scaling-stroke`
 	   is on the elements, and this is a transform in their own user space. */

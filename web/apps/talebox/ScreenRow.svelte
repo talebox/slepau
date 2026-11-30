@@ -36,6 +36,7 @@
 	 * the rest).
 	 */
 	import { createEventDispatcher } from "svelte";
+	import { dip } from "@utils/dip";
 	import Waveform from "@comps/Waveform.svelte";
 	import { BACK, CROSS, FORWARD, HAND, PAUSE, PLAY, SCREEN } from "@comps/marks.js";
 	/** **the one separator** (`cue_read.js:469`'s `WORDS_SEP`) — the faint line's
@@ -238,15 +239,30 @@
 		>
 			<Cover src={row.sleeve} kind={row.sleeve_kind} lazy={false} />
 			<span class="what" aria-live="polite">
-				<strong>{row.title}{#if row.act}<i class="sending"> · {row.act}</i>{/if}</strong>
-				<span>
-					{#if row.stopped}
-						<span class="stopped">{row.stopped}</span>
-					{:else if row.said}
-						<span class={row.tone}>{row.said}</span>
-					{:else}
-						{faint}
-					{/if}
+				<!-- **the words cross-fade; the box does not move** (the owner, 2026-12-06:
+				     the title/artist/time strip must not jump when the item changes): each line
+				     is one grid cell, so the keyed outgoing and incoming copies occupy the very
+				     same spot for `dip`'s 170 ms — the old words fade out where they stood while
+				     the new ones fade in there, and the sleeve, the five presses and the row's
+				     height never move. The key is the *track* (`row.title`): a `sending…`
+				     suffix or an act's sentence swaps in place, as news should. -->
+				<span class="line loud">
+					{#key row.title}
+						<strong transition:dip
+							>{row.title}{#if row.act}<i class="sending"> · {row.act}</i>{/if}</strong
+						>
+					{/key}
+				</span>
+				<span class="line faint">
+					{#key row.line}
+						{#if row.stopped}
+							<span class="stopped" transition:dip>{row.stopped}</span>
+						{:else if row.said}
+							<span class={row.tone} transition:dip>{row.said}</span>
+						{:else}
+							<span transition:dip>{faint}</span>
+						{/if}
+					{/key}
 				</span>
 			</span>
 		</svelte:element>
@@ -1007,7 +1023,20 @@
 		gap: 0.1em;
 		min-width: 0;
 	}
-	.strip .what strong {
+	/* **each line is one cell, and its words stack in it** — a change of track is a
+	   cross-fade where the words stood, never a taller row (`transition:dip` on the
+	   keyed copies) or a moved sleeve. The grid keeps the height at one line while
+	   the outgoing and incoming copies overlap; `min-width: 0` lets each copy
+	   ellipsize inside the cell rather than widening it. */
+	.strip .what .line {
+		display: grid;
+		min-width: 0;
+	}
+	.strip .what .line > * {
+		grid-area: 1 / 1;
+		min-width: 0;
+	}
+	.strip .what .line.loud > strong {
 		overflow: hidden;
 		color: var(--text-bright);
 		font-size: 1.05em;
@@ -1021,11 +1050,13 @@
 		font-style: normal;
 		font-weight: 400;
 	}
-	.strip .what > span {
-		overflow: hidden;
-		color: var(--text-muted);
+	.strip .what .line.faint {
 		font-size: 0.9em;
 		line-height: 1.2;
+	}
+	.strip .what .line.faint > span {
+		overflow: hidden;
+		color: var(--text-muted);
 		white-space: nowrap;
 		text-overflow: ellipsis;
 	}

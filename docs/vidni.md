@@ -2002,6 +2002,21 @@ Rules the owner settled:
   ring dial keeps its own arrows (it is a slider, for a hand with a keyboard),
   which stop propagating; **no D-pad lands on it**, and the vertical pair is
   nothing (§1, 2026-11-30).
+- **A song change inside one session is not a cover change** (the owner,
+  2026-12-06: *"cover doesn't fade in/out if it's the same cover"*): a list's own
+  sleeve (`lists.js::items_of`'s `cover`) dresses every item it walks through, so
+  the bed's layer is the **same layer** across an album — its item moves on and
+  its 50% scrim never passes through a copy of itself (`vidni.js::next_layers`,
+  through `utils/media.js::same_cover`). A *different* picture is the cross-fade
+  this section's table owes, and its bytes are asked for the moment the item is
+  named (`Vidni.svelte::sync`), so the arriving layer is drawn while the old one
+  is still on the glass.
+- **A face changes shape, it does not blink** (`@comps/Waveform`): the old
+  record's numbers stay in hand (`@stores/peaks` keeps every answer for the page
+  session, and a queue warms the record it is about to play) and the next are
+  blended into them over 380 ms (`@utils/peaks::blend` — both resampled to the
+  box's own column count, so two payload lengths morph whole). The room's ring
+  and every bar's strip do this; `prefers-reduced-motion` cuts it.
 - **Every change is the 2 s fade** (§5), including a note arriving over a cover
   and the cover returning after it.
 

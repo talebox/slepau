@@ -229,6 +229,27 @@ export const poster_at = (id, poster = "") => {
 export const poster_url = (media) => poster_at(media?.id, poster_q(media))
 
 /**
+ * **One picture, one drawing** — are these two sleeves the same picture?
+ *
+ * The owner's rule for a track change (2026-12-06): *"cover doesn't fade in/out
+ * if it's the same cover"*. The identity is the URL the browser would fetch: a
+ * record's own poster rung is a different URL per record even when two tracks of
+ * one album carry the same art, so a caller that can name the **session's**
+ * picture (`@stores/lists::items_of`'s `cover`, the album's own) asks with that,
+ * and the room keeps the one drawing it already has.
+ *
+ * **An empty cover is never the same cover**: two records with no picture are
+ * two records, and a blank fading into a blank is still the honest transition —
+ * there is no URL here that proves the picture is unchanged. The comparison is
+ * the exact string: another rung, or another record, is another fetch, and the
+ * caller's existing transition is the right answer.
+ */
+export const same_cover = (one, two) => {
+	const a = String(one ?? "").trim()
+	return !!a && a === String(two ?? "").trim()
+}
+
+/**
  * Did a warm-up `<img>` land? `decode()` rejects for some content that
  * renders fine (SVG on WebKit), so a settled load wins — but a *broken*
  * image is `complete` too, and `naturalWidth` is the tell every other
